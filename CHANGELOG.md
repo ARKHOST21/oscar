@@ -7,6 +7,15 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-11-24
+
+### Changed
+- The full-screen chat's `/model` completions (as you type `/model `) say
+  which provider or subscription each model runs on, with its lab and
+  context window (`OpenCode Go · Z.ai · 1000k window`), and also list the
+  models of every other provider you have a key or sign-in for, written
+  `provider:model`, as the picker does.
+
 ## [0.1.6] - 2026-11-24
 
 ### Changed
@@ -404,7 +413,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.6...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.7...main
+[0.1.7]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.6...v0.1.7
 [0.1.6]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.5...v0.1.6
 [0.1.5]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.4...v0.1.5
 [0.1.4]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.3...v0.1.4

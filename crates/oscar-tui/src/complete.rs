@@ -530,6 +530,10 @@ pub struct Completer {
     /// The provider's live/cached model list, once loaded: what `/model`
     /// validates against. Empty until then (only routing is checked).
     pub models_from_catalog: Vec<String>,
+    /// What shows beside each `/model` completion: the provider (or
+    /// subscription) it runs on, the lab and the context window
+    /// (`OpenCode Go · Z.ai · 1000k window`). Missing: "model".
+    pub model_notes: std::collections::HashMap<String, String>,
     /// Where `@path` completions come from; none: no `@` completion.
     pub paths: Option<std::sync::Arc<dyn PathSource>>,
     /// Skills usable as commands (`/<name> [prompt]`): name and description.
@@ -701,6 +705,11 @@ impl Completer {
                                 .get(v)
                                 .cloned()
                                 .unwrap_or_else(|| help.to_string()),
+                            "/model" => self
+                                .model_notes
+                                .get(v)
+                                .cloned()
+                                .unwrap_or_else(|| help.to_string()),
                             _ => help.to_string(),
                         },
                     })
@@ -830,6 +839,33 @@ mod tests {
         assert_eq!(completer().suggest("/").len(), COMMANDS.len());
         assert!(completer().suggest("hello").is_empty());
         assert!(completer().suggest("/zzz").is_empty());
+    }
+
+    /// With several providers connected, each `/model` completion says which
+    /// provider (or subscription) it runs on, beside the model.
+    #[test]
+    fn model_completions_name_their_provider() {
+        let mut c = completer();
+        c.models.push("openrouter:z-ai/glm-5.3".into());
+        c.model_notes
+            .insert("glm-5.3".into(), "OpenCode Go · Z.ai · 1000k window".into());
+        c.model_notes
+            .insert("openrouter:z-ai/glm-5.3".into(), "OpenRouter · Z.ai".into());
+        let s = c.suggest("/model glm");
+        let got: Vec<(&str, &str)> = s
+            .iter()
+            .map(|x| (x.label.as_str(), x.help.as_str()))
+            .collect();
+        assert!(
+            got.contains(&("glm-5.3", "OpenCode Go · Z.ai · 1000k window")),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&("openrouter:z-ai/glm-5.3", "OpenRouter · Z.ai")),
+            "{got:?}"
+        );
+        // A model without a note still says what it is.
+        assert!(got.contains(&("z-ai/glm-5.3", "model")), "{got:?}");
     }
 
     #[test]

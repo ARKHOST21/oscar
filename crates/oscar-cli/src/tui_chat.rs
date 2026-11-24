@@ -1077,32 +1077,76 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     chat.redraw(&mut app);
     let mut agent = Some(chat.agent(&mut app)?);
 
-    // Model ids for `/model <Tab>`, from the cached or live catalogue.
+    // Models for `/model <Tab>`: the chat's provider's (cached or live
+    // catalogue), then every other provider with a key or sign-in here
+    // (`provider:model`, from caches only), each with the provider it runs
+    // on beside it, so with several connected you see which you pick.
     let mut models_rx = {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let provider = cfg.settings.provider_id();
         let base = cfg.settings.base.as_ref().map(|(b, _)| b.clone());
         let key = cfg.settings.key().map(str::to_string);
-        let cache = cfg.home.join("cache");
+        let home = cfg.home.clone();
+        let current = cfg.settings.clone();
         tokio::spawn(async move {
+            let mut ids: Vec<String> = Vec::new();
+            let mut notes: std::collections::HashMap<String, String> = Default::default();
+            let mut authoritative = false;
             if let Some(provider) = provider {
                 let catalog = oscar_providers::catalog(
                     provider,
                     base.as_deref(),
                     key.as_deref(),
-                    Some(&cache),
+                    Some(&home.join("cache")),
                     false,
                 )
                 .await;
-                let authoritative = catalog.source != oscar_providers::CatalogSource::Static;
-                let ids: Vec<String> = catalog
-                    .entries
-                    .into_iter()
-                    .filter(|e| e.usable())
-                    .map(|e| e.id)
-                    .collect();
-                let _ = tx.send((ids, authoritative));
+                authoritative = catalog.source != oscar_providers::CatalogSource::Static;
+                let name = provider.spec().display;
+                for entry in catalog.entries.iter().filter(|e| e.usable()) {
+                    let detail =
+                        crate::catalogue::model_note(&home, provider, base.as_deref(), entry);
+                    let note = if detail.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{name} · {detail}")
+                    };
+                    notes.insert(entry.id.clone(), note);
+                    ids.push(entry.id.clone());
+                }
             }
+            if let (Ok(file), Ok(credentials)) = (
+                crate::config::FileConfig::load(&home),
+                crate::config::Credentials::load(&home),
+            ) {
+                let env = |name: &str| crate::secret_refs::env_var(&home, name);
+                for (spec, note) in crate::model_switch::other_provider_choices(
+                    &home,
+                    &env,
+                    file.as_ref(),
+                    &credentials,
+                    &current,
+                ) {
+                    // `provider · lab · window`: the provider by its name.
+                    let named = spec
+                        .split_once(':')
+                        .and_then(|(p, _)| oscar_providers::ProviderId::parse(p))
+                        .map(|p| {
+                            let rest = note.split_once(" · ").map(|(_, r)| r).unwrap_or("");
+                            if rest.is_empty() {
+                                p.spec().display.to_string()
+                            } else {
+                                format!("{} · {rest}", p.spec().display)
+                            }
+                        })
+                        .unwrap_or(note);
+                    if !ids.contains(&spec) {
+                        notes.insert(spec.clone(), named);
+                        ids.push(spec);
+                    }
+                }
+            }
+            let _ = tx.send((ids, notes, authoritative));
         });
         Some(rx)
     };
@@ -1740,10 +1784,14 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
             }
             ids = async { models_rx.as_mut().expect("guarded").await }, if models_rx.is_some() => {
                 models_rx = None;
-                if let Ok((ids, authoritative)) = ids && !ids.is_empty() {
+                if let Ok((ids, notes, authoritative)) = ids && !ids.is_empty() {
                     app.completer.models = ids.clone();
+                    app.completer.model_notes = notes;
                     if authoritative {
-                        app.completer.models_from_catalog = ids;
+                        // What `/model` checks: the chat's provider's models
+                        // (the others are written `provider:model`).
+                        app.completer.models_from_catalog =
+                            ids.into_iter().filter(|id| !id.contains(':')).collect();
                     }
                 }
             }

@@ -641,8 +641,18 @@ async fn run(
         })
     };
 
+    // With someone at the terminal, a status-aware terminal (Herdr) is
+    // told what Oscar is doing; cleared when the run ends.
+    let _status = crate::term_status::start(cfg, crate::term_status::Place::Run, None);
+    crate::term_status::set(crate::term_status::State::Working);
     let outcome = agent.run_with(task, attached, Some(tx)).await;
     let _ = printer.await;
+    crate::term_status::set(match &outcome {
+        Ok(_) => crate::term_status::State::Done,
+        Err(oscar_core::AgentError::Stopped) => crate::term_status::State::Idle,
+        Err(_) if interrupted.load(Ordering::Relaxed) => crate::term_status::State::Idle,
+        Err(_) => crate::term_status::State::Error,
+    });
     crate::hooks::session_end(cfg, &session).await;
     let was_interrupted = interrupted.load(Ordering::Relaxed)
         || matches!(outcome, Err(oscar_core::AgentError::Stopped));

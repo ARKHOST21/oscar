@@ -1123,6 +1123,16 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         );
         previous(info);
     }));
+    // A status-aware terminal (Herdr) is told what Oscar is doing (see
+    // `term_status`); SIGTERM clears it and gives the terminal back.
+    let _status = crate::term_status::start(
+        cfg,
+        crate::term_status::Place::Screen,
+        Some(release_terminal),
+    );
+    // What the terminal shows when no turn runs and nothing waits for you:
+    // idle, done after a turn, error after a failed one.
+    let mut after = crate::term_status::State::Idle;
     // Focus changes tell notifications whether you are looking.
     let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableFocusChange);
     // Shift+Enter as a new line, where the terminal can tell it apart.
@@ -1219,6 +1229,12 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         for line in app.take_history_added() {
             history.add(&line);
         }
+        // Between frames: what Oscar does now (sent only when it changed).
+        crate::term_status::show(screen_status(
+            &app,
+            turn.is_some() || judging.is_some(),
+            after,
+        ));
         let theme = Theme::named(depth, chat.theme);
         if let Err(e) = terminal.draw(|f| oscar_tui::render(f, &app, &theme)) {
             break Err(e.into());
@@ -1234,7 +1250,11 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         forced = true;
                         break Ok(());
                     }
-                    Action::Suspend => suspend(&mut terminal, &mut input, chat.mouse, keyboard),
+                    Action::Suspend => {
+                        // The shell has the terminal until `fg`.
+                        crate::term_status::pause();
+                        suspend(&mut terminal, &mut input, chat.mouse, keyboard)
+                    }
                     Action::OpenEditor(draft) => {
                         match edit_draft(&cfg.home, &mut terminal, &mut input, chat.mouse, keyboard, draft).await {
                             Ok(text) => app.set_draft(&text),
@@ -1383,6 +1403,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                                 // Not a turn the control knows (a compression,
                                 // or one still starting): the hard way.
                                 handle.abort();
+                                after = crate::term_status::State::Idle;
                                 app.status.busy = false;
                                 app.notice("Stopped.");
                                 match chat.agent(&mut app) {
@@ -1701,6 +1722,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                 stop_deadline = None;
                 if let Some(handle) = turn.take() {
                     handle.abort();
+                    after = crate::term_status::State::Idle;
                     app.status.busy = false;
                     app.notice("Stopped (the turn did not end by itself in time).");
                     match chat.agent(&mut app) {
@@ -1747,6 +1769,16 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                 let mut stopped = false;
                 let mut finished = false;
                 let repeat_turn = chat.repeat_turn.take();
+                // Done after a turn (a compression is no turn: idle), error
+                // after a failed one, idle after a stop; shown once nothing
+                // more runs by itself.
+                after = match &joined {
+                    Ok((_, Ok(out))) if out.turns > 0 => crate::term_status::State::Done,
+                    Ok((_, Ok(_) | Err(oscar_core::AgentError::Stopped))) => crate::term_status::State::Idle,
+                    Ok((_, Err(_))) => crate::term_status::State::Error,
+                    Err(e) if e.is_cancelled() => crate::term_status::State::Idle,
+                    Err(_) => crate::term_status::State::Error,
+                };
                 match joined {
                     Ok((a, Err(oscar_core::AgentError::Stopped))) => {
                         agent = Some(a);
@@ -1928,6 +1960,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         }
     };
 
+    // Leaving: the terminal shows a plain program again, before the
+    // reviews and the title are waited for.
+    crate::term_status::clear();
     // The last lines sent (`/exit` itself) are history too.
     for line in app.take_history_added() {
         history.add(&line);
@@ -3756,6 +3791,28 @@ pub(crate) fn unknown_command(
 fn apply_prefs(prefs: &crate::chat_prefs::ChatPrefs, app: &mut App) {
     app.status.fields = prefs.status_fields.clone();
     app.timestamps = prefs.timestamps;
+}
+
+/// What the terminal is told (`term_status`): a modal question waiting for
+/// you (an approval, a `clarify` question, a secret prompt, "carry out this
+/// plan?"), else working while a turn (or a goal check) runs, else `after`.
+fn screen_status(
+    app: &App,
+    running: bool,
+    after: crate::term_status::State,
+) -> crate::term_status::Report {
+    use crate::term_status::{Kind, Report, State};
+    if app.approval.is_some() {
+        Report::Blocked(Kind::Permission)
+    } else if app.secret.is_some() {
+        Report::Blocked(Kind::Auth)
+    } else if app.clarify.is_some() || app.picker.as_ref().is_some_and(|p| p.purpose == "plan") {
+        Report::Blocked(Kind::Question)
+    } else if running {
+        Report::Is(State::Working)
+    } else {
+        Report::Is(after)
+    }
 }
 
 /// Signal `event` to the terminal, when the preferences and the focus say

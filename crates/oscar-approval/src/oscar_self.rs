@@ -20,7 +20,7 @@ pub const TOOL_SHELL_VAR: &str = "OSCAR_TOOL_SHELL";
 
 /// Settings `oscar config set` may change without a human: display and
 /// conversation preferences that loosen nothing.
-const HARMLESS_KEYS: [&str; 27] = [
+const HARMLESS_KEYS: [&str; 28] = [
     "model",
     "theme",
     "mouse",
@@ -32,6 +32,7 @@ const HARMLESS_KEYS: [&str; 27] = [
     "status_fields",
     "timestamps",
     "exit_transcript",
+    "terminal_status",
     "personality",
     "reasoning_effort",
     "show_reasoning",

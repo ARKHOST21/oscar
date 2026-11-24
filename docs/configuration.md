@@ -198,6 +198,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # theme = "auto"                    # a theme or skin, or auto: light or dark from the terminal's background
 # inline_images = "auto"            # auto | off: images drawn in the full-screen chat's transcript
 # exit_transcript = "5"             # exchanges printed to the scrollback when the full-screen chat closes; 0: none
+# terminal_status = "auto"          # auto (in a Herdr terminal) | on | off: tell the terminal what Oscar is doing (OSC 7501)
 # goal_max_turns = "20"             # turns Oscar may take on its own toward a /goal
 # goal_max_minutes = "60"           # and for how long
 # matrix_streaming = "on"           # on | off: post chat replies early and edit them as they are written
@@ -555,6 +556,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_STATUS_FIELDS` | the full-screen status line's fields, in order: model, reasoning, fast, workspace, branch, sandbox, approvals, tokens, context, session, turn, duration, speed, cache, compressions (default: all; config `status_fields`) |
 | `OSCAR_TIMESTAMPS` | `time` or `full`: times beside messages in the full-screen chat (config `timestamps`; `/timestamps` switches it for the chat) |
 | `OSCAR_EXIT_TRANSCRIPT` | exchanges printed to the normal scrollback when the full-screen chat closes (default 5; `0`: none) (config `exit_transcript`) |
+| `OSCAR_TERMINAL_STATUS` | the terminal chats and `oscar run` on a terminal tell the terminal what Oscar is doing (idle, working, blocked on an approval, a question or a sign-in, done, error; cleared on leaving) with OSC 7501, the Program Status Protocol: `auto` (default) in a Herdr terminal only (`HC_TERMINAL_ID` set), `on` in any terminal, `off` never; never into a pipe or a file (config `terminal_status`; see [chat-and-tui](chat-and-tui.md#terminal-status-herdr-and-others)) |
 | `OSCAR_MOUSE` | `off`: the full-screen chat leaves the mouse to the terminal (selection without Shift); on by default, the wheel scrolls the transcript (config `mouse`; `/mouse` switches it for the session) |
 | `OSCAR_EDITOR_MODE` | `vim`: the chats' input box has vim's normal and insert modes (Esc, `h j k l w b e 0 $ x dd i a o A I`, `u`); `emacs` (default): readline keys (config `editor_mode`; see [chat-and-tui](chat-and-tui.md#vim-mode)) |
 | `OSCAR_HISTORY_SIZE` | sent lines `$OSCAR_HOME/history` keeps for ↑ and Ctrl+R in both chats (default 5000; `0`: nothing is saved) (config `history_size`) |

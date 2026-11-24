@@ -319,6 +319,8 @@ impl SecretPrompt for LinePrompt {
             }
         };
         let request = request.clone();
+        // The terminal shows Oscar blocked on a sign-in until this returns.
+        let _waiting = crate::term_status::blocked(crate::term_status::Kind::Auth);
         tokio::task::spawn_blocking(move || {
             let _hold = hold;
             let style = style::Style::detect();

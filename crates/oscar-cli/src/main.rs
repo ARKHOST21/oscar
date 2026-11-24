@@ -119,6 +119,7 @@ mod sudo_prompt;
 mod targets;
 mod term_bg;
 mod term_cmds;
+mod term_status;
 mod titles;
 mod token_lock;
 mod tool_offer;
@@ -2091,6 +2092,8 @@ impl Approver for CliApprover {
             }
         }
 
+        // The terminal shows Oscar blocked on a permission until this returns.
+        let _waiting = term_status::blocked(term_status::Kind::Permission);
         // Control characters are escaped: CR and ANSI sequences could otherwise
         // overwrite the line the human is reading. The command itself is never
         // dimmed: it is what the human is approving.
@@ -2321,6 +2324,8 @@ fn apply_switches(cli: &Cli) -> Result<()> {
 /// End the process now with `code`, after the cleanup a return from `main`
 /// does (the jail's scratch folder). Every early exit goes through here.
 pub(crate) fn exit(code: i32) -> ! {
+    // A terminal told what Oscar was doing shows a plain program again.
+    term_status::clear_for_exit();
     oscar_tools::jail::remove_scratch();
     std::process::exit(code)
 }
@@ -2344,6 +2349,12 @@ fn quiet_broken_pipe() {
             && message.contains("BrokenPipe");
         if printing || completion {
             exit(141);
+        }
+        // A panic ends the process in release builds (panic = abort): the
+        // terminal's status is cleared first. Elsewhere a panicking task
+        // does not end the chat, which keeps reporting.
+        if cfg!(panic = "abort") {
+            term_status::clear_for_exit();
         }
         previous(info);
     }));

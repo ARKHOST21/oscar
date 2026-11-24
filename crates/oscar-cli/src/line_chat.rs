@@ -568,6 +568,10 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
     // command).
     let mut literal = first.is_some();
     let mut next: Option<String> = first;
+    // A status-aware terminal (Herdr) is told what Oscar is doing: idle
+    // now, working during a turn, blocked while a question waits for you,
+    // done or error after it, cleared on leaving (see `term_status`).
+    let _status = crate::term_status::start(cfg, crate::term_status::Place::Line, None);
     loop {
         // The goal and the repeats kept in the database; those of a
         // session just opened come back.
@@ -1341,6 +1345,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
         .collect();
         let context = (!context.is_empty()).then(|| context.join("\n\n"));
         talked = true;
+        crate::term_status::set(crate::term_status::State::Working);
         let (tx, printer) = spawn_printer(style, show_reasoning, chat.tool_detail);
         // The turn runs while lines are still read: they redirect, queue
         // or steer it as configured; `/stop` ends it.
@@ -1372,6 +1377,14 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
         };
         let mut finished = false;
         let repeat_turn = chat.repeat_turn.take();
+        // What the terminal is told once nothing more runs by itself: done,
+        // error, or idle after a stop.
+        let after = match &outcome {
+            _ if stopped => crate::term_status::State::Idle,
+            Ok(_) => crate::term_status::State::Done,
+            Err(oscar_core::AgentError::Stopped) => crate::term_status::State::Idle,
+            Err(_) => crate::term_status::State::Error,
+        };
         match outcome {
             Ok(out) => {
                 finished = true;
@@ -1495,7 +1508,14 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
         } else if finished && chat.goal.as_ref().is_some_and(|g| !g.paused) {
             next = goal_step(&mut chat, &agent).await;
         }
+        // A turn that runs next keeps the terminal at `working`.
+        if next.is_none() {
+            crate::term_status::set(after);
+        }
     }
+    // Leaving: the terminal shows a plain program again, before the
+    // reviews and the title are waited for.
+    crate::term_status::clear();
     // The goal and the repeats stay with the session for next time.
     chat.standing.sync(
         &store,
@@ -1781,6 +1801,7 @@ async fn tool_command(
         }
         "/plan" => {
             chat.note("planning with read-only tools: nothing is changed or run");
+            crate::term_status::set(crate::term_status::State::Working);
             let (tx, printer) = spawn_printer(style, show_reasoning, chat.tool_detail);
             let result = sc::run_plan(
                 cfg,
@@ -1804,12 +1825,16 @@ async fn tool_command(
                     if let Some((mut view, stats)) = printed {
                         view.finish(&stats.footer(tokens, cost));
                     }
+                    // The plan is done; Oscar asks whether to carry it out.
+                    crate::term_status::set(crate::term_status::State::Done);
+                    let waiting = crate::term_status::blocked(crate::term_status::Kind::Question);
                     eprint!("{} ", style.ask("Carry out this plan now? [y/N]"));
                     let answer = tokio::task::spawn_blocking(crate::line_input::read_answer)
                         .await
                         .ok()
                         .flatten()
                         .unwrap_or_default();
+                    drop(waiting);
                     if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
                         return Ok(LineNext::Turn(sc::PLAN_GO.to_string()));
                     }
@@ -1819,6 +1844,10 @@ async fn tool_command(
                     if let Some((mut view, _)) = printed {
                         view.finish("");
                     }
+                    crate::term_status::set(match e {
+                        oscar_core::AgentError::Stopped => crate::term_status::State::Idle,
+                        _ => crate::term_status::State::Error,
+                    });
                     eprintln!("{} {e}", style.bad("plan failed:"));
                 }
             }

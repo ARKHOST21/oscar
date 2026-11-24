@@ -211,6 +211,75 @@ unfocused). The notification says what happened ("Oscar finished", "Oscar
 asks to run bash"), never the conversation. Off by default. The line chat
 signals the end of long turns the same way.
 
+## Terminal status (Herdr and others)
+In a [Herdr](https://herdr.dev) terminal Oscar shows up as an agent, with
+its state, as Claude Code and Codex do: the full-screen chat, the line chat
+and `oscar run` (when you run it yourself on a terminal) tell the terminal
+what Oscar is doing with OSC 7501, the Program Status Protocol
+(`ESC ] 7501 ; state=…:app=oscar ESC \`):
+
+| State | When |
+|---|---|
+| `idle` | the chat waits for your message (at start, and after a stopped turn) |
+| `working` | a turn runs: your message, a queued or steered one, a `/goal` or `/loop` step, a background report Oscar looks at, `/plan` |
+| `blocked`, `kind=permission` | an approval waits for your answer |
+| `blocked`, `kind=question` | a `clarify` question (or an MCP server's form, or "carry out this plan?") waits |
+| `blocked`, `kind=auth` | a sign-in, key, password or `sudo` prompt waits |
+| `done` | the turn ended; it stays until the next turn starts |
+| `error` | the turn failed (the provider after its retries, or an error that ended the turn) |
+| `clear` | Oscar is leaving (also Ctrl+C, Ctrl+D, SIGTERM, a crash): the terminal shows a plain program again; Ctrl+Z in the full-screen chat clears it too, until `fg` |
+
+Once a question is answered the state is what it was (`working` during a
+turn). Helpers and background prompts never change the state, except that
+their approvals and questions wait for you like any other. A report the
+terminal already has is not sent again.
+
+`terminal_status` in `config.toml` (or `OSCAR_TERMINAL_STATUS`) decides:
+`auto` (the default) reports only in a Herdr terminal (where
+`HC_TERMINAL_ID` is set), `on` in any terminal (for other terminals that
+read OSC 7501), `off` never. Reports go to the terminal the chat draws on;
+never into a pipe or a file, so scripts reading `oscar run`'s output never
+see them.
+
+### Oscar's icon in Herdr
+The Herdr app takes names and icons from its `programs.json`; an agent
+missing from it gets the generic robot icon. Oscar is not in Herdr's
+defaults, so it shows as `oscar` with that icon until you add a local
+entry to `~/.config/herdr-app/programs.json` (or
+`$HERDR_APP_HOME/programs.json`). Local entries are laid over the defaults
+one by one and picked up without a restart; icon paths are relative to
+that folder.
+
+The entry and the icon go on the computer that runs the Herdr app, not
+where Oscar runs: when Oscar runs on a server you reach over SSH, its
+status travels through the terminal to herdr-core, but the app draws the
+sidebar and looks the icon up in its own folder. Oscar does not need to be
+installed on that computer. There:
+
+```sh
+d="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+mkdir -p "$d/icons"
+curl -fsSL https://oscar-agent.com/brand/herdr/oscar.svg -o "$d/icons/oscar.svg"
+```
+
+then, when `programs.json` does not exist yet:
+
+```sh
+cat > "$d/programs.json" <<'EOF'
+{"programs":{"oscar":{"name":"Oscar","icon":"icons/oscar.svg","run":["oscar"],"tint":false,"tile":"#1c1d21","color":"#ffffff"}}}
+EOF
+```
+
+or, to add the entry to an existing one (with `jq`):
+
+```sh
+jq '.programs.oscar = {"name":"Oscar","icon":"icons/oscar.svg","run":["oscar"],"tint":false,"tile":"#1c1d21","color":"#ffffff"}' "$d/programs.json" > "$d/programs.json.new" && mv "$d/programs.json.new" "$d/programs.json"
+```
+
+The key `oscar` matches both the program's name and the `app=oscar` Oscar
+reports; `run` adds Oscar to Herdr's new-agent menu. The icon is also in
+the repository, at `contrib/herdr/oscar.svg`.
+
 ## Typing while Oscar works
 The input stays open while a turn runs. What Enter does is
 `busy_input_mode` in `config.toml` (or `/busy` for this chat):

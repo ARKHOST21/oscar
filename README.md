@@ -6,7 +6,7 @@ Discord, in one process or as a system service), with tools that
 run in a sandbox behind an approval gate, durable sessions, long-term memory,
 and skills that grow from the work you do.
 
-**Status: `0.1.1`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
+**Status: `0.1.2`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
 
 Documentation: [`docs/`](docs/README.md) — start with
 [getting started](docs/getting-started.md).
@@ -370,6 +370,7 @@ docs/                    user documentation (also built into the binary)
 release/                 the release signing public key
 .gitea/workflows/        release builds (static, signed)
 contrib/pi-adapter       Pi-side adapter for the harness protocol
+contrib/herdr            Oscar's icon for the Herdr app (see docs/chat-and-tui.md)
 ```
 
 ## Where commands run

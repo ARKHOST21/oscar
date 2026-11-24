@@ -113,6 +113,9 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("status_fields", "OSCAR_STATUS_FIELDS"),
     ("timestamps", "OSCAR_TIMESTAMPS"),
     ("exit_transcript", "OSCAR_EXIT_TRANSCRIPT"),
+    // The terminal chats tell a status-aware terminal what Oscar is doing
+    // (OSC 7501): auto (in Herdr, where HC_TERMINAL_ID is set), on, off.
+    ("terminal_status", "OSCAR_TERMINAL_STATUS"),
     // `oscar update`: stable (releases) or beta (pre-releases too); where
     // releases come from: manifest (the signed latest.json at
     // update_manifest, files in the public repository update_releases) or

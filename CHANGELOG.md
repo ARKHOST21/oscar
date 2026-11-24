@@ -7,6 +7,27 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-24
+
+### Added
+- Oscar shows up as an agent in Herdr and other status-aware terminals: the
+  full-screen chat, the line chat and `oscar run` on a terminal report what
+  Oscar is doing with OSC 7501, the Program Status Protocol: `idle`,
+  `working` during a turn, `blocked` while an approval (`permission`), a
+  question (`question`) or a sign-in or secret prompt (`auth`) waits for
+  you, `done` after a turn (until the next one), `error` after a failed
+  one, and cleared on leaving (also Ctrl+C, SIGTERM and a crash), so the
+  terminal never keeps a stale status. `terminal_status` (or
+  `OSCAR_TERMINAL_STATUS`): `auto`, the default, reports in a Herdr
+  terminal (`HC_TERMINAL_ID` set), `on` in any terminal, `off` never;
+  nothing is ever written into a pipe or a file. See
+  [chat-and-tui](docs/chat-and-tui.md#terminal-status-herdr-and-others).
+- Oscar's icon for the Herdr app (`contrib/herdr/oscar.svg`, also at
+  https://oscar-agent.com/brand/herdr/oscar.svg), and how to add Oscar to
+  Herdr's `programs.json` so it shows there with its name and icon, and in
+  the new-agent menu: see
+  [chat-and-tui](docs/chat-and-tui.md#oscars-icon-in-herdr).
+
 ## [0.1.1] - 2026-11-24
 
 ### Added
@@ -320,6 +341,7 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.1...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.2...main
+[0.1.2]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.1...v0.1.2
 [0.1.1]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.0...v0.1.1
 [0.1.0]: https://gitlab.com/ArkHost/oscar-agent/-/releases/v0.1.0

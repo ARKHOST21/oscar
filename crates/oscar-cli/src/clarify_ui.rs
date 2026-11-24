@@ -35,6 +35,8 @@ impl Clarifier for LineClarifier {
         if !std::io::stdin().is_terminal() || crate::overrides::bare() {
             return oscar_core::NoOne.ask(questions).await;
         }
+        // The terminal shows Oscar blocked on a question until answered.
+        let _waiting = crate::term_status::blocked(crate::term_status::Kind::Question);
         let mut answers = Vec::new();
         for (i, q) in questions.iter().enumerate() {
             let mut text = String::new();

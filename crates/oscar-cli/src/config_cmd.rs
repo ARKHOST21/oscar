@@ -330,6 +330,7 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "notify" => one_of(value, &["off", "bell", "osc", "both"]),
         "notify_after" => number(value, 0, 86_400),
         "exit_transcript" => number(value, 0, 1_000),
+        "terminal_status" => one_of(value, &["auto", "on", "off"]),
         "timestamps" => one_of(value, &["off", "time", "full"]),
         "text_verbosity" => one_of(value, &["low", "medium", "high"]),
         "inline_images" => one_of(value, &["auto", "on", "off"]),

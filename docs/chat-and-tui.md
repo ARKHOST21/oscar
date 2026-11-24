@@ -221,7 +221,7 @@ what Oscar is doing with OSC 7501, the Program Status Protocol
 | State | When |
 |---|---|
 | `idle` | the chat waits for your message (at start, and after a stopped turn) |
-| `working` | a turn runs: your message, a queued or steered one, a `/goal` or `/loop` step, a background report Oscar looks at, `/plan` |
+| `working` | a turn runs: your message, a queued or steered one, a `/goal` or `/loop` step, a background report Oscar looks at, `/plan`; in the line chat also `/compress`, `/refine` and `/learn` while they run (then `idle`; the full-screen chat runs `/refine` and `/learn` beside the conversation, like a helper) |
 | `blocked`, `kind=permission` | an approval waits for your answer |
 | `blocked`, `kind=question` | a `clarify` question (or an MCP server's form, or "carry out this plan?") waits |
 | `blocked`, `kind=auth` | a sign-in, key, password or `sudo` prompt waits |

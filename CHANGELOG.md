@@ -7,6 +7,12 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-24
+
+### Fixed
+- In the line chat, `/compress`, `/refine` and `/learn` report `working`
+  to Herdr while they run (then `idle`), as turns do.
+
 ## [0.1.2] - 2026-11-24
 
 ### Added
@@ -341,7 +347,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.2...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.3...main
+[0.1.3]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.2...v0.1.3
 [0.1.2]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.1...v0.1.2
 [0.1.1]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.0...v0.1.1
 [0.1.0]: https://gitlab.com/ArkHost/oscar-agent/-/releases/v0.1.0

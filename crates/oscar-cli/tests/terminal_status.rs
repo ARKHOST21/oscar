@@ -258,6 +258,40 @@ fn the_line_chat_reports_its_state_in_a_herdr_terminal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `/compress` in the line chat calls the model outside a turn: working
+/// while it runs, idle when the prompt is back.
+#[test]
+fn line_chat_compress_counts_as_working() {
+    let dir = fresh_dir("status-compress");
+    let model = model();
+    let (mut screen, mut child) = start(
+        &dir,
+        &model,
+        &[("HC_TERMINAL_ID", "t9")],
+        &["--line", "chat"],
+    );
+    screen.wait_for("you ›");
+    screen.typed("/compress");
+    screen.send(b"\r");
+    screen.wait_for("compressing the conversation");
+    screen.wait_for("you ›");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
+    assert_eq!(
+        reports(&screen.raw()),
+        [
+            "state=idle:app=oscar",
+            "state=working:app=oscar",
+            "state=idle:app=oscar",
+            "state=clear:app=oscar",
+        ],
+        "{}",
+        screen.text()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_full_screen_chat_reports_its_state_in_a_herdr_terminal() {
     let dir = fresh_dir("status-tui");

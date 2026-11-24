@@ -394,6 +394,24 @@ pub fn blocked(kind: Kind) -> Blocked {
     Blocked(kind)
 }
 
+/// A command that calls the model outside a turn (`/compress`, `/refine`,
+/// `/learn` in the line chat): `working` until the guard is dropped, then
+/// `idle` (the prompt is back).
+pub fn busy() -> Busy {
+    set(State::Working);
+    Busy
+}
+
+/// See [`busy`].
+#[must_use = "the command counts as working until this is dropped"]
+pub struct Busy;
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        set(State::Idle);
+    }
+}
+
 /// See [`blocked`].
 #[must_use = "the block ends when this is dropped"]
 pub struct Blocked(Kind);

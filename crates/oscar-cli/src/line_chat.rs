@@ -1025,15 +1025,19 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                     style.dim("reviewing this conversation for memories and skills…")
                 );
                 let history = load_history(&store, &chat.session)?.unwrap_or_default();
+                let busy = crate::term_status::busy();
                 let text = reviewer(cfg, chat.provider.clone(), &chat.model)
                     .refine(&chat.session, &history, "/")
                     .await;
+                drop(busy);
                 println!("{}", visible(&text));
                 continue;
             }
             Some(ChatCommand::Compress(focus)) => {
                 eprintln!("{}", style.dim("compressing the conversation…"));
+                let busy = crate::term_status::busy();
                 let report = agent.compress_now(focus.as_deref(), None).await;
+                drop(busy);
                 if report.usage != oscar_core::Usage::default() {
                     record_turn(&store, &chat.session, &chat.model, report.usage);
                 }
@@ -1230,6 +1234,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
             // A source becomes a skill proposal.
             "/learn" => {
                 chat.note("learning from it… (this takes a few model calls)");
+                let busy = crate::term_status::busy();
                 let outcome = crate::learn_cmd::learn(
                     cfg,
                     chat.provider.clone(),
@@ -1240,6 +1245,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                     false,
                 )
                 .await;
+                drop(busy);
                 record_turn(&store, &chat.session, &chat.model, outcome.usage);
                 println!("{}", visible(&outcome.text));
                 continue;
@@ -1689,9 +1695,11 @@ async fn tool_command(
             }
             Ok(args) => {
                 chat.note("compressing the conversation…");
+                let busy = crate::term_status::busy();
                 let report = agent
                     .compress_keeping(args.focus.as_deref(), args.keep, None)
                     .await;
+                drop(busy);
                 if report.usage != oscar_core::Usage::default() {
                     record_turn(&chat.store, &chat.session, &chat.model, report.usage);
                 }

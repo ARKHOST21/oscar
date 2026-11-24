@@ -7,6 +7,12 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+### Fixed
+- `install.sh` names the command that installs a signature checker on
+  the system it runs on (`dnf install minisign`, `apk add minisign`,
+  `pacman -S minisign` …) when neither minisign nor OpenSSL 3 is there,
+  instead of always suggesting `apt`.
+
 ## [0.1.3] - 2026-11-24
 
 ### Fixed

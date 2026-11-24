@@ -334,7 +334,18 @@ verify() {
         trusted=$(verify_openssl "$1")
         how="OpenSSL"
     else
-        die "neither minisign nor OpenSSL 3 is installed, so the download cannot be verified: install minisign (e.g. apt install minisign), or use --from-source"
+        die "neither minisign nor OpenSSL 3 is installed, so the download cannot be verified: install one ($(verifier_hint)) and run this again, or use --from-source"
+    fi
+}
+
+# The command that installs a verifier on this system.
+verifier_hint() {
+    if command -v apt-get >/dev/null 2>&1; then echo "sudo apt install minisign"
+    elif command -v dnf >/dev/null 2>&1; then echo "sudo dnf install minisign, or openssl"
+    elif command -v pacman >/dev/null 2>&1; then echo "sudo pacman -S minisign"
+    elif command -v apk >/dev/null 2>&1; then echo "apk add minisign"
+    elif command -v zypper >/dev/null 2>&1; then echo "sudo zypper install minisign"
+    else echo "minisign from your package manager, or OpenSSL 3"
     fi
 }
 

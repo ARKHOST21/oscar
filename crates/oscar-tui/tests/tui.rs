@@ -616,14 +616,22 @@ fn themes_paint_their_background_in_truecolor() {
     use oscar_tui::ThemeName;
     use oscar_tui::ratatui::style::Color;
     let a = app();
-    for (name, bg) in [
-        (ThemeName::Oscar, Color::Rgb(0x13, 0x14, 0x1c)),
-        (ThemeName::TokyoNight, Color::Rgb(0x1a, 0x1b, 0x26)),
-        (ThemeName::Gruvbox, Color::Rgb(0x28, 0x28, 0x28)),
-        (ThemeName::Catppuccin, Color::Rgb(0x1e, 0x1e, 0x2e)),
-    ] {
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    // The Oscar theme keeps the RGB it has always had; every theme paints
+    // its own background over the whole screen, and no two share one.
+    assert_eq!(
+        Theme::named(Depth::TrueColor, ThemeName::Oscar).base().bg,
+        Some(Color::Rgb(0x13, 0x14, 0x1c))
+    );
+    let mut painted = Vec::new();
+    for name in ThemeName::ALL {
         let theme = Theme::named(Depth::TrueColor, name);
+        let bg = theme
+            .base()
+            .bg
+            .expect("a colour terminal paints a background");
+        assert!(!painted.contains(&bg), "{name:?} shares a background");
+        painted.push(bg);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|f| oscar_tui::render(f, &a, &theme)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         assert_eq!(buffer[(0, 0)].bg, bg, "{name:?}");
@@ -648,9 +656,26 @@ fn themes_paint_their_background_in_truecolor() {
 fn theme_names_complete_after_slash_theme() {
     let c = Completer::default();
     let labels: Vec<String> = c.suggest("/theme ").into_iter().map(|s| s.label).collect();
+    assert_eq!(labels, oscar_tui::ThemeName::ids());
     assert_eq!(
         labels,
-        vec!["oscar", "tokyo-night", "gruvbox", "catppuccin", "light"]
+        vec![
+            "oscar",
+            "tokyo-night",
+            "gruvbox",
+            "catppuccin",
+            "nord",
+            "dracula",
+            "one-dark",
+            "monokai",
+            "rose-pine",
+            "kanagawa",
+            "everforest",
+            "solarized-dark",
+            "ayu-dark",
+            "nightfox",
+            "light",
+        ]
     );
     let labels: Vec<String> = c
         .suggest("/theme gr")
@@ -658,6 +683,12 @@ fn theme_names_complete_after_slash_theme() {
         .map(|s| s.label)
         .collect();
     assert_eq!(labels, vec!["gruvbox"]);
+    let labels: Vec<String> = c
+        .suggest("/theme ro")
+        .into_iter()
+        .map(|s| s.label)
+        .collect();
+    assert_eq!(labels, vec!["rose-pine"]);
 }
 
 /// The input box and the status line keep off the window's edges: a blank

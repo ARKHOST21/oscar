@@ -7,6 +7,33 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-11-24
+
+### Added
+- Ten more colour themes, all built in and chosen the same way as the
+  others (`theme` in config.toml, `OSCAR_THEME`, `/theme <name>`, Tab
+  completes): `nord`, `dracula`, `one-dark`, `monokai`, `rose-pine`,
+  `kanagawa`, `everforest`, `solarized-dark`, `ayu-dark` and `nightfox`,
+  each in its own palette down to the background. `solarized` and
+  `solarised` are aliases of `solarized-dark`, `onedark` of `one-dark`,
+  `rosepine` of `rose-pine`, `ayu` of `ayu-dark`. Every theme's colours
+  read at WCAG's 4.5:1 on its background and 3.5:1 in code blocks and
+  approval boxes: where a theme's own greys, reds or headings fall short,
+  they are lifted a shade in the same hue, and Dracula's and Monokai's
+  raised boxes are a little darker. See
+  [chat-and-tui](docs/chat-and-tui.md#themes).
+  **If you made a skin with one of these names** (for example
+  `skins/nord.toml` or `skins/solarized.toml`), it is no longer loaded —
+  a built-in name wins and `/reload` logs why; rename the file (say
+  `skins/my-nord.toml`) and `/theme my-nord` to keep your colours.
+  Contributed by RockyRoad226 (merge request !1); oscar-agent.com has the
+  same fourteen themes.
+
+### Changed
+- Gruvbox's error red is a shade lighter (`#fb533f`, was `#fb4934`), to
+  read at 4.5:1 like every other theme's colours. A skin with
+  `base = "gruvbox"` that sets its own `bad` is unchanged.
+
 ### Fixed
 - `install.sh` names the command that installs a signature checker on
   the system it runs on (`dnf install minisign`, `apk add minisign`,
@@ -353,7 +380,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.3...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.4...main
+[0.1.4]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.3...v0.1.4
 [0.1.3]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.2...v0.1.3
 [0.1.2]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.1...v0.1.2
 [0.1.1]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.0...v0.1.1

@@ -1,8 +1,10 @@
-//! Colour themes, the same four as the website: Oscar (lavender wordmark,
-//! mint accents, amber for questions — from the Oscar artwork), Tokyo Night,
-//! Gruvbox and Catppuccin, in each theme's signature colours. Exact RGB on
-//! truecolor terminals, the nearest xterm-256 shades elsewhere (background
-//! included); nothing with `NO_COLOR`. `OSCAR_COLOR=truecolor|256|none`
+//! Colour themes, the same as the website: Oscar (lavender wordmark, mint
+//! accents, amber for questions — from the Oscar artwork), and the themes
+//! editors and terminals know best: Tokyo Night, Gruvbox, Catppuccin, Nord,
+//! Dracula, One Dark, Monokai, Rosé Pine, Kanagawa, Everforest, Solarized
+//! Dark, Ayu Dark and Nightfox, in each theme's signature colours. Exact RGB
+//! on truecolor terminals, the nearest xterm-256 shades elsewhere
+//! (background included); nothing with `NO_COLOR`. `OSCAR_COLOR=truecolor|256|none`
 //! overrides the detection.
 
 use ratatui::style::{Color, Modifier, Style};
@@ -97,7 +99,7 @@ struct Palette {
     bad: Rgb,
 }
 
-/// The themes, by name: the four built in, and skins of your own
+/// The themes, by name: the built-in ones, and skins of your own
 /// (`$OSCAR_HOME/skins/<name>.toml`, see [`register_skin`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeName {
@@ -106,6 +108,16 @@ pub enum ThemeName {
     TokyoNight,
     Gruvbox,
     Catppuccin,
+    Nord,
+    Dracula,
+    OneDark,
+    Monokai,
+    RosePine,
+    Kanagawa,
+    Everforest,
+    SolarizedDark,
+    AyuDark,
+    Nightfox,
     /// Dark text on a light background, for light terminals.
     Light,
     /// A registered skin, by its place in the registry.
@@ -312,11 +324,21 @@ fn parse_hex(value: &str) -> Option<Rgb> {
 
 impl ThemeName {
     /// The built-in themes.
-    pub const ALL: [ThemeName; 5] = [
+    pub const ALL: [ThemeName; 15] = [
         ThemeName::Oscar,
         ThemeName::TokyoNight,
         ThemeName::Gruvbox,
         ThemeName::Catppuccin,
+        ThemeName::Nord,
+        ThemeName::Dracula,
+        ThemeName::OneDark,
+        ThemeName::Monokai,
+        ThemeName::RosePine,
+        ThemeName::Kanagawa,
+        ThemeName::Everforest,
+        ThemeName::SolarizedDark,
+        ThemeName::AyuDark,
+        ThemeName::Nightfox,
         ThemeName::Light,
     ];
 
@@ -326,6 +348,16 @@ impl ThemeName {
             Self::TokyoNight => "tokyo-night",
             Self::Gruvbox => "gruvbox",
             Self::Catppuccin => "catppuccin",
+            Self::Nord => "nord",
+            Self::Dracula => "dracula",
+            Self::OneDark => "one-dark",
+            Self::Monokai => "monokai",
+            Self::RosePine => "rose-pine",
+            Self::Kanagawa => "kanagawa",
+            Self::Everforest => "everforest",
+            Self::SolarizedDark => "solarized-dark",
+            Self::AyuDark => "ayu-dark",
+            Self::Nightfox => "nightfox",
             Self::Light => "light",
             Self::Custom(at) => skins().get(at as usize).map(|(n, _)| *n).unwrap_or("oscar"),
         }
@@ -339,6 +371,18 @@ impl ThemeName {
             "tokyo-night" | "tokyonight" | "tokyo" => Some(Self::TokyoNight),
             "gruvbox" => Some(Self::Gruvbox),
             "catppuccin" | "mocha" | "catppuccin-mocha" => Some(Self::Catppuccin),
+            "nord" => Some(Self::Nord),
+            "dracula" => Some(Self::Dracula),
+            "one-dark" | "onedark" | "atom-one-dark" => Some(Self::OneDark),
+            "monokai" => Some(Self::Monokai),
+            "rose-pine" | "rosepine" | "rosé-pine" => Some(Self::RosePine),
+            "kanagawa" => Some(Self::Kanagawa),
+            "everforest" => Some(Self::Everforest),
+            "solarized-dark" | "solarized" | "solarised-dark" | "solarised" => {
+                Some(Self::SolarizedDark)
+            }
+            "ayu-dark" | "ayu" | "ayudark" => Some(Self::AyuDark),
+            "nightfox" => Some(Self::Nightfox),
             "light" | "oscar-light" | "day" => Some(Self::Light),
             _ => None,
         }
@@ -408,7 +452,7 @@ impl ThemeName {
                 warn: hex(0xfabd2f),
                 muted: hex(0xa89984),
                 ok: hex(0xb8bb26),
-                bad: hex(0xfb4934),
+                bad: hex(0xfb533f),
             },
             // Oscar's colours, darkened to read on a light background.
             Self::Light => Palette {
@@ -432,6 +476,126 @@ impl ThemeName {
                 muted: hex(0x9399b2),
                 ok: hex(0xa6e3a1),
                 bad: hex(0xf38ba8),
+            },
+            // Nord: its polar-night greys, frost blue and red.
+            Self::Nord => Palette {
+                background: hex(0x2e3440),
+                surface: hex(0x3b4252),
+                text: hex(0xd8dee9),
+                heading: hex(0x88c0d0),
+                accent: hex(0x81a1c1),
+                warn: hex(0xebcb8b),
+                muted: hex(0x909cb4),
+                ok: hex(0xa3be8c),
+                bad: hex(0xd9838b),
+            },
+            // Dracula: purple, cyan and green on its night background.
+            Self::Dracula => Palette {
+                background: hex(0x282a36),
+                surface: hex(0x363949),
+                text: hex(0xf8f8f2),
+                heading: hex(0xbd93f9),
+                accent: hex(0x8be9fd),
+                warn: hex(0xf1fa8c),
+                muted: hex(0x8a96c8),
+                ok: hex(0x50fa7b),
+                bad: hex(0xff5555),
+            },
+            // One Dark: Atom's blue, purple and yellow.
+            Self::OneDark => Palette {
+                background: hex(0x282c34),
+                surface: hex(0x21252b),
+                text: hex(0xabb2bf),
+                heading: hex(0x61afef),
+                accent: hex(0xc678dd),
+                warn: hex(0xe5c07b),
+                muted: hex(0x8f95a0),
+                ok: hex(0x98c379),
+                bad: hex(0xe17079),
+            },
+            // Monokai: pink, cyan and yellow on grey-brown.
+            Self::Monokai => Palette {
+                background: hex(0x272822),
+                surface: hex(0x34352c),
+                text: hex(0xf8f8f2),
+                heading: hex(0xfa4989),
+                accent: hex(0x66d9ef),
+                warn: hex(0xe6db74),
+                muted: hex(0x959178),
+                ok: hex(0xa6e22e),
+                bad: hex(0xfd971f),
+            },
+            // Rosé Pine: rose, iris, foam and gold on its base and overlay.
+            Self::RosePine => Palette {
+                background: hex(0x191724),
+                surface: hex(0x26233a),
+                text: hex(0xe0def4),
+                heading: hex(0xc4a7e7),
+                accent: hex(0xebbcba),
+                warn: hex(0xf6c177),
+                muted: hex(0x908caa),
+                ok: hex(0x9ccfd8),
+                bad: hex(0xeb6f92),
+            },
+            // Kanagawa: sumi ink, wave blue and autumn yellow.
+            Self::Kanagawa => Palette {
+                background: hex(0x1f1f28),
+                surface: hex(0x2a2a37),
+                text: hex(0xdcd7ba),
+                heading: hex(0x7e9cd8),
+                accent: hex(0x7aa89f),
+                warn: hex(0xdca561),
+                muted: hex(0x938aa9),
+                ok: hex(0x98bb6c),
+                bad: hex(0xe46876),
+            },
+            // Everforest: its soft greens and warm greys.
+            Self::Everforest => Palette {
+                background: hex(0x2d353b),
+                surface: hex(0x343f44),
+                text: hex(0xd3c6aa),
+                heading: hex(0xa7c080),
+                accent: hex(0x83c092),
+                warn: hex(0xdbbc7f),
+                muted: hex(0x9da9a0),
+                ok: hex(0xa7c080),
+                bad: hex(0xe67e80),
+            },
+            // Solarized Dark: base03 greys with its blue, cyan and yellow.
+            Self::SolarizedDark => Palette {
+                background: hex(0x002b36),
+                surface: hex(0x073642),
+                text: hex(0x93a1a1),
+                heading: hex(0x2f93d9),
+                accent: hex(0x2aa198),
+                warn: hex(0xb58900),
+                muted: hex(0x839496),
+                ok: hex(0x859900),
+                bad: hex(0xe36563),
+            },
+            // Ayu Dark: its deep night, amber and blue.
+            Self::AyuDark => Palette {
+                background: hex(0x0a0e14),
+                surface: hex(0x131721),
+                text: hex(0xb3b1ad),
+                heading: hex(0xe6b450),
+                accent: hex(0x59c2ff),
+                warn: hex(0xffcc66),
+                muted: hex(0x8a9199),
+                ok: hex(0xc2d94c),
+                bad: hex(0xf07178),
+            },
+            // Nightfox: its noctis background with steel blue and aqua.
+            Self::Nightfox => Palette {
+                background: hex(0x192330),
+                surface: hex(0x212e3f),
+                text: hex(0xcdcecf),
+                heading: hex(0x719cd6),
+                accent: hex(0x63cdcf),
+                warn: hex(0xdbc074),
+                muted: hex(0x8b98ab),
+                ok: hex(0x81b29a),
+                bad: hex(0xd16983),
             },
         }
     }
@@ -725,7 +889,14 @@ mod tests {
         }
         assert_eq!(ThemeName::parse("Tokyo Night"), Some(ThemeName::TokyoNight));
         assert_eq!(ThemeName::parse("mocha"), Some(ThemeName::Catppuccin));
-        assert_eq!(ThemeName::parse("solarized"), None);
+        assert_eq!(ThemeName::parse("One Dark"), Some(ThemeName::OneDark));
+        assert_eq!(ThemeName::parse("rosé-pine"), Some(ThemeName::RosePine));
+        assert_eq!(ThemeName::parse("ayu"), Some(ThemeName::AyuDark));
+        assert_eq!(
+            ThemeName::parse("solarised"),
+            Some(ThemeName::SolarizedDark)
+        );
+        assert_eq!(ThemeName::parse("solarized-light"), None);
     }
 
     #[test]
@@ -733,13 +904,103 @@ mod tests {
         assert_eq!(ThemeName::parse("light"), Some(ThemeName::Light));
         assert_eq!(ThemeName::parse("day"), Some(ThemeName::Light));
         assert!(ThemeName::Light.is_light());
-        for t in [
-            ThemeName::Oscar,
-            ThemeName::TokyoNight,
-            ThemeName::Gruvbox,
-            ThemeName::Catppuccin,
-        ] {
+        for t in ThemeName::ALL.iter().filter(|t| **t != ThemeName::Light) {
             assert!(!t.is_light(), "{}", t.id());
+        }
+    }
+
+    /// Every built-in theme is a palette of its own: no two share a
+    /// background or a heading, so a `/theme` switch is always visible.
+    #[test]
+    fn the_built_in_themes_are_distinct() {
+        let mut seen: Vec<(&str, Rgb)> = Vec::new();
+        for t in ThemeName::ALL {
+            let p = t.palette();
+            assert!(
+                !seen.iter().any(|(id, _)| *id == t.id()),
+                "{} listed twice",
+                t.id()
+            );
+            let clash = seen.iter().find(|(_, bg)| *bg == p.background);
+            assert!(
+                clash.is_none(),
+                "{} shares a background with {}",
+                t.id(),
+                clash.map(|(id, _)| *id).unwrap_or("")
+            );
+            seen.push((t.id(), p.background));
+            // Every role is drawn in a colour that is not the background.
+            for role in [
+                Role::Heading,
+                Role::Accent,
+                Role::Warn,
+                Role::Muted,
+                Role::Ok,
+                Role::Bad,
+            ] {
+                assert_ne!(
+                    t.rgb(role),
+                    (p.background.0, p.background.1, p.background.2)
+                );
+            }
+        }
+        // The built-in ids come first, in `ALL` order, then any skins.
+        let ids = ThemeName::ids();
+        let built_in: Vec<&str> = ThemeName::ALL.iter().map(|t| t.id()).collect();
+        assert_eq!(&ids[..built_in.len()], &built_in[..]);
+    }
+
+    /// Every built-in theme reads well: each role's colour at least WCAG's
+    /// 4.5:1 of body text on the background, at least 3.5:1 in raised boxes
+    /// (code blocks, approvals, questions), and raised boxes a different
+    /// shade from the background on 256-colour terminals too.
+    #[test]
+    fn the_built_in_themes_are_readable() {
+        fn channel(v: u8) -> f64 {
+            let c = v as f64 / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn lum(c: Rgb) -> f64 {
+            0.2126 * channel(c.0) + 0.7152 * channel(c.1) + 0.0722 * channel(c.2)
+        }
+        fn contrast(a: Rgb, b: Rgb) -> f64 {
+            let (x, y) = (lum(a), lum(b));
+            (x.max(y) + 0.05) / (x.min(y) + 0.05)
+        }
+        for t in ThemeName::ALL {
+            let p = t.palette();
+            for (role, colour) in [
+                ("text", p.text),
+                ("muted", p.muted),
+                ("heading", p.heading),
+                ("accent", p.accent),
+                ("warn", p.warn),
+                ("ok", p.ok),
+                ("bad", p.bad),
+            ] {
+                let on_bg = contrast(colour, p.background);
+                let on_surface = contrast(colour, p.surface);
+                assert!(
+                    on_bg >= 4.5,
+                    "{} {role}: {on_bg:.2}:1 on its background (at least 4.5)",
+                    t.id()
+                );
+                assert!(
+                    on_surface >= 3.5,
+                    "{} {role}: {on_surface:.2}:1 in raised boxes (at least 3.5)",
+                    t.id()
+                );
+            }
+            assert_ne!(
+                xterm256(p.surface),
+                xterm256(p.background),
+                "{}: raised boxes vanish on 256 colours",
+                t.id()
+            );
         }
     }
 
@@ -833,7 +1094,7 @@ mod tests {
         assert!(register_skin("gruvbox", "").is_err(), "a built-in name");
         assert!(register_skin("a b", "").is_err());
         assert!(register_skin("x", "colour = \"#000000\"").is_err());
-        assert!(register_skin("y", "base = \"solarized\"").is_err());
+        assert!(register_skin("y", "base = \"nonsuch\"").is_err());
     }
 
     #[test]

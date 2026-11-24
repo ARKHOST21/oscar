@@ -759,10 +759,10 @@ fn the_theme_comes_from_config_or_the_environment() {
         env.contains("theme       tokyo-night"),
         "the environment wins: {env}"
     );
-    std::fs::write(dir.join("home/config.toml"), "theme = \"solarized\"\n").unwrap();
+    std::fs::write(dir.join("home/config.toml"), "theme = \"nonsuch\"\n").unwrap();
     let bad = stdout(&oscar(&dir, &url, &[], &["doctor"]));
     assert!(
-        bad.contains("theme       oscar (\"solarized\" is not a theme"),
+        bad.contains("theme       oscar (\"nonsuch\" is not a theme"),
         "{bad}"
     );
 }

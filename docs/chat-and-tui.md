@@ -1005,15 +1005,18 @@ start.
 
 ## Themes
 The chats use the same colour themes as the website: `oscar` (default),
-`tokyo-night`, `gruvbox` and `catppuccin`, and `light` (dark text on a light
-background) for light terminals. Choose with `theme = "gruvbox"` in
-`config.toml`, `OSCAR_THEME`, or `/theme <name>` in the full-screen chat (Tab
-completes; the choice is saved). Each theme uses its signature colours
-(Gruvbox orange, Tokyo Night blue and magenta, Catppuccin mauve) and paints
-its own background. `theme = "auto"` (or `/theme auto`) picks `light` on a
-light terminal and `oscar` on a dark one: from `COLORFGBG` when the terminal
-sets it, else by asking the terminal for its background colour (OSC 11);
-a terminal that does not answer gets the dark theme.
+`tokyo-night`, `gruvbox`, `catppuccin`, `nord`, `dracula`, `one-dark`,
+`monokai`, `rose-pine`, `kanagawa`, `everforest`, `solarized-dark`,
+`ayu-dark` and `nightfox`, and `light` (dark text on a light background)
+for light terminals. Choose with `theme = "gruvbox"` in `config.toml`,
+`OSCAR_THEME`, or `/theme <name>` in the full-screen chat (Tab completes;
+the choice is saved). Each theme uses its signature colours (Gruvbox
+orange, Tokyo Night blue and magenta, Catppuccin mauve, Nord's frost blue,
+Dracula's purple) and paints its own background. `theme = "auto"` (or
+`/theme auto`) picks `light` on a light terminal and `oscar` on a dark one:
+from `COLORFGBG` when the terminal sets it, else by asking the terminal for
+its background colour (OSC 11); a terminal that does not answer gets the
+dark theme.
 
 **Skins of your own.** A file `$OSCAR_HOME/skins/<name>.toml` is a theme
 called `<name>`, with the keys of the built-in ones: `background`,

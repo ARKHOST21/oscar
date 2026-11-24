@@ -268,7 +268,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "/theme",
         args: "[name]",
-        help: "show or switch the colour theme (oscar, tokyo-night, gruvbox, catppuccin, light, auto, or a skin)",
+        help: "show or switch the colour theme (oscar, tokyo-night, gruvbox, catppuccin, nord, dracula, one-dark, monokai, rose-pine, kanagawa, everforest, solarized-dark, ayu-dark, nightfox, light, auto, or a skin)",
     },
     Command {
         name: "/clear",

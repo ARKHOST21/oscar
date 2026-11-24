@@ -91,7 +91,9 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     // Helpers one chat conversation may run in the background at once
     // (`task` with `background: true`): 4 by default, 1 to 16.
     ("max_background_helpers", "OSCAR_MAX_BACKGROUND_HELPERS"),
-    // Colour theme of the chats: oscar, tokyo-night, gruvbox, catppuccin.
+    // Colour theme of the chats: oscar, tokyo-night, gruvbox, catppuccin, nord,
+    // dracula, one-dark, monokai, rose-pine, kanagawa, everforest,
+    // solarized-dark, ayu-dark, nightfox, light.
     ("theme", "OSCAR_THEME"),
     // The mouse wheel scrolls the full-screen chat (on/off; off keeps the
     // terminal's own text selection).

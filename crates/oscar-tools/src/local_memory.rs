@@ -377,6 +377,11 @@ impl LocalMemory {
             .map_err(|e| oscar_core::redact(&e.to_string()))?;
         let mut kept = 0;
         for fact in parse_facts(&completion.message.content, max) {
+            // The built-in memory's screen: a fact the conversation planted
+            // (steering, exfiltration, a key, hidden text) is dropped.
+            if crate::memory::screen(&fact).is_err() {
+                continue;
+            }
             if self.add(&fact, "fact", session)?.is_some() {
                 kept += 1;
             }
@@ -403,7 +408,10 @@ impl LocalMemory {
                 .map(|_| ());
         }
         let said = memory_kit::one_line(user);
-        if said.chars().count() >= 20 && !oscar_core::memory_provider::is_trivial_prompt(&said) {
+        if said.chars().count() >= 20
+            && !oscar_core::memory_provider::is_trivial_prompt(&said)
+            && crate::memory::screen(&said).is_ok()
+        {
             self.add(&format!("The user said: {said}"), "note", session)?;
         }
         Ok(())

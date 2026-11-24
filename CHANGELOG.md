@@ -97,6 +97,35 @@ change things in ways that need you to act; its entry says how).
   shown the skill's current text), then adds a support file
   (`references/<topic>.md`) under it, and only then makes a new skill named
   for the class of task.
+- **What the background reviews learn from untrusted content waits for
+  you.** When a conversation read web pages, search results, browser
+  pages, an untrusted MCP server (its read-only tools too), mail, a
+  remote image or other people's messages (a group conversation with
+  several senders, Telegram's observe mode, earlier channel messages)
+  since its last review, the skill review's change becomes a proposal and
+  the memory review's changes go to `memory pending`, each with a notice
+  saying why ("this conversation read web/untrusted content (web_fetch),
+  so the skill change waits for your !accept"). Conversations with only
+  your own messages, local files and Oscar's own tools are written at once
+  as before. `review_untrusted = "direct"` (`OSCAR_REVIEW_UNTRUSTED`) writes
+  after untrusted content too; `/refine` follows the same rule. `/learn`
+  from a web address you name is still written at once, and its ledger
+  entry says where the content came from. See [persistence and
+  poisoning](docs/approvals-and-sandbox.md#persistence-and-poisoning).
+- **A memory provider's write tools are screened like the built-in
+  memory.** `hindsight_retain`, `mem0_add`, `mem0_update`,
+  `honcho_profile`, `honcho_conclude`, `supermemory_store`,
+  `retaindb_remember`, `brv_curate`, `cognee_remember`, `viking_remember`,
+  `local_memory_add` and Mnemosyne's write tools refuse, before anything is
+  sent, what the `memory` tool refuses (a credential, invisible or
+  direction-changing characters, steering, deception, exfiltration, remote
+  code, obfuscation; not its 2,000-character limit), with the same message; a
+  credential is refused rather than stored redacted. Everything sent to a
+  provider also loses invisible and direction-changing characters, and so
+  do recalled memories before they are added to your message. The `local`
+  provider drops extracted facts that fail the screen. What a provider
+  extracts on its own side from the exchanges it is sent is not scanned by
+  Oscar (see [memory providers](docs/connectors.md#memory-providers)).
 
 ## [0.1.0] - 2026-11-24
 

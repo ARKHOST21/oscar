@@ -295,7 +295,7 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "review_memory_every" | "review_skill_after" | "creation_nudge_interval" => {
             number(value, 0, 10_000)
         }
-        "skill_review_apply" => one_of(value, &["direct", "propose"]),
+        "skill_review_apply" | "review_untrusted" => one_of(value, &["direct", "propose"]),
         "review_max_tokens" => number(value, 250, 1_000_000),
         "review_model" => crate::helpers::Pick::parse(value).map(|_| ()),
         "curator" | "project_skills_override" => boolean(),

@@ -309,6 +309,31 @@ query, each exchange, a conversation at its end or before compression, a
 mirrored memory entry, and the arguments of the provider's own tools — goes
 through the same redactor as tool output first, so a key typed into a chat or
 printed by a command is replaced by `<redacted:…>` before it leaves.
+Invisible and direction-changing characters are taken out of it too.
+
+**The provider's write tools are screened like the built-in memory.**
+What the model stores through `hindsight_retain`, `mem0_add`,
+`mem0_update`, `honcho_profile`, `honcho_conclude`, `supermemory_store`,
+`retaindb_remember`, `brv_curate`, `cognee_remember`, `viking_remember`,
+`local_memory_add` or Mnemosyne's write tools (`mnemosyne_remember`,
+`_update`, `_validate`, `_batch`, `_remember_canonical`, `_triple_add`,
+`_graph_link`, `_scratchpad_write`, `_shared_remember`) is refused, before
+anything is sent, when the `memory` tool would refuse it: what looks like a
+credential, invisible or direction-changing characters, text that steers
+the model, deceives the user, sends data away, runs remote code or is
+obfuscated (the built-in memory's 2,000-character limit does not apply).
+The model gets the same
+message as from the `memory` tool. Recalled memories lose invisible and
+direction-changing characters before they are added to your message.
+
+The exchanges saved after each turn, and a conversation at its end or
+before compression, reach the provider as they are (redacted, without
+hidden characters): what it stores or extracts from them **on its own
+side** (most run their own model over them) is not scanned by Oscar, and
+it may include what a web page said. `local` extracts with Oscar's own
+model, and the facts it writes down pass the same screen (one that fails
+is dropped). Recalled memories are always marked as recalled data, never
+as your words.
 
 A provider that is configured but unusable is left out with a warning, and
 `oscar doctor` says what is missing (it never contacts the provider);

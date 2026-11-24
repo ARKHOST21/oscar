@@ -490,6 +490,11 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     // Background skill reviews and `/learn`: change your skills at once
     // (direct, default) or write proposals for you to accept (propose).
     ("skill_review_apply", "OSCAR_SKILL_REVIEW_APPLY"),
+    // After a conversation that read untrusted content (web pages, search
+    // results, browser pages, untrusted MCP servers, other people's chat
+    // messages), what the background reviews change waits for your yes
+    // (propose, default) or is written like any other (direct).
+    ("review_untrusted", "OSCAR_REVIEW_UNTRUSTED"),
     // The background skill review runs at the end of a turn once this many
     // tool-calling steps passed since the last review or `skill_manage` use
     // (default 10; 0: never). `review_skill_after` is its older name.

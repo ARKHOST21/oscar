@@ -76,6 +76,40 @@ pub fn is_human_only(tool: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn untrusted_sources() -> &'static std::sync::RwLock<std::collections::HashMap<String, String>> {
+    static TOOLS: std::sync::OnceLock<
+        std::sync::RwLock<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
+    TOOLS.get_or_init(Default::default)
+}
+
+/// Record that what `tool` returns comes from `server`, an untrusted MCP
+/// server (`Some`), or not (`None`). Every tool of such a server counts,
+/// the read-only ones too: they are how its text reaches the model. The
+/// background reviews ask this before they write what a conversation
+/// taught (see `review_untrusted`).
+pub fn set_untrusted_source(tool: &str, server: Option<&str>) {
+    if let Ok(mut tools) = untrusted_sources().write() {
+        match server {
+            Some(server) => {
+                tools.insert(tool.to_string(), server.to_string());
+            }
+            None => {
+                tools.remove(tool);
+            }
+        }
+    }
+}
+
+/// The untrusted MCP server behind `tool`, if this process registered it
+/// as one (see [`set_untrusted_source`]).
+pub fn untrusted_source(tool: &str) -> Option<String> {
+    untrusted_sources()
+        .read()
+        .ok()
+        .and_then(|tools| tools.get(tool).cloned())
+}
+
 /// Longest tool name providers accept (MCP tool names are cut to it).
 const MAX_TOOL_NAME: usize = 64;
 

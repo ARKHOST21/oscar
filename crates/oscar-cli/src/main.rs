@@ -131,6 +131,7 @@ mod tui_images;
 mod tuning;
 mod turn_footer;
 mod uninstall_cmd;
+mod untrusted;
 mod update_cmd;
 mod usage_cmd;
 mod vault_cmd;

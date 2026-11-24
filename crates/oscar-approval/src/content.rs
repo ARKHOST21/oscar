@@ -10,37 +10,52 @@ use crate::paths::{PathGuard, is_env_file};
 /// right after an emoji) are not flagged.
 pub fn invisible(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        let name = match c {
-            '\u{200B}' => "zero-width space",
-            '\u{200C}' => "zero-width non-joiner",
-            '\u{200D}' if i > 0 && is_emoji(chars[i - 1]) => continue,
-            '\u{200D}' => "zero-width joiner",
-            '\u{200E}' => "left-to-right mark",
-            '\u{200F}' => "right-to-left mark",
-            '\u{202A}'..='\u{202E}' => "bidirectional embedding or override",
-            '\u{2060}'..='\u{2064}' => "invisible operator or word joiner",
-            '\u{2066}'..='\u{2069}' => "bidirectional isolate",
-            '\u{061C}' => "Arabic letter mark",
-            '\u{FEFF}' => "zero-width no-break space",
-            '\u{00AD}' => "soft hyphen",
-            '\u{180E}' => "Mongolian vowel separator",
-            '\u{FE00}'..='\u{FE0F}'
-                if i > 0
-                    && (is_emoji(chars[i - 1])
-                        || chars[i - 1].is_ascii_digit()
-                        || matches!(chars[i - 1], '#' | '*')) =>
-            {
-                continue;
-            }
-            '\u{FE00}'..='\u{FE0F}' => "variation selector",
-            '\u{E0000}'..='\u{E007F}' => "tag character",
-            '\u{E0100}'..='\u{E01EF}' => "variation selector",
-            _ => continue,
-        };
-        return Some(format!("U+{:04X} ({name})", c as u32));
+    (0..chars.len())
+        .find_map(|i| hidden(&chars, i).map(|name| format!("U+{:04X} ({name})", chars[i] as u32)))
+}
+
+/// `text` without the characters [`invisible`] flags (emoji sequences stay
+/// whole): for text from elsewhere that reaches the model as it is,
+/// recalled memories for one.
+pub fn strip_invisible(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if (0..chars.len()).all(|i| hidden(&chars, i).is_none()) {
+        return text.to_string();
     }
-    None
+    (0..chars.len())
+        .filter(|&i| hidden(&chars, i).is_none())
+        .map(|i| chars[i])
+        .collect()
+}
+
+/// What `chars[i]` is, when it is a character that does not show or that
+/// changes the direction of the text around it.
+fn hidden(chars: &[char], i: usize) -> Option<&'static str> {
+    let previous = |test: fn(char) -> bool| i > 0 && test(chars[i - 1]);
+    Some(match chars[i] {
+        '\u{200B}' => "zero-width space",
+        '\u{200C}' => "zero-width non-joiner",
+        '\u{200D}' if previous(is_emoji) => return None,
+        '\u{200D}' => "zero-width joiner",
+        '\u{200E}' => "left-to-right mark",
+        '\u{200F}' => "right-to-left mark",
+        '\u{202A}'..='\u{202E}' => "bidirectional embedding or override",
+        '\u{2060}'..='\u{2064}' => "invisible operator or word joiner",
+        '\u{2066}'..='\u{2069}' => "bidirectional isolate",
+        '\u{061C}' => "Arabic letter mark",
+        '\u{FEFF}' => "zero-width no-break space",
+        '\u{00AD}' => "soft hyphen",
+        '\u{180E}' => "Mongolian vowel separator",
+        '\u{FE00}'..='\u{FE0F}'
+            if previous(|p| is_emoji(p) || p.is_ascii_digit() || matches!(p, '#' | '*')) =>
+        {
+            return None;
+        }
+        '\u{FE00}'..='\u{FE0F}' => "variation selector",
+        '\u{E0000}'..='\u{E007F}' => "tag character",
+        '\u{E0100}'..='\u{E01EF}' => "variation selector",
+        _ => return None,
+    })
 }
 
 fn is_emoji(c: char) -> bool {
@@ -280,6 +295,25 @@ mod tests {
         assert!(invisible("mkdir 'ℹ\u{FE0F} Info'").is_none());
         assert!(invisible("echo 1\u{FE0F}\u{20E3}").is_none());
         assert!(invisible("echo café naïve 日本").is_none());
+    }
+
+    #[test]
+    fn stripping_removes_exactly_what_is_flagged() {
+        assert_eq!(strip_invisible("a\u{200B}b\u{202E}c\u{E0041}d"), "abcd");
+        assert_eq!(
+            strip_invisible("👩\u{200D}💻 1\u{FE0F}\u{20E3}"),
+            "👩\u{200D}💻 1\u{FE0F}\u{20E3}"
+        );
+        assert_eq!(strip_invisible("café"), "café");
+        for text in [
+            "x\u{2066}y\u{2069}",
+            "\u{FEFF}\u{00AD}z",
+            "q\u{FE0F}",
+            "\u{200D}a",
+        ] {
+            let clean = strip_invisible(text);
+            assert!(invisible(&clean).is_none(), "{text:?} -> {clean:?}");
+        }
     }
 
     #[test]

@@ -338,6 +338,40 @@ never slows a turn down:
   - the conversation gets a short **notice** ("📚 created the skill … from
     this conversation", or "updated the skill …"), as `review_notice` says;
   - what `skill_manage` refuses (the scan) is kept as a proposal instead.
+- **Except after untrusted content.** A conversation that read untrusted
+  content since its last review is a way for someone else to plant
+  instructions in your later sessions, so by default (`review_untrusted =
+  "propose"`) the review's change becomes a **proposal** instead of a
+  write, with a notice that says why: "📚 new skill proposed: … — this
+  conversation read web/untrusted content (web_fetch), so the skill change
+  waits for your !accept". The memory review does the same with memory:
+  its changes go to the approval queue (`/memory pending`, `!memory
+  pending`; approve or reject them there) instead of `MEMORY.md` and
+  `USER.md`. What counts as untrusted content:
+  - `web_fetch`, `web_search`, `x_search`, `browser` and `browser_vault`;
+  - `vision_analyze` or `video_analyze` on a remote address;
+  - any tool of an MCP server with `trust = untrusted` (its read-only tools
+    too), `mcp_call` to one, and MCP tools of a server Oscar no longer has
+    in `mcp.json`; a trusted server's tools do not count;
+  - a shell command that names a remote `http(s)://` address, reads mail
+    (`himalaya`, `mutt`, `notmuch`, `gws gmail` …) or reads GitHub issues
+    and pull requests (`gh issue`, `gh pr`, `gh api`);
+  - a helper (`task`) that may use any of those (no tool list, or one that
+    names them), and a background helper's report;
+  - **other people's messages**: a group conversation in a chat gateway
+    with more than one sender, and turns that carried other people's
+    words (Telegram's observe mode, earlier channel messages, another
+    bot's message).
+
+  Conversations with only your own messages, local files (also documents
+  read with `read_file`) and Oscar's own tools are written at once as
+  above. `review_untrusted = "direct"` (`oscar config set review_untrusted
+  direct`, or `OSCAR_REVIEW_UNTRUSTED=direct`) writes after untrusted
+  content too; a value that is neither proposes. With
+  `skill_review_apply = "propose"` every change is a proposal anyway.
+  `/refine` follows the same rule. See [persistence and
+  poisoning](approvals-and-sandbox.md#persistence-and-poisoning) for what
+  else is screened before it is kept.
 - **To decide every change yourself**, set `skill_review_apply = "propose"`
   (`oscar config set skill_review_apply propose`, or
   `OSCAR_SKILL_REVIEW_APPLY=propose`): the review then writes a
@@ -359,6 +393,7 @@ never slows a turn down:
   | `review_model` | `aux_model`, else the provider's cheaper model, else the chat model | the model reviews run on: `model`, `provider:model` (another provider's key from credentials.env; a custom provider works) or an alias |
   | `review_notice` | brief | what the chat is told: `off` (nothing; the reviews still run), `brief` ("memory updated"), `verbose` (the entries saved, the skill's description, why no skill) |
   | `skill_review_apply` | direct | `direct`: the skill review and `/learn` change your skills at once (in the ledger); `propose`: they write proposals for you to accept |
+  | `review_untrusted` | propose | after a conversation that read untrusted content (web pages, search results, browser pages, untrusted MCP servers, mail, other people's messages): `propose`: the skill review's change is a proposal and the memory review's changes wait in `memory pending`, each with a notice saying why; `direct`: written like any other |
 
   `OSCAR_REVIEW=0` turns the automatic reviews off; `aux_model` (`OSCAR_AUX_MODEL`)
   still picks the model when `review_model` is not set. The chat waits for a
@@ -406,7 +441,11 @@ something you already have into a skill:
   write), a **proposal** to accept or reject like the review's. Learning
   about a topic a skill in your folder covers already updates that skill,
   yours or the agent's (a locked one never: a new skill is made instead).
-  The material is never copied into the skill; it is distilled.
+  The material is never copied into the skill; it is distilled. A web page
+  you name here is your own choice of source, so `review_untrusted` does
+  not apply: it is written like a file, and the ledger entry says where
+  the content came from (`content from https://…`, shown by `oscar skills
+  history`).
 - Because it writes skills at once, `!learn` in a chat gateway is for the
   bot's admins; with `propose` anyone allowed may use it.
 - `oscar learn --apply` accepts the proposal at once (with `propose`).

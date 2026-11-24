@@ -2,10 +2,18 @@
 //!
 //! - [`Scrubbed`]: every text sent to the provider — the recall query, each
 //!   exchange, a conversation at its end or before compression, a mirrored
-//!   memory entry, and the arguments of the provider's own tools — goes
-//!   through the redactor first (`oscar_core::redact`), so a secret typed
-//!   into a chat or printed by a tool does not end up in someone else's
-//!   memory store.
+//!   memory entry, and the arguments of the provider's own tools — loses
+//!   its invisible and direction-changing characters and goes through the
+//!   redactor (`oscar_core::redact`), so a secret typed into a chat or
+//!   printed by a tool does not end up in someone else's memory store.
+//! - The provider's write tools (`hindsight_retain`, `mem0_add`, … see
+//!   [`WRITE_TOOLS`]) get the built-in memory's screen first
+//!   ([`crate::memory::screen`]): an entry that looks like a credential,
+//!   hides text in invisible characters, steers the model, deceives, sends
+//!   data away, runs remote code or is obfuscated is refused before
+//!   anything is sent, with the same message the `memory` tool gives.
+//!   What a provider extracts on its own side from the exchanges it is sent
+//!   (its own model reading the conversation) is not scanned by Oscar.
 //! - [`MirroredMemory`]: the built-in `memory` tool, with each successful
 //!   add, replace and remove passed on to the provider (`memory_mirror`, on
 //!   by default when a provider is active), in the background.
@@ -14,10 +22,94 @@
 
 use crate::memory_kit::ExternalMemory;
 use async_trait::async_trait;
+use oscar_approval::content::strip_invisible;
 use oscar_core::memory_provider::{MemoryProvider, Recall};
 use oscar_core::{Message, Tool, ToolContext, ToolError, ToolOutput, ToolSpec, redact};
 use serde_json::Value;
 use std::sync::Arc;
+
+/// Every memory provider tool that stores text Oscar hands it, and the
+/// arguments that carry that text (strings, lists of strings or objects
+/// of them). Tools not listed only read, delete or report.
+pub const WRITE_TOOLS: &[(&str, &[&str])] = &[
+    ("hindsight_retain", &["content", "context", "tags"]),
+    ("mem0_add", &["content"]),
+    ("mem0_update", &["text"]),
+    ("honcho_profile", &["card"]),
+    ("honcho_conclude", &["conclusion"]),
+    ("supermemory_store", &["content", "metadata"]),
+    ("retaindb_remember", &["content"]),
+    ("brv_curate", &["content"]),
+    ("cognee_remember", &["content"]),
+    ("viking_remember", &["content"]),
+    ("local_memory_add", &["fact"]),
+    ("mnemosyne_remember", &["content", "source", "metadata"]),
+    ("mnemosyne_update", &["content"]),
+    ("mnemosyne_validate", &["new_content", "note"]),
+    ("mnemosyne_batch", &["operations"]),
+    (
+        "mnemosyne_remember_canonical",
+        &["category", "name", "body", "source"],
+    ),
+    (
+        "mnemosyne_triple_add",
+        &["subject", "predicate", "object", "source"],
+    ),
+    ("mnemosyne_graph_link", &["relationship"]),
+    ("mnemosyne_scratchpad_write", &["content"]),
+    (
+        "mnemosyne_shared_remember",
+        &["content", "kind", "metadata"],
+    ),
+];
+
+/// The texts of a write tool's call: every string under its stored
+/// arguments, one piece each (a card's facts, a batch's operations each
+/// their own).
+fn pieces(fields: &[&str], args: &Value) -> Vec<String> {
+    fn strings(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(s) if !s.trim().is_empty() => out.push(s.clone()),
+            Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+            Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for field in fields {
+        if let Some(value) = args.get(*field) {
+            strings(value, &mut out);
+        }
+    }
+    out
+}
+
+/// Refuse a provider write tool's call whose text the built-in memory
+/// would refuse for its content ([`crate::memory::screen`], the same
+/// messages); `Ok` for every other tool. The built-in memory's size limit
+/// does not apply: a provider stores longer texts and sets its own limits.
+/// Each piece is checked whole, and the pieces together once more (a
+/// sentence split over a card's lines, a triple's parts).
+pub fn screen_write(tool: &str, args: &Value) -> Result<(), ToolError> {
+    let Some((_, fields)) = WRITE_TOOLS.iter().find(|(name, _)| *name == tool) else {
+        return Ok(());
+    };
+    let pieces = pieces(fields, args);
+    for piece in &pieces {
+        crate::memory::screen(piece)?;
+    }
+    if pieces.len() > 1 {
+        crate::memory::screen(&pieces.join(" "))?;
+    }
+    Ok(())
+}
+
+/// Text on its way to a provider: no invisible or direction-changing
+/// characters (they could also hide a secret from the redactor), secrets
+/// redacted.
+pub fn clean(text: &str) -> String {
+    redact(&strip_invisible(text))
+}
 
 /// A provider whose every input is scrubbed of secrets.
 pub struct Scrubbed {
@@ -30,22 +122,22 @@ impl Scrubbed {
     }
 }
 
-/// `messages` with their text redacted.
+/// `messages` with their text cleaned ([`clean`]).
 pub fn scrub_messages(messages: &[Message]) -> Vec<Message> {
     messages
         .iter()
         .map(|m| {
             let mut m = m.clone();
-            m.content = redact(&m.content);
+            m.content = clean(&m.content);
             m
         })
         .collect()
 }
 
-/// Every string in `value`, redacted.
+/// Every string in `value`, cleaned ([`clean`]).
 pub fn scrub_value(value: &Value) -> Value {
     match value {
-        Value::String(s) => Value::String(redact(s)),
+        Value::String(s) => Value::String(clean(s)),
         Value::Array(items) => Value::Array(items.iter().map(scrub_value).collect()),
         Value::Object(map) => Value::Object(
             map.iter()
@@ -67,7 +159,7 @@ impl MemoryProvider for Scrubbed {
     }
 
     async fn prefetch(&self, query: &str, session: Option<&str>) -> Result<Recall, String> {
-        self.inner.prefetch(&redact(query), session).await
+        self.inner.prefetch(&clean(query), session).await
     }
 
     async fn sync_turn(
@@ -77,7 +169,7 @@ impl MemoryProvider for Scrubbed {
         session: Option<&str>,
     ) -> Result<(), String> {
         self.inner
-            .sync_turn(&redact(user), &redact(assistant), session)
+            .sync_turn(&clean(user), &clean(assistant), session)
             .await
     }
 
@@ -98,7 +190,7 @@ impl MemoryProvider for Scrubbed {
     }
 
     async fn mirror(&self, action: &str, scope: &str, text: &str) -> Result<(), String> {
-        self.inner.mirror(action, scope, &redact(text)).await
+        self.inner.mirror(action, scope, &clean(text)).await
     }
 }
 
@@ -122,7 +214,8 @@ impl ExternalMemory for Scrubbed {
     }
 }
 
-/// A provider tool whose arguments are scrubbed before it runs.
+/// A provider tool whose arguments are screened (write tools) and scrubbed
+/// before it runs.
 struct ScrubArgs(Box<dyn Tool>);
 
 #[async_trait]
@@ -136,6 +229,13 @@ impl Tool for ScrubArgs {
     }
 
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        // On the arguments as the model wrote them: a credential is
+        // refused like in the built-in memory, not stored redacted.
+        if let Err(e) = screen_write(&self.0.spec().name, &args) {
+            return Ok(ToolOutput::error(format!(
+                "{e}\nNothing was sent to the memory provider."
+            )));
+        }
         self.0.run(scrub_value(&args), ctx).await
     }
 }

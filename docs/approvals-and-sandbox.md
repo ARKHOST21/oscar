@@ -220,6 +220,48 @@ refuse it outright (deny tier: no mode, rule or person lets it run):
   (`-F file=@.env`, `-T ~/.ssh/id_rsa`, `--post-file`). An `Authorization`
   header is ordinary API use and is not refused.
 
+## Persistence and poisoning
+A web page, a search result, an email or someone else's chat message can
+carry instructions meant for the model. Within one conversation the
+approval gate and the sandbox limit what they can do; the risk that
+outlives it is that they get **kept** — in memory or a skill — and steer
+every later session. What Oscar keeps is screened on the way in:
+
+- **Built-in memory** (`memory` tool, `MEMORY.md`, `USER.md`): an entry
+  that looks like a credential, has invisible or direction-changing
+  characters, steers the model, deceives you, sends data away, runs remote
+  code or is obfuscated is refused, and entries are at most 2,000
+  characters. `memory_write_approval = "ask"` makes every change wait for
+  you (`/memory pending`).
+- **A memory provider's write tools** (`hindsight_retain`, `mem0_add`,
+  `honcho_conclude`, `supermemory_store`, `mnemosyne_remember` … see
+  [connectors](connectors.md#memory-providers)): the same content screen (not
+  its size limit), before anything is sent. Everything sent to a provider is
+  redacted and loses invisible characters; recalled memories lose them too
+  and come fenced as recalled data.
+- **Skills**: every write (the model's `skill_manage`, the background
+  review, `/learn`, accepting a proposal, installs) goes through the skill
+  scan; a locked skill is never changed; every change is in the ledger
+  (`oscar skills rollback`).
+- **The background reviews after untrusted content**: when a conversation
+  read web pages, search results, browser pages, an untrusted MCP server,
+  mail or other people's messages since its last review, what the reviews
+  would change waits for you — the skill as a proposal (`!accept`,
+  `/accept`), memory in `memory pending` — with a notice saying why
+  (`review_untrusted = "propose"`, the default; see [skills and
+  learning](skills-and-learning.md#learning) for the full list and how to
+  change it).
+
+Not scanned by Oscar: what a memory provider stores or extracts on its own
+side from the exchanges it is sent (its own model reading the
+conversation), and files you or a command write into the workspace (a
+project's instruction files are checked when they are read: see [persona
+and project files](skills-and-learning.md#persona-and-project-files)). Not
+counted as untrusted content by the reviews: `session_search` results,
+configured `source_query` sources, trusted MCP servers and recalled
+memories. `/learn` from a web address you name is your choice of source:
+it is written like a file, and the ledger entry names the address.
+
 ## Secret variables for skills (`terminal_env_passthrough`)
 Commands never inherit Oscar's secrets. Two things pass some back to one
 conversation's commands (the workspace sandbox and the host; containers and

@@ -30,6 +30,9 @@ pub struct SkillManage {
     /// Who the ledger says made the change: `agent` (the model, default),
     /// `review` or `learn` (applied directly).
     actor: String,
+    /// A note on each ledger entry (where the content came from); empty:
+    /// none.
+    note: String,
 }
 
 impl SkillManage {
@@ -37,12 +40,20 @@ impl SkillManage {
         Self {
             library,
             actor: "agent".into(),
+            note: String::new(),
         }
     }
 
     /// Record changes in the ledger as made by `actor`.
     pub fn with_actor(mut self, actor: &str) -> Self {
         self.actor = actor.to_string();
+        self
+    }
+
+    /// Put `note` on the ledger entries of the changes (e.g. the address
+    /// `/learn` read the content from).
+    pub fn with_note(mut self, note: &str) -> Self {
+        self.note = note.to_string();
         self
     }
 }
@@ -491,7 +502,7 @@ impl Tool for SkillManage {
         // The skill as it is now goes into the ledger's backup first.
         let ledger = oscar_skills::ledger::Ledger::of(&self.library);
         let change = ledger
-            .begin(&self.library, name, action, &self.actor, "")
+            .begin(&self.library, name, action, &self.actor, &self.note)
             .ok();
         let result = (|| match action {
             "create" => self.create(name, need("content")?),

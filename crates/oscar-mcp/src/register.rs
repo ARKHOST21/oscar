@@ -456,13 +456,16 @@ pub fn register(manager: &Arc<McpManager>, budget: Duration) -> Registration {
             continue;
         }
         let (server, entry) = owners.remove(0);
+        let untrusted = manager
+            .config(&server)
+            .is_some_and(|c| c.trust() == Trust::Untrusted);
+        // What any tool of an untrusted server returns is untrusted text,
+        // read-only or not (the background reviews look at this).
+        oscar_core::gate::set_untrusted_source(&name, untrusted.then_some(server.as_str()));
         match entry {
             Entry::Tool(tool) => {
                 // An untrusted server's tool asks a person unless it only
                 // reads; a trusted server's asks as the mode says.
-                let untrusted = manager
-                    .config(&server)
-                    .is_some_and(|c| c.trust() == Trust::Untrusted);
                 oscar_core::gate::set_human_only(&name, untrusted && !tool.read_only);
                 out.push(Box::new(McpServerTool::new(
                     manager.clone(),

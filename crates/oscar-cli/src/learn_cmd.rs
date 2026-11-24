@@ -262,6 +262,17 @@ async fn gather(
     ))
 }
 
+/// The skill ledger's note for content learned from a web address
+/// (`label`, as [`gather`] names the source); empty for files and text.
+/// Secrets in the address (a token in the query) are redacted.
+fn web_source_note(label: &str) -> String {
+    if label.starts_with("https://") || label.starts_with("http://") {
+        format!("content from {}", oscar_core::redact(label))
+    } else {
+        String::new()
+    }
+}
+
 /// Learn from `input` and say what came of it. `prefix` is how commands
 /// are typed where the answer is shown (`/`, `!`, or `oscar ` for the
 /// command line). `apply_now`: accept the proposal at once (`oscar learn
@@ -328,9 +339,16 @@ async fn run(
     );
     let store = crate::proposals_store(cfg);
     // Written at once unless `skill_review_apply = propose`; what
-    // skill_manage refuses (the scan, a locked skill) is proposed.
+    // skill_manage refuses (the scan, a locked skill) is proposed. A web
+    // page is the user's own choice of source here, so it is written like
+    // any other, and the ledger says where the content came from.
+    let note = web_source_note(&label);
     let written = crate::learning::applies_directly(&cfg.home)
-        && match crate::learning::apply_directly_as(&cfg.home, &library, &proposal, "learn").await {
+        && match crate::learning::apply_directly_noted(
+            &cfg.home, &library, &proposal, "learn", &note,
+        )
+        .await
+        {
             Ok(_) => true,
             // The reason on the terminal only: it may name local paths.
             Err(why) => {
@@ -369,4 +387,25 @@ async fn run(
         out.push_str(&format!("\n(note: {})", crate::visible_inline(&note)));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_web_source_is_named_in_the_ledger_note_without_its_secrets() {
+        assert_eq!(
+            web_source_note("https://docs.example/deploy"),
+            "content from https://docs.example/deploy"
+        );
+        let note = web_source_note("https://docs.example/?token=sk-live-abcdef1234567890");
+        assert!(
+            note.starts_with("content from https://docs.example/"),
+            "{note}"
+        );
+        assert!(!note.contains("sk-live-abcdef1234567890"), "{note}");
+        assert_eq!(web_source_note("/home/me/notes.md"), "");
+        assert_eq!(web_source_note("the text given"), "");
+    }
 }

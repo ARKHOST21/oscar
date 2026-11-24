@@ -3158,10 +3158,12 @@ impl ChatHandler {
         } else {
             None
         };
-        for earlier in [self.backfill(inbound).await, observed]
-            .into_iter()
-            .flatten()
-        {
+        let backfill = self.backfill(inbound).await;
+        // Other people's words reached this turn (observed or earlier room
+        // messages, another bot's message): the background reviews treat
+        // the conversation as having read untrusted content.
+        let from_others = observed.is_some() || backfill.is_some() || inbound.meta.from_bot;
+        for earlier in [backfill, observed].into_iter().flatten() {
             context = Some(match context.take() {
                 Some(skill) => format!("{skill}\n\n{earlier}"),
                 None => earlier,
@@ -3308,7 +3310,12 @@ impl ChatHandler {
                     });
                 })
             };
-            reviewer(cfg, shared.provider.clone(), &shared.model).after_turn(
+            let outside: &[&str] = if from_others {
+                &[crate::untrusted::OTHER_PEOPLE]
+            } else {
+                &[]
+            };
+            reviewer(cfg, shared.provider.clone(), &shared.model).after_turn_from(
                 &session,
                 outcome.messages.clone(),
                 crate::toolsets::offers(
@@ -3317,6 +3324,7 @@ impl ChatHandler {
                     crate::learning::SKILL_TOOL,
                 ),
                 Some(notify),
+                outside,
             );
             // The first exchange gets a title, in the background.
             // A private chat's topic takes it as its name.

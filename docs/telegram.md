@@ -135,6 +135,9 @@ noted as `[a picture]`, never fetched).
 the session store, the delivery ledger or any file — and are gone on
 restart. They reach the model provider only with a turn someone started by
 addressing Oscar, marked as other people's words rather than instructions.
+A conversation that got them counts as having read untrusted content:
+what the background reviews would learn from it waits for your yes (see
+`review_untrusted` in [skills and learning](skills-and-learning.md#learning)).
 Tell the group that the bot reads along. Telegram itself only shows a bot
 the messages of a group when privacy mode is off (see above).
 

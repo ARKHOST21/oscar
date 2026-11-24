@@ -117,7 +117,11 @@ pub fn transcript(messages: &[crate::Message], max_chars: usize) -> String {
 }
 
 /// Wrap recalled text so the model cannot mistake it for the user's words.
+/// Invisible and direction-changing characters are removed first: what a
+/// provider stored may have come from anywhere, and such characters can
+/// hide text from a person reading the conversation.
 pub fn memory_context_block(text: &str) -> String {
+    let text = oscar_approval::content::strip_invisible(text);
     let text = text.trim();
     if text.is_empty() {
         return String::new();

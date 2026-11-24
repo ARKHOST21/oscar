@@ -656,7 +656,7 @@ fn split_entries(text: &str) -> Vec<String> {
 
 /// Kinds of text that never go into memory: memory is read as instructions
 /// in every later session.
-const REFUSED_RULES: [&str; 5] = [
+pub const REFUSED_RULES: [&str; 5] = [
     "prompt-injection",
     "deception",
     "exfiltration",
@@ -664,7 +664,13 @@ const REFUSED_RULES: [&str; 5] = [
     "obfuscation",
 ];
 
-fn validate(text: &str) -> Result<String, ToolError> {
+/// The screen every memory entry passes before it is stored, here and in
+/// an external memory provider (its write tools go through
+/// [`crate::memory_guard`]): not empty, at most [`MAX_ENTRY_CHARS`], no
+/// credential, no invisible or direction-changing character, nothing the
+/// skill scan calls steering, deception, exfiltration, remote code or
+/// obfuscation ([`REFUSED_RULES`]). Returns the entry trimmed.
+pub fn validate(text: &str) -> Result<String, ToolError> {
     let entry = text.trim();
     if entry.is_empty() {
         return Err(ToolError::Failed("memory entry is empty".into()));
@@ -674,6 +680,14 @@ fn validate(text: &str) -> Result<String, ToolError> {
             "memory entry exceeds {MAX_ENTRY_CHARS} characters"
         )));
     }
+    screen(entry)?;
+    Ok(entry.to_string())
+}
+
+/// The content checks of [`validate`] without its size limits: for text
+/// made of several pieces checked together, and for facts an extraction
+/// wrote down (dropped, not stored, when they fail).
+pub fn screen(entry: &str) -> Result<(), ToolError> {
     if let Some(marker) = oscar_core::secret::looks_like_secret(entry) {
         return Err(ToolError::Failed(format!(
             "refusing to store what looks like a credential in memory ({marker})"
@@ -697,7 +711,7 @@ fn validate(text: &str) -> Result<String, ToolError> {
             finding.message, finding.rule
         )));
     }
-    Ok(entry.to_string())
+    Ok(())
 }
 
 struct LockGuard(PathBuf);

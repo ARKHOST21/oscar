@@ -1,0 +1,85 @@
+# Oscar Agent with Docker Compose: the chat gateways, and on request the
+# OpenAI-compatible API. See docs/docker.md ("Docker Compose").
+#
+#   docker compose build
+#   docker compose run --rm gateway setup            # once: provider, keys, chats
+#   docker compose up -d                             # the chat gateways
+#   docker compose --profile api up -d               # also the API on 127.0.0.1:8642
+#   docker compose logs -f gateway
+#   docker compose stop                              # drains running turns first
+#
+# No secrets in this file. Keys go in `oscar.env` next to it (KEY=value
+# lines, `chmod 600 oscar.env`; git and the image build ignore it), or in
+# credentials.env inside the home volume (written by `setup`).
+
+name: oscar
+
+x-oscar: &oscar
+  build: .
+  image: oscar-agent:local
+  # The image's unprivileged user; never root.
+  user: "10001:10001"
+  env_file:
+    - path: ./oscar.env
+      required: false
+  volumes:
+    # Keys, sessions, memory, skills and settings: keep this volume.
+    - oscar-home:/home/oscar/.oscar
+    # The workspace. To work on a project of yours instead, bind it:
+    #   - /srv/projects/site:/work
+    # (it must be writable by uid 10001, or set `user:` to your own ids).
+    - oscar-work:/work
+  # Nothing outside the home volume, the workspace and the two small
+  # scratch areas below can be written.
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777,size=512m
+    # HOME for the commands the agent runs (git config, tool caches); its
+    # contents go with the container. Oscar's own home is the volume above.
+    - /home/oscar:uid=10001,gid=10001,mode=0700,size=256m
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  # Reaps the processes commands leave behind and passes signals on.
+  init: true
+  restart: unless-stopped
+
+services:
+  gateway:
+    <<: *oscar
+    command: ["gateway", "serve"]
+    # `docker compose stop` drains: no new turns, running ones get
+    # drain_timeout (60 s by default) to finish. Keep this above it.
+    stop_grace_period: 90s
+    healthcheck:
+      # Exit 1 when the configuration is broken (no provider model, no key).
+      # No network calls: the connectivity probe needs --probe.
+      test: ["CMD", "oscar", "-q", "doctor"]
+      interval: 5m
+      timeout: 60s
+      start_period: 60s
+      retries: 3
+
+  api:
+    <<: *oscar
+    profiles: ["api"]
+    # Beyond loopback the API needs OSCAR_API_SERVER_KEY (16+ characters,
+    # in oscar.env or credentials.env) and --public; without the key it
+    # refuses to start.
+    command: ["api", "serve", "--listen", "0.0.0.0:8642", "--public"]
+    ports:
+      # This machine only. Put a TLS proxy in front before opening it wider.
+      - "127.0.0.1:8642:8642"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8642/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  # The same volume `docker run -v oscar-home:…` uses (docs/docker.md).
+  oscar-home:
+    name: oscar-home
+  oscar-work:
+    name: oscar-work

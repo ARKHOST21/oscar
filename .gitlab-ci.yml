@@ -1,0 +1,234 @@
+# Signed release binaries for Oscar, built when a version tag is pushed to
+# the public GitLab repository. See "Release channel" in docs/operations.md.
+#
+# On `git push origin v0.2.0` (the tag must equal "v" + the version in
+# Cargo.toml) the pipeline:
+#   build    checks THIRD_PARTY_NOTICES.md against the crates in the binary
+#            (scripts/notices-check.sh), then
+#            builds static musl binaries for x86_64 and aarch64 Linux
+#            (cargo-zigbuild, with a pinned and checksum-verified zig) and
+#            packs each as oscar-<tag>-<target>.tar.gz (binary, LICENSE,
+#            THIRD_PARTY_NOTICES.md, README.md), plus SHA256SUMS;
+#   release  writes latest.json, the release manifest (a tag with a "-",
+#            such as v0.3.0-beta.1, goes to the beta channel; the other
+#            channel is kept from the manifest published now, once its
+#            signature verifies), signs SHA256SUMS and latest.json with
+#            minisign when MINISIGN_SECRET_KEY is set and checks both
+#            signatures against release/oscar-release.pub, uploads every
+#            file to the generic package registry (package "oscar", version
+#            without the "v"), creates the GitLab release with links to the
+#            files, and keeps latest.json and its signature as artifacts;
+#   publish-manifest (manual, only when MANIFEST_TARGET is set) puts the
+#            signed latest.json on the website with scripts/publish-manifest.sh.
+#
+# CI/CD variables (Settings -> CI/CD -> Variables); protect the v* tags
+# (Settings -> Repository -> Protected tags) so protected variables reach
+# tag pipelines, and give the two signing variables the environment scope
+# "release", so only the release job (not the build, which runs
+# dependencies' build scripts) ever sees them:
+#   MINISIGN_SECRET_KEY  protected, masked, scope "release": the second
+#                        (base64) line of the minisign secret key file (a
+#                        masked variable cannot hold the comment line; a File
+#                        variable with the whole file works too). Leave it
+#                        unset to sign on your own machine instead
+#                        (scripts/sign-release.sh).
+#   MINISIGN_PASSWORD    protected, masked, scope "release": the key's
+#                        password, if it has one
+#   RELEASE_TOKEN        optional: a project access token with the api scope,
+#                        when the job token may not create releases
+#   MANIFEST_URL         the published manifest (default below; empty: start
+#                        a new manifest without keeping the other channel)
+#   MANIFEST_TARGET      optional: where publish-manifest puts latest.json
+#                        (an https:// folder taking HTTP PUT)
+#   PUBLISH_TOKEN        optional, protected, masked, scope "release": a
+#                        bearer token for MANIFEST_TARGET
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+
+stages:
+  - build
+  - release
+  - publish
+
+variables:
+  TARGETS: "x86_64-unknown-linux-musl aarch64-unknown-linux-musl"
+  ZIG_VERSION: "0.13.0"
+  ZIG_SHA256: d45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea
+  CARGO_ZIGBUILD_VERSION: "0.24.1"
+  CARGO_TERM_COLOR: never
+  MANIFEST_URL: "https://oscar-agent.com/latest.json"
+
+build:
+  stage: build
+  image: rust:1-bookworm
+  script:
+    - |
+      set -eu
+      version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+      if [ "$CI_COMMIT_TAG" != "v$version" ]; then
+        echo "tag $CI_COMMIT_TAG does not match the version in Cargo.toml ($version)" >&2
+        exit 1
+      fi
+      if grep -q PLACEHOLDER release/oscar-release.pub; then
+        echo "release/oscar-release.pub is still the placeholder: commit the real public key first" >&2
+        exit 1
+      fi
+      # The manifest's release notes are CHANGELOG.md at the tag: its entry
+      # must be there (a pre-release may still use [Unreleased]).
+      if ! awk -v want="## [$version]" 'index($0, want) == 1 { f = 1 } END { exit !f }' CHANGELOG.md; then
+        case "$CI_COMMIT_TAG" in
+          *-*) grep -q '^## \[Unreleased\]' CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; } ;;
+          *) echo "CHANGELOG.md has no entry for $version: add it, then tag again" >&2; exit 1 ;;
+        esac
+      fi
+    - |
+      set -eu
+      apt-get update -qq && apt-get install -y -qq xz-utils >/dev/null
+      # rust-toolchain.toml picks the toolchain; add the two targets.
+      rustup show active-toolchain || rustup toolchain install
+      for t in $TARGETS; do rustup target add "$t"; done
+      # Every crate compiled into the binary is listed in
+      # THIRD_PARTY_NOTICES.md with a reviewed license, or the release stops.
+      NOTICES_TARGETS="$TARGETS" sh scripts/notices-check.sh
+      # zig is the C compiler and linker for the musl targets (SQLite and
+      # ring have C parts), pinned and checked.
+      curl -sSfL -o /tmp/zig.tar.xz \
+        "https://ziglang.org/download/$ZIG_VERSION/zig-linux-x86_64-$ZIG_VERSION.tar.xz"
+      echo "$ZIG_SHA256  /tmp/zig.tar.xz" | sha256sum -c -
+      mkdir -p "$HOME/zig"
+      tar -C "$HOME/zig" --strip-components=1 -xJf /tmp/zig.tar.xz
+      export PATH="$HOME/zig:$PATH"
+      cargo install --locked cargo-zigbuild --version "$CARGO_ZIGBUILD_VERSION"
+      for t in $TARGETS; do
+        cargo zigbuild --release --locked -p oscar-cli --target "$t"
+      done
+    - |
+      set -eu
+      mkdir -p dist
+      for t in $TARGETS; do
+        name="oscar-$CI_COMMIT_TAG-$t"
+        mkdir -p "dist/$name"
+        cp "target/$t/release/oscar" LICENSE THIRD_PARTY_NOTICES.md README.md "dist/$name/"
+        tar -C dist --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
+        rm -rf "dist/$name"
+      done
+      # The x86_64 binary runs here: it must report the tag's version.
+      tar -xzOf "dist/oscar-$CI_COMMIT_TAG-x86_64-unknown-linux-musl.tar.gz" \
+        "oscar-$CI_COMMIT_TAG-x86_64-unknown-linux-musl/oscar" > /tmp/oscar-check
+      chmod +x /tmp/oscar-check
+      /tmp/oscar-check --version | grep -qw "${CI_COMMIT_TAG#v}"
+      (cd dist && sha256sum oscar-*.tar.gz > SHA256SUMS)
+      cat dist/SHA256SUMS
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 week
+
+release:
+  stage: release
+  image: debian:bookworm-slim
+  needs: [build]
+  # The signing variables are scoped to this environment: no other job
+  # sees them.
+  environment:
+    name: release
+  script:
+    - |
+      set -eu
+      apt-get update -qq
+      apt-get install -y -qq --no-install-recommends ca-certificates curl jq minisign >/dev/null
+    - |
+      set -eu
+      # The manifest published now, to keep the other channel; its signature
+      # must verify (make-manifest.sh checks), or the job stops. None yet
+      # (the first release): the new manifest has this release only.
+      previous=""
+      mkdir -p previous
+      if [ -n "${MANIFEST_URL:-}" ] && curl -fsSL -o previous/latest.json "$MANIFEST_URL" \
+        && curl -fsSL -o previous/latest.json.minisig "$MANIFEST_URL.minisig"; then
+        previous="--previous previous/latest.json"
+      else
+        echo "no manifest at $MANIFEST_URL yet: starting a new one"
+      fi
+      sh scripts/make-manifest.sh --tag "$CI_COMMIT_TAG" --dist dist \
+        --base-url "$CI_PROJECT_URL/-/releases/$CI_COMMIT_TAG/downloads" \
+        --notes-url "$CI_PROJECT_URL/-/blob/$CI_COMMIT_TAG/CHANGELOG.md" \
+        $previous --out dist/latest.json
+      cat dist/latest.json
+    - |
+      set -eu
+      if [ -n "${MINISIGN_SECRET_KEY:-}" ]; then
+        sh scripts/sign-release.sh dist
+      else
+        echo "MINISIGN_SECRET_KEY is not set: the release is NOT signed. Sign it on your own machine:"
+        echo "  scripts/sign-release.sh --fetch $CI_COMMIT_TAG --upload --key <your key> dist-$CI_COMMIT_TAG"
+      fi
+    - |
+      set -eu
+      umask 077
+      auth=$(mktemp)
+      if [ -n "${RELEASE_TOKEN:-}" ]; then
+        printf 'PRIVATE-TOKEN: %s\n' "$RELEASE_TOKEN" > "$auth"
+      else
+        printf 'JOB-TOKEN: %s\n' "$CI_JOB_TOKEN" > "$auth"
+      fi
+      umask 022
+      packages="$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/oscar/${CI_COMMIT_TAG#v}"
+      links="[]"
+      for f in dist/*.tar.gz dist/SHA256SUMS dist/SHA256SUMS.minisig dist/latest.json dist/latest.json.minisig; do
+        [ -f "$f" ] || continue
+        name=$(basename "$f")
+        curl -fsS -H @"$auth" --upload-file "$f" "$packages/$name" > /dev/null
+        echo "uploaded $name"
+        case "$name" in
+          latest.json*) continue ;;
+        esac
+        links=$(printf '%s' "$links" | jq -c --arg name "$name" --arg url "$packages/$name" \
+          '. + [{name: $name, url: $url, direct_asset_path: ("/" + $name),
+                 link_type: (if ($name | endswith(".tar.gz")) then "package" else "other" end)}]')
+      done
+      case "$CI_COMMIT_TAG" in *-*) kind="pre-release (beta channel)" ;; *) kind="release (stable channel)" ;; esac
+      notes="$CI_PROJECT_URL/-/blob/$CI_COMMIT_TAG/CHANGELOG.md"
+      body=$(jq -n --arg tag "$CI_COMMIT_TAG" --arg kind "$kind" --arg notes "$notes" --argjson links "$links" \
+        '{tag_name: $tag, name: ("Oscar " + $tag),
+          description: ("Oscar " + $tag + ", a " + $kind + ". What changed: " + $notes + ". Static Linux binaries (x86_64, aarch64). SHA256SUMS and the release manifest are signed with the minisign key in release/oscar-release.pub. Install with install.sh or update with `oscar update`."),
+          assets: {links: $links}}')
+      if ! curl -fsS -H @"$auth" -H "Content-Type: application/json" -X POST -d "$body" \
+        "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases" > /dev/null; then
+        echo "the release exists already: adding the links that are missing"
+        printf '%s' "$links" | jq -c '.[]' | while read -r link; do
+          curl -fsS -H @"$auth" -H "Content-Type: application/json" -X POST -d "$link" \
+            "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases/$CI_COMMIT_TAG/assets/links" > /dev/null || true
+        done
+      fi
+      rm -f "$auth"
+      echo "release $CI_COMMIT_TAG: $CI_PROJECT_URL/-/releases/$CI_COMMIT_TAG"
+      if [ -f dist/latest.json.minisig ]; then
+        echo "next: put dist/latest.json and dist/latest.json.minisig (job artifacts) on the website:"
+        echo "  scripts/publish-manifest.sh <folder with both> <the website's folder or URL>"
+      fi
+  artifacts:
+    paths:
+      - dist/latest.json
+      - dist/latest.json.minisig
+      - dist/SHA256SUMS
+      - dist/SHA256SUMS.minisig
+    expire_in: never
+
+publish-manifest:
+  stage: publish
+  image: debian:bookworm-slim
+  needs: [release]
+  environment:
+    name: release
+  rules:
+    - if: $MANIFEST_TARGET
+      when: manual
+  script:
+    - |
+      set -eu
+      apt-get update -qq
+      apt-get install -y -qq --no-install-recommends ca-certificates curl jq minisign >/dev/null
+      sh scripts/publish-manifest.sh dist "$MANIFEST_TARGET"

@@ -1,0 +1,28 @@
+[package]
+name = "oscar-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = "0.22"
+bytes = "1"
+http-body-util = "0.1"
+# The HTTP/1 server: the same hyper the HTTP client already uses.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+oscar-core = { workspace = true }
+serde_json = { workspace = true }
+# Constant-time comparison of the bearer key (over SHA-256 digests, so the
+# key's length does not leak either).
+sha2 = "0.11"
+subtle = "2"
+tokio = { workspace = true, features = ["net"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+futures-util = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }

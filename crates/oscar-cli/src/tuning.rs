@@ -1,0 +1,1100 @@
+//! The agent's limits and per-request settings, from the configuration: the
+//! turn budget, the output cap, reasoning effort, prompt caching and context
+//! compression. Every surface (the full-screen and line chats, `oscar run`,
+//! the harness, the chat gateways) builds its agents through [`apply`], so
+//! the same defaults hold everywhere unless configured.
+//!
+//! Each value is resolved the same way: the flag (`--max-turns`), then the
+//! environment, `credentials.env` and `config.toml` (see
+//! `config::CONNECTOR_KEYS`), then what the model's catalogue says, then
+//! what Oscar knows about the model family, then a default per provider.
+
+use crate::{Cfg, connectors};
+use oscar_core::{
+    Agent, Approver, CacheTtl, CallSettings, CompressionPolicy, DEFAULT_HELPER_MAX_TURNS,
+    DEFAULT_MAX_TURNS, DEFAULT_PARALLEL_TOOLS, LoopPolicy, NO_TURN_LIMIT, Provider,
+    ReasoningEffort, Toolbox,
+};
+use oscar_providers::{Group, Target};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Who is there while an agent works, which sets several defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// A conversation a person paces: the chats (full-screen, line,
+    /// dashboard), the chat gateways, editors over ACP. No turn limit, the
+    /// repeat guard warns first, prompts cached for an hour.
+    Chat,
+    /// One task with someone who can step in: `oscar run` on a terminal,
+    /// `oscar serve`. No turn limit, the repeat guard warns first, prompts
+    /// cached for five minutes.
+    Attended,
+    /// Nobody watches: scheduled jobs, the HTTP API, `oscar run` from a
+    /// script. A finite turn limit, the repeat guard stops the fourth
+    /// identical call, prompts cached for five minutes.
+    Unattended,
+}
+
+/// The turn watchdog when nothing says: a model request with no visible
+/// progress for this long is given up (and recovery tries again).
+pub const DEFAULT_WATCHDOG: Duration = Duration::from_secs(600);
+/// Automatic recovery attempts after the retries and fallbacks are spent.
+pub const DEFAULT_RECOVERY_CYCLES: usize = 5;
+/// How long `clarify` waits for an answer before the model decides itself.
+pub const DEFAULT_CLARIFY_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Context window assumed when nothing says, for hosted models.
+const DEFAULT_WINDOW: u64 = 128_000;
+/// For a server on this machine (they often run with small windows).
+const LOCAL_WINDOW: u64 = 32_768;
+/// Output cap when nothing says.
+const DEFAULT_OUTPUT: u64 = 16_384;
+const LOCAL_OUTPUT: u64 = 4_096;
+/// Bedrock is called without streaming: a reply is held until it is whole,
+/// so very long ones are capped lower.
+const BEDROCK_OUTPUT_CAP: u64 = 32_000;
+
+/// The settings an agent is built with, and where each came from.
+#[derive(Debug, Clone)]
+pub struct Tuning {
+    /// Model calls per turn; [`NO_TURN_LIMIT`] (0) for none.
+    pub max_turns: usize,
+    pub max_turns_from: String,
+    pub helper_max_turns: usize,
+    pub max_output_tokens: u32,
+    pub max_output_from: String,
+    pub reasoning: Option<ReasoningEffort>,
+    /// Show reasoning in the line chat (`show_reasoning`, default off).
+    pub show_reasoning: bool,
+    /// Show reasoning in the full-screen chat (`show_reasoning`, default
+    /// on). Chat gateways never show it.
+    pub show_reasoning_tui: bool,
+    pub prompt_cache: bool,
+    /// How long cached prompt prefixes live where the API lets Oscar choose.
+    pub cache_ttl: CacheTtl,
+    pub cache_ttl_from: String,
+    /// Repeats, parallel calls, the watchdog and automatic recovery.
+    pub policy: LoopPolicy,
+    /// The read and stall timeouts of model requests, as configured.
+    pub timeouts: oscar_providers::http::Timeouts,
+    /// `None` when compression is off.
+    pub compression: Option<CompressionPolicy>,
+    pub context_window: u64,
+    pub context_from: String,
+    /// The model that writes the summaries (`compression_model`, else
+    /// `aux_model`; any provider, see `side_models`).
+    pub compression_model: Option<String>,
+    /// Priority processing from the start (`fast_mode`, where offered).
+    pub fast: bool,
+    /// How long replies should be (`text_verbosity`), where the model
+    /// takes it.
+    pub verbosity: Option<oscar_core::Verbosity>,
+    /// Compact a session resumed after this long idle
+    /// (`idle_compact_after_seconds`); `None`: never.
+    pub idle_compact_after: Option<Duration>,
+    /// Sent with every request and never saved (`ephemeral_system_prompt`).
+    pub ephemeral_system: Option<String>,
+    /// Configured values that could not be used, and why.
+    pub notes: Vec<String>,
+}
+
+/// `on`/`off` in the words people write.
+fn switch(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" | "enabled" => Some(true),
+        "off" | "false" | "no" | "0" | "disabled" => Some(false),
+        _ => None,
+    }
+}
+
+/// Which models.dev entry a value came from (`anthropic`, `openrouter`).
+fn dev_from(dev: &Option<(String, oscar_providers::models_dev::Entry)>) -> &str {
+    dev.as_ref().map(|(from, _)| from.as_str()).unwrap_or("?")
+}
+
+/// A share of the window: `0.6`, `60` or `60%`, within 20–95%.
+pub fn parse_share(value: &str) -> Option<f64> {
+    let raw = value.trim().trim_end_matches('%').trim();
+    let n: f64 = raw.parse().ok()?;
+    let share = if n > 1.0 { n / 100.0 } else { n };
+    (0.2..=0.95).contains(&share).then_some(share)
+}
+
+/// `unlimited` and the like, for `max_turns`.
+fn unlimited(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "unlimited" | "none" | "off" | "no" | "inf" | "infinite" | "no limit" | "-1"
+    )
+}
+
+impl Tuning {
+    /// The settings for `model` (the id sent to the provider) under `cfg`,
+    /// for a chat.
+    pub fn load(cfg: &Cfg, model: &str) -> Self {
+        Self::load_for(cfg, model, Pace::Chat)
+    }
+
+    /// [`Tuning::load`] for an agent run at `pace`.
+    pub fn load_for(cfg: &Cfg, model: &str, pace: Pace) -> Self {
+        let lookup = connectors::Lookup::load(&cfg.home);
+        Self::resolve(cfg, model, pace, &|name| lookup.get(name))
+    }
+
+    fn resolve(cfg: &Cfg, model: &str, pace: Pace, get: &dyn Fn(&str) -> Option<String>) -> Self {
+        let mut notes = Vec::new();
+        let mut number = |var: &str, key: &str, min: u64, max: u64| -> Option<u64> {
+            let raw = get(var)?;
+            match raw.trim().replace('_', "").parse::<u64>() {
+                Ok(n) if (min..=max).contains(&n) => Some(n),
+                _ => {
+                    notes.push(format!(
+                        "{key} `{raw}` is not a number from {min} to {max}; using the default"
+                    ));
+                    None
+                }
+            }
+        };
+
+        let configured_turns = match get("OSCAR_MAX_TURNS") {
+            Some(raw) if unlimited(&raw) => Some(NO_TURN_LIMIT as u64),
+            Some(_) => number("OSCAR_MAX_TURNS", "max_turns", 0, 10_000),
+            None => None,
+        };
+        let (max_turns, max_turns_from) = match (cfg.max_turns, configured_turns) {
+            (Some(n), _) => (n, "--max-turns".to_string()),
+            (None, Some(n)) => (n as usize, "configured".to_string()),
+            (None, None) if pace == Pace::Unattended => (
+                DEFAULT_MAX_TURNS,
+                "default for runs nobody watches".to_string(),
+            ),
+            (None, None) => (NO_TURN_LIMIT, "default".to_string()),
+        };
+        let helper_max_turns = number("OSCAR_HELPER_MAX_TURNS", "helper_max_turns", 1, 10_000)
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_HELPER_MAX_TURNS);
+        let seconds = |n: Option<u64>| n.map(Duration::from_secs);
+        let watchdog = match number("OSCAR_TURN_WATCHDOG", "turn_watchdog", 0, 86_400) {
+            Some(0) => None,
+            Some(n) => Some(Duration::from_secs(n)),
+            None => Some(DEFAULT_WATCHDOG),
+        };
+        let recovery = number("OSCAR_AUTO_RECOVERY_CYCLES", "auto_recovery_cycles", 0, 10)
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_RECOVERY_CYCLES);
+        let parallel = number("OSCAR_PARALLEL_TOOLS", "parallel_tools", 1, 32)
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_PARALLEL_TOOLS);
+        let idle_compact_after = number(
+            "OSCAR_IDLE_COMPACT_AFTER_SECONDS",
+            "idle_compact_after_seconds",
+            0,
+            30 * 86_400,
+        )
+        .filter(|n| *n > 0)
+        .map(Duration::from_secs);
+        // Said with the other notes at the end (they are borrowed here).
+        let mut verify_note = None;
+        let verify_on_stop = match get("OSCAR_VERIFY_ON_STOP") {
+            None => false,
+            Some(raw) => switch(&raw).unwrap_or_else(|| {
+                verify_note = Some(format!("verify_on_stop `{raw}` is not on or off; off"));
+                false
+            }),
+        };
+        let ephemeral_system = get("OSCAR_EPHEMERAL_SYSTEM_PROMPT")
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let policy = LoopPolicy {
+            attended: pace != Pace::Unattended,
+            parallel,
+            watchdog,
+            recovery: oscar_core::recovery_waits(recovery),
+            intent_nudge: true,
+            verify_on_stop,
+        };
+        let timeouts = oscar_providers::http::Timeouts {
+            request: seconds(number(
+                "OSCAR_REQUEST_TIMEOUT",
+                "request_timeout",
+                5,
+                86_400,
+            )),
+            stream_idle: seconds(number(
+                "OSCAR_STREAM_IDLE_TIMEOUT",
+                "stream_idle_timeout",
+                5,
+                86_400,
+            )),
+        };
+
+        let target = cfg.settings.provider_id().map(|provider| {
+            Target::new(
+                provider,
+                model,
+                cfg.settings.base.as_ref().map(|(b, _)| b.as_str()),
+            )
+            .with_custom(cfg.settings.custom.as_ref().map(|c| c.wire()))
+        });
+        // `[models."<provider>:<model>"]` for this model, read before any
+        // catalogue (and before the settings for every model).
+        let file = crate::config::FileConfig::load(&cfg.home).ok().flatten();
+        let label = cfg.settings.provider_label().unwrap_or_default();
+        let overrides = crate::model_config::model_overrides(file.as_ref(), &label, model)
+            .cloned()
+            .unwrap_or_default();
+        let own = |key: &str| overrides.get(key).cloned();
+        let own_number = |key: &str| match own(key) {
+            Some(crate::config::SettingValue::Number(n)) if n > 0 => Some(n as u64),
+            _ => None,
+        };
+        let own_text = |key: &str| match own(key) {
+            Some(crate::config::SettingValue::Text(t)) => Some(t),
+            Some(crate::config::SettingValue::Number(n)) => Some(n.to_string()),
+            _ => None,
+        };
+        let custom = cfg.settings.custom.clone();
+        let for_model = format!("[models.\"{label}:{model}\"]");
+        let local = target
+            .as_ref()
+            .is_some_and(|t| t.provider.spec().group == Group::Local);
+        let bedrock = target
+            .as_ref()
+            .is_some_and(|t| t.mode() == oscar_providers::ApiMode::BedrockConverse);
+        let catalogue = target.as_ref().and_then(|t| {
+            oscar_providers::cached_catalog(t.provider, Some(&t.base), &cfg.home.join("cache"))?
+                .find(&t.model)
+                .cloned()
+        });
+        let known = oscar_providers::limits::known(model);
+        // The models.dev catalogue, when it is on and has been fetched.
+        let dev = crate::catalogue::lookup(&cfg.home, &cfg.settings, model);
+
+        let configured_window =
+            number("OSCAR_CONTEXT_WINDOW", "context_window", 1_000, 100_000_000);
+        let custom_window = custom.as_ref().and_then(|c| c.context_length);
+        let (context_window, context_from) = match own_number("context_window")
+            .or(configured_window)
+            .or(custom_window)
+        {
+            Some(n) if own_number("context_window") == Some(n) => (n, for_model.clone()),
+            Some(n) if configured_window == Some(n) => (n, "configured".to_string()),
+            Some(n) => (
+                n,
+                format!(
+                    "[providers.{}] context_length",
+                    custom.as_ref().map(|c| c.name.as_str()).unwrap_or_default()
+                ),
+            ),
+            None => match (
+                catalogue.as_ref().and_then(|e| e.context),
+                dev.as_ref().and_then(|(_, e)| e.context),
+                known.context,
+            ) {
+                (Some(n), _, _) => (n, "the model catalogue".to_string()),
+                (None, Some(n), _) => (n, format!("models.dev: {}", dev_from(&dev))),
+                (None, None, Some(n)) => (n, "known for this model family".to_string()),
+                _ if local => (LOCAL_WINDOW, "default for local servers".to_string()),
+                _ => (DEFAULT_WINDOW, "default".to_string()),
+            },
+        };
+
+        let configured_output = number(
+            "OSCAR_MAX_OUTPUT_TOKENS",
+            "max_output_tokens",
+            256,
+            1_000_000,
+        );
+        let custom_output = custom.as_ref().and_then(|c| c.max_output_tokens);
+        let (max_output, max_output_from) = match (
+            own_number("max_output_tokens"),
+            configured_output,
+            custom_output,
+        ) {
+            (Some(n), _, _) => (n.max(256), for_model.clone()),
+            (None, Some(n), _) => (n, "configured".to_string()),
+            (None, None, Some(n)) => (
+                n.max(256),
+                format!(
+                    "[providers.{}] max_output_tokens",
+                    custom.as_ref().map(|c| c.name.as_str()).unwrap_or_default()
+                ),
+            ),
+            (None, None, None) => {
+                let (n, from) = match (
+                    catalogue.as_ref().and_then(|e| e.max_output),
+                    dev.as_ref().and_then(|(_, e)| e.max_output),
+                    known.max_output,
+                ) {
+                    (Some(n), _, _) => (n, "the model catalogue".to_string()),
+                    (None, Some(n), _) => (n, format!("models.dev: {}", dev_from(&dev))),
+                    (None, None, Some(n)) => (n, "known for this model family".to_string()),
+                    _ if local || bedrock => {
+                        (LOCAL_OUTPUT, "default for this provider".to_string())
+                    }
+                    _ => (DEFAULT_OUTPUT, "default".to_string()),
+                };
+                // Room for the conversation itself, and Bedrock's
+                // whole-reply wait.
+                let mut n = n.min((context_window / 2).max(1_024));
+                if bedrock {
+                    n = n.min(BEDROCK_OUTPUT_CAP);
+                }
+                (n, from)
+            }
+        };
+
+        // `--reasoning` for this process wins over the configuration; this
+        // model's own setting over the one for every model.
+        let reasoning = crate::overrides::reasoning()
+            .or_else(|| {
+                own_text("reasoning_effort")
+                    .as_deref()
+                    .and_then(ReasoningEffort::parse)
+            })
+            .or_else(|| {
+                get("OSCAR_REASONING_EFFORT").and_then(|raw| {
+                    let parsed = ReasoningEffort::parse(&raw);
+                    if parsed.is_none() && !matches!(raw.trim(), "" | "default") {
+                        notes.push(format!(
+                            "reasoning_effort `{raw}` is not one of {}; not set",
+                            ReasoningEffort::NAMES
+                        ));
+                    }
+                    parsed
+                })
+            });
+        let mut flag = |var: &str, key: &str, default: bool| match get(var) {
+            None => default,
+            Some(raw) => switch(&raw).unwrap_or_else(|| {
+                notes.push(format!(
+                    "{key} `{raw}` is not on or off; using {}",
+                    if default { "on" } else { "off" }
+                ));
+                default
+            }),
+        };
+        let show_reasoning = flag("OSCAR_SHOW_REASONING", "show_reasoning", false);
+        // The full-screen chat shows it unless it is turned off.
+        let show_reasoning_tui =
+            get("OSCAR_SHOW_REASONING").is_none_or(|raw| switch(&raw).unwrap_or(true));
+        let prompt_cache = flag("OSCAR_PROMPT_CACHING", "prompt_caching", true);
+        let compress = flag("OSCAR_COMPRESSION", "compression", true);
+        let paced = if pace == Pace::Chat {
+            (CacheTtl::Long, "default for chats".to_string())
+        } else {
+            (CacheTtl::Short, "default for one-shot runs".to_string())
+        };
+        let own_ttl = own_text("prompt_cache_ttl").and_then(|t| CacheTtl::parse(&t));
+        let (cache_ttl, cache_ttl_from) = match get("OSCAR_PROMPT_CACHE_TTL") {
+            _ if own_ttl.is_some() => (own_ttl.unwrap_or_default(), for_model.clone()),
+            None => paced,
+            Some(raw) if matches!(raw.trim(), "" | "auto") => paced,
+            Some(raw) => match CacheTtl::parse(&raw) {
+                Some(ttl) => (ttl, "configured".to_string()),
+                None => {
+                    notes.push(format!(
+                        "prompt_cache_ttl `{raw}` is not 5m, 1h or auto; using the default"
+                    ));
+                    paced
+                }
+            },
+        };
+
+        let own_threshold = own_text("compression_threshold").and_then(|t| parse_share(&t));
+        let threshold = own_threshold.or_else(|| {
+            get("OSCAR_COMPRESSION_THRESHOLD").and_then(|raw| {
+                let share = parse_share(&raw);
+                if share.is_none() {
+                    notes.push(format!(
+                        "compression_threshold `{raw}` is not a share of the window from 20% to \
+                         95%; using the default"
+                    ));
+                }
+                share
+            })
+        });
+        // Priority processing from the start (`fast_mode`), where the
+        // provider offers it.
+        let fast = match get("OSCAR_FAST_MODE").map(|raw| (switch(&raw), raw)) {
+            None => false,
+            Some((Some(on), _)) => {
+                let support = target
+                    .as_ref()
+                    .map(|t| oscar_providers::fast_support(t))
+                    .unwrap_or(Err("no provider".into()));
+                match (on, support) {
+                    (true, Err(why)) => {
+                        notes.push(format!("fast_mode is on but not used: {why}"));
+                        false
+                    }
+                    (on, _) => on,
+                }
+            }
+            Some((None, raw)) => {
+                notes.push(format!("fast_mode `{raw}` is not on or off; off"));
+                false
+            }
+        };
+        // `text_verbosity`: low, medium or high (models that take it).
+        let verbosity = match get("OSCAR_TEXT_VERBOSITY") {
+            None => None,
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => match oscar_core::Verbosity::parse(&raw) {
+                Some(v) => Some(v),
+                None => {
+                    notes.push(format!(
+                        "text_verbosity `{raw}` is not low, medium or high; not sent"
+                    ));
+                    None
+                }
+            },
+        };
+        let compression = compress.then(|| {
+            let policy = CompressionPolicy::for_window(context_window);
+            match threshold {
+                Some(t) => policy.with_threshold(t),
+                None => policy,
+            }
+        });
+        let compression_model = get("OSCAR_COMPRESSION_MODEL")
+            .or_else(|| get("OSCAR_AUX_MODEL"))
+            .filter(|m| !m.trim().is_empty());
+        notes.extend(verify_note);
+
+        Self {
+            max_turns,
+            max_turns_from,
+            helper_max_turns,
+            max_output_tokens: max_output.min(u64::from(u32::MAX)) as u32,
+            max_output_from,
+            reasoning,
+            show_reasoning,
+            show_reasoning_tui,
+            prompt_cache,
+            cache_ttl,
+            cache_ttl_from,
+            policy,
+            timeouts,
+            compression,
+            context_window,
+            context_from,
+            compression_model,
+            fast,
+            verbosity,
+            idle_compact_after,
+            ephemeral_system,
+            notes,
+        }
+    }
+
+    pub fn call(&self) -> CallSettings {
+        CallSettings {
+            max_output_tokens: self.max_output_tokens,
+            reasoning: self.reasoning,
+            prompt_cache: self.prompt_cache,
+            cache_ttl: self.cache_ttl,
+            fast: self.fast,
+            verbosity: self.verbosity,
+        }
+    }
+
+    /// The provider and model that write summaries, when a separate model
+    /// is configured and can be built.
+    fn summarizer(&self, cfg: &Cfg) -> Option<(Arc<dyn Provider>, String)> {
+        let id = self.compression_model.clone()?;
+        // `provider:model` or an alias puts the summaries on another
+        // provider (see `side_models`).
+        match crate::side_models::build(cfg, crate::side_models::Task::Compression, true)? {
+            Ok((provider, model, _)) => Some((provider, model)),
+            Err(e) => {
+                tracing::warn!(
+                    "compression_model {id} unusable, summarising with the main model: {e}"
+                );
+                None
+            }
+        }
+    }
+}
+
+/// `agent` with the configured limits and settings for `model`, for a chat.
+pub fn apply<P: Provider, B: Toolbox, A: Approver>(
+    agent: Agent<P, B, A>,
+    cfg: &Cfg,
+    model: &str,
+) -> Agent<P, B, A> {
+    apply_for(agent, cfg, model, Pace::Chat)
+}
+
+/// [`apply`] for an agent run at `pace`.
+pub fn apply_for<P: Provider, B: Toolbox, A: Approver>(
+    agent: Agent<P, B, A>,
+    cfg: &Cfg,
+    model: &str,
+    pace: Pace,
+) -> Agent<P, B, A> {
+    // The catalogue refreshes in the background when it is due; this turn
+    // uses what is cached.
+    crate::catalogue::ensure_fresh(&cfg.home, &cfg.settings);
+    let tuning = Tuning::load_for(cfg, model, pace);
+    // Said once per process: gateways build an agent per message.
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        for note in &tuning.notes {
+            tracing::warn!("{note}");
+        }
+    });
+    let mut agent = agent
+        .with_max_turns(tuning.max_turns)
+        .with_call_settings(tuning.call())
+        .with_loop_policy(tuning.policy.clone())
+        .with_context_discovery(oscar_core::Discovery::new(oscar_core::context_cap(Some(
+            tuning.context_window,
+        ))))
+        .with_ephemeral_system(tuning.ephemeral_system.as_deref().unwrap_or(""));
+    if let Some(policy) = tuning.compression.clone() {
+        agent = agent.with_compression(policy);
+        if let Some((provider, model)) = tuning.summarizer(cfg) {
+            agent = agent.with_summarizer(provider, model);
+        }
+    }
+    agent
+}
+
+/// The loop's guards for an agent built without [`apply`] (the HTTP API,
+/// editors, scheduled jobs): repeats, parallel calls, the watchdog and
+/// automatic recovery as configured, and subdirectory context files.
+pub fn guard<P: Provider, B: Toolbox, A: Approver>(
+    agent: Agent<P, B, A>,
+    cfg: &Cfg,
+    model: &str,
+    pace: Pace,
+) -> Agent<P, B, A> {
+    let tuning = Tuning::load_for(cfg, model, pace);
+    agent
+        .with_loop_policy(tuning.policy)
+        .with_cache_ttl(tuning.cache_ttl)
+        .with_context_discovery(oscar_core::Discovery::new(oscar_core::context_cap(Some(
+            tuning.context_window,
+        ))))
+        .with_ephemeral_system(tuning.ephemeral_system.as_deref().unwrap_or(""))
+}
+
+/// How long a helper may show no progress before it is stopped
+/// (`helper_stall_seconds`, default 900; 0 never stops one).
+pub fn helper_stall(cfg: &Cfg) -> Option<Duration> {
+    match connectors::Lookup::load(&cfg.home)
+        .get("OSCAR_HELPER_STALL_SECONDS")
+        .map(|raw| raw.trim().replace('_', "").parse::<u64>())
+    {
+        None => Some(oscar_core::stall::DEFAULT_HELPER_STALL),
+        Some(Ok(0)) => None,
+        Some(Ok(n)) => Some(Duration::from_secs(n.clamp(5, 86_400))),
+        Some(Err(_)) => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!("helper_stall_seconds is not a number; using 900");
+            });
+            Some(oscar_core::stall::DEFAULT_HELPER_STALL)
+        }
+    }
+}
+
+/// Model calls per turn for `pace`: `max_turns` as configured, else none
+/// in chats and attended runs and a finite budget for runs nobody watches.
+pub fn max_turns(cfg: &Cfg, pace: Pace) -> usize {
+    let model = cfg.settings.model_id().unwrap_or_default().to_string();
+    Tuning::load_for(cfg, &model, pace).max_turns
+}
+
+/// Use the configured `request_timeout` and `stream_idle_timeout` for every
+/// model request this process makes.
+pub fn set_http_timeouts(cfg: &Cfg) {
+    let model = cfg.settings.model_id().unwrap_or_default().to_string();
+    let lookup = connectors::Lookup::load(&cfg.home);
+    let tuning = Tuning::resolve(cfg, &model, Pace::Chat, &|name| lookup.get(name));
+    oscar_providers::http::set_timeouts(tuning.timeouts);
+}
+
+/// How long `clarify` waits (`clarify_timeout`, seconds; 0 waits until the
+/// user answers). `None`: no limit.
+pub fn clarify_timeout(cfg: &Cfg) -> Option<Duration> {
+    let raw = connectors::Lookup::load(&cfg.home).get("OSCAR_CLARIFY_TIMEOUT");
+    match raw.as_deref().map(str::trim).map(str::parse::<u64>) {
+        Some(Ok(0)) => None,
+        Some(Ok(n)) => Some(Duration::from_secs(n.min(86_400))),
+        _ => Some(DEFAULT_CLARIFY_TIMEOUT),
+    }
+}
+
+/// The `doctor` lines: budget, output cap, window and compression,
+/// caching and reasoning for the configured model.
+pub fn report(cfg: &Cfg) -> Vec<(&'static str, String)> {
+    let model = cfg.settings.model_id().unwrap_or_default().to_string();
+    let t = Tuning::load(cfg, &model);
+    let target = cfg.settings.provider_id().map(|provider| {
+        Target::new(
+            provider,
+            &model,
+            cfg.settings.base.as_ref().map(|(b, _)| b.as_str()),
+        )
+    });
+    let unattended = Tuning::load_for(cfg, &model, Pace::Unattended);
+    let budget = |turns: usize| match turns {
+        NO_TURN_LIMIT => "no limit on model calls per turn".to_string(),
+        n => format!("{n} model calls per turn"),
+    };
+    let mut lines = vec![
+        (
+            "turns",
+            format!(
+                "{} ({}); unattended runs {}; helpers {}",
+                budget(t.max_turns),
+                t.max_turns_from,
+                match unattended.max_turns {
+                    NO_TURN_LIMIT => "no limit".to_string(),
+                    n => n.to_string(),
+                },
+                t.helper_max_turns
+            ),
+        ),
+        (
+            "loop",
+            format!(
+                "up to {} read-only calls at once; watchdog {}; {} automatic recover{} after \
+                 retries and fallbacks",
+                t.policy.parallel,
+                t.policy
+                    .watchdog
+                    .map(|w| format!("{}s", w.as_secs()))
+                    .unwrap_or_else(|| "off".into()),
+                t.policy.recovery.len(),
+                if t.policy.recovery.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                }
+            ),
+        ),
+        (
+            "extras",
+            format!(
+                "verify on stop {}; idle compaction {}; helper stall {}; ephemeral system \
+                 prompt {}",
+                if t.policy.verify_on_stop { "on" } else { "off" },
+                t.idle_compact_after
+                    .map(|d| format!("after {}s", d.as_secs()))
+                    .unwrap_or_else(|| "off".into()),
+                helper_stall(cfg)
+                    .map(|d| format!("{}s", d.as_secs()))
+                    .unwrap_or_else(|| "off".into()),
+                if t.ephemeral_system.is_some() {
+                    "set"
+                } else {
+                    "not set"
+                }
+            ),
+        ),
+        ("timeouts", {
+            let base = cfg
+                .settings
+                .base
+                .as_ref()
+                .map(|(b, _)| b.clone())
+                .or_else(|| target.as_ref().map(|t| t.base.clone()))
+                .unwrap_or_default();
+            let limits = t.timeouts.for_base(&base);
+            format!(
+                "reply must start within {}s (request_timeout), a stream stalls after {}s \
+                     without an event (stream_idle_timeout)",
+                limits.request.as_secs(),
+                limits.stream_idle.as_secs()
+            )
+        }),
+        (
+            "output",
+            format!(
+                "{} tokens per reply ({})",
+                t.max_output_tokens, t.max_output_from
+            ),
+        ),
+        (
+            "window",
+            match &t.compression {
+                Some(policy) => format!(
+                    "{} tokens ({}); compresses at {:.0}% with a summary by {}",
+                    t.context_window,
+                    t.context_from,
+                    policy.share() * 100.0,
+                    t.compression_model.as_deref().unwrap_or("the main model")
+                ),
+                None => format!(
+                    "{} tokens ({}); compression off",
+                    t.context_window, t.context_from
+                ),
+            },
+        ),
+    ];
+    let caching = match (&target, t.prompt_cache) {
+        (_, false) => "off (prompt_caching = off)".to_string(),
+        (Some(target), true) => format!(
+            "{}; cache lifetime {} in chats ({}), 5m for one-shot runs",
+            oscar_providers::caching(target),
+            t.cache_ttl.label(),
+            t.cache_ttl_from
+        ),
+        (None, true) => "on".to_string(),
+    };
+    lines.push(("caching", caching));
+    let target = target.map(|t| t.with_custom(cfg.settings.custom.as_ref().map(|c| c.wire())));
+    let reasoning = match (
+        t.reasoning,
+        target.as_ref().and_then(oscar_providers::reasoning_support),
+    ) {
+        (None, _) => "provider default (reasoning_effort not set)".to_string(),
+        (Some(effort), Some(how)) => {
+            let sent = target
+                .as_ref()
+                .and_then(|t| oscar_providers::effort_sent(t, effort))
+                .filter(|s| s != effort.as_str())
+                .map(|s| format!(" (this model has no `{effort}`; sent as {s})"))
+                .unwrap_or_default();
+            format!("{effort} — {how}{sent}")
+        }
+        (Some(effort), None) => format!(
+            "{effort} — ignored: Oscar knows no reasoning setting for this provider and model"
+        ),
+    };
+    let fast = match target.as_ref().map(oscar_providers::fast_support) {
+        Some(Ok(how)) if t.fast => format!("on from the start (fast_mode) — {how}"),
+        Some(Ok(how)) => format!("off; /fast turns it on — {how}"),
+        Some(Err(why)) => format!("not offered: {why}"),
+        None => "not offered".to_string(),
+    };
+    lines.push(("fast", fast));
+    let native = crate::config::native_search_on(&cfg.home);
+    let search = match target.as_ref().map(oscar_providers::native_search_support) {
+        Some(Ok(how)) if native => format!("the provider's own (web_search_native) — {how}"),
+        Some(Ok(how)) => format!("Oscar's web_search tool; web_search_native = on uses {how}"),
+        Some(Err(why)) if native => format!("web_search_native is on, but {why}"),
+        _ => "Oscar's web_search tool".to_string(),
+    };
+    lines.push(("web search", search));
+    lines.push((
+        "reasoning",
+        format!(
+            "{reasoning}; shown in the full-screen chat: {}",
+            if t.show_reasoning_tui { "yes" } else { "no" }
+        ),
+    ));
+    for note in t.notes {
+        lines.push(("  note", note));
+    }
+    lines
+}
+
+/// What `/reasoning [arg]` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningCommand {
+    /// No argument: say how things stand.
+    Status,
+    /// `show` / `hide`.
+    Show(bool),
+    /// A level (`none` … `max`), or `default` (the configured one).
+    Effort(Option<ReasoningEffort>),
+    Default,
+    /// `<level> save`: set it here and write it to config.toml.
+    Save(ReasoningEffort),
+}
+
+pub fn parse_reasoning(arg: Option<&str>) -> Result<ReasoningCommand, String> {
+    let Some(arg) = arg.map(str::trim).filter(|a| !a.is_empty()) else {
+        return Ok(ReasoningCommand::Status);
+    };
+    let words: Vec<String> = arg
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let unknown = || {
+        format!(
+            "unknown reasoning setting '{arg}': use {}, default, show or hide (add `save` after \
+             a level to keep it)",
+            ReasoningEffort::NAMES
+        )
+    };
+    match words.as_slice() {
+        [one] => match one.as_str() {
+            "show" | "on" => Ok(ReasoningCommand::Show(true)),
+            "hide" | "off" => Ok(ReasoningCommand::Show(false)),
+            "default" | "reset" => Ok(ReasoningCommand::Default),
+            other => ReasoningEffort::parse(other)
+                .map(|e| ReasoningCommand::Effort(Some(e)))
+                .ok_or_else(unknown),
+        },
+        [level, save] if matches!(save.as_str(), "save" | "--save" | "--global" | "-g") => {
+            ReasoningEffort::parse(level)
+                .map(ReasoningCommand::Save)
+                .ok_or_else(unknown)
+        }
+        _ => Err(unknown()),
+    }
+}
+
+/// Write `effort` to config.toml as `reasoning_effort` (`/reasoning <level>
+/// save`); where it went, or why not.
+pub fn save_reasoning(home: &std::path::Path, effort: ReasoningEffort) -> Result<String, String> {
+    let mut file = crate::config::FileConfig::load(home)?.unwrap_or_default();
+    file.connectors
+        .insert("reasoning_effort".into(), effort.as_str().into());
+    file.save(home).map(|p| p.display().to_string())
+}
+
+/// The line `/reasoning <level> save` answers with.
+pub fn saved_note(effort: ReasoningEffort, shown: bool, saved: Result<String, String>) -> String {
+    match saved {
+        Ok(path) => format!(
+            "{}\nsaved as reasoning_effort in {path}",
+            reasoning_status(Some(effort), shown)
+        ),
+        Err(why) => format!(
+            "{}\nnot saved: {why}",
+            reasoning_status(Some(effort), shown)
+        ),
+    }
+}
+
+/// How reasoning stands, for `/reasoning` with no argument.
+pub fn reasoning_status(effort: Option<ReasoningEffort>, shown: bool) -> String {
+    format!(
+        "reasoning effort {} · shown: {}\n/reasoning <none|minimal|low|medium|high|xhigh|max|default> \
+         sets it for this chat (add `save` to keep it); /reasoning show|hide shows or hides the \
+         model's reasoning.",
+        effort.map_or("not set (the provider's default)".to_string(), |e| e
+            .to_string()),
+        if shown { "yes" } else { "no" }
+    )
+}
+
+/// `/fast [on|off]` for a chat on `target` where priority processing is
+/// now `on`: the new state and what to say.
+pub fn fast_command(arg: Option<&str>, on: bool, target: Option<&Target>) -> (bool, String) {
+    let support = target
+        .map(oscar_providers::fast_support)
+        .unwrap_or_else(|| Err("no provider configured".into()));
+    match arg.map(|a| a.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("status") => (
+            on,
+            match (on, support) {
+                (true, Ok(how)) => {
+                    format!("priority processing is on — {how}. /fast off stops it.")
+                }
+                (false, Ok(how)) => {
+                    format!("priority processing is off; /fast on asks for it — {how}.")
+                }
+                (_, Err(why)) => format!("priority processing is not offered here: {why}."),
+            },
+        ),
+        Some("on" | "fast" | "priority" | "true" | "yes") => match support {
+            Ok(how) => (
+                true,
+                format!("priority processing on from the next request — {how}."),
+            ),
+            Err(why) => (false, format!("/fast not turned on: {why}.")),
+        },
+        Some("off" | "normal" | "false" | "no") => (
+            false,
+            "priority processing off: requests go at normal speed.".to_string(),
+        ),
+        Some(other) => (
+            on,
+            format!("unknown /fast setting `{other}`: use on or off"),
+        ),
+    }
+}
+
+/// One line about a compression, for the chats and the gateways.
+pub fn compress_note(report: &oscar_core::CompressReport) -> String {
+    if !report.compressed {
+        return format!(
+            "Nothing to compress yet: the conversation is short (about {} tokens).",
+            report.tokens_before
+        );
+    }
+    let how = if report.summarized {
+        format!("{} earlier messages are now a summary", report.replaced)
+    } else if report.replaced > 0 {
+        format!(
+            "the summary could not be written, so {} earlier messages were left out",
+            report.replaced
+        )
+    } else {
+        "the summary could not be written, so long tool outputs were shortened".to_string()
+    };
+    format!(
+        "Compressed the conversation: {how} (about {} → {} tokens).",
+        report.tokens_before, report.tokens_after
+    )
+}
+
+/// A short note for the loop's own events (compression, the output limit,
+/// the turn budget), in the words every surface shows; `None` for the rest.
+pub fn event_note(event: &oscar_core::AgentEvent) -> Option<String> {
+    use oscar_core::AgentEvent;
+    Some(match event {
+        AgentEvent::ContextCompressed {
+            summarized: true,
+            replaced,
+            tokens_before,
+            tokens_after,
+            ..
+        } => format!(
+            "context compressed: {replaced} earlier messages summarised (about {tokens_before} → \
+             {tokens_after} tokens)"
+        ),
+        AgentEvent::ContextCompressed {
+            elided_tool_outputs,
+            replaced,
+            ..
+        } => format!(
+            "context compressed without a summary ({elided_tool_outputs} tool output(s) \
+             shortened{})",
+            if *replaced > 0 {
+                format!(", {replaced} earlier messages left out")
+            } else {
+                String::new()
+            }
+        ),
+        AgentEvent::OutputTruncated {
+            tool_call: true,
+            limit,
+            ..
+        } => format!(
+            "a tool call was cut off at the {limit}-token output limit; not run, the model was \
+             asked to split the work"
+        ),
+        AgentEvent::OutputTruncated {
+            continued: true,
+            limit,
+            ..
+        } => format!("the reply reached the {limit}-token output limit; continuing it"),
+        AgentEvent::OutputTruncated { limit, .. } => {
+            format!("the reply reached the {limit}-token output limit and stops there")
+        }
+        AgentEvent::TurnBudget {
+            stopped: false,
+            used,
+            max,
+        } => format!("{used} of {max} steps used; the model was asked to wrap up"),
+        AgentEvent::TurnBudget {
+            stopped: true, max, ..
+        } => {
+            format!("stopped after {max} steps, the limit for one turn; say \"continue\" to go on")
+        }
+        _ => return None,
+    })
+}
+
+/// How full the context window is, for status lines (`42%`).
+pub fn context_label(estimate: u64, window: Option<u64>) -> Option<String> {
+    let window = window.filter(|w| *w > 0)?;
+    Some(format!(
+        "{}%",
+        (estimate.saturating_mul(100) / window).min(999)
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_arguments_parse() {
+        assert_eq!(parse_reasoning(None), Ok(ReasoningCommand::Status));
+        assert_eq!(
+            parse_reasoning(Some("show")),
+            Ok(ReasoningCommand::Show(true))
+        );
+        assert_eq!(
+            parse_reasoning(Some("HIDE")),
+            Ok(ReasoningCommand::Show(false))
+        );
+        assert_eq!(
+            parse_reasoning(Some("high")),
+            Ok(ReasoningCommand::Effort(Some(ReasoningEffort::High)))
+        );
+        assert_eq!(
+            parse_reasoning(Some("default")),
+            Ok(ReasoningCommand::Default)
+        );
+        assert!(parse_reasoning(Some("loud")).is_err());
+    }
+
+    #[test]
+    fn compress_notes_say_what_happened() {
+        let mut report = oscar_core::CompressReport {
+            tokens_before: 900,
+            tokens_after: 900,
+            ..Default::default()
+        };
+        assert!(compress_note(&report).starts_with("Nothing to compress"));
+        report.compressed = true;
+        report.summarized = true;
+        report.replaced = 40;
+        report.tokens_after = 200;
+        let note = compress_note(&report);
+        assert!(
+            note.contains("40 earlier messages are now a summary") && note.contains("900 → 200")
+        );
+        assert_eq!(context_label(50_000, Some(200_000)).as_deref(), Some("25%"));
+        assert_eq!(context_label(1, None), None);
+    }
+
+    #[test]
+    fn shares_read_as_fractions_or_percent() {
+        assert_eq!(parse_share("0.6"), Some(0.6));
+        assert_eq!(parse_share("60%"), Some(0.6));
+        assert_eq!(parse_share(" 75 "), Some(0.75));
+        assert_eq!(parse_share("5%"), None);
+        assert_eq!(parse_share("99"), None);
+        assert_eq!(parse_share("half"), None);
+    }
+
+    #[test]
+    fn reasoning_levels_can_be_saved_and_fast_is_refused_where_not_offered() {
+        assert_eq!(
+            parse_reasoning(Some("max save")),
+            Ok(ReasoningCommand::Save(ReasoningEffort::Max))
+        );
+        assert_eq!(
+            parse_reasoning(Some("minimal")),
+            Ok(ReasoningCommand::Effort(Some(ReasoningEffort::Minimal)))
+        );
+        assert!(parse_reasoning(Some("high later")).is_err());
+        assert!(parse_reasoning(Some("loud save")).is_err());
+
+        let openai = Target::new(
+            oscar_providers::ProviderId::OpenAiCompatible,
+            "gpt-4.1",
+            None,
+        );
+        let (on, text) = fast_command(Some("on"), false, Some(&openai));
+        assert!(on && text.contains("service_tier"), "{text}");
+        let (on, text) = fast_command(None, true, Some(&openai));
+        assert!(on && text.contains("is on"), "{text}");
+        let (on, _) = fast_command(Some("off"), true, Some(&openai));
+        assert!(!on);
+        let other = Target::new(oscar_providers::ProviderId::OpenRouter, "x/y", None);
+        let (on, text) = fast_command(Some("on"), false, Some(&other));
+        assert!(!on && text.contains("not turned on"), "{text}");
+        let (on, text) = fast_command(Some("turbo"), true, Some(&other));
+        assert!(on && text.contains("unknown"), "{text}");
+    }
+
+    #[test]
+    fn switches_read_the_usual_words() {
+        assert_eq!(switch("Off"), Some(false));
+        assert_eq!(switch("yes"), Some(true));
+        assert_eq!(switch("maybe"), None);
+    }
+}

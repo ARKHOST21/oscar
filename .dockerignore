@@ -1,0 +1,12 @@
+# Build output and local state stay out of the image's build context.
+target/
+.git/
+.gitea/
+**/*.rs.bk
+.env
+.env.*
+credentials.env
+oscar.env
+*.local.toml
+web/node_modules/
+web/dist/

@@ -1,0 +1,234 @@
+//! Tools that let the agent read and author skills.
+//!
+//! Creation goes through the same `lint` the CLI uses, so a skill the model
+//! writes cannot bypass the description limit.
+
+use async_trait::async_trait;
+use oscar_core::{Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
+use oscar_learn::proposal::{Kind, Proposal, ProposalStore, Scores, new_id};
+use oscar_skills::Library;
+use serde_json::json;
+use std::sync::Arc;
+
+pub struct SkillView {
+    library: Arc<Library>,
+}
+
+impl SkillView {
+    pub fn new(library: Arc<Library>) -> Self {
+        Self { library }
+    }
+}
+
+#[async_trait]
+impl Tool for SkillView {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "skill_view".into(),
+            description: "Read a skill's instructions by name (the name in the skill index). \
+                          Pass `file` to read one of the skill's other files, e.g. \
+                          `references/configuration.md`; the main page lists them."
+                .into(),
+            parameters: json!({
+                "type":"object",
+                "properties":{
+                    "name":{"type":"string"},
+                    "file":{"type":"string","description":"a file inside the skill, relative to its folder"}
+                },
+                "required":["name"],
+                "additionalProperties":false
+            }),
+            needs_approval: false,
+        }
+    }
+
+    /// Only reads: runs alongside other reads of the same reply.
+    fn parallel_safe(&self, _args: &serde_json::Value) -> bool {
+        true
+    }
+
+    async fn run(
+        &self,
+        args: serde_json::Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let name =
+            args.get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| ToolError::InvalidArgs {
+                    tool: "skill_view".into(),
+                    message: "missing 'name'".into(),
+                })?;
+        let skill = match self.library.get_enabled(name) {
+            Ok(skill) => skill,
+            Err(e) => return Ok(ToolOutput::error(e.to_string())),
+        };
+        let Some(dir) = skill.path.parent().map(|p| p.to_path_buf()) else {
+            return Ok(ToolOutput::error("skill has no folder".to_string()));
+        };
+        let cap = |text: String| {
+            if text.chars().count() > 20_000 {
+                text.chars().take(20_000).collect::<String>() + "\n… [truncated]"
+            } else {
+                text
+            }
+        };
+        match args
+            .get("file")
+            .and_then(|v| v.as_str())
+            .filter(|f| !f.trim().is_empty())
+        {
+            None => {
+                self.library.record_use(name, skill.agent_managed);
+                let mut body = cap(skill.body);
+                let files = skill_files(&dir);
+                if !files.is_empty() {
+                    body.push_str(&format!(
+                        "\n\n---\nOther files in this skill (read with skill_view name={name:?} file=...): {}",
+                        files.join(", ")
+                    ));
+                    // In host mode the folder is readable in place: scripts run
+                    // from there (the workspace sandbox cannot see it).
+                    if matches!(ctx.reach, oscar_core::Reach::Host { .. }) {
+                        body.push_str(&format!(
+                            "\nSkill folder: {} (host mode: run its scripts in place, e.g. \
+                             `python3 {}/scripts/<name>.py`; do not edit files there)",
+                            dir.display(),
+                            dir.display()
+                        ));
+                    }
+                }
+                Ok(ToolOutput::ok(body))
+            }
+            Some(file) => match read_skill_file(&dir, file) {
+                Ok(text) => Ok(ToolOutput::ok(cap(text))),
+                Err(e) => Ok(ToolOutput::error(e)),
+            },
+        }
+    }
+}
+
+pub struct SkillCreate {
+    proposals: ProposalStore,
+}
+
+impl SkillCreate {
+    pub fn new(proposals: ProposalStore) -> Self {
+        Self { proposals }
+    }
+}
+
+#[async_trait]
+impl Tool for SkillCreate {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "skill_create".into(),
+            description: "Create a reusable skill. The description is limited to 60 characters \
+                          because it is what appears in the always-loaded index."
+                .into(),
+            parameters: json!({
+                "type":"object",
+                "properties":{
+                    "name":{"type":"string","description":"lowercase-hyphenated, <=64 chars"},
+                    "description":{"type":"string","description":"one sentence, <=60 chars"},
+                    "body":{"type":"string","description":"markdown; include '## When to Use'"}
+                },
+                "required":["name","description","body"],
+                "additionalProperties":false
+            }),
+            needs_approval: true,
+        }
+    }
+
+    async fn run(
+        &self,
+        args: serde_json::Value,
+        _ctx: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let get = |k: &str| -> Result<String, ToolError> {
+            args.get(k)
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| ToolError::InvalidArgs {
+                    tool: "skill_create".into(),
+                    message: format!("missing '{k}'"),
+                })
+        };
+        let body = get("body")?;
+        let proposal = Proposal {
+            id: new_id(),
+            kind: Kind::Create,
+            name: get("name")?,
+            description: get("description")?,
+            body: body.clone(),
+            diff: format!("+ {}\n", body.replace('\n', "\n+ ")),
+            // Manual creation carries no rubric score; a human decides.
+            scores: Scores::default(),
+            rationale: "created by the model; requires review".into(),
+            created_at: chrono::Utc::now(),
+            files: Vec::new(),
+            source: Some("agent".into()),
+        };
+        match self.proposals.save(&proposal) {
+            Ok(path) => Ok(ToolOutput::ok(format!(
+                "proposal {} saved to {}; a human must accept it with `oscar proposals accept`",
+                proposal.id,
+                path.display()
+            ))),
+            Err(e) => Ok(ToolOutput::error(e)),
+        }
+    }
+}
+
+/// Files of a skill other than SKILL.md, relative to its folder, sorted.
+fn skill_files(dir: &std::path::Path) -> Vec<String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if rel != "SKILL.md" {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// One file inside a skill's folder; never outside it (no absolute paths,
+/// no `..`, and the real path must stay inside, so symlinks cannot escape).
+fn read_skill_file(dir: &std::path::Path, file: &str) -> Result<String, String> {
+    let rel = std::path::Path::new(file);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!("'{file}' must be a path inside the skill folder"));
+    }
+    let root = dir
+        .canonicalize()
+        .map_err(|e| format!("skill folder: {e}"))?;
+    let real = root
+        .join(rel)
+        .canonicalize()
+        .map_err(|_| format!("no file '{file}' in this skill"))?;
+    if !real.starts_with(&root) || !real.is_file() {
+        return Err(format!("no file '{file}' in this skill"));
+    }
+    let bytes = std::fs::read(&real).map_err(|e| format!("{file}: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}

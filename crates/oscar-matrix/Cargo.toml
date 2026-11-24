@@ -1,0 +1,33 @@
+[package]
+name = "oscar-matrix"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = "0.22"
+oscar-core = { workspace = true }
+oscar-gateway = { workspace = true }
+# `socks`: MATRIX_PROXY may be a socks5:// URL (tokio-socks, pure Rust).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
+oscar-net = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+# The cross-signing seeds read with MATRIX_RECOVERY_KEY are wiped after use.
+zeroize = { workspace = true }
+# E2EE: Matrix.org's Olm/Megolm state machine (pure Rust, vodozemac inside)
+# with its SQLite store so device keys and sessions survive restarts.
+matrix-sdk-crypto = { version = "0.19.1", default-features = false }
+matrix-sdk-sqlite = { version = "0.19.1", default-features = false, features = ["crypto-store", "bundled"] }
+ruma = { version = "0.17", features = ["client-api-c"] }
+http = "1"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+# Encrypted attachments: the ciphertext hash is checked before decrypting.
+sha2 = "0.11"
+
+[dev-dependencies]
+oscar-testkit = { workspace = true }

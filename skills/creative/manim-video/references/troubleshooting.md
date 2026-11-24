@@ -1,0 +1,13 @@
+# Manim Troubleshooting
+- **LaTeX errors:** missing raw string (`"\frac"` contains a form feed; use `r"\frac"`), unbalanced braces, missing package (add with `TexTemplate().add_to_preamble(r"\usepackage{...}")` and pass `tex_template=`).
+- **`TypeError: Only values of type VMobject can be added`:** some Manim versions reject `Text` inside a `VGroup`; use `Group` for mixed content, and `Group(*self.mobjects)` for fade-outs in any case.
+- **`NotImplementedError` from `save_state()` on a `Group`:** save and restore individual mobjects or a `VGroup` instead, or animate with `FadeIn(group, shift=UP*0.3)`.
+- **`letter_spacing` keyword on `Text` fails:** use `MarkupText('<span letter_spacing="6000">TITLE</span>')` (units of 1/1024 pt).
+- **Nothing animates:** the mobject was never added; `Create`/`FadeIn` it first.
+- **Transform confusion:** after `Transform(a, b)`, `a` is the object on screen; use `ReplacementTransform` to continue with `b`.
+- **Two animations on one mobject in one `play`:** chain them in a single `.animate`.
+- **Updater fights an animation:** `mob.suspend_updating()` before, `mob.resume_updating()` after.
+- **Stale output:** `--disable_caching`, or delete `media/`.
+- **Text at the frame edge clipped:** `buff=0.5` or more with `to_edge`.
+- **Overlapping text:** `ReplacementTransform(old, new)`, not `Write(new)` on top of `old`.
+- **Debugging:** render one scene with `-s`; temporarily replace `self.play(...)` with `self.add(...)` to see final positions; `print(mob.get_center())`.

@@ -1,0 +1,29 @@
+[package]
+name = "oscar-discord"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Discord Gateway and REST adapter for the Oscar gateway"
+
+[dependencies]
+async-trait = { workspace = true }
+futures-util = { workspace = true, features = ["sink"] }
+oscar-core = { workspace = true }
+oscar-gateway = { workspace = true }
+# `socks`: DISCORD_PROXY may be a socks5:// URL (tokio-socks, pure Rust).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "socks"] }
+oscar-net = { workspace = true }
+# The TLS provider is chosen explicitly (ring), as in oscar-browser.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+uuid = { workspace = true }
+# The gateway websocket through a SOCKS5 proxy (DISCORD_PROXY): the same
+# pure-Rust crate reqwest uses for socks5:// proxies.
+tokio-socks = "0.5"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

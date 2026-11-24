@@ -1,0 +1,63 @@
+[package]
+name = "oscar-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = "0.22"
+oscar-approval = { workspace = true }
+oscar-core = { workspace = true }
+oscar-learn = { workspace = true }
+# The MCP client: Mnemosyne is reached through its `mnemosyne mcp` server.
+oscar-mcp = { workspace = true }
+oscar-skills = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+# search_files: the walker ripgrep uses (.gitignore rules), its glob
+# matcher, and the regex engine. All pure Rust.
+globset = "0.4"
+ignore = "0.4"
+regex = "1"
+# Documents (web_fetch, read_file): PDF text, and the zip + XML inside
+# DOCX/PPTX/XLSX/ODF files. Pure Rust; no compression backends beyond
+# deflate (miniz_oxide).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lopdf = { version = "0.47", default-features = false }
+quick-xml = { version = "0.38", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Images for vision: pure-Rust decoders/encoders for the four formats the
+# model APIs accept, nothing else.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart"] }
+oscar-net = { workspace = true }
+# The `local` memory provider: SQLite with FTS5 in Oscar's home (the same
+# bundled SQLite the session store uses).
+rusqlite = { workspace = true }
+# Edge TTS (the free default voice): its public websocket, with an explicit
+# TLS provider (ring) as in the browser crate, and the SHA-256 token it
+# wants. All pure Rust and already in the dependency graph.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.11"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+uuid = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+# Syntax checks after file writes: TOML (the crate oscar-plugins already
+# uses), YAML (pure Rust, no encoding tables), Lua (the interpreter
+# oscar-lua already builds; a chunk is compiled, never run).
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+yaml-rust2 = { version = "0.13", default-features = false }
+mlua = { version = "0.12", features = ["lua54", "vendored", "serialize"] }
+# "Did you mean" names for a missing file (already built for clap).
+strsim = "0.11"
+# `bash` with `pty: true`: a pseudo-terminal for interactive programs
+# (pure Rust over rustix; tokio-aware).
+pty-process = { version = "0.5", features = ["async"] }
+
+[dev-dependencies]
+oscar-testkit = { workspace = true }

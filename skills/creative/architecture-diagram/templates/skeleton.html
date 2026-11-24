@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PROJECT Architecture</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'JetBrains Mono', monospace; background: #020617; color: #fff; padding: 2rem; min-height: 100vh; }
+  .wrap { max-width: 1200px; margin: 0 auto; }
+  .head { display: flex; align-items: center; gap: 1rem; margin-bottom: .5rem; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: #22d3ee; animation: pulse 2s infinite; }
+  @keyframes pulse { 50% { opacity: .5; } }
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+  h1 { font-size: 1.5rem; letter-spacing: -.025em; }
+  .sub { color: #94a3b8; font-size: .875rem; margin: 0 0 2rem 1.75rem; }
+  .diagram { background: rgba(15,23,42,.5); border: 1px solid #1e293b; border-radius: 1rem; padding: 1.5rem; overflow-x: auto; }
+  svg { width: 100%; min-width: 900px; display: block; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin-top: 2rem; }
+  .card { background: rgba(15,23,42,.5); border: 1px solid #1e293b; border-radius: .75rem; padding: 1.25rem; }
+  .card h3 { font-size: .875rem; display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
+  .card h3::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+  .card ul { list-style: none; color: #94a3b8; font-size: .75rem; line-height: 1.8; }
+  .foot { text-align: center; color: #475569; font-size: .75rem; margin-top: 1.5rem; }
+</style>
+</head>
+<body><div class="wrap">
+  <div class="head"><div class="dot"></div><h1>PROJECT Architecture</h1></div>
+  <p class="sub">One-line description of the system</p>
+  <div class="diagram">
+  <svg viewBox="0 0 1000 470" role="img" aria-label="PROJECT architecture diagram">
+    <defs>
+      <marker id="arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+        <polygon points="0 0, 10 3.5, 0 7" fill="#64748b"/>
+      </marker>
+      <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+        <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+      </pattern>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#grid)"/>
+
+    <!-- 1. boundaries -->
+    <rect x="176" y="40" width="644" height="340" rx="12" fill="rgba(251,191,36,0.05)" stroke="#fbbf24" stroke-dasharray="8,4"/>
+    <text x="188" y="58" fill="#fbbf24" font-size="10" font-weight="600">Region: eu-west-1</text>
+    <rect x="350" y="165" width="140" height="90" rx="8" fill="none" stroke="#fb7185" stroke-dasharray="4,4"/>
+    <text x="358" y="249" fill="#fb7185" font-size="8">sg-api :8000</text>
+
+    <!-- 2. arrows (before boxes) -->
+    <line x1="130" y1="210" x2="198" y2="210" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <text x="152" y="203" fill="#94a3b8" font-size="9" text-anchor="middle">HTTPS</text>
+    <line x1="310" y1="210" x2="358" y2="210" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <line x1="480" y1="210" x2="578" y2="210" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <text x="529" y="203" fill="#94a3b8" font-size="9" text-anchor="middle">TLS</text>
+    <path d="M 80 185 L 80 120 Q 80 100 100 100 L 400 100 Q 420 100 420 120 L 420 183" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,5" marker-end="url(#arrow)"/>
+    <text x="250" y="94" fill="#fb7185" font-size="8" text-anchor="middle">JWT</text>
+
+    <!-- 3. components: opaque mask rect, then styled rect, then labels -->
+    <rect x="30" y="185" width="100" height="50" rx="6" fill="#0f172a"/>
+    <rect x="30" y="185" width="100" height="50" rx="6" fill="rgba(30,41,59,0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+    <text x="80" y="206" fill="#fff" font-size="11" font-weight="600" text-anchor="middle">Users</text>
+    <text x="80" y="222" fill="#94a3b8" font-size="9" text-anchor="middle">Browser</text>
+
+    <rect x="200" y="185" width="110" height="50" rx="6" fill="#0f172a"/>
+    <rect x="200" y="185" width="110" height="50" rx="6" fill="rgba(120,53,15,0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+    <text x="255" y="206" fill="#fff" font-size="11" font-weight="600" text-anchor="middle">Load Balancer</text>
+    <text x="255" y="222" fill="#94a3b8" font-size="9" text-anchor="middle">HTTPS :443</text>
+
+    <rect x="360" y="185" width="120" height="50" rx="6" fill="#0f172a"/>
+    <rect x="360" y="185" width="120" height="50" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="420" y="206" fill="#fff" font-size="11" font-weight="600" text-anchor="middle">API</text>
+    <text x="420" y="222" fill="#94a3b8" font-size="9" text-anchor="middle">FastAPI :8000</text>
+
+    <rect x="580" y="185" width="120" height="50" rx="6" fill="#0f172a"/>
+    <rect x="580" y="185" width="120" height="50" rx="6" fill="rgba(76,29,149,0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="640" y="206" fill="#fff" font-size="11" font-weight="600" text-anchor="middle">Database</text>
+    <text x="640" y="222" fill="#94a3b8" font-size="9" text-anchor="middle">PostgreSQL 16</text>
+
+    <!-- 4. legend, below the lowest boundary (y=380) -->
+    <text x="40" y="420" fill="#fff" font-size="10" font-weight="600">Legend</text>
+    <rect x="40" y="432" width="16" height="10" rx="2" fill="rgba(8,51,68,0.4)" stroke="#22d3ee"/>
+    <text x="62" y="440" fill="#94a3b8" font-size="8">Frontend</text>
+    <rect x="140" y="432" width="16" height="10" rx="2" fill="rgba(6,78,59,0.4)" stroke="#34d399"/>
+    <text x="162" y="440" fill="#94a3b8" font-size="8">Backend</text>
+    <rect x="240" y="432" width="16" height="10" rx="2" fill="rgba(76,29,149,0.4)" stroke="#a78bfa"/>
+    <text x="262" y="440" fill="#94a3b8" font-size="8">Database</text>
+    <rect x="340" y="432" width="16" height="10" rx="2" fill="rgba(120,53,15,0.3)" stroke="#fbbf24"/>
+    <text x="362" y="440" fill="#94a3b8" font-size="8">Cloud service</text>
+    <line x1="460" y1="437" x2="476" y2="437" stroke="#fb7185" stroke-dasharray="3,3"/>
+    <text x="482" y="440" fill="#94a3b8" font-size="8">Auth flow</text>
+  </svg>
+  </div>
+  <div class="cards">
+    <div class="card" style="--c:#22d3ee"><h3>Request path</h3><ul><li>• Item</li><li>• Item</li></ul></div>
+    <div class="card" style="--c:#a78bfa"><h3>Data</h3><ul><li>• Item</li><li>• Item</li></ul></div>
+    <div class="card" style="--c:#fb7185"><h3>Security</h3><ul><li>• Item</li><li>• Item</li></ul></div>
+  </div>
+  <p class="foot">PROJECT • version or date</p>
+</div></body>
+</html>

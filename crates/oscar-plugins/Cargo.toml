@@ -1,0 +1,24 @@
+[package]
+name = "oscar-plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+oscar-core = { workspace = true }
+oscar-lua = { workspace = true }
+oscar-skills = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+oscar-net = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+# plugin.toml (tables and arrays; config.toml's flat reader is not enough).
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+tokio = { workspace = true }
+
+[dev-dependencies]
+oscar-testkit = { workspace = true }
+tokio = { workspace = true }

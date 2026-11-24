@@ -1,0 +1,424 @@
+//! The approval box's keys, the transcript browser, the command palette,
+//! timestamps, `/verbose`, the status line's fields and the transcript left
+//! in the scrollback on leaving.
+
+use oscar_tui::ratatui::Terminal;
+use oscar_tui::ratatui::backend::TestBackend;
+use oscar_tui::ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use oscar_tui::{
+    Action, App, ApprovalView, Completer, Depth, PromptEntry, Status, Theme, Timestamps, ToolDetail,
+};
+
+fn app() -> App {
+    App::new(
+        Status {
+            version: "0.0.1".into(),
+            provider: "opencode-go".into(),
+            model: "deepseek-v4.1-flash".into(),
+            workspace: "/root/oscar-test-ws".into(),
+            approve: "ask".into(),
+            sandbox: "host".into(),
+            session: "s-1".into(),
+            ..Default::default()
+        },
+        Completer {
+            skills: vec![("deploy-checklist".into(), "steps before a deploy".into())],
+            quick: vec![("gpu".into(), "nvidia-smi".into())],
+            ..Default::default()
+        },
+    )
+}
+
+fn key(app: &mut App, code: KeyCode) -> Action {
+    app.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ctrl(app: &mut App, c: char) -> Action {
+    app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+fn typed(app: &mut App, text: &str) {
+    for c in text.chars() {
+        key(app, KeyCode::Char(c));
+    }
+}
+
+fn screen(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let theme = Theme::new(Depth::None);
+    terminal
+        .draw(|f| oscar_tui::render(f, app, &theme))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            out.push_str(buffer[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn status_line(app: &App, width: u16) -> String {
+    let shown = screen(app, width, 30);
+    shown
+        .lines()
+        .rev()
+        .find(|l| l.contains('●'))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn ask(scope: bool) -> ApprovalView {
+    ApprovalView {
+        tool: "bash".into(),
+        reason: "shell command requires approval".into(),
+        detail: "cargo publish".into(),
+        session_scope: scope.then(|| "this exact command".into()),
+        always: scope.then(|| "cargo publish".into()),
+    }
+}
+
+#[test]
+fn the_approval_box_takes_o_s_a_d_and_an_instruction() {
+    let mut a = app();
+    a.approval = Some(ask(true));
+    let shown = screen(&a, 110, 30);
+    for label in [
+        "[o] allow once",
+        "[s] allow for this session",
+        "[d] deny",
+        "[a] always allow",
+        "[i] deny and tell Oscar what to do instead",
+    ] {
+        assert!(shown.contains(label), "{label}: {shown}");
+    }
+    assert_eq!(key(&mut a, KeyCode::Char('o')), Action::Approve(true));
+    a.approval = Some(ask(true));
+    assert_eq!(key(&mut a, KeyCode::Char('d')), Action::Approve(false));
+    assert!(a.approval.is_none());
+
+    // `i`: type what to do instead; Enter denies with it.
+    a.approval = Some(ask(true));
+    assert_eq!(key(&mut a, KeyCode::Char('i')), Action::None);
+    assert!(a.approval.is_some(), "still asking");
+    typed(&mut a, "do a dry run");
+    a.on_event(Event::Paste(" first\nplease".into()));
+    assert!(screen(&a, 110, 30).contains("instead › do a dry run first please"));
+    // Letters type now; they choose nothing.
+    assert!(a.approval.is_some());
+    key(&mut a, KeyCode::Backspace);
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::DenyWithInstruction("do a dry run first pleas".into())
+    );
+    assert!(a.approval.is_none() && a.approval_note.is_none());
+    assert!(a.editor.is_empty(), "nothing reached the draft");
+
+    // Esc goes back to the choices; an empty instruction is a plain deny.
+    a.approval = Some(ask(false));
+    key(&mut a, KeyCode::Char('i'));
+    typed(&mut a, "x");
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
+    assert!(a.approval.is_some() && a.approval_note.is_none());
+    key(&mut a, KeyCode::Char('i'));
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::Approve(false));
+    // A dangerous command offers no session or always choice.
+    a.approval = Some(ask(false));
+    assert_eq!(key(&mut a, KeyCode::Char('a')), Action::None);
+    assert_eq!(key(&mut a, KeyCode::Char('s')), Action::None);
+    assert_eq!(ctrl(&mut a, 'c'), Action::Approve(false));
+}
+
+fn prompts() -> Vec<PromptEntry> {
+    [
+        "plan the trip",
+        "book the train\nsecond line",
+        "find a hotel",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, text)| PromptEntry {
+        id: format!("{}", i * 4 + 1),
+        text: text.to_string(),
+        reply: format!("reply {i}"),
+        at: format!("10:0{i}"),
+    })
+    .collect()
+}
+
+#[test]
+fn esc_twice_opens_the_browser_and_enter_edits_an_earlier_message() {
+    let mut a = app();
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::RewindEdit);
+    // The CLI opens the browser with the session's messages.
+    a.open_transcript(prompts());
+    let shown = screen(&a, 120, 30);
+    assert!(shown.contains("earlier messages"), "{shown}");
+    assert!(
+        shown.contains("› 10:02 find a hotel"),
+        "newest picked: {shown}"
+    );
+    assert!(shown.contains("book the train …"), "{shown}");
+    assert!(shown.contains("• reply 0"), "{shown}");
+    assert!(shown.contains("3 of 3"), "{shown}");
+    // Looking changes nothing; typing goes nowhere.
+    typed(&mut a, "zz");
+    assert!(a.editor.is_empty());
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Up);
+    assert_eq!(a.transcript.as_ref().unwrap().selected, 0);
+    key(&mut a, KeyCode::Down);
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::EditFrom {
+            id: "5".into(),
+            text: "book the train\nsecond line".into()
+        }
+    );
+    assert!(a.transcript.is_none());
+    assert_eq!(a.editor.text(), "book the train\nsecond line");
+    assert_eq!(a.editing_from.as_deref(), Some("5"));
+    assert!(screen(&a, 140, 30).contains("editing an earlier message"));
+    // Sending: the CLI forks there; the id stays for it to take.
+    key(&mut a, KeyCode::End);
+    typed(&mut a, " by night");
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::Submit("book the train\nsecond line by night".into())
+    );
+    assert_eq!(a.editing_from.as_deref(), Some("5"));
+}
+
+#[test]
+fn the_browser_forks_with_f_and_esc_esc_drops_an_edit() {
+    let mut a = app();
+    a.open_transcript(prompts());
+    assert_eq!(
+        key(&mut a, KeyCode::Char('f')),
+        Action::ForkFrom {
+            id: "9".into(),
+            text: "find a hotel".into()
+        }
+    );
+    assert!(a.transcript.is_none());
+    // Esc closes without a choice.
+    a.open_transcript(prompts());
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
+    assert!(a.transcript.is_none());
+    assert!(a.editing_from.is_none());
+    // An edit is dropped with Esc, Esc (or Ctrl-C).
+    a.open_transcript(prompts());
+    key(&mut a, KeyCode::Enter);
+    assert!(a.editing_from.is_some());
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Esc);
+    assert!(a.editing_from.is_none());
+    assert!(a.editor.is_empty());
+    a.open_transcript(prompts());
+    key(&mut a, KeyCode::Enter);
+    ctrl(&mut a, 'c');
+    assert!(a.editing_from.is_none() && a.editor.is_empty());
+    // Nothing to browse: a note instead.
+    a.open_transcript(Vec::new());
+    assert!(a.transcript.is_none());
+}
+
+#[test]
+fn ctrl_p_searches_commands_skills_and_quick_commands() {
+    let mut a = app();
+    assert_eq!(ctrl(&mut a, 'p'), Action::None);
+    let picker = a.picker.as_ref().expect("the palette");
+    assert!(picker.fuzzy);
+    // Letters in order are enough.
+    typed(&mut a, "cmprs");
+    let first = a.picker.as_ref().unwrap().visible()[0].id.clone();
+    assert_eq!(first, "/compress ");
+    // A command that takes arguments goes to the input box.
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::None);
+    assert_eq!(a.editor.text(), "/compress ");
+    assert!(a.picker.is_none());
+    // One that takes none runs.
+    a.editor.clear();
+    ctrl(&mut a, 'p');
+    typed(&mut a, "status");
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::Submit("/status".into())
+    );
+    // Skills and quick commands are there too.
+    ctrl(&mut a, 'p');
+    typed(&mut a, "deploy");
+    let shown = screen(&a, 120, 30);
+    assert!(shown.contains("/deploy-checklist"), "{shown}");
+    assert!(shown.contains("skill: steps before a deploy"), "{shown}");
+    key(&mut a, KeyCode::Esc);
+    ctrl(&mut a, 'p');
+    typed(&mut a, "gpu");
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::Submit("/gpu".into()));
+}
+
+fn clock() -> String {
+    "2026-11-23 14:02:05".into()
+}
+
+#[test]
+fn timestamps_show_beside_messages_when_asked() {
+    let mut a = app();
+    a.clock = Some(clock);
+    a.user("hello");
+    a.delta("hi there");
+    a.notice("a notice");
+    assert!(screen(&a, 100, 40).contains("you › hello"));
+    assert!(!screen(&a, 100, 40).contains("14:02"), "off by default");
+    a.timestamps = Timestamps::Time;
+    let shown = screen(&a, 100, 40);
+    assert!(shown.contains("14:02 you › hello"), "{shown}");
+    assert!(shown.contains("14:02 oscar › hi there"), "{shown}");
+    assert!(!shown.contains("14:02 a notice"));
+    a.timestamps = Timestamps::Full;
+    assert!(screen(&a, 100, 40).contains("2026-11-23 14:02:05 you › hello"));
+    assert_eq!(Timestamps::parse("FULL"), Some(Timestamps::Full));
+    assert_eq!(Timestamps::parse("sometimes"), None);
+}
+
+#[test]
+fn verbose_levels_hide_or_open_tool_cards() {
+    let mut a = app();
+    a.tool_call("write_file", "notes.md");
+    a.tool_result("write_file", true);
+    a.tool_output(
+        "write_file",
+        vec![oscar_tui::DiffLine::Added("first line".into())],
+        "wrote notes.md",
+    );
+    let normal = screen(&a, 100, 40);
+    assert!(normal.contains("✓ write_file  notes.md"));
+    assert!(normal.contains("+ first line"));
+    assert!(!normal.contains("wrote notes.md"));
+    a.tool_detail = ToolDetail::Brief;
+    let brief = screen(&a, 100, 40);
+    assert!(brief.contains("✓ write_file") && !brief.contains("+ first line"));
+    a.tool_detail = ToolDetail::Full;
+    assert!(screen(&a, 100, 40).contains("│ wrote notes.md"));
+    a.tool_detail = ToolDetail::Off;
+    assert!(!screen(&a, 100, 40).contains("write_file"));
+    assert_eq!(ToolDetail::Off.next(), ToolDetail::Brief);
+    assert_eq!(ToolDetail::Full.next(), ToolDetail::Off);
+    assert_eq!(ToolDetail::parse("verbose"), Some(ToolDetail::Full));
+}
+
+#[test]
+fn the_status_line_shows_branch_speed_cache_and_drops_fields_to_fit() {
+    let mut a = app();
+    a.status.branch = Some("main".into());
+    a.status.context = Some("42%".into());
+    a.status.tokens_per_sec = Some(38);
+    a.status.cache_hit = Some(63);
+    a.status.compressions = 2;
+    a.status.session_started = Some(std::time::Instant::now());
+    let wide = status_line(&a, 220);
+    for part in [
+        "/root/oscar-test-ws (main)",
+        "context 42%",
+        "38 tok/s",
+        "cache 63%",
+        "compressed 2×",
+        "up 0s",
+        "s-1",
+    ] {
+        assert!(wide.contains(part), "{part}: {wide}");
+    }
+    // Narrow: the least important fields go first; the model stays.
+    let narrow = status_line(&a, 70);
+    assert!(narrow.contains("deepseek-v4.1-flash"), "{narrow}");
+    assert!(narrow.contains("context 42%"), "{narrow}");
+    assert!(!narrow.contains("compressed"), "{narrow}");
+    assert!(!narrow.contains("cache"), "{narrow}");
+    // `status_fields` picks and orders them.
+    a.status.fields = vec!["context".into(), "model".into(), "branch".into()];
+    let picked = status_line(&a, 160);
+    assert!(
+        picked.contains("context 42% │ opencode-go · deepseek-v4.1-flash │ ⎇ main"),
+        "{picked}"
+    );
+    assert!(!picked.contains("approvals"), "{picked}");
+    // While busy, the turn's time.
+    a.status.fields.clear();
+    a.status.busy = true;
+    a.status.turn_started = Some(std::time::Instant::now());
+    assert!(status_line(&a, 220).contains("working 0s"));
+}
+
+#[test]
+fn the_context_field_is_coloured_by_how_full_the_window_is() {
+    use oscar_tui::ratatui::style::Color;
+    let colour_of = |label: &str| {
+        let mut a = app();
+        a.status.context = Some(label.into());
+        let mut terminal = Terminal::new(TestBackend::new(200, 10)).unwrap();
+        let theme = Theme::new(Depth::TrueColor);
+        terminal.draw(|f| oscar_tui::render(f, &a, &theme)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let y = (0..buffer.area.height)
+            .rev()
+            .find(|&y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .contains("context")
+            })
+            .unwrap();
+        let row: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol().to_string())
+            .collect();
+        let at = row.find(label).unwrap();
+        let x = row[..at].chars().count() as u16;
+        buffer[(x, y)].fg
+    };
+    let green = colour_of("12%");
+    let yellow = colour_of("64%");
+    let red = colour_of("91%");
+    assert!(matches!(green, Color::Rgb(..)));
+    assert_ne!(green, yellow);
+    assert_ne!(yellow, red);
+    assert_ne!(green, red);
+}
+
+#[test]
+fn leaving_prints_the_last_exchanges_as_text() {
+    let mut a = app();
+    for i in 1..=4 {
+        a.user(&format!("question {i}"));
+        a.delta(&format!("**answer** {i}"));
+    }
+    let theme = Theme::new(Depth::TrueColor);
+    let plain = oscar_tui::transcript_text(&a, &theme, 80, 2, false);
+    assert!(!plain.contains("question 2"), "{plain}");
+    assert!(plain.contains("you › question 3"), "{plain}");
+    assert!(plain.contains("oscar › answer 4"), "{plain}");
+    assert!(!plain.contains("\u{1b}["), "plain text");
+    assert!(!plain.contains("A I   A G E N T"), "no banner");
+    let coloured = oscar_tui::transcript_text(&a, &theme, 80, 1, true);
+    assert!(coloured.contains("\u{1b}[") && coloured.contains("question 4"));
+    assert!(!coloured.contains("question 3"));
+    assert_eq!(oscar_tui::transcript_text(&a, &theme, 80, 0, false), "");
+    assert_eq!(
+        oscar_tui::transcript_text(&app(), &theme, 80, 5, false),
+        "",
+        "nothing said yet"
+    );
+}
+
+#[test]
+fn focus_changes_are_remembered() {
+    let mut a = app();
+    assert_eq!(a.focused, None);
+    a.on_event(Event::FocusLost);
+    assert_eq!(a.focused, Some(false));
+    a.on_event(Event::FocusGained);
+    assert_eq!(a.focused, Some(true));
+}

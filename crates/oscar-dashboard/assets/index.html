@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Oscar</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#status">oscar</a>
+    <span id="version" class="dim version"></span>
+    <nav id="nav">
+      <a href="#status">Status</a>
+      <a href="#chat">Chat</a>
+      <a href="#sessions">Sessions</a>
+      <a href="#analytics">Analytics</a>
+      <a href="#jobs">Jobs</a>
+      <a href="#skills">Skills</a>
+      <a href="#mcp">MCP</a>
+      <a href="#channels">Channels</a>
+      <a href="#gateway">Gateway</a>
+      <a href="#hooks">Hooks</a>
+      <a href="#plugins">Plugins</a>
+      <a href="#memory">Memory</a>
+      <a href="#config">Config</a>
+      <a href="#profiles">Profiles</a>
+      <a href="#logs">Logs</a>
+    </nav>
+    <span class="grow"></span>
+    <button id="signout" type="button">Sign out</button>
+  </header>
+  <div id="readonly" class="readonly-bar" role="status" hidden>
+    <span id="readonly-text"></span> <a href="#profiles">Profiles</a>
+  </div>
+  <div id="banner" class="banner" role="alert" hidden>
+    <span id="banner-text"></span>
+    <button id="banner-close" type="button" class="banner-close" aria-label="Dismiss">×</button>
+  </div>
+  <main id="view"></main>
+</body>
+</html>

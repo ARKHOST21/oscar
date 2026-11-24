@@ -1,0 +1,396 @@
+use async_trait::async_trait;
+use oscar_gateway::{Access, Approval, Approvals, GatewayError, Resolve, Transport};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+struct Echo {
+    sent: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Transport for Echo {
+    async fn send(&self, _room: &str, text: &str) -> Result<String, GatewayError> {
+        self.sent.lock().unwrap().push(text.to_string());
+        Ok("$approval-msg".into())
+    }
+}
+
+fn access() -> Access {
+    let mut a = Access::default();
+    a.allowed_users.insert("@alice:test".into());
+    a
+}
+
+fn broker(timeout: Duration) -> (Arc<Approvals>, Arc<Mutex<Vec<String>>>) {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let transport: Arc<dyn Transport> = Arc::new(Echo { sent: sent.clone() });
+    (Approvals::new(transport, timeout), sent)
+}
+
+#[tokio::test]
+async fn authorized_allow_is_applied() {
+    let (approvals, sent) = broker(Duration::from_secs(5));
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("!room", "bash", "ls").await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert!(sent.lock().unwrap()[0].contains("bash"));
+
+    let outcome = approvals.resolve(&access(), "!room", "@alice:test", "$approval-msg", true);
+    assert_eq!(outcome, Resolve::Applied);
+    assert_eq!(ask.await.unwrap(), Approval::Allow);
+}
+
+/// The bot pre-seeds ✅/❌ on its own prompt. With every user allowed, those
+/// reactions must still never approve anything.
+#[tokio::test]
+async fn the_bots_own_reaction_never_approves_even_when_everyone_is_allowed() {
+    let (approvals, _) = broker(Duration::from_millis(150));
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("!room", "bash", "rm -rf build").await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let open = Access {
+        allow_all_users: true,
+        own_user: Some("@oscar:test".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        approvals.resolve(&open, "!room", "@oscar:test", "$approval-msg", true),
+        Resolve::Unauthorized
+    );
+    match ask.await.unwrap() {
+        Approval::Deny(reason) => assert!(reason.contains("timed out"), "{reason}"),
+        other => panic!("the bot approved its own request: {other:?}"),
+    }
+    let message = oscar_gateway::Inbound {
+        platform: "matrix".into(),
+        room: "!room".into(),
+        sender: "@oscar:test".into(),
+        text: "hello".into(),
+        thread: None,
+        mentioned: true,
+        event_id: Some("$own".into()),
+        media: None,
+        meta: Default::default(),
+    };
+    assert!(matches!(
+        open.admit(&message),
+        oscar_gateway::Admission::Ignored(_)
+    ));
+}
+
+#[tokio::test]
+async fn unauthorized_sender_cannot_approve() {
+    let (approvals, _) = broker(Duration::from_millis(120));
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("!room", "bash", "rm -rf /").await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    assert_eq!(
+        approvals.resolve(&access(), "!room", "@mallory:test", "$approval-msg", true),
+        Resolve::Unauthorized
+    );
+    // Still pending, so the timeout decides — and it denies.
+    match ask.await.unwrap() {
+        Approval::Deny(reason) => assert!(reason.contains("timed out"), "{reason}"),
+        other => panic!("unauthorized reaction was accepted: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn unknown_target_and_wrong_room_are_ignored() {
+    let (approvals, _) = broker(Duration::from_millis(120));
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("!room", "bash", "ls").await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    assert_eq!(
+        approvals.resolve(&access(), "!room", "@alice:test", "$other", true),
+        Resolve::Unknown
+    );
+    assert_eq!(
+        approvals.resolve(
+            &access(),
+            "!wrong-room",
+            "@alice:test",
+            "$approval-msg",
+            true
+        ),
+        Resolve::Unknown
+    );
+    assert!(matches!(ask.await.unwrap(), Approval::Deny(_)));
+}
+
+#[tokio::test]
+async fn explicit_deny_wins() {
+    let (approvals, _) = broker(Duration::from_secs(5));
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("!room", "bash", "ls").await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        approvals.resolve(&access(), "!room", "@alice:test", "$approval-msg", false),
+        Resolve::Applied
+    );
+    assert!(matches!(ask.await.unwrap(), Approval::Deny(_)));
+}
+
+struct Seeded {
+    reactions: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+#[async_trait]
+impl Transport for Seeded {
+    async fn send(&self, _room: &str, _text: &str) -> Result<String, GatewayError> {
+        Ok("$approval-msg".into())
+    }
+
+    async fn react(&self, _room: &str, target: &str, key: &str) -> Result<(), GatewayError> {
+        self.reactions
+            .lock()
+            .unwrap()
+            .push((target.to_string(), key.to_string()));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn approval_message_is_seeded_with_both_options() {
+    let reactions = Arc::new(Mutex::new(Vec::new()));
+    let transport: Arc<dyn Transport> = Arc::new(Seeded {
+        reactions: reactions.clone(),
+    });
+    let approvals = Approvals::new(transport, Duration::from_millis(200));
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move {
+            approvals
+                .request("!room", "write_file", "{\"path\":\"x\"}")
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let seeded = reactions.lock().unwrap().clone();
+    assert_eq!(
+        seeded,
+        vec![
+            ("$approval-msg".to_string(), "✅".to_string()),
+            // Allow for the rest of the session (the third option).
+            ("$approval-msg".to_string(), "🔁".to_string()),
+            ("$approval-msg".to_string(), "❌".to_string())
+        ]
+    );
+    // The bot's own seeded reactions are not from an allowed user; only the
+    // human's reaction resolves it.
+    assert_eq!(
+        approvals.resolve(&access(), "!room", "@oscar:test", "$approval-msg", true),
+        Resolve::Unauthorized
+    );
+    assert_eq!(
+        approvals.resolve(&access(), "!room", "@alice:test", "$approval-msg", true),
+        Resolve::Applied
+    );
+    assert_eq!(ask.await.unwrap(), Approval::Allow);
+}
+
+#[tokio::test]
+async fn the_waiting_approval_can_be_found_by_room_for_text_answers() {
+    let (approvals, _) = broker(Duration::from_secs(5));
+    assert_eq!(approvals.pending_for_room("!room"), None);
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("!room", "bash", "ls").await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(approvals.pending_for_room("!other"), None);
+    let target = approvals.pending_for_room("!room").expect("waiting");
+    assert_eq!(
+        approvals.resolve(&access(), "!room", "@alice:test", &target, false),
+        Resolve::Applied
+    );
+    assert!(matches!(ask.await.unwrap(), Approval::Deny(_)));
+    assert_eq!(approvals.pending_for_room("!room"), None);
+}
+
+#[tokio::test]
+async fn a_session_answer_is_offered_as_a_third_pill_and_reported() {
+    use oscar_gateway::Choice;
+    let reacted = Arc::new(Mutex::new(Vec::new()));
+    struct Pills {
+        reacted: Arc<Mutex<Vec<String>>>,
+    }
+    #[async_trait]
+    impl Transport for Pills {
+        async fn send(&self, _room: &str, _text: &str) -> Result<String, GatewayError> {
+            Ok("$approval-msg".into())
+        }
+        async fn react(&self, _room: &str, _target: &str, key: &str) -> Result<(), GatewayError> {
+            self.reacted.lock().unwrap().push(key.to_string());
+            Ok(())
+        }
+    }
+    let transport: Arc<dyn Transport> = Arc::new(Pills {
+        reacted: reacted.clone(),
+    });
+    let approvals = Approvals::new(transport, Duration::from_secs(5));
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("!room", "bash", "cargo test").await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(*reacted.lock().unwrap(), vec!["✅", "🔁", "❌"]);
+    approvals.resolve_choice(
+        &access(),
+        "!room",
+        "@alice:test",
+        "$approval-msg",
+        Choice::Session,
+    );
+    assert_eq!(ask.await.unwrap(), Approval::AllowSession);
+
+    // A dangerous command gets two pills, and 🔁 counts only once.
+    reacted.lock().unwrap().clear();
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move {
+            approvals
+                .request_with("!room", "bash", "rm -rf build", false)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(*reacted.lock().unwrap(), vec!["✅", "❌"]);
+    approvals.resolve_choice(
+        &access(),
+        "!room",
+        "@alice:test",
+        "$approval-msg",
+        Choice::Session,
+    );
+    assert_eq!(ask.await.unwrap(), Approval::Allow, "not remembered");
+}
+
+/// A platform with buttons: the options are sent with the message, each
+/// carrying the prompt's token.
+struct Buttons {
+    offers: Arc<Mutex<Vec<oscar_gateway::chat::Offers>>>,
+    texts: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Transport for Buttons {
+    async fn send(&self, _room: &str, _text: &str) -> Result<String, GatewayError> {
+        panic!("a platform with buttons sends prompts with send_choices");
+    }
+    fn command_prefix(&self) -> &'static str {
+        "/"
+    }
+    fn has_buttons(&self) -> bool {
+        true
+    }
+    async fn send_choices(
+        &self,
+        _room: &str,
+        text: &str,
+        offers: &oscar_gateway::chat::Offers,
+    ) -> Result<String, GatewayError> {
+        self.texts.lock().unwrap().push(text.to_string());
+        self.offers.lock().unwrap().push(offers.clone());
+        Ok("77".into())
+    }
+}
+
+#[tokio::test]
+async fn a_button_counts_only_with_its_token_on_its_message_from_an_allowed_user() {
+    let offers = Arc::new(Mutex::new(Vec::new()));
+    let texts = Arc::new(Mutex::new(Vec::new()));
+    let transport: Arc<dyn Transport> = Arc::new(Buttons {
+        offers: offers.clone(),
+        texts: texts.clone(),
+    });
+    let approvals = Approvals::new(transport, Duration::from_secs(5));
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("5", "bash", "cargo test").await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let sent = offers.lock().unwrap()[0].clone();
+    let ids: Vec<&str> = sent.options.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, vec!["once", "session", "deny"]);
+    let text = texts.lock().unwrap()[0].clone();
+    assert!(
+        text.contains("/approve") && !text.contains("!approve"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("✅ allow once"),
+        "buttons carry their own labels: {text}"
+    );
+
+    let token = sent.token.as_str();
+    let mut access = access();
+    access.own_user = Some("99".into());
+    assert_eq!(
+        approvals.resolve_offer(&access, "5", "@mallory:test", "77", token, "once"),
+        Resolve::Unauthorized
+    );
+    assert_eq!(
+        approvals.resolve_offer(&access, "5", "99", "77", token, "once"),
+        Resolve::Unauthorized,
+        "the bot itself never approves"
+    );
+    assert_eq!(
+        approvals.resolve_offer(&access, "5", "@alice:test", "77", "a-forged", "once"),
+        Resolve::Unknown
+    );
+    assert_eq!(
+        approvals.resolve_offer(&access, "5", "@alice:test", "78", token, "once"),
+        Resolve::Unknown,
+        "another message"
+    );
+    assert_eq!(
+        approvals.resolve_offer(&access, "other", "@alice:test", "77", token, "once"),
+        Resolve::Unknown,
+        "another room"
+    );
+    assert_eq!(
+        approvals.resolve_offer(&access, "5", "@alice:test", "77", token, "maybe"),
+        Resolve::Unknown
+    );
+    assert_eq!(
+        approvals.resolve_offer(&access, "5", "@alice:test", "77", token, "session"),
+        Resolve::Applied
+    );
+    assert_eq!(ask.await.unwrap(), Approval::AllowSession);
+    assert_eq!(
+        approvals.resolve_offer(&access, "5", "@alice:test", "77", token, "once"),
+        Resolve::Unknown,
+        "answered once only"
+    );
+
+    // Dangerous: allow or deny, nothing for the session.
+    let ask = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request_with("5", "bash", "rm -rf /", false).await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let sent = offers.lock().unwrap()[1].clone();
+    let ids: Vec<&str> = sent.options.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, vec!["once", "deny"]);
+    assert_eq!(
+        approvals.resolve_offer(&access, "5", "@alice:test", "77", &sent.token, "deny"),
+        Resolve::Applied
+    );
+    assert!(matches!(ask.await.unwrap(), Approval::Deny(_)));
+}

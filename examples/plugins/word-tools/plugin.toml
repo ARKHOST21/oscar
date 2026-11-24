@@ -1,0 +1,33 @@
+# An example Oscar plugin: one Lua tool, one skill, one hook and one
+# command alias. Install it with
+#   oscar plugins install examples/plugins/word-tools
+name = "word-tools"
+version = "1.0.0"
+description = "Count the words, lines and characters of workspace files."
+author = "Oscar"
+license = "MIT"
+min_oscar = "0.0.1"
+# Tools may be named words_… (as well as plugin_word_tools_…).
+namespace = "words"
+
+[permissions]
+# Its Lua tool reads workspace files (the fs.read capability).
+files = "read"
+# The one program it runs: its hook script.
+commands = ["hooks/log-turn.sh"]
+# The one event that script watches.
+hooks = ["turn_end"]
+
+[[hooks]]
+event = "turn_end"
+command = "hooks/log-turn.sh"
+timeout = 5
+
+[[commands]]
+name = "wc"
+description = "Count the words of a workspace file"
+prompt = "Use the words_count tool on {args} and give me the counts in one short line."
+
+[config]
+# How many of the most frequent words words_count lists.
+top = 5

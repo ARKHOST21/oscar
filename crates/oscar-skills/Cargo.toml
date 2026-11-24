@@ -1,0 +1,25 @@
+[package]
+name = "oscar-skills"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { workspace = true, features = ["serde"] }
+# Skill archives (zip deflate, tar.gz) for `oscar skills install`; the pure
+# Rust backend (already in the binary through image decoding).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures-util = { workspace = true }
+oscar-core = { workspace = true }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+oscar-net = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+oscar-testkit = { workspace = true }
+tokio = { workspace = true }

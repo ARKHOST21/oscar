@@ -1,0 +1,32 @@
+//! Oscar's full-screen terminal interface (ratatui + crossterm).
+//!
+//! A client of the same runtime as every other surface: it gets
+//! no capability the line chat or the gateway lacks and cannot bypass the
+//! approval gate. This crate holds only the UI — state, keys, rendering,
+//! completion; `oscar-cli` wires it to the agent.
+
+#![forbid(unsafe_code)]
+
+pub mod app;
+pub mod complete;
+pub mod diff;
+pub mod editor;
+pub mod image_view;
+pub mod markdown;
+pub mod theme;
+pub mod view;
+
+pub use app::{
+    Action, App, ApprovalView, BusyMode, ClarifyQuestion, ClarifyView, DOCK_LINGER_SECS, DiffLine,
+    EditorMode, Entry, HistorySearch, Masked, Monitor, PALETTE_PURPOSE, PASTE_CHARS, PASTE_LINES,
+    PastedText, PickerItem, PickerView, PromptEntry, SecretFieldView, SecretView, Status,
+    Timestamps, ToolBody, ToolDetail, ToolState, TranscriptView, VoiceState, WorkItem, WorkKind,
+    WorkState, sanitize,
+};
+pub use complete::{ALIASES, COMMANDS, Completer, PathSource, Suggestion, closest, normalize};
+pub use ratatui;
+pub use theme::{
+    BRANDING_KEYS, Branding, Depth, Role, SKIN_KEYS, Theme, ThemeName, background_is_light,
+    colorfgbg_is_light, register_skin, xterm256_of,
+};
+pub use view::{LOGO, LOGO_WIDTH, STATUS_FIELDS, TAGLINE, render, transcript_text};

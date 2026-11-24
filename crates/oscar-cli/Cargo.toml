@@ -1,0 +1,86 @@
+[package]
+name = "oscar-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "oscar"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+oscar-acp = { workspace = true }
+oscar-api = { workspace = true }
+oscar-approval = { workspace = true }
+oscar-core = { workspace = true }
+oscar-cron = { workspace = true }
+oscar-dashboard = { workspace = true }
+oscar-gateway = { workspace = true }
+oscar-harness = { workspace = true }
+oscar-matrix = { workspace = true }
+oscar-telegram = { workspace = true }
+oscar-discord = { workspace = true }
+oscar-lua = { workspace = true }
+oscar-learn = { workspace = true }
+oscar-browser = { workspace = true }
+oscar-mcp = { workspace = true }
+oscar-plugins = { workspace = true }
+oscar-providers = { workspace = true }
+oscar-skills = { workspace = true }
+oscar-state = { workspace = true }
+oscar-tools = { workspace = true }
+oscar-tui = { workspace = true }
+oscar-vault = { workspace = true }
+futures-util = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["net", "signal"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+zeroize = { workspace = true }
+# Operations: `oscar update` (release downloads, checksums, signatures),
+# `oscar backup`/`restore` (tar.gz), `oscar completion`, rotating logs.
+clap_complete = "4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+minisign-verify = "0.2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+oscar-net = { workspace = true }
+rusqlite = { workspace = true }
+rustix = { version = "1", default-features = false, features = ["std", "stdio", "pipe", "process", "event"] }
+# The line chat's line editor (history, completion, multi-line input,
+# reverse search). Pure Rust; no file-history or clipboard features.
+rustyline = { version = "19", default-features = false, features = ["custom-bindings"] }
+sha2 = "0.11"
+# `oscar voice setup` checks whisper.cpp models against their published
+# SHA-1 checksums (already in the dependency graph through the vault).
+sha1 = "0.11"
+tar = { version = "0.4", default-features = false }
+# Webhook triggers in `oscar gateway serve`: the same HTTP/1 server crates
+# the API server (oscar-api) uses.
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# `/copy` through the terminal (OSC 52) when no clipboard program is there.
+base64 = "0.22"
+# Writes to config.toml keep the owner's comments, blank lines and order
+# (config_edit.rs). Pure Rust; already in the graph through `toml`'s parser.
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+
+[dev-dependencies]
+oscar-testkit = { workspace = true }
+# Signs fake releases in the update tests (minisign format, Ed25519).
+base64 = "0.22"
+ed25519-dalek = "3"
+oscar-vault = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# The full-screen chat on a pseudo-terminal in the input tests (already in
+# the dependency graph through oscar-tools).
+pty-process = "0.5"
+# The fake Discord gateway in the end-to-end tests.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

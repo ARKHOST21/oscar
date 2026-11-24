@@ -1,0 +1,455 @@
+//! The full-screen chat on a pseudo-terminal, with a scripted model and a
+//! terminal that answers like kitty: the extended keyboard is pushed and
+//! always popped, Shift+Enter makes a new line, Ctrl+G edits the draft in
+//! `$EDITOR`, `!command` runs a command, Ctrl+R searches the history,
+//! Ctrl+Z gives the terminal back and takes it again, and what was sent is
+//! in `$OSCAR_HOME/history` (0600).
+
+#![cfg(target_os = "linux")]
+
+mod chat_support;
+
+use chat_support::{fresh_dir, last_user, scripted};
+use serde_json::json;
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The messages the model was sent, as typed.
+static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Echoes the last message on one line (new lines as ` | `), and keeps it.
+fn model() -> String {
+    scripted(|body| {
+        let last = last_user(body);
+        let first = last.split("\n\n[").next().unwrap_or("").to_string();
+        SENT.lock().unwrap().push(first.clone());
+        json!({"content": format!("echo: {}", first.replace('\n', " | "))})
+    })
+}
+
+/// Wait until the model was sent `text` (and its reply has had a moment
+/// to arrive).
+fn wait_sent(text: &str, within: Duration) {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if SENT.lock().unwrap().iter().any(|m| m == text) {
+            std::thread::sleep(Duration::from_millis(500));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never sent: {text:?}; sent: {:?}", SENT.lock().unwrap());
+}
+
+/// Wait until `path` holds `text`.
+fn wait_file(path: &std::path::Path, text: &str, within: Duration) {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if std::fs::read_to_string(path).is_ok_and(|t| t.contains(text)) {
+            std::thread::sleep(Duration::from_millis(300));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("{} never held {text:?}", path.display());
+}
+
+/// The screen's text, escape sequences removed.
+fn plain(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            Some('[') => {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                for c in chars.by_ref() {
+                    if c == '\u{7}' {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                chars.next();
+            }
+        }
+    }
+    out
+}
+
+struct Screen {
+    raw: Arc<Mutex<Vec<u8>>>,
+    pty: pty_process::blocking::Pty,
+}
+
+impl Screen {
+    fn raw(&self) -> String {
+        String::from_utf8_lossy(&self.raw.lock().unwrap()).into_owned()
+    }
+
+    fn text(&self) -> String {
+        plain(&self.raw.lock().unwrap())
+    }
+
+    /// Wait until `what` is on screen. Blanks are left out on both sides:
+    /// the screen moves the cursor over them instead of writing them.
+    fn wait_for(&self, what: &str, within: Duration) {
+        let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let what = squeeze(what);
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if squeeze(&self.text()).contains(&what) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("`{what}` never showed; the screen:\n{}", self.text());
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        self.pty.write_all(bytes).unwrap();
+        self.pty.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    fn typed(&mut self, text: &str) {
+        for c in text.chars() {
+            let mut buf = [0u8; 4];
+            self.send(c.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+}
+
+#[test]
+fn the_full_screen_chat_edits_runs_suspends_and_gives_the_terminal_back() {
+    let dir = fresh_dir("tui-input");
+    let model = model();
+    let editor = dir.join("fake-editor");
+    let edited = dir.join("edited");
+    oscar_testkit::write_executable(
+        &editor,
+        format!(
+            "#!/bin/sh\nprintf 'from-editor\\n' >> \"$1\"\ntouch '{}'\n",
+            edited.display()
+        ),
+    );
+    let (pty, pts) = pty_process::blocking::open().unwrap();
+    pty.resize(pty_process::Size::new(40, 140)).unwrap();
+    let mut child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_oscar"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TERM", "xterm-256color")
+        .env("HOME", &dir)
+        .env("OSCAR_HOME", dir.join("home"))
+        .env("OSCAR_WORKSPACE", dir.join("ws"))
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", &model)
+        .env("OSCAR_MODEL", "fake")
+        .env("OSCAR_REVIEW", "0")
+        .env("OSCAR_SESSION_TITLES", "off")
+        .env("EDITOR", &editor)
+        .arg("chat")
+        .spawn(pts)
+        .unwrap();
+    let raw = Arc::new(Mutex::new(Vec::new()));
+    // Read the screen; answer the keyboard query like a kitty-protocol
+    // terminal (flags, then the device attributes).
+    let reader = {
+        let raw = raw.clone();
+        let fd = pty.as_fd_owned();
+        std::thread::spawn(move || {
+            let mut file = std::fs::File::from(fd);
+            let mut answered = false;
+            let mut buf = [0u8; 8192];
+            loop {
+                match file.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut raw = raw.lock().unwrap();
+                        raw.extend_from_slice(&buf[..n]);
+                        if !answered && String::from_utf8_lossy(&raw).contains("\u{1b}[?u") {
+                            answered = true;
+                            let _ = file.write_all(b"\x1b[?0u\x1b[?62;22c");
+                        }
+                    }
+                }
+            }
+        })
+    };
+    let mut screen = Screen { raw, pty };
+    screen.wait_for("Ask Oscar anything", Duration::from_secs(20));
+    assert!(
+        screen.raw().contains("\u{1b}[>5u"),
+        "the extended keyboard was pushed"
+    );
+
+    // Shift+Enter (as kitty sends it) makes a new line.
+    screen.typed("line one");
+    screen.send(b"\x1b[13;2u");
+    screen.typed("line two");
+    screen.send(b"\r");
+    wait_sent("line one\nline two", Duration::from_secs(20));
+    screen.wait_for("echo: line one | line two", Duration::from_secs(10));
+
+    // Ctrl+G: the draft in $EDITOR, back in the input box; Enter sends it.
+    screen.typed("draft");
+    screen.send(b"\x07");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !edited.exists() {
+        assert!(Instant::now() < deadline, "the editor never ran");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    screen.send(b"\r");
+    wait_sent("draft\nfrom-editor", Duration::from_secs(20));
+
+    // `!command` runs it yourself; no model turn.
+    screen.typed("!echo shell-ok-$((40+2))");
+    screen.send(b"\r");
+    let audit = dir.join("home").join("audit").join("commands.jsonl");
+    wait_file(&audit, "user_command", Duration::from_secs(20));
+    assert!(
+        !SENT.lock().unwrap().iter().any(|m| m.contains("shell-ok")),
+        "no model turn"
+    );
+
+    // Ctrl+R finds it again; Esc leaves the draft alone.
+    screen.send(b"\x12");
+    screen.typed("shell-ok");
+    screen.wait_for("history search", Duration::from_secs(5));
+    screen.send(b"\x1b");
+
+    // Ctrl+Z gives the terminal back (keyboard popped, screen left) and
+    // takes it again when running on. Here the signal is not acted on (no
+    // shell does job control for this session); SIGCONT covers the case
+    // where it is.
+    let before = screen.raw().matches("\u{1b}[<1u").count();
+    screen.send(b"\x1a");
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = std::process::Command::new("kill")
+        .args(["-CONT", &child.id().to_string()])
+        .status();
+    screen.wait_for("Oscar is suspended", Duration::from_secs(5));
+    assert!(screen.raw().matches("\u{1b}[<1u").count() > before);
+    screen.typed("after");
+    screen.send(b"\r");
+    wait_sent("after", Duration::from_secs(20));
+
+    // Ctrl+D on an empty prompt leaves.
+    screen.send(b"\x04");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "did not leave:\n{}",
+            screen.text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success());
+    drop(screen.pty);
+    let _ = reader.join();
+    let raw = String::from_utf8_lossy(&screen.raw.lock().unwrap()).into_owned();
+    // Every push of the extended keyboard was popped.
+    let pushed = raw.matches("\u{1b}[>5u").count();
+    let popped = raw.matches("\u{1b}[<1u").count();
+    assert!(
+        pushed >= 3,
+        "pushed at start, after the editor and after Ctrl+Z"
+    );
+    assert_eq!(pushed, popped, "always popped");
+    assert!(raw.ends_with_alt_screen_left(), "the screen was given back");
+
+    // What was sent is in the shared history, privately.
+    let history = dir.join("home").join("history");
+    let saved = std::fs::read_to_string(&history).unwrap();
+    for entry in [
+        "line one\\nline two",
+        "draft\\nfrom-editor",
+        "!echo shell-ok-$((40+2))",
+        "after",
+    ] {
+        assert!(saved.lines().any(|l| l == entry), "{entry} in\n{saved}");
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&history).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // The draft file the editor saw is gone.
+    let tmp = dir.join("home").join("tmp");
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Start `oscar <args>` on a pseudo-terminal in `dir`, with `model`; the
+/// screen and the child.
+fn start(dir: &std::path::Path, model: &str, args: &[&str]) -> (Screen, std::process::Child) {
+    let (pty, pts) = pty_process::blocking::open().unwrap();
+    pty.resize(pty_process::Size::new(40, 140)).unwrap();
+    let child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_oscar"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TERM", "xterm-256color")
+        .env("HOME", dir)
+        .env("OSCAR_HOME", dir.join("home"))
+        .env("OSCAR_WORKSPACE", dir.join("ws"))
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", model)
+        .env("OSCAR_MODEL", "fake")
+        .env("OSCAR_REVIEW", "0")
+        .env("OSCAR_SESSION_TITLES", "off")
+        .args(args)
+        .spawn(pts)
+        .unwrap();
+    let raw = Arc::new(Mutex::new(Vec::new()));
+    {
+        let raw = raw.clone();
+        let mut file = std::fs::File::from(pty.as_fd_owned());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = file.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                raw.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+    }
+    (Screen { raw, pty }, child)
+}
+
+fn wait_exit(child: &mut std::process::Child, screen: &Screen) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "did not leave:\n{}",
+            screen.text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn the_line_chat_edits_with_shared_history_completion_and_multi_line_input() {
+    let dir = fresh_dir("line-editor");
+    let model = model();
+    // What the full-screen chat sent earlier.
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    std::fs::write(dir.join("home").join("history"), "an earlier question\n").unwrap();
+    let (mut screen, mut child) = start(&dir, &model, &["--line", "chat"]);
+    screen.wait_for("you ›", Duration::from_secs(20));
+    // ↑ brings back the shared history.
+    screen.send(b"\x1b[A");
+    screen.send(b"\r");
+    wait_sent("an earlier question", Duration::from_secs(20));
+    // A trailing backslash, Alt+Enter and Ctrl+J continue on a new line.
+    screen.typed("first\\");
+    screen.send(b"\r");
+    screen.typed("second");
+    screen.send(b"\r");
+    wait_sent("first\nsecond", Duration::from_secs(20));
+    screen.typed("alpha");
+    screen.send(b"\x1b\r");
+    screen.typed("beta");
+    screen.send(b"\n");
+    screen.typed("gamma");
+    screen.send(b"\r");
+    wait_sent("alpha\nbeta\ngamma", Duration::from_secs(20));
+    // Tab completes commands (a prefix only one command has: `/hel` also
+    // starts the bundled skill helixnotes).
+    screen.typed("/sugg");
+    screen.send(b"\t");
+    screen.send(b"\r");
+    screen.wait_for("Suggestions are off", Duration::from_secs(10));
+    // Ctrl+R finds an earlier line; Enter sends it.
+    screen.send(b"\x12");
+    screen.typed("alph");
+    screen.send(b"\r");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while SENT
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| *m == "alpha\nbeta\ngamma")
+        .count()
+        < 2
+    {
+        assert!(Instant::now() < deadline, "Ctrl+R did not send it again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    // Shell mode works here too.
+    screen.typed("!echo line-shell-$((6*7))");
+    screen.send(b"\r");
+    screen.wait_for("line-shell-42", Duration::from_secs(20));
+    // Ctrl+C clears a line; on an empty line, twice leaves.
+    screen.typed("not sent");
+    screen.send(b"\x03");
+    screen.send(b"\x03");
+    screen.wait_for("Ctrl-C again leaves", Duration::from_secs(5));
+    screen.send(b"\x03");
+    let status = wait_exit(&mut child, &screen);
+    assert!(status.success(), "{}", screen.text());
+    assert!(!SENT.lock().unwrap().iter().any(|m| m.contains("not sent")));
+    // What was typed went to the shared history, the old entry kept.
+    let saved = std::fs::read_to_string(dir.join("home").join("history")).unwrap();
+    for entry in [
+        "an earlier question",
+        "first\\nsecond",
+        "alpha\\nbeta\\ngamma",
+        "/suggestions",
+        "!echo line-shell-$((6*7))",
+    ] {
+        assert!(saved.lines().any(|l| l == entry), "{entry} in\n{saved}");
+    }
+    assert!(!saved.contains("not sent"));
+    // `/quit` leaves too.
+    let (mut screen, mut child) = start(&dir, &model, &["--line", "chat"]);
+    screen.wait_for("you ›", Duration::from_secs(20));
+    screen.typed("/quit");
+    screen.send(b"\r");
+    assert!(wait_exit(&mut child, &screen).success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+trait AltScreen {
+    fn ends_with_alt_screen_left(&self) -> bool;
+}
+
+impl AltScreen for String {
+    /// The last alternate-screen switch is the one leaving it.
+    fn ends_with_alt_screen_left(&self) -> bool {
+        let left = self.rfind("\u{1b}[?1049l");
+        let entered = self.rfind("\u{1b}[?1049h");
+        matches!((left, entered), (Some(l), Some(e)) if l > e)
+    }
+}
+
+trait OwnedFd {
+    fn as_fd_owned(&self) -> std::os::fd::OwnedFd;
+}
+
+impl OwnedFd for pty_process::blocking::Pty {
+    fn as_fd_owned(&self) -> std::os::fd::OwnedFd {
+        use std::os::fd::AsFd;
+        self.as_fd().try_clone_to_owned().unwrap()
+    }
+}

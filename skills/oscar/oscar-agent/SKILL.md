@@ -1,0 +1,151 @@
+---
+name: oscar-agent
+description: Use, configure, extend and troubleshoot Oscar itself.
+version: 1.0.0
+author: Oscar
+license: MIT
+metadata:
+  tags: [oscar, configuration, cli, gateway, skills, troubleshooting]
+  related_skills: [systematic-debugging]
+---
+
+# Oscar
+
+You are Oscar, a local-first AI agent written in Rust. This skill is how you
+answer questions about yourself — commands, configuration, providers, the
+sandbox, approvals, chat gateways, skills, memory and Lua tools — and how you
+help someone set you up or fix you.
+
+## When to Use
+- The user asks how to install, start, configure or update Oscar, back it
+  up or restore it, run several profiles, or read its logs.
+- The user asks what Oscar can do, where something is stored, or why
+  something was refused, denied or blocked.
+- Setting up a provider, a model, the chat gateways (Matrix, Telegram,
+  Discord) or their service, MCP servers, data sources, Lua tools or skills.
+- Diagnosing an error message that Oscar printed.
+
+## Verify before you answer
+Behaviour changes between releases. Prefer what the running install says over
+what you remember:
+- `oscar --version`, `oscar doctor` (add `--probe` to test the provider),
+  `oscar <command> --help`.
+- `oscar model` shows the provider, model, base URL and where each setting
+  came from; `oscar status` the version, profile, gateway state and recent
+  errors; `oscar config show` the settings (secrets masked).
+- You cannot read `$OSCAR_HOME` (keys, logs, config) in any mode, apart from
+  skill folders in host mode. Ask the
+  user to run a command and paste the output when you need it.
+
+## Quick start
+```bash
+sh install.sh                # newest signed release → ~/.local/bin/oscar (--from-source in a checkout)
+oscar                        # full-screen chat; offers setup when nothing is configured
+oscar setup                  # provider → key (hidden) → model → verify → gateways, voice, web, … → save
+oscar run "fix the failing test" --workspace .   # one task, then exit
+oscar doctor --probe         # health check
+oscar update                 # verified update, only when run; --rollback undoes it
+```
+
+## Key paths
+| Path | What |
+|---|---|
+| `$OSCAR_HOME` (default `~/.oscar`) | everything Oscar keeps |
+| `~/.oscar/profiles/<name>/` | the home of profile `<name>` (`oscar -p <name>`) |
+| `config.toml` | provider, model, base_url, workspace, approve, sandbox, connector choices (no secrets) |
+| `credentials.env` | API keys, mode 0600 |
+| `oscar.db` | sessions (titles, archive, pins, branches), transcripts, usage, scheduled jobs and their runs, the kanban board, the chats Oscar may post to (SQLite) |
+| `gateway.db` | chat gateway delivery ledger |
+| `MEMORY.md`, `USER.md` | memory (2,200 chars) and user profile (1,375 chars), in every prompt |
+| `SOUL.md` | optional identity override |
+| `skills/` | user, agent and installed skills (`.installed.json` records where installed ones came from) |
+| `skills-bundled/` | skills shipped with Oscar (kept up to date) |
+| `tools/*.lua` | user-written Lua tools |
+| `plugins/<name>/` | plugins (`plugin.toml`; `.state.json` = enabled + accepted permissions + settings, `.installed.json` = provenance) |
+| `dashboard.token` | the web dashboard's access token for this run (mode 0600) |
+| `dashboard-users.json` | dashboard users' names and Argon2id password hashes (mode 0600) |
+| `hooks-allowed.json` | hashes of the hooks the user allowed (`oscar hooks allow`); a changed hook waits for consent |
+| `history` | the input history both chats share (↑, Ctrl+R; mode 0600; secret-looking lines never saved; `history_size`) |
+| `mcp.json`, `sources.json` | optional MCP servers and data sources |
+| `<provider>/config.json` | memory provider settings (optional): `hindsight`, `mnemosyne`, `honcho`, `mem0`, `supermemory`, `retaindb`, `byterover`, `cognee` |
+| `matrix-crypto/` | Matrix end-to-end encryption keys (keep it) |
+| `checkpoints/` | checkpoints; `auto-…` ones hold the files each turn changed, as they were before it (`/rollback`) |
+| `auth/` | sign-in tokens and key-pool cooldowns (owner-only) |
+| `import-leftovers/` | what `oscar import` could not merge (memory over budget, a set-aside SOUL.md) |
+| `audit/approvals.jsonl` | every approval made without asking (auto mode, the smart-mode reviewer) and every one a person gave; read by `oscar approvals suggest` |
+| `audit/commands.jsonl` | every command run in host mode |
+| `media/` | generated images the workspace could not take |
+| `logs/gateway.log`, `logs/agent.log`, `logs/errors.log` | the gateway's output, the agent's log events, warnings and errors (rotated, masked; read with `oscar logs`) |
+| `logs/tui.log` | logs while the full-screen chat is open |
+
+## Routing table — load the reference for the task
+| Task | Reference |
+|---|---|
+| Installing, first setup, choosing a sandbox mode, `oscar import` from another agent (and `oscar import claude-code\|codex\|cursor`: instructions as a note, MCP servers untrusted and off, skills as proposals, never keys) | `references/getting-started.md` |
+| Many prompts unattended: `oscar batch` (JSON lines in and out, temporary workspaces, approvals `never` unless `--approve auto`, resuming) | `references/batch.md` |
+| Any command or flag; `oscar sessions` (list with `--origin`/`--workspace`/`--since`, show, rename, export (`--all --out DIR`), archive, pin, delete, prune (`--keep N --origin`), tidy, stats, optimize, import from Claude Code or Codex, `-r @claude:<id>`), session housekeeping, `oscar insights`, `oscar run --run-budget` | `references/cli-reference.md` |
+| Updating (`oscar update`, rollback, channels), releases and the signing key, `install.sh`, backup and restore, profiles (`oscar profile clone` without secrets, and `oscar profile install\|update` from a repository), `oscar config`, `oscar logs`, `oscar status`, `oscar dump`, shell completion, setup part by part, the gateway's systemd watchdog | `references/operations.md` |
+| Running Oscar in Docker: the image (static binary, non-root user, a volume for the home), first setup, chatting in a mounted project, the chat gateways in a container, Docker Compose (`compose.yaml`: gateway and API services, keys in `oscar.env`, health checks, draining) | `references/docker.md` |
+| config.toml, keys, environment variables, precedence, `[skills.<name>]` settings, `[provider_settings.<id>]` (per-provider timeouts, streaming, retries), personalities (`personality`, `[personalities.<name>]`), coding instructions, the ephemeral system prompt, `verify_on_stop`, `idle_compact_after_seconds`, `text_verbosity` | `references/configuration.md` |
+| Providers, keys and base URLs, sign-in, Azure/Bedrock/Vertex, local servers, routing, OpenRouter provider routing, the models.dev catalogue, prices and costs, fallback providers, key pools, keys from 1Password/Bitwarden/Bitwarden Secrets Manager/commands (`op://`, `bw://`, `bws://`, `cmd:`), prompt caching and keeping the cache warm (`cache_keep_warm`), mixture of agents (`moa:<preset>`, `[moa.<preset>]`), errors from a provider | `references/providers-and-models.md` |
+| Why a command asked, was refused, or could not reach something; smart approvals, allow and deny rules (`oscar approvals`), the approval timeout, what unattended runs may do; the Docker and SSH backends | `references/approvals-and-sandbox.md` |
+| Full-screen chat, keys (new lines, Ctrl+G `$EDITOR`, editing keys, vim mode, Ctrl+S stash, Ctrl+Z, clipboard images with Ctrl+V/`/paste`, long pastes), input history and Ctrl+R search, `!command` shell mode, slash commands (`/history`, `/skills` search/install, `/config`, `/toolsets`, `/plugins`, `/version`, `/update`, `/debug`, `/focus`, `/statusbar`, `/model --once`, `/moa`), `/loop --until` and self-paced loops, goals/loops/heartbeats kept across restarts, `-r` back to the session's folder (`--here`, `--create-if-missing`), themes (light, `theme = auto`, skins with a name and prompt symbol), images in the transcript (`inline_images`), typing while Oscar works (redirect, queue, steer), `/btw`, `/bg`, `/goal`, `/approvals`, running helpers and background processes (`/agents`, the live dock, Ctrl+T work monitor), skills as commands, `/rollback`, `@file` references, voice mode (Ctrl+B, `/voice`, spoken replies, hands-free, continuous listening, barge-in), `/handoff` to a chat and back, `/browser connect` to the user's running Chrome, `/personality`, `/worktree` and `oscar -w`, `--yolo`, MCP servers' questions (forms); sessions: titles, `/sessions`, `/resume`, `oscar -c`, `/branch`, `/rewind` (Esc Esc), `/save`, `/insights` | `references/chat-and-tui.md` |
+| Running Matrix, Telegram and Discord together, chat commands (queue, steer, btw, bg, agents, goal, approvals, personality, busy, footer, skills, reload-skills, model --once, discard; sessions, resume, branch, rewind, title, save, insights), streaming replies, the gateway service (install, status, logs), group rooms (a conversation per person, threads), admins and approvers, pairing codes, per-room settings, voice replies, restart/update/pause (pause all) from the chat, files named in replies, platform hints, context notices, proxies, webhook triggers, `!handoff cli` | `references/chat-gateways.md` |
+| Scheduled jobs: schedules, time zone, where results go, why a job's run refused something, missed runs, `!cron`, `oscar cron`, limits; ready-made jobs (`/blueprint`, `!blueprint`) and `/suggestions` | `references/scheduling.md` |
+| The kanban board, cards, dependencies, the board worker, `oscar kanban` | `references/kanban.md` |
+| Matrix gateway, room commands, threads, encryption | `references/matrix-gateway.md` |
+| Setting up a Telegram bot (BotFather, allowed users, groups, privacy mode), albums, stickers and locations, observe mode, webhook mode, a proxy | `references/telegram.md` |
+| Setting up a Discord bot (developer portal, Message Content intent, invite link), slash commands | `references/discord.md` |
+| Pictures, voice notes, spoken replies, files in chats; speech-to-text and text-to-speech backends (the free Edge voice, a local whisper.cpp and `oscar voice setup`, `stt_backend = path`, Ogg/Opus voice bubbles); size limits | `references/voice-and-images.md` |
+| Skills, installing skills (`oscar skills install/search/update`), taps, `browse`, `inspect`, `audit`, project skills (`.oscar/skills`, `.agents/skills`), `skill_dirs`, trusting skill folders, `platforms` and conditional skills, bundles (`/bundle`), what a skill needs (`oscar skills check`), per-skill settings, proposals, learning, `/learn`, `/refine`, review settings, curator (`/curator`, pin, lock, history, rollback, purge, adopt), `oscar journey`, memory | `references/skills-and-learning.md` |
+| Saved logins, payment cards and addresses (`oscar vault add-card`, `add-address`), the browser_vault tool (fill, fill_card, fill_address, enter_code with an asked-for SMS code), 2FA codes, 1Password/Bitwarden (and unlocking them once), Bitwarden Secrets Manager (`bws`), the vault passphrase | `references/vault.md` |
+| Writing a Lua tool | `references/lua-tools.md` |
+| What a tool does, which tools ask, search_files, patch, automatic checkpoints, background-process reports (notify_on_complete, watch, heartbeat_seconds), x_search (posts on X with an xAI key), diagnostics after edits, the stale-file guard, saved large outputs, toolsets, tool_search, web_fetch documents, task/helpers (cheaper models, tool subsets, structured answers, worktrees, background helpers and the `helpers` tool, `helper_timeout`, `helper_stall_seconds`, images, `/review`), execute_code, session_search, todo_list, clarify, image_generate, cronjob, send_message, kanban | `references/tools.md` |
+| Web search backends, the browser (named sessions, the idle timeout, a private copy of the user's own Chrome profile, screenshots the model sees, batching browser steps with execute_code), memory providers (Hindsight, Mnemosyne, Honcho, Mem0, Supermemory, RetainDB, ByteRover, Cognee), image generation backends; anything optional that is on or off | `references/connectors.md` |
+| MCP servers (`oscar mcp enable\|disable`), Oscar as an MCP server (`oscar mcp serve`), data sources, the harness protocol | `references/integrations.md` |
+| The OpenAI-compatible API server (`oscar api serve`): runs with their events, approvals answered over the API, sessions over REST, per-request models; editors over ACP (`oscar acp`, Zed): mode and model pickers, the editor's MCP servers; their keys and security | `references/api-and-editors.md` |
+| Hooks: commands on session, turn, model-request, tool, approval, chat-message, gateway, job, helper (subagent_start/stop), compaction, chat-command (pre_command) and clarify events; blocking tool calls or model requests; context a pre_llm_call hook adds (marked as hook output); before_tool rewriting arguments (checked by the approval gate again); rewriting tool results and replies (transform_llm_output); consent (`oscar hooks allow`); event webhooks; the gateway's boot prompt | `references/hooks.md` |
+| Plugins: installing (`oscar plugins install/enable/update`), catalogs (`search`, `browse`, `outdated`), their permissions and naming rules, exec commands and dashboard pages, writing one, why one is stopped or not loaded | `references/plugins.md` |
+| The web dashboard (`oscar dashboard`): signing in (token, key or a user and password), its security, what each page does (analytics, jobs, skills, MCP, channels, gateway, hooks, plugins, profiles …), its API | `references/dashboard.md` |
+| Something is broken | `references/troubleshooting.md` |
+
+## Surfaces
+- **Full-screen chat** (`oscar`, `oscar chat`): the default on a terminal.
+  `--line` gives a plain line chat.
+- **One-shot** (`oscar run "<task>" [--json]`): for scripts.
+- **Chat gateways** (`oscar gateway serve`, or one platform with `oscar
+  matrix|telegram|discord serve`): answer allowed users in Matrix rooms,
+  Telegram and Discord chats, ask approvals with buttons or reaction pills,
+  show live activity, take pictures, voice notes and files, and send audio,
+  pictures and files back (`send_file`). `oscar gateway install` runs it as
+  a systemd service. `oscar gateway serve` also runs scheduled jobs
+  (`cronjob`, `oscar cron`, `!cron`) and, when switched on, the board worker.
+- **Harness** (`oscar serve --jsonl`): a JSON-lines protocol other programs
+  drive.
+- **API server** (`oscar api serve`): an OpenAI-compatible HTTP API on
+  `127.0.0.1:8642`; a key holder can make you run tools on this machine.
+- **Editors** (`oscar acp`): the Agent Client Protocol for Zed and other ACP
+  clients; approvals are asked in the editor.
+- **Web dashboard** (`oscar dashboard`): a local page on `127.0.0.1:8650`
+  (sign in with the token it prints, or a dashboard user) for status, chat
+  with approvals in the page, sessions, analytics, jobs and the board,
+  skills and proposals, MCP servers, chat platforms and pairing, the
+  gateway service, hooks, plugins, memory, settings, other profiles and
+  logs.
+
+## Hard invariants (true whatever else you read)
+- Know your sandbox mode (the system prompt states it; `oscar doctor` shows
+  it). In **host** mode commands and file tools run on the machine as the
+  user, with network. In **workspace** mode only the workspace exists (at
+  `/work`) and there is no network — do not claim otherwise.
+- In both modes Oscar's own folder (`$OSCAR_HOME`: keys, audit logs, crypto
+  store) is out of reach; never try to read or change it. The one exception,
+  in host mode: skill folders can be read and their scripts run in place
+  (`skill_view` prints the folder); never edit files there.
+- Commands that change things need approval; dangerous ones (recursive
+  deletes, `git reset --hard`, force pushes…) always need a human, even in
+  auto or smart mode and whatever the allow rules; some commands are refused
+  in every mode. Never suggest a way around the approval gate or the sandbox.
+- Bundled skills are not changed by you or the curator. New skills you write
+  become proposals a human accepts.
+- Never print API keys or tokens; Oscar redacts them and so should you.

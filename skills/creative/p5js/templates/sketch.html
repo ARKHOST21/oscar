@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sketch</title>
+<script src="https://cdn.jsdelivr.net/npm/p5@1.11.3/lib/p5.min.js"></script>
+<!-- <script src="https://cdn.jsdelivr.net/npm/p5@1.11.3/lib/addons/p5.sound.min.js"></script> -->
+<style>html,body{margin:0;overflow:hidden;background:#0b0b10}canvas{display:block}</style>
+</head>
+<body>
+<script>
+p5.disableFriendlyErrors = true;          // the friendly error system is slow
+const CONFIG = { seed: 42, count: 2000, noiseScale: 0.0025, speed: 1, paused: false };
+const CAPTURE = new URLSearchParams(location.search).has('capture'); // set by scripts/capture.mjs
+const PALETTE = { bg: '#0b0b10', ink: ['#e8d5b7', '#f2a65a', '#c0392b', '#3d5a80', '#98c1d9'] };
+let trail, particles = [];
+
+function setup() {
+  pixelDensity(1);
+  createCanvas(windowWidth, windowHeight);
+  trail = createGraphics(width, height);
+  reseed(CONFIG.seed);
+  if (CAPTURE) { noLoop(); window._p5Ready = true; } // capture script calls redraw() per frame
+}
+
+function reseed(s) {
+  CONFIG.seed = s; randomSeed(s); noiseSeed(s);
+  trail.background(PALETTE.bg);
+  particles = Array.from({ length: CONFIG.count }, () => new Particle());
+}
+
+function draw() {
+  if (CONFIG.paused) return;
+  trail.noStroke(); trail.fill(11, 11, 16, 8); trail.rect(0, 0, width, height); // slow fade
+  for (const p of particles) { p.update(); p.show(trail); }
+  image(trail, 0, 0);
+}
+
+class Particle {
+  constructor() { this.reset(); this.col = color(random(PALETTE.ink)); this.col.setAlpha(90); }
+  reset() { this.x = this.px = random(width); this.y = this.py = random(height); this.life = random(100, 400); }
+  update() {
+    const a = fbm(this.x * CONFIG.noiseScale, this.y * CONFIG.noiseScale) * TAU * 2;
+    this.px = this.x; this.py = this.y;
+    this.x += Math.cos(a) * CONFIG.speed; this.y += Math.sin(a) * CONFIG.speed;
+    if (--this.life < 0 || this.x < 0 || this.x > width || this.y < 0 || this.y > height) this.reset();
+  }
+  show(g) { g.stroke(this.col); g.strokeWeight(0.8); g.line(this.px, this.py, this.x, this.y); }
+}
+
+function fbm(x, y, oct = 4) {               // layered noise instead of raw blobs
+  let v = 0, amp = 1, f = 1, sum = 0;
+  for (let i = 0; i < oct; i++) { v += noise(x * f, y * f) * amp; sum += amp; amp *= 0.5; f *= 2; }
+  return v / sum;
+}
+
+function keyPressed() {
+  if (key === 's') saveCanvas('sketch-' + CONFIG.seed, 'png');
+  if (key === 'g') saveGif('sketch-' + CONFIG.seed, 5);
+  if (key === 'r') reseed(Math.floor(Math.random() * 1e6));
+  if (key === ' ') CONFIG.paused = !CONFIG.paused;
+}
+function windowResized() { resizeCanvas(windowWidth, windowHeight); trail = createGraphics(width, height); reseed(CONFIG.seed); }
+</script>
+</body>
+</html>

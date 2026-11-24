@@ -1,0 +1,991 @@
+//! The TUI's behaviour through keys and a test backend.
+
+use oscar_tui::ratatui::Terminal;
+use oscar_tui::ratatui::backend::TestBackend;
+use oscar_tui::ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use oscar_tui::{Action, App, ApprovalView, Completer, Depth, Entry, Status, Theme, ToolState};
+
+fn app() -> App {
+    App::new(
+        Status {
+            version: "0.0.1".into(),
+            provider: "opencode-go".into(),
+            model: "deepseek-v4.1-flash".into(),
+            workspace: "/root/oscar-test-ws".into(),
+            approve: "ask".into(),
+            sandbox: "host".into(),
+            session: "s-1".into(),
+            ..Default::default()
+        },
+        Completer {
+            models: vec!["deepseek-v4.1-flash".into(), "glm-5.3".into()],
+            sessions: vec!["s-20261122-160102".into()],
+            ..Default::default()
+        },
+    )
+}
+
+fn key(app: &mut App, code: KeyCode) -> Action {
+    app.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ctrl(app: &mut App, c: char) -> Action {
+    app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+fn typed(app: &mut App, text: &str) {
+    for c in text.chars() {
+        key(app, KeyCode::Char(c));
+    }
+}
+
+fn screen(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let theme = Theme::new(Depth::None);
+    terminal
+        .draw(|f| oscar_tui::render(f, app, &theme))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            out.push_str(buffer[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn tab_completes_commands_and_their_arguments() {
+    let mut a = app();
+    typed(&mut a, "/mo");
+    assert_eq!(a.suggestions()[0].label, "/model [id]");
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.editor.text(), "/model ");
+    typed(&mut a, "gl");
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.editor.text(), "/model glm-5.3");
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::Submit("/model glm-5.3".into())
+    );
+    assert!(a.editor.is_empty());
+
+    // Arrow keys move the highlight while the palette is open.
+    typed(&mut a, "/m");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.editor.text(), "/memory ");
+}
+
+#[test]
+fn enter_picks_the_highlighted_command_and_runs_it_when_it_takes_no_arguments() {
+    let mut a = app();
+    typed(&mut a, "/und");
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::Submit("/undo".into()));
+    typed(&mut a, "/mod");
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::None,
+        "needs an argument: completes only"
+    );
+    assert_eq!(a.editor.text(), "/model ");
+}
+
+/// Seen live: after Tab gave `/model glm-5.3`, Enter picked the next match
+/// (`glm-5.3-flash`) instead of sending.
+#[test]
+fn enter_sends_typed_arguments_as_they_are() {
+    let mut a = app();
+    a.completer.models.push("glm-5.3-flash".into());
+    typed(&mut a, "/model glm-5.3");
+    assert!(!a.suggestions().is_empty(), "glm-5.3-flash still matches");
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::Submit("/model glm-5.3".into())
+    );
+}
+
+#[test]
+fn history_recalls_earlier_lines_and_restores_the_draft() {
+    let mut a = app();
+    typed(&mut a, "first");
+    key(&mut a, KeyCode::Enter);
+    typed(&mut a, "second");
+    key(&mut a, KeyCode::Enter);
+    typed(&mut a, "draft");
+    key(&mut a, KeyCode::Up);
+    assert_eq!(a.editor.text(), "second");
+    key(&mut a, KeyCode::Up);
+    assert_eq!(a.editor.text(), "first");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
+    assert_eq!(a.editor.text(), "draft");
+}
+
+#[test]
+fn an_open_approval_takes_every_key_and_anything_but_y_denies() {
+    let mut a = app();
+    let ask = || ApprovalView {
+        tool: "bash".into(),
+        reason: "shell command requires approval".into(),
+        detail: "rm -rf build".into(),
+        session_scope: None,
+        always: None,
+    };
+    a.approval = Some(ask());
+    typed(&mut a, "x");
+    assert!(a.editor.is_empty(), "typing goes nowhere while asked");
+    assert!(a.approval.is_some());
+    assert_eq!(key(&mut a, KeyCode::Char('y')), Action::Approve(true));
+    a.approval = Some(ask());
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::Approve(false));
+    a.approval = Some(ask());
+    assert_eq!(ctrl(&mut a, 'c'), Action::Approve(false));
+    a.approval = Some(ask());
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::None,
+        "Enter does not approve"
+    );
+}
+
+#[test]
+fn ctrl_c_stops_a_turn_clears_input_then_needs_a_second_press_to_quit() {
+    let mut a = app();
+    a.status.busy = true;
+    assert_eq!(ctrl(&mut a, 'c'), Action::Cancel);
+    a.status.busy = false;
+    typed(&mut a, "half");
+    assert_eq!(ctrl(&mut a, 'c'), Action::None);
+    assert!(a.editor.is_empty());
+    assert_eq!(ctrl(&mut a, 'c'), Action::None);
+    assert_eq!(ctrl(&mut a, 'c'), Action::Quit);
+    assert_eq!(ctrl(&mut a, 'd'), Action::Quit);
+}
+
+/// What the old "no message while busy" rule protected: a message typed
+/// while a turn runs never starts a second, overlapping turn. It redirects,
+/// queues or steers instead, as configured; commands still run.
+#[test]
+fn a_message_typed_while_a_turn_runs_never_starts_a_second_turn() {
+    use oscar_tui::BusyMode;
+    for (mode, expected) in [
+        (
+            BusyMode::Interrupt,
+            Action::Redirect("another question".into()),
+        ),
+        (BusyMode::Queue, Action::Queue("another question".into())),
+        (BusyMode::Steer, Action::Steer("another question".into())),
+    ] {
+        let mut a = app();
+        a.status.busy = true;
+        a.busy_mode = mode;
+        typed(&mut a, "another question");
+        let action = key(&mut a, KeyCode::Enter);
+        assert_eq!(action, expected, "{mode:?}");
+        assert!(
+            !matches!(action, Action::Submit(_)),
+            "never a new turn while busy"
+        );
+        assert!(a.editor.is_empty());
+        // The line is in the history like any other.
+        key(&mut a, KeyCode::Up);
+        assert_eq!(a.editor.text(), "another question");
+        a.editor.clear();
+        // Commands still run as commands.
+        typed(&mut a, "/cost");
+        assert_eq!(key(&mut a, KeyCode::Enter), Action::Submit("/cost".into()));
+    }
+    // Idle, Enter sends as always.
+    let mut a = app();
+    typed(&mut a, "hello");
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::Submit("hello".into()));
+}
+
+#[test]
+fn tab_queues_a_draft_for_after_the_turn_but_still_completes_commands() {
+    let mut a = app();
+    a.status.busy = true;
+    typed(&mut a, "then run the tests");
+    assert_eq!(
+        key(&mut a, KeyCode::Tab),
+        Action::Queue("then run the tests".into())
+    );
+    assert!(a.editor.is_empty());
+    typed(&mut a, "/mo");
+    assert_eq!(key(&mut a, KeyCode::Tab), Action::None);
+    assert_eq!(a.editor.text(), "/model ", "Tab completes a command");
+    // Idle: Tab never queues.
+    let mut idle = app();
+    typed(&mut idle, "words");
+    assert_eq!(key(&mut idle, KeyCode::Tab), Action::None);
+    assert_eq!(idle.editor.text(), "words");
+}
+
+#[test]
+fn ctrl_c_clears_a_draft_before_it_stops_the_turn() {
+    let mut a = app();
+    a.status.busy = true;
+    typed(&mut a, "half a thought");
+    assert_eq!(ctrl(&mut a, 'c'), Action::None, "the draft goes first");
+    assert!(a.editor.is_empty());
+    assert_eq!(ctrl(&mut a, 'c'), Action::Cancel, "then the turn stops");
+}
+
+#[test]
+fn the_status_line_says_what_enter_does_while_busy() {
+    use oscar_tui::BusyMode;
+    let mut a = app();
+    a.status.busy = true;
+    let shown = screen(&a, 160, 30);
+    assert!(
+        shown.contains("enter redirect · tab queue · ctrl+c stop"),
+        "{shown}"
+    );
+    a.busy_mode = BusyMode::Queue;
+    assert!(screen(&a, 160, 30).contains("enter queue · ctrl+c stop"));
+    a.busy_mode = BusyMode::Steer;
+    a.status.queued = 2;
+    a.status.goal = Some("ship v2 · 1/10".into());
+    let shown = screen(&a, 200, 30);
+    assert!(
+        shown.contains("enter steer · tab queue · ctrl+c stop"),
+        "{shown}"
+    );
+    assert!(shown.contains("2 queued"), "{shown}");
+    assert!(shown.contains("goal ship v2 · 1/10"), "{shown}");
+    // Idle: no hint.
+    a.status.busy = false;
+    assert!(!screen(&a, 200, 30).contains("ctrl+c stop"));
+}
+
+#[test]
+fn replies_render_markdown() {
+    let mut a = app();
+    a.delta(
+        "## Plan\n\nThis is **important** and `cargo test` runs it.\n\n- first\n- second\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> a quote",
+    );
+    let shown = screen(&a, 100, 40);
+    assert!(shown.contains("oscar › Plan"), "{shown}");
+    assert!(!shown.contains("##"), "{shown}");
+    assert!(shown.contains("This is important and cargo test runs it."));
+    assert!(!shown.contains("**"));
+    assert!(shown.contains("• first") && shown.contains("• second"));
+    assert!(shown.contains(" rust "), "the language label: {shown}");
+    assert!(shown.contains(" fn main() {}"));
+    assert!(!shown.contains("```"));
+    assert!(shown.contains("a │ b"), "{shown}");
+    assert!(shown.contains("│ a quote"));
+}
+
+#[test]
+fn file_edits_show_their_diff_and_any_card_expands_with_ctrl_o() {
+    use oscar_tui::DiffLine;
+    let mut a = app();
+    a.tool_call("edit_file", "src/main.rs");
+    a.tool_result("edit_file", true);
+    let mut diff = vec![
+        DiffLine::Removed("let x = 1;".into()),
+        DiffLine::Added("let x = 2;".into()),
+    ];
+    for i in 0..20 {
+        diff.push(DiffLine::Added(format!("line {i}")));
+    }
+    a.tool_output("edit_file", diff, "edited src/main.rs");
+    a.tool_call("bash", "ls");
+    a.tool_result("bash", true);
+    a.tool_output("bash", Vec::new(), "Cargo.toml\nsrc\nREADME.md");
+    let shown = screen(&a, 100, 50);
+    assert!(shown.contains("- let x = 1;"), "{shown}");
+    assert!(shown.contains("+ let x = 2;"));
+    assert!(shown.contains("… 10 more lines"), "capped: {shown}");
+    assert!(!shown.contains("line 15"));
+    assert!(!shown.contains("README.md"), "output folded by default");
+
+    // Ctrl-O picks the newest card; Enter shows its output.
+    assert_eq!(ctrl(&mut a, 'o'), Action::None);
+    assert!(a.selected_tool.is_some());
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::None,
+        "Enter expands, never sends"
+    );
+    let shown = screen(&a, 100, 50);
+    assert!(shown.contains("│ README.md"), "{shown}");
+    // Up picks the edit; `o` shows all of its diff.
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Char('o'));
+    let shown = screen(&a, 100, 60);
+    assert!(shown.contains("+ line 19"), "{shown}");
+    // Esc puts the pick down; typing goes back to the input.
+    key(&mut a, KeyCode::Esc);
+    assert!(a.selected_tool.is_none());
+    typed(&mut a, "ok");
+    assert_eq!(a.editor.text(), "ok");
+}
+
+#[test]
+fn ctrl_o_without_tool_cards_says_so() {
+    let mut a = app();
+    ctrl(&mut a, 'o');
+    assert!(a.selected_tool.is_none());
+    assert!(matches!(a.entries.last(), Some(Entry::Notice(n)) if n.contains("No tool calls")));
+}
+
+#[test]
+fn skills_complete_as_commands_after_the_built_in_ones() {
+    let mut a = app();
+    a.completer.skills = vec![
+        ("deploy-checklist".into(), "Steps before a deploy".into()),
+        (
+            "model".into(),
+            "a skill that shares a built-in's name".into(),
+        ),
+    ];
+    typed(&mut a, "/dep");
+    let s = a.suggestions();
+    assert_eq!(s[0].replacement, "/deploy-checklist ");
+    assert!(s[0].help.starts_with("skill: Steps"));
+    a.editor.clear();
+    typed(&mut a, "/mod");
+    let labels: Vec<String> = a.suggestions().into_iter().map(|s| s.label).collect();
+    assert_eq!(labels, vec!["/model [id]"], "the built-in wins");
+}
+
+#[test]
+fn deltas_stream_into_one_reply_until_a_tool_runs() {
+    let mut a = app();
+    a.user("hi");
+    a.delta("\n\nHel");
+    a.delta("lo");
+    a.tool_call("read_file", "notes.txt");
+    a.tool_result("read_file", true);
+    a.delta("Done.");
+    let kinds: Vec<String> = a.entries.iter().map(|e| format!("{e:?}")).collect();
+    assert_eq!(a.entries[2], Entry::Assistant("Hello".into()), "{kinds:?}");
+    assert!(matches!(
+        &a.entries[3],
+        Entry::Tool {
+            state: ToolState::Ok,
+            ..
+        }
+    ));
+    assert_eq!(a.entries[4], Entry::Assistant("Done.".into()));
+}
+
+#[test]
+fn the_screen_shows_the_wordmark_labels_tools_and_status() {
+    let mut a = app();
+    a.user("read hello.txt");
+    a.tool_call("read_file", "hello.txt");
+    a.tool_result("read_file", true);
+    a.delta("It says hello.");
+    a.finish_turn(2888, "[2888 tokens]");
+    let shown = screen(&a, 120, 40);
+    assert!(shown.contains("██████  ███████"), "{shown}");
+    assert!(shown.contains("A I   A G E N T"));
+    // Host mode (this fixture): the workspace is where commands start.
+    assert!(shown.contains("where commands start; elsewhere needs approval"));
+    assert!(shown.contains("you › read hello.txt"));
+    assert!(shown.contains("✓ read_file  hello.txt"));
+    assert!(shown.contains("oscar › It says hello."));
+    assert!(shown.contains(
+        "opencode-go · deepseek-v4.1-flash │ /root/oscar-test-ws │ host │ approvals ask │ 2888 tokens"
+    ));
+}
+
+#[test]
+fn the_idle_input_box_shows_a_hint_instead_of_a_label() {
+    let a = app();
+    let shown = screen(&a, 90, 30);
+    assert!(
+        shown.contains("Ask Oscar anything · / for commands"),
+        "{shown}"
+    );
+    let bottom: Vec<&str> = shown.lines().rev().take(4).collect();
+    assert!(
+        !bottom.iter().any(|l| l.contains("you ›")),
+        "no 'you' label on the input box: {bottom:?}"
+    );
+    let mut busy = app();
+    busy.status.busy = true;
+    assert!(screen(&busy, 90, 30).contains("oscar is working"));
+}
+
+#[test]
+fn the_palette_lists_commands_with_help() {
+    let mut a = app();
+    typed(&mut a, "/");
+    let shown = screen(&a, 90, 30);
+    assert!(shown.contains("/model [id]"), "{shown}");
+    assert!(shown.contains("remove your last message and its reply"));
+}
+
+#[test]
+fn the_approval_box_shows_the_full_command() {
+    let mut a = app();
+    a.approval = Some(ApprovalView {
+        tool: "bash".into(),
+        reason: "shell command requires approval".into(),
+        detail: "git push --force origin main".into(),
+        session_scope: None,
+        always: None,
+    });
+    let shown = screen(&a, 90, 30);
+    assert!(shown.contains("? allow bash"), "{shown}");
+    assert!(shown.contains("git push --force origin main"));
+    assert!(shown.contains("[y] allow"));
+}
+
+#[test]
+fn model_text_cannot_put_control_characters_on_screen() {
+    let mut a = app();
+    a.delta("ok \u{1b}[2J\u{1b}]0;pwned\u{7} done");
+    a.tool_call("bash\u{1b}[31m", "x\u{202e}y");
+    let shown = screen(&a, 90, 30);
+    assert!(!shown.contains('\u{1b}') && !shown.contains('\u{7}') && !shown.contains('\u{202e}'));
+    assert!(shown.contains("\\u{001b}[2J"), "{shown}");
+}
+
+#[test]
+fn a_narrow_terminal_gets_a_text_wordmark_and_wrapped_lines() {
+    let mut a = app();
+    a.delta(&"word ".repeat(30));
+    let shown = screen(&a, 36, 40);
+    assert!(shown.contains("OSCAR AI AGENT"), "{shown}");
+    assert!(!shown.contains("██████"));
+    assert!(
+        shown.lines().filter(|l| l.contains("word")).count() >= 4,
+        "{shown}"
+    );
+}
+
+#[test]
+fn s_allows_for_the_session_only_when_offered() {
+    let mut a = app();
+    a.approval = Some(ApprovalView {
+        tool: "bash".into(),
+        reason: "shell command requires approval".into(),
+        detail: "cargo test".into(),
+        session_scope: Some("this exact command for the rest of the session".into()),
+        always: None,
+    });
+    let shown = screen(&a, 100, 30);
+    assert!(shown.contains("[s] allow for this session"), "{shown}");
+    assert_eq!(key(&mut a, KeyCode::Char('s')), Action::ApproveSession);
+
+    // Dangerous: no session option; s does nothing.
+    a.approval = Some(ApprovalView {
+        tool: "bash".into(),
+        reason: "dangerous: recursive delete".into(),
+        detail: "rm -rf build".into(),
+        session_scope: None,
+        always: None,
+    });
+    assert!(screen(&a, 100, 30).contains("asks every time"));
+    assert_eq!(key(&mut a, KeyCode::Char('s')), Action::None);
+    assert!(a.approval.is_some());
+}
+
+#[test]
+fn a_allows_always_only_when_a_rule_is_offered_and_shows_it_first() {
+    let mut a = app();
+    a.approval = Some(ApprovalView {
+        tool: "bash".into(),
+        reason: "shell command requires approval".into(),
+        detail: "cargo test --release".into(),
+        session_scope: Some("this exact command for the rest of the session".into()),
+        always: Some("cargo test".into()),
+    });
+    let shown = screen(&a, 100, 30);
+    assert!(shown.contains("[a] always allow"), "{shown}");
+    assert!(shown.contains("`cargo test`"), "{shown}");
+    assert_eq!(key(&mut a, KeyCode::Char('a')), Action::ApproveAlways);
+    assert!(a.approval.is_none());
+
+    // Not offered (a dangerous command): a does nothing.
+    a.approval = Some(ApprovalView {
+        tool: "bash".into(),
+        reason: "dangerous: recursive delete".into(),
+        detail: "rm -rf build".into(),
+        session_scope: None,
+        always: None,
+    });
+    assert!(!screen(&a, 100, 30).contains("always allow"));
+    assert_eq!(key(&mut a, KeyCode::Char('a')), Action::None);
+    assert!(a.approval.is_some());
+}
+
+#[test]
+fn clarify_modal_picks_types_skips_and_dismisses() {
+    use oscar_tui::{ClarifyQuestion, ClarifyView};
+    let mut app = App::default();
+    app.clarify = Some(ClarifyView::new(vec![
+        ClarifyQuestion {
+            question: "Where?".into(),
+            choices: vec!["staging".into(), "production".into()],
+            multi_select: false,
+        },
+        ClarifyQuestion {
+            question: "Which checks?".into(),
+            choices: vec!["lint".into(), "tests".into(), "build".into()],
+            multi_select: true,
+        },
+        ClarifyQuestion {
+            question: "Anything else?".into(),
+            choices: vec![],
+            multi_select: false,
+        },
+        ClarifyQuestion {
+            question: "Skip me".into(),
+            choices: vec![],
+            multi_select: false,
+        },
+    ]));
+    // A digit picks; another digit replaces the pick.
+    key(&mut app, KeyCode::Char('1'));
+    key(&mut app, KeyCode::Char('2'));
+    assert_eq!(key(&mut app, KeyCode::Enter), Action::None);
+    // Multi-select toggles.
+    key(&mut app, KeyCode::Char('1'));
+    key(&mut app, KeyCode::Char('3'));
+    key(&mut app, KeyCode::Char('3'));
+    key(&mut app, KeyCode::Char('2'));
+    assert_eq!(key(&mut app, KeyCode::Enter), Action::None);
+    // Typed text (digits too, once typing started), Backspace edits.
+    for c in "x2 ok!".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Backspace);
+    assert_eq!(key(&mut app, KeyCode::Enter), Action::None);
+    // Empty Enter skips the last one and finishes.
+    assert_eq!(
+        key(&mut app, KeyCode::Enter),
+        Action::Clarified(vec![
+            Some("production".into()),
+            Some("lint, tests".into()),
+            Some("x2 ok".into()),
+            None
+        ])
+    );
+    assert!(app.clarify.is_none());
+
+    // Esc dismisses; the modal takes every key while open.
+    app.clarify = Some(ClarifyView::new(vec![ClarifyQuestion {
+        question: "Sure?".into(),
+        choices: vec![],
+        multi_select: false,
+    }]));
+    assert!(app.suggestions().is_empty());
+    assert_eq!(key(&mut app, KeyCode::Esc), Action::ClarifyCancelled);
+    assert!(app.clarify.is_none());
+}
+
+#[test]
+fn the_clarify_modal_shows_the_question_and_choices() {
+    use oscar_tui::{ClarifyQuestion, ClarifyView};
+    let mut a = app();
+    a.clarify = Some(ClarifyView::new(vec![
+        ClarifyQuestion {
+            question: "Deploy where?".into(),
+            choices: vec!["staging".into(), "production".into()],
+            multi_select: false,
+        },
+        ClarifyQuestion {
+            question: "Second".into(),
+            choices: vec![],
+            multi_select: false,
+        },
+    ]));
+    let s = screen(&a, 100, 30);
+    assert!(s.contains("question 1 of 2"), "{s}");
+    assert!(s.contains("Deploy where?"));
+    assert!(
+        s.contains("1 ( ) staging") && s.contains("(recommended)"),
+        "{s}"
+    );
+    assert!(s.contains("2 ( ) production"));
+    assert!(s.contains("Esc dismisses"));
+    assert!(s.contains("answer the question above"));
+}
+
+#[test]
+fn themes_paint_their_background_in_truecolor() {
+    use oscar_tui::ThemeName;
+    use oscar_tui::ratatui::style::Color;
+    let a = app();
+    for (name, bg) in [
+        (ThemeName::Oscar, Color::Rgb(0x13, 0x14, 0x1c)),
+        (ThemeName::TokyoNight, Color::Rgb(0x1a, 0x1b, 0x26)),
+        (ThemeName::Gruvbox, Color::Rgb(0x28, 0x28, 0x28)),
+        (ThemeName::Catppuccin, Color::Rgb(0x1e, 0x1e, 0x2e)),
+    ] {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let theme = Theme::named(Depth::TrueColor, name);
+        terminal.draw(|f| oscar_tui::render(f, &a, &theme)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        assert_eq!(buffer[(0, 0)].bg, bg, "{name:?}");
+        assert_eq!(buffer[(79, 23)].bg, bg, "{name:?}");
+    }
+    // 256 colours: the nearest shade of the theme's background.
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let theme = Theme::named(Depth::Xterm256, ThemeName::Gruvbox);
+    terminal.draw(|f| oscar_tui::render(f, &a, &theme)).unwrap();
+    assert!(matches!(
+        terminal.backend().buffer()[(0, 0)].bg,
+        Color::Indexed(_)
+    ));
+    // No colour: the terminal's own.
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let theme = Theme::named(Depth::None, ThemeName::Gruvbox);
+    terminal.draw(|f| oscar_tui::render(f, &a, &theme)).unwrap();
+    assert_eq!(terminal.backend().buffer()[(0, 0)].bg, Color::Reset);
+}
+
+#[test]
+fn theme_names_complete_after_slash_theme() {
+    let c = Completer::default();
+    let labels: Vec<String> = c.suggest("/theme ").into_iter().map(|s| s.label).collect();
+    assert_eq!(
+        labels,
+        vec!["oscar", "tokyo-night", "gruvbox", "catppuccin", "light"]
+    );
+    let labels: Vec<String> = c
+        .suggest("/theme gr")
+        .into_iter()
+        .map(|s| s.label)
+        .collect();
+    assert_eq!(labels, vec!["gruvbox"]);
+}
+
+/// The input box and the status line keep off the window's edges: a blank
+/// last row under the status line and a free column on each side. A tiny
+/// terminal keeps every cell.
+#[test]
+fn the_screen_has_breathing_room_at_the_edges() {
+    let a = app();
+    let rows: Vec<String> = screen(&a, 80, 24).lines().map(str::to_string).collect();
+    assert_eq!(rows.len(), 24);
+    assert!(
+        rows[23].trim().is_empty(),
+        "last row is padding: {:?}",
+        rows[23]
+    );
+    assert!(
+        rows[22].contains('●'),
+        "status line above it: {:?}",
+        rows[22]
+    );
+    let input_top = rows
+        .iter()
+        .position(|r| r.contains('┌') || r.contains('╭'))
+        .expect("the input box");
+    assert!(
+        rows[input_top].starts_with(' '),
+        "a free column on the left: {:?}",
+        rows[input_top]
+    );
+    assert!(
+        rows[input_top].ends_with(' '),
+        "and on the right: {:?}",
+        rows[input_top]
+    );
+    for (i, row) in rows.iter().enumerate() {
+        assert!(
+            row.starts_with(' ') || row.trim().is_empty(),
+            "row {i}: {row:?}"
+        );
+    }
+
+    let tiny: Vec<String> = screen(&a, 30, 10).lines().map(str::to_string).collect();
+    assert!(
+        tiny[9].contains('●'),
+        "tiny terminals keep every row: {tiny:?}"
+    );
+}
+
+#[test]
+fn reasoning_shows_dimmed_apart_from_the_reply() {
+    let mut a = app();
+    a.user("why?");
+    a.reasoning("Checking the ");
+    a.reasoning("log first.");
+    a.delta("Because the cache was cold.");
+    a.reasoning("Now the fix.");
+    assert_eq!(
+        a.entries[2],
+        Entry::Reasoning("Checking the log first.".into())
+    );
+    assert_eq!(
+        a.entries[3],
+        Entry::Assistant("Because the cache was cold.".into())
+    );
+    assert_eq!(a.entries[4], Entry::Reasoning("Now the fix.".into()));
+    let shown = screen(&a, 100, 30);
+    assert!(shown.contains("~ Checking the log first."), "{shown}");
+    assert!(shown.contains("oscar › Because the cache was cold."));
+}
+
+#[test]
+fn the_status_line_shows_reasoning_and_context_when_known() {
+    let mut a = app();
+    a.status.reasoning = Some("high".into());
+    a.status.context = Some("42%".into());
+    let shown = screen(&a, 160, 30);
+    assert!(
+        shown.contains("deepseek-v4.1-flash │ reasoning high │"),
+        "{shown}"
+    );
+    assert!(shown.contains("0 tokens │ context 42% │ s-1"), "{shown}");
+}
+
+#[test]
+fn compress_and_reasoning_are_in_the_palette_with_their_arguments() {
+    let mut a = app();
+    typed(&mut a, "/re");
+    let shown = screen(&a, 120, 30);
+    assert!(shown.contains("/reasoning [level|show|hide]"), "{shown}");
+    let c = Completer::default();
+    let levels: Vec<String> = c
+        .suggest("/reasoning h")
+        .into_iter()
+        .map(|s| s.replacement)
+        .collect();
+    // Prefix matches first, then the rest that contain the letters.
+    assert_eq!(
+        levels,
+        [
+            "/reasoning high",
+            "/reasoning hide",
+            "/reasoning xhigh",
+            "/reasoning show"
+        ]
+    );
+    assert!(oscar_tui::complete::is_command("/compress keep the paths"));
+}
+
+fn sessions_picker() -> oscar_tui::PickerView {
+    let item = |id: &str, label: &str, detail: &str| oscar_tui::PickerItem {
+        id: id.into(),
+        label: label.into(),
+        detail: detail.into(),
+    };
+    oscar_tui::PickerView::new(
+        "Continue a session",
+        "resume",
+        vec![
+            item("s-3", "Fix the deploy script", "2h ago · 12 msg · terminal"),
+            item("s-2", "Walrus migration plan", "1d ago · 40 msg · telegram"),
+            item(
+                "s-1",
+                "Deploy notes for staging",
+                "3d ago · 8 msg · terminal",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn the_picker_moves_filters_and_hands_back_the_choice() {
+    let mut a = app();
+    a.open_picker(sessions_picker());
+    assert!(a.suggestions().is_empty(), "no palette over the picker");
+    let shown = screen(&a, 100, 30);
+    assert!(shown.contains("Continue a session"), "{shown}");
+    assert!(shown.contains("Walrus migration plan"));
+    assert!(shown.contains("3 of 3"));
+    assert!(
+        shown.contains("choose above"),
+        "the input box says why it waits"
+    );
+
+    // Arrows move; Enter picks.
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::Picked {
+            purpose: "resume".into(),
+            id: "s-1".into()
+        },
+        "the cursor stops at the last item"
+    );
+    assert!(a.picker.is_none());
+
+    // Typing filters (every word, any case), Backspace widens again.
+    a.open_picker(sessions_picker());
+    typed(&mut a, "DEPLOY stag");
+    let shown = screen(&a, 100, 30);
+    assert!(shown.contains("1 of 3"), "{shown}");
+    assert!(!shown.contains("Fix the deploy script"));
+    for _ in 0..5 {
+        key(&mut a, KeyCode::Backspace);
+    }
+    assert_eq!(a.picker.as_ref().unwrap().visible().len(), 2);
+    typed(&mut a, "zzz");
+    assert!(screen(&a, 100, 30).contains("nothing matches"));
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::None, "nothing to pick");
+    // Esc closes without a choice; the prompt is untouched.
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
+    assert!(a.picker.is_none());
+    assert!(a.editor.is_empty());
+}
+
+#[test]
+fn esc_twice_on_an_empty_prompt_asks_to_rewind() {
+    let mut a = app();
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::RewindEdit);
+    // A key in between starts over.
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
+    key(&mut a, KeyCode::Left);
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::RewindEdit);
+    // Not while typing, and not while a turn runs.
+    typed(&mut a, "draft");
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
+    assert_eq!(a.editor.text(), "draft");
+    let mut busy = app();
+    busy.status.busy = true;
+    key(&mut busy, KeyCode::Esc);
+    assert_eq!(key(&mut busy, KeyCode::Esc), Action::None);
+}
+
+#[test]
+fn the_session_title_shows_in_the_status_line_and_banner() {
+    let mut a = app();
+    a.status.title = Some("Walrus migration plan".into());
+    let shown = screen(&a, 160, 30);
+    assert!(shown.contains("Walrus migration plan · s-1"), "{shown}");
+    assert!(shown.contains("Walrus migration plan (s-1)"), "{shown}");
+    let names: Vec<&str> = oscar_tui::COMMANDS.iter().map(|c| c.name).collect();
+    for name in [
+        "/sessions",
+        "/resume",
+        "/branch",
+        "/rewind",
+        "/title",
+        "/save",
+        "/insights",
+    ] {
+        assert!(names.contains(&name), "{name}");
+    }
+    let formats: Vec<String> = Completer::default()
+        .suggest("/save ")
+        .into_iter()
+        .map(|s| s.replacement)
+        .collect();
+    assert_eq!(formats, ["/save md", "/save json", "/save html"]);
+}
+
+/// The mouse wheel scrolls the transcript, never past its top, and a note
+/// says how to get back; Page Up stops at the top too.
+#[test]
+fn the_mouse_wheel_scrolls_and_never_past_the_top() {
+    use oscar_tui::ratatui::crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
+    let mut a = app();
+    for i in 0..60 {
+        a.notice(&format!("line {i}"));
+    }
+    let _ = screen(&a, 80, 24); // lays out once: the limit is known
+    let limit = a.scroll_limit.get();
+    assert!(limit > 0);
+    let wheel = |kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    a.on_event(wheel(MouseEventKind::ScrollUp));
+    assert_eq!(a.scroll, 3);
+    let shown = screen(&a, 80, 24);
+    assert!(shown.contains("more lines below"), "{shown}");
+    for _ in 0..100 {
+        a.on_event(wheel(MouseEventKind::ScrollUp));
+    }
+    assert_eq!(a.scroll, limit, "stops at the top");
+    for _ in 0..100 {
+        a.on_event(wheel(MouseEventKind::ScrollDown));
+    }
+    assert_eq!(a.scroll, 0, "back to following new output");
+    for _ in 0..100 {
+        key(
+            &mut a,
+            oscar_tui::ratatui::crossterm::event::KeyCode::PageUp,
+        );
+    }
+    assert_eq!(a.scroll, limit, "Page Up stops at the top too");
+    key(
+        &mut a,
+        oscar_tui::ratatui::crossterm::event::KeyCode::PageDown,
+    );
+    assert_eq!(a.scroll, limit.saturating_sub(10));
+}
+
+#[test]
+fn fast_shows_in_the_status_line_and_the_palette_offers_it() {
+    let mut a = app();
+    let shown = screen(&a, 160, 30);
+    assert!(!shown.contains("│ fast"), "{shown}");
+    a.status.reasoning = Some("max".into());
+    a.status.fast = true;
+    let shown = screen(&a, 160, 30);
+    assert!(
+        shown.contains("deepseek-v4.1-flash │ reasoning max │ fast │"),
+        "{shown}"
+    );
+    let c = Completer::default();
+    let offered: Vec<String> = c
+        .suggest("/fast o")
+        .into_iter()
+        .map(|s| s.replacement)
+        .collect();
+    assert_eq!(offered, ["/fast on", "/fast off"]);
+    let levels: Vec<String> = c
+        .suggest("/reasoning m")
+        .into_iter()
+        .map(|s| s.replacement)
+        .collect();
+    assert!(
+        levels.contains(&"/reasoning minimal".to_string()),
+        "{levels:?}"
+    );
+    assert!(levels.contains(&"/reasoning max".to_string()), "{levels:?}");
+    assert!(oscar_tui::complete::is_command("/fast on"));
+}
+
+#[test]
+fn focus_and_statusbar_off_hide_the_status_line() {
+    // The status line is at the bottom (above the margin).
+    let last = |a: &App| {
+        let s = screen(a, 120, 20);
+        let lines: Vec<&str> = s.lines().rev().take(2).collect();
+        lines.join("\n")
+    };
+    let mut a = app();
+    let shown = last(&a);
+    assert!(shown.contains("deepseek-v4.1-flash"), "{shown}");
+    a.focus = true;
+    let focused = last(&a);
+    assert!(!focused.contains("deepseek"), "{focused}");
+    a.focus = false;
+    a.status_hidden = true;
+    let hidden = last(&a);
+    assert!(!hidden.contains("deepseek"), "{hidden}");
+    a.status_hidden = false;
+    a.status.fields = vec!["session".into()];
+    let picked = last(&a);
+    assert!(
+        !picked.contains("deepseek-v4.1-flash") && picked.contains("s-1"),
+        "{picked}"
+    );
+    for name in ["/focus", "/statusbar", "/history", "/skills", "/moa"] {
+        assert!(oscar_tui::complete::is_command(name), "{name}");
+    }
+}

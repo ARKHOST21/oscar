@@ -1,0 +1,31 @@
+[package]
+name = "oscar-dashboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Dashboard users' passwords (Argon2id, pure Rust).
+argon2 = "0.6"
+async-trait = { workspace = true }
+bytes = "1"
+# Random access tokens, session ids and CSRF tokens.
+getrandom = "0.4"
+http-body-util = "0.1"
+# The same HTTP/1 server the API server (oscar-api) uses.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+oscar-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Constant-time token checks over SHA-256 digests.
+sha2 = "0.11"
+subtle = "2"
+tokio = { workspace = true, features = ["net"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+oscar-testkit = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+futures-util = { workspace = true }

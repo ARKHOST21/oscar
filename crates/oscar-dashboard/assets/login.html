@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Oscar · sign in</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/login.js" defer></script>
+</head>
+<body class="login-page">
+  <div class="login-wrap">
+    <section class="panel login">
+      <div class="brand login-brand">oscar</div>
+      <p class="dim">Enter the access token Oscar printed when the dashboard started (also in dashboard.token in Oscar's home).</p>
+      <form id="login-form" method="post" action="/login">
+        <label for="token">Access token</label>
+        <input id="token" type="password" name="token" autocomplete="off" required autofocus spellcheck="false">
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+      <details id="user-login" class="login-user">
+        <summary>Sign in with a dashboard user</summary>
+        <form id="user-form" method="post" action="/login">
+          <label for="user">User name</label>
+          <input id="user" type="text" name="user" autocomplete="username" required spellcheck="false" maxlength="32">
+          <label for="password">Password</label>
+          <input id="password" type="password" name="password" autocomplete="current-password" required maxlength="1024">
+          <button type="submit" class="primary">Sign in</button>
+        </form>
+        <p class="dim small">Users are added with <code>oscar dashboard user add NAME</code>.</p>
+      </details>
+      <p id="message" class="bad login-message" hidden></p>
+    </section>
+  </div>
+</body>
+</html>

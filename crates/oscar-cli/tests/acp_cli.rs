@@ -1,0 +1,351 @@
+//! `oscar acp` through the real binary, driven like an editor: the editor's
+//! folder becomes the workspace (after the CLI's checks), approvals are
+//! asked in the editor, stdout carries protocol messages only, sessions
+//! are stored (and load again), and closing ends them. A local fake model.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+/// The model: the user's "make NAME" becomes `mkdir NAME`; after a tool
+/// result it says the result back.
+fn provider() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 16384];
+            let body = loop {
+                let n = stream.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break Value::Null;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + len {
+                        break serde_json::from_slice(&buf[pos + 4..]).unwrap_or(Value::Null);
+                    }
+                }
+            };
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let last = messages.last().cloned().unwrap_or_default();
+            let delta = if last["role"] == "tool" {
+                json!({"content": format!("result: {}", last["content"].as_str().unwrap_or(""))})
+            } else {
+                let text = last["content"].as_str().unwrap_or("");
+                let name = text.strip_prefix("make ").unwrap_or("x").trim();
+                json!({"tool_calls": [{"index": 0, "id": format!("c{}", messages.len()), "function": {
+                    "name": "bash", "arguments": json!({"command": format!("mkdir {name}")}).to_string()}}]})
+            };
+            let out = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                 data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices": [{"delta": delta}]})
+            );
+            let _ = stream.write_all(out.as_bytes());
+        }
+    });
+    url
+}
+
+struct Editor {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<String>,
+    next: u64,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Editor {
+    fn start(root: &std::path::Path, model: &str, env: &[(&str, &str)]) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oscar"));
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
+            .env("OSCAR_HOME", root.join("home"))
+            .env("OPENAI_API_KEY", "sk-acp-model-key")
+            .env("OPENAI_BASE_URL", model)
+            .env("OSCAR_MODEL", "fake")
+            .env("OSCAR_REVIEW", "0")
+            .env("OSCAR_WEB_KEYLESS", "off")
+            .current_dir(root)
+            .arg("acp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            lines,
+            next: 0,
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    fn read(&mut self) -> Value {
+        let line = match self.lines.recv_timeout(Duration::from_secs(30)) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => panic!("oscar acp said nothing"),
+            Err(RecvTimeoutError::Disconnected) => panic!("oscar acp closed its output"),
+        };
+        serde_json::from_str(&line)
+            .unwrap_or_else(|_| panic!("stdout must carry protocol messages only: {line}"))
+    }
+
+    fn until_response(&mut self, id: u64) -> Vec<Value> {
+        let mut seen = Vec::new();
+        loop {
+            let m = self.read();
+            let done = m["id"] == id && m.get("method").is_none();
+            seen.push(m);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    fn new_session(&mut self, cwd: &std::path::Path) -> Value {
+        let id = self.request(
+            "session/new",
+            json!({"cwd": cwd.display().to_string(), "mcpServers": []}),
+        );
+        self.until_response(id).pop().unwrap()
+    }
+
+    /// A prompt; each permission request gets `answer` (an option id).
+    fn prompt(&mut self, session: &str, text: &str, answer: &str) -> Vec<Value> {
+        let id = self.request(
+            "session/prompt",
+            json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}),
+        );
+        let mut seen = Vec::new();
+        loop {
+            let m = self.read();
+            if m["method"] == "session/request_permission" {
+                self.send(json!({"jsonrpc": "2.0", "id": m["id"],
+                    "result": {"outcome": {"outcome": "selected", "optionId": answer}}}));
+            }
+            let done = m["id"] == id && m.get("method").is_none();
+            seen.push(m);
+            if done {
+                return seen;
+            }
+        }
+    }
+}
+
+/// A folder's canonical path; the folder goes when this is dropped.
+struct Canonical(
+    std::path::PathBuf,
+    #[allow(dead_code)] oscar_testkit::TempDir,
+);
+
+impl std::ops::Deref for Canonical {
+    type Target = std::path::PathBuf;
+
+    fn deref(&self) -> &std::path::PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Canonical {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl From<&Canonical> for std::path::PathBuf {
+    fn from(c: &Canonical) -> Self {
+        c.0.clone()
+    }
+}
+
+fn root(tag: &str) -> Canonical {
+    let root = oscar_testkit::TempDir::new(&format!("acp-cli-{tag}"));
+    std::fs::create_dir_all(root.join("project")).unwrap();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    Canonical(root.canonicalize().unwrap(), root)
+}
+
+#[test]
+fn an_editor_session_asks_in_the_editor_and_works_in_its_folder() {
+    let root = root("flow");
+    let ended = root.join("ended.txt");
+    std::fs::write(
+        root.join("home/config.toml"),
+        format!(
+            "[[hooks]]\nevent = \"session_end\"\ncommand = \"cat > {}\"\n",
+            ended.display()
+        ),
+    )
+    .unwrap();
+    let model = provider();
+    // `ask`: the editor is asked (the default, `auto`, would just run it).
+    let mut editor = Editor::start(&root, &model, &[("OSCAR_APPROVE", "ask")]);
+    let id = editor.request(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    let init = editor.until_response(id).pop().unwrap();
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    assert_eq!(init["result"]["agentInfo"]["name"], "oscar");
+
+    let project = root.join("project");
+    let created = editor.new_session(&project);
+    let session = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    // Allowed in the editor: the folder is made in the project.
+    let seen = editor.prompt(&session, "make allowed-dir", "allow_once");
+    assert!(project.join("allowed-dir").is_dir(), "{seen:?}");
+    let asks: Vec<&Value> = seen
+        .iter()
+        .filter(|m| m["method"] == "session/request_permission")
+        .collect();
+    assert_eq!(asks.len(), 1);
+    assert!(
+        asks[0]["params"]["toolCall"]["title"]
+            .as_str()
+            .unwrap()
+            .contains("mkdir allowed-dir")
+    );
+    let item = asks[0]["params"]["toolCall"]["toolCallId"].clone();
+    let statuses: Vec<&str> = seen
+        .iter()
+        .filter(|m| m["method"] == "session/update" && m["params"]["update"]["toolCallId"] == item)
+        .filter_map(|m| m["params"]["update"]["status"].as_str())
+        .collect();
+    assert_eq!(statuses, vec!["pending", "in_progress", "completed"]);
+    let text: String = seen
+        .iter()
+        .filter(|m| m["params"]["update"]["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|m| m["params"]["update"]["content"]["text"].as_str())
+        .collect();
+    assert!(text.starts_with("result:"), "{text}");
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+
+    // Denied in the editor: nothing is made.
+    let seen = editor.prompt(&session, "make denied-dir", "deny");
+    assert!(!project.join("denied-dir").exists());
+    assert!(
+        seen.iter()
+            .any(|m| m["params"]["update"]["status"] == "failed")
+    );
+
+    // A folder inside Oscar's home is refused, as on the command line.
+    let refused = editor.new_session(&root.join("home"));
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("inside OSCAR_HOME"),
+        "{refused}"
+    );
+
+    // The editor closes: the session ends (hooks) and Oscar exits.
+    editor.stdin.take();
+    let status = editor.child.wait().unwrap();
+    assert!(status.success());
+    let hook: Value = serde_json::from_str(&std::fs::read_to_string(&ended).unwrap()).unwrap();
+    assert_eq!(hook["event"], "session_end");
+    assert_eq!(hook["session"], session.as_str());
+
+    // The session was stored: a new process loads it and replays it.
+    let mut editor = Editor::start(&root, &model, &[]);
+    let id = editor.request(
+        "session/load",
+        json!({"sessionId": session, "cwd": project.display().to_string(), "mcpServers": []}),
+    );
+    let seen = editor.until_response(id);
+    assert!(seen.iter().any(
+        |m| m["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+            && m["params"]["update"]["content"]["text"] == "make allowed-dir"
+    ));
+    // The answer has no error, only the session's pickers (the approval
+    // mode the configuration gives, the configured model).
+    let loaded = seen.last().unwrap();
+    assert!(loaded.get("error").is_none(), "{loaded}");
+    let result = loaded["result"].as_object().unwrap();
+    assert!(
+        result.keys().all(|k| k == "modes" || k == "models"),
+        "{loaded}"
+    );
+    assert!(result["modes"]["currentModeId"].is_string(), "{loaded}");
+}
+
+#[test]
+fn the_workspace_sandbox_refuses_the_home_folder() {
+    let root = root("sandbox");
+    let model = provider();
+    let mut editor = Editor::start(&root, &model, &[("OSCAR_SANDBOX", "workspace")]);
+    // Started from $HOME, which is no workspace in the sandbox: the start
+    // folder does not matter, the session's folder does.
+    let refused = editor.new_session(&root);
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(
+        why.contains("refusing") && why.contains("workspace"),
+        "{refused}"
+    );
+    let fine = editor.new_session(&root.join("project"));
+    assert!(fine["result"]["sessionId"].is_string(), "{fine}");
+}
+
+#[test]
+fn approve_never_refuses_without_asking() {
+    let root = root("never");
+    let model = provider();
+    let mut editor = Editor::start(&root, &model, &[("OSCAR_APPROVE", "never")]);
+    let session = editor.new_session(&root.join("project"))["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let seen = editor.prompt(&session, "make never-dir", "allow_once");
+    assert!(
+        seen.iter()
+            .all(|m| m["method"] != "session/request_permission")
+    );
+    assert!(!root.join("project/never-dir").exists());
+}

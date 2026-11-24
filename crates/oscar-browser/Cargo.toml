@@ -1,0 +1,36 @@
+[package]
+name = "oscar-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Optional browser tool for Oscar: drives Chromium over the Chrome DevTools Protocol"
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = "0.22"
+futures-util = { workspace = true, features = ["sink"] }
+oscar-core = { workspace = true }
+oscar-tools = { workspace = true }
+oscar-vault = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+oscar-net = { workspace = true }
+# The TLS provider is chosen explicitly (ring), so a second provider enabled
+# elsewhere in the dependency graph cannot make rustls ambiguous at runtime.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+tracing = { workspace = true }
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["signal", "user"] }
+
+[dev-dependencies]
+oscar-testkit = { workspace = true }
+base64 = "0.22"
+futures-util = { workspace = true, features = ["sink"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

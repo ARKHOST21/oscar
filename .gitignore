@@ -1,0 +1,19 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Dashboard assets (built, not source)
+/web/node_modules/
+/web/dist/
+
+# Local state and secrets
+.env
+.env.*
+credentials.env
+oscar.env
+*.local.toml
+
+# OS noise
+.DS_Store
+# local agent work folders
+.claude/

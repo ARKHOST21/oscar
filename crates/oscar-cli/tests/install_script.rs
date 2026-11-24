@@ -763,6 +763,55 @@ fn a_signed_manifest_is_verified_with_minisign_or_openssl_and_installed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// After installing, a newcomer is told the next step: setup on a fresh
+/// home (where `oscar doctor` passes, nothing set up being no problem),
+/// doctor when a configured home has problems, and how to put the folder
+/// on PATH.
+#[test]
+fn the_installer_names_the_next_step_and_the_path_line() {
+    if !tools_present() {
+        return;
+    }
+    let dir = fresh("next-step");
+    let w = website(Announce::default());
+    let (ok, out) = install_manifest(&dir, &w, PATH, &[], &[]);
+    assert!(ok, "{out}");
+    let bin = dir.join("bin").display().to_string();
+    assert!(
+        out.contains(&format!("next: run '{bin}/oscar setup'")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("export PATH=\"{bin}:$PATH\"")),
+        "{out}"
+    );
+    assert!(!out.contains("oscar doctor: ok"), "{out}");
+
+    // A configured home whose doctor fails (the test binary fails every
+    // command but --version): doctor is the next step.
+    std::fs::create_dir_all(dir.join(".oscar")).unwrap();
+    std::fs::write(dir.join(".oscar/config.toml"), "provider = \"custom\"\n").unwrap();
+    let path = format!("{bin}:{PATH}");
+    let (ok, out) = install_manifest(&dir, &w, &path, &[], &[]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("next: 'oscar doctor' shows what is missing"),
+        "{out}"
+    );
+    assert!(!out.contains("not on your PATH"), "{out}");
+
+    // A folder that cannot be installed to stops the script before anything
+    // is downloaded (or built).
+    let w = website(Announce::default());
+    std::fs::write(dir.join("a-file"), "x").unwrap();
+    let blocked = dir.join("a-file/bin").display().to_string();
+    let (ok, out) = install_manifest(&dir, &w, PATH, &[], &["--dir", &blocked]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("is not a folder"), "{out}");
+    assert!(w.seen.iter().all(|s| s.lock().unwrap().is_empty()), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_beta_channel_and_an_older_release_by_version() {
     if !tools_present() {

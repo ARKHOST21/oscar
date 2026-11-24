@@ -17,7 +17,7 @@
 | "is Oscar's own data … out of reach" | tools never read or write `$OSCAR_HOME`; run the command yourself if you need it |
 | a command was "denied by policy" | it is in the deny tier; it cannot run in any mode |
 | a command keeps asking in auto mode | it is confirm-tier (dangerous); a human must answer |
-| bash "capability unavailable" | workspace mode: the kernel cannot create the sandbox (user namespaces disabled); bash refuses to run unconfined — use host mode or enable user namespaces |
+| bash "capability unavailable" | workspace mode: the sandbox cannot start here and bash refuses to run unconfined. The message (and `oscar doctor`'s `confinement` lines) says why: on Ubuntu 23.10 and later it is AppArmor's `kernel.apparmor_restrict_unprivileged_userns = 1` for users other than root. Fixes and their trade-off: [approvals-and-sandbox.md](approvals-and-sandbox.md#what-the-workspace-sandbox-needs); or use host mode |
 | Matrix: encrypted room refused | run the gateway with `MATRIX_E2EE=on`; check `oscar doctor` and the start-up `e2ee:` lines |
 | Matrix: "couldn't decrypt your last message" | resend; make sure the sending session is verified (cross-signed) or set `MATRIX_E2EE_TRUST=any` |
 | Matrix: "different keys for this device" | the crypto store and the server disagree — use a new login (new access token) |
@@ -30,7 +30,7 @@
 | Discord: no reactions or files from the bot in a server | its role lacks Add Reactions or Attach Files; invite it again with the link from `oscar discord probe` |
 | a chat says a file is "too large" | each platform has limits; see voice-and-images.md (`DISCORD_UPLOAD_LIMIT_MB` for boosted servers) |
 | a voice note gets "needs speech-to-text" | set up a backend (voice-and-images.md); `oscar doctor` shows the `stt` line |
-| the gateway service does not start | `oscar gateway status`, then `oscar logs gateway` (or `journalctl -u oscar-gateway`, `--user` for a user unit); environment files must hold `NAME=value` lines |
+| the gateway service does not start | `oscar gateway status`, then `oscar logs gateway` (or `journalctl -u oscar-gateway`, `--user` for a user unit); environment files must hold `NAME=value` lines. "no chat platform is configured": the gateway runs the scheduled jobs only until you add one (`oscar setup gateways`) |
 | "unknown key" or a bad value in config.toml stops Oscar | `oscar config check` lists each problem with its line number; fix with `oscar config set` / `unset` |
 | `oscar update` says there is no release signing key | this build has the placeholder key, so downloads cannot be verified; use `oscar update --from-source` or install a release build |
 | `oscar update` "does not verify" / "does not match" | the download is not what was signed; nothing was changed; report it |

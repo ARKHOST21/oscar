@@ -170,6 +170,52 @@ fn install_control_and_uninstall_go_through_systemctl() {
     );
 }
 
+/// Without a chat platform the gateway runs the scheduled jobs only: it is
+/// installed (and started with `--start`) with a note on how to chat with
+/// it; plain `install` enables it without starting it.
+#[test]
+fn without_a_chat_platform_install_says_the_gateway_runs_jobs_only() {
+    let dir = fresh_dir("svc-noplatform");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let units = dir.join("units");
+    let (systemctl, log) = fake_systemctl(&dir);
+    let env = [
+        (
+            "OSCAR_SYSTEMD_UNIT_DIR",
+            units.to_string_lossy().to_string(),
+        ),
+        ("OSCAR_SYSTEMCTL", systemctl.to_string_lossy().to_string()),
+    ];
+    let (ok, out, err) = run(&dir, &env, &["gateway", "install", "--user"]);
+    assert!(ok, "{out}\n{err}");
+    assert!(units.join("oscar-gateway.service").exists());
+    assert!(err.contains("enabled; start it now"), "{err}");
+    assert!(err.contains("runs scheduled jobs only"), "{err}");
+    assert!(err.contains("oscar setup gateways"), "{err}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        !calls.contains("restart") && !calls.contains("start "),
+        "{calls}"
+    );
+
+    let (ok, out, err) = run(&dir, &env, &["gateway", "install", "--user", "--start"]);
+    assert!(ok, "{out}\n{err}");
+    assert!(err.contains("enabled and started"), "{err}");
+    assert!(err.contains("runs scheduled jobs only"), "{err}");
+
+    // With a platform, --start starts it as before.
+    std::fs::write(
+        dir.join("home/credentials.env"),
+        format!("TELEGRAM_BOT_TOKEN=1:{SECRET}\n"),
+    )
+    .unwrap();
+    let (ok, out, err) = run(&dir, &env, &["gateway", "install", "--user", "--start"]);
+    assert!(ok, "{out}\n{err}");
+    assert!(err.contains("enabled and started"), "{err}");
+    assert!(!err.contains("runs scheduled jobs only"), "{err}");
+    assert!(!err.contains(SECRET), "a secret leaked");
+}
+
 #[test]
 fn a_unit_directory_without_a_systemctl_runs_nothing() {
     let dir = fresh_dir("svc-norun");

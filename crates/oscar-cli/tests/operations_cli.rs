@@ -688,15 +688,13 @@ fn a_gateway_copies_its_stderr_into_a_masked_log_file() {
     assert!(!errors.contains("serving telegram"), "{errors}");
 
     // A gateway that cannot start still shows why on stderr, and logs it.
-    let (ok, _, err) = oscar(
-        &dir,
-        &[("OPENAI_API_KEY", "test")],
-        &["gateway", "serve"],
-        "",
-    );
+    // (Without a chat platform it would run the scheduled jobs only, so
+    // here there is no model to use.)
+    let (ok, _, err) = oscar(&dir, &[("OPENAI_API_KEY", "")], &["gateway", "serve"], "");
     assert!(!ok);
-    assert!(err.contains("no chat platform is configured"), "{err}");
+    assert!(err.contains("no provider configured"), "{err}");
     let errors = std::fs::read_to_string(home.join("logs/errors.log")).unwrap();
+    assert!(errors.contains("no provider configured"), "{errors}");
     assert!(
         errors.contains("no chat platform is configured"),
         "{errors}"
@@ -751,6 +749,30 @@ fn status_dump_and_completion() {
         assert!(out.contains(marker), "{shell}: no {marker}");
         assert!(out.contains("profile"), "{shell}: subcommands missing");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The first run makes Oscar's home private (it holds keys, sessions,
+/// memory and copies of workspace files); a home that exists is left as
+/// it is, and a profile that does not exist is still refused, not made.
+#[test]
+fn the_first_run_makes_a_private_home() {
+    let dir = fresh("private-home");
+    let home = dir.join(".oscar");
+    assert!(!home.exists());
+    let (ok, out, err) = oscar(&dir, &[], &["doctor"], "");
+    assert!(ok, "{out}\n{err}");
+    assert_eq!(mode(&home), 0o700, "{out}");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let (ok, _, err) = oscar(&dir, &[], &["doctor"], "");
+    assert!(ok, "{err}");
+    assert_eq!(mode(&home), 0o750, "an existing home was changed");
+    let (ok, _, err) = oscar(&dir, &[], &["-p", "ghost", "doctor"], "");
+    assert!(
+        !ok && err.contains("profile `ghost` does not exist"),
+        "{err}"
+    );
+    assert!(!home.join("profiles/ghost").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

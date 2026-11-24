@@ -232,6 +232,8 @@ fn listing_names_and_ordinary_files_stay_as_they_were() {
     for (command, expected) in [
         ("cat ~/.ssh/known_hosts", Tier::Allow),
         ("cat ~/.ssh/config", Tier::Allow),
+        // An SSH config `Include`d from ~/.ssh/config names hosts, not keys.
+        ("grep -A8 -i build ~/.ssh/work-hosts.conf", Tier::Allow),
         ("cat ~/.ssh/id_ed25519.pub", Tier::Allow),
         ("cat ~/.ssh/*.pub", Tier::Allow),
         ("cat ~/.ssh/authorized_keys", Tier::Allow),
@@ -455,11 +457,24 @@ fn the_file_tools_do_not_read_secret_stores() {
     for path in [
         "/fake/home/.hermes/config.yaml",
         "/fake/home/.ssh/../notes.txt",
+        // SSH client configuration names hosts and key paths, not keys.
+        "/fake/home/.ssh/fleet-ssh.conf",
+        "/fake/home/.ssh/work.config",
+        "/fake/home/.ssh/config.d/hosts",
         "/fake/home/.oscar/skills/x/SKILL.md",
         "/fake/home/.claude/settings.json",
     ] {
         assert!(g.read_block(Path::new(path)).is_none(), "{path}");
     }
+    // Keys next to them still are not read.
+    assert!(
+        g.read_block(Path::new("/fake/home/.ssh/arkhost_deploy"))
+            .is_some()
+    );
+    assert!(
+        g.read_block(Path::new("/fake/home/.ssh/authorized_keys"))
+            .is_some()
+    );
     assert_eq!(
         g.secret_store(Path::new("/fake/home/.hermes")),
         Some(StoreHit::Folder(Some("another agent's keys")))

@@ -23,6 +23,9 @@ pub enum JailBackend {
 #[derive(Debug, Clone)]
 pub struct Jail {
     backend: JailBackend,
+    /// Why the sandbox cannot start here and what fixes it (empty when it
+    /// can).
+    reason: String,
     workspace: PathBuf,
     scratch: PathBuf,
     /// Secret variables passed in anyway (skills' declared ones, the
@@ -127,13 +130,13 @@ impl Jail {
     /// Probe once at startup. Cheap: a single `unshare` invocation.
     pub fn detect(workspace: &Path) -> Self {
         let scratch = scratch_dir();
-        let backend = if probe() {
-            JailBackend::UserNamespaceChroot
-        } else {
-            JailBackend::Unavailable
+        let (backend, reason) = match probe() {
+            Ok(()) => (JailBackend::UserNamespaceChroot, String::new()),
+            Err(why) => (JailBackend::Unavailable, why),
         };
         Self {
             backend,
+            reason,
             workspace: workspace.to_path_buf(),
             scratch,
             env: None,
@@ -252,11 +255,14 @@ impl Jail {
         self.backend != JailBackend::Unavailable
     }
 
-    /// Human-readable reason when unavailable, for `oscar doctor`.
-    pub fn unavailable_reason(&self) -> &'static str {
-        "no unprivileged user namespace + capability-drop backend on this host \
-         (needs Linux with unprivileged userns enabled and /usr/sbin/capsh); \
-         execution is disabled rather than run unconfined"
+    /// Why the sandbox is unavailable and what fixes it, for `oscar
+    /// doctor` and the refusal `bash` gives in the workspace sandbox.
+    pub fn unavailable_reason(&self) -> &str {
+        if self.reason.is_empty() {
+            GENERIC_REASON
+        } else {
+            &self.reason
+        }
     }
 
     /// Snapshot of every `.git` entry: path -> (len, mtime, inode). Unreadable
@@ -641,18 +647,22 @@ fn remove_path(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-fn probe() -> bool {
+fn probe() -> Result<(), String> {
     // Probe once per process: concurrent detections were racing on namespace
     // setup and producing spurious "unavailable" results.
-    static RESULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *RESULT.get_or_init(probe_once)
+    static RESULT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    RESULT
+        .get_or_init(|| probe_once().map_err(|error| diagnose(&HostFacts::read(), &error)))
+        .clone()
 }
 
-fn probe_once() -> bool {
+/// Run the jail's script once: `Err` holds what failed (the last line the
+/// script or `unshare` wrote).
+fn probe_once() -> Result<(), String> {
     if !std::path::Path::new("/usr/sbin/capsh").exists()
         || !std::path::Path::new("/usr/sbin/chroot").exists()
     {
-        return false;
+        return Err(String::new());
     }
     // Unique per call: tests detect the jail concurrently and must not delete
     // each other's probe roots.
@@ -664,10 +674,10 @@ fn probe_once() -> bool {
         std::env::temp_dir().join(format!("oscar-jail-probe-{}-{nonce}", std::process::id()));
     let root = base.join("root");
     let ws = base.join("ws");
-    if std::fs::create_dir_all(&root).is_err() || std::fs::create_dir_all(&ws).is_err() {
-        return false;
+    if let Err(e) = std::fs::create_dir_all(&root).and_then(|()| std::fs::create_dir_all(&ws)) {
+        return Err(format!("{}: {e}", base.display()));
     }
-    let ok = std::process::Command::new("unshare")
+    let out = std::process::Command::new("unshare")
         .args([
             "-Umrnp",
             "--fork",
@@ -690,12 +700,155 @@ fn probe_once() -> bool {
         .env("OSCAR_CMD", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .stderr(Stdio::piped())
+        .output();
     let _ = std::fs::remove_dir_all(&base);
-    ok
+    match out {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect()),
+        Err(e) => Err(format!("unshare: {e}")),
+    }
+}
+
+/// The reason when nothing more precise is known.
+const GENERIC_REASON: &str = "the kernel refused the workspace sandbox (it needs unprivileged \
+     user namespaces, mounts inside them, `unshare` and /usr/sbin/capsh); commands are \
+     refused rather than run unconfined";
+
+/// What decides whether the sandbox can start, read from this host.
+#[derive(Debug, Default, Clone)]
+struct HostFacts {
+    /// Running as root (real root needs no unprivileged namespaces).
+    root: bool,
+    /// The programs the jail runs that are missing.
+    missing: Vec<&'static str>,
+    /// `kernel.apparmor_restrict_unprivileged_userns` (Ubuntu 23.10 and later).
+    apparmor_restrict: Option<String>,
+    /// `kernel.unprivileged_userns_clone` (Debian's older switch).
+    userns_clone: Option<String>,
+    /// `user.max_user_namespaces`.
+    max_userns: Option<String>,
+    /// Inside a container (Docker, Podman), which usually forbids namespaces.
+    container: bool,
+}
+
+impl HostFacts {
+    fn read() -> Self {
+        let sysctl = |path: &str| {
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|v| v.trim().to_string())
+        };
+        let on_path = |name: &str| {
+            std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+                .unwrap_or(false)
+                || ["/usr/bin", "/bin"]
+                    .iter()
+                    .any(|d| Path::new(d).join(name).is_file())
+        };
+        let mut missing = Vec::new();
+        if !on_path("unshare") {
+            missing.push("unshare");
+        }
+        for program in ["/usr/sbin/capsh", "/usr/sbin/chroot"] {
+            if !Path::new(program).exists() {
+                missing.push(program);
+            }
+        }
+        // The effective uid, from /proc (no libc call needed).
+        let root = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("Uid:"))
+                    .and_then(|ids| ids.split_whitespace().nth(1).map(|e| e == "0"))
+            })
+            .unwrap_or(false);
+        Self {
+            root,
+            missing,
+            apparmor_restrict: sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"),
+            userns_clone: sysctl("/proc/sys/kernel/unprivileged_userns_clone"),
+            max_userns: sysctl("/proc/sys/user/max_user_namespaces"),
+            container: Path::new("/.dockerenv").exists()
+                || Path::new("/run/.containerenv").exists(),
+        }
+    }
+}
+
+/// Why the sandbox did not start, and what fixes it, from the host's
+/// switches and the probe's own error.
+fn diagnose(facts: &HostFacts, error: &str) -> String {
+    const ELSE: &str = "Or use sandbox = \"host\" (the default) or \"docker\"; until then \
+         commands in the workspace sandbox are refused rather than run unconfined.";
+    let seen = if error.is_empty() {
+        String::new()
+    } else {
+        format!(" (the probe said: {error})")
+    };
+    // First: in a container, installing programs or changing the kernel's
+    // switches is rarely the answer.
+    if facts.container {
+        let lacking = if facts.missing.is_empty() {
+            String::new()
+        } else {
+            format!(", and this one has no {}", facts.missing.join(", "))
+        };
+        return format!(
+            "Oscar runs inside a container, which usually forbids user namespaces{lacking}{seen}. \
+             The container is the boundary there: use sandbox = \"host\" (the default); until \
+             then commands in the workspace sandbox are refused rather than run unconfined."
+        );
+    }
+    if !facts.missing.is_empty() {
+        return format!(
+            "the workspace sandbox needs {} on this machine{seen}: install util-linux \
+             (unshare), libcap2-bin (capsh) and coreutils (chroot), e.g. `sudo apt install \
+             util-linux libcap2-bin`. {ELSE}",
+            facts.missing.join(", ")
+        );
+    }
+    if facts.max_userns.as_deref() == Some("0") {
+        return format!(
+            "user namespaces are switched off on this machine (user.max_user_namespaces = \
+             0){seen}: `sudo sysctl -w user.max_user_namespaces=15000`, and a file in \
+             /etc/sysctl.d/ to keep it. {ELSE}"
+        );
+    }
+    if !facts.root {
+        if facts.userns_clone.as_deref() == Some("0") {
+            return format!(
+                "unprivileged user namespaces are switched off on this machine \
+                 (kernel.unprivileged_userns_clone = 0){seen}: `sudo sysctl -w \
+                 kernel.unprivileged_userns_clone=1`, and a file in /etc/sysctl.d/ to keep \
+                 it. {ELSE}"
+            );
+        }
+        if facts.apparmor_restrict.as_deref() == Some("1") {
+            return format!(
+                "AppArmor keeps unprivileged programs from using user namespaces on this \
+                 machine (kernel.apparmor_restrict_unprivileged_userns = 1, the default on \
+                 Ubuntu 23.10 and later){seen}. To allow them for every program: `sudo sysctl \
+                 -w kernel.apparmor_restrict_unprivileged_userns=0`, and a file in \
+                 /etc/sysctl.d/ to keep it (this lowers a hardening of the whole machine; \
+                 see \"Approvals and the sandbox\" in the docs). {ELSE}"
+            );
+        }
+    }
+    if error.is_empty() {
+        GENERIC_REASON.to_string()
+    } else {
+        format!("{GENERIC_REASON}; the probe said: {error}")
+    }
 }
 
 #[cfg(test)]
@@ -730,6 +883,81 @@ mod tests {
         }
         // A folder that is not there: nothing happens.
         assert!(sweep_stale(&tmp.path().join("missing"), later).is_empty());
+    }
+
+    #[test]
+    fn an_unavailable_sandbox_names_its_cause_and_the_fix() {
+        let ubuntu = HostFacts {
+            apparmor_restrict: Some("1".into()),
+            userns_clone: Some("1".into()),
+            max_userns: Some("63000".into()),
+            ..HostFacts::default()
+        };
+        let why = diagnose(
+            &ubuntu,
+            "unshare: write failed /proc/self/uid_map: Operation not permitted",
+        );
+        assert!(
+            why.contains("kernel.apparmor_restrict_unprivileged_userns = 1"),
+            "{why}"
+        );
+        assert!(
+            why.contains("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"),
+            "{why}"
+        );
+        assert!(why.contains("uid_map: Operation not permitted"), "{why}");
+        assert!(why.contains("sandbox = \"host\""), "{why}");
+        assert!(why.contains("refused rather than run unconfined"), "{why}");
+        // Root is not restricted by AppArmor: another cause is looked for.
+        let root = HostFacts {
+            root: true,
+            ..ubuntu.clone()
+        };
+        assert!(!diagnose(&root, "x").contains("AppArmor"));
+        let debian = HostFacts {
+            userns_clone: Some("0".into()),
+            ..HostFacts::default()
+        };
+        assert!(diagnose(&debian, "").contains("kernel.unprivileged_userns_clone=1"));
+        let off = HostFacts {
+            max_userns: Some("0".into()),
+            root: true,
+            ..HostFacts::default()
+        };
+        assert!(diagnose(&off, "").contains("user.max_user_namespaces=15000"));
+        let missing = HostFacts {
+            missing: vec!["/usr/sbin/capsh"],
+            ..ubuntu.clone()
+        };
+        let why = diagnose(&missing, "");
+        assert!(
+            why.contains("/usr/sbin/capsh") && why.contains("libcap2-bin"),
+            "{why}"
+        );
+        let container = HostFacts {
+            container: true,
+            ..HostFacts::default()
+        };
+        assert!(diagnose(&container, "").contains("inside a container"));
+        // A container image without the programs: no `apt install` advice.
+        let image = HostFacts {
+            container: true,
+            missing: vec!["/usr/sbin/capsh"],
+            ..HostFacts::default()
+        };
+        let why = diagnose(&image, "");
+        assert!(
+            why.contains("inside a container") && why.contains("has no /usr/sbin/capsh"),
+            "{why}"
+        );
+        assert!(!why.contains("apt install"), "{why}");
+        // Nothing known: the generic reason, with what the probe said.
+        let why = diagnose(&HostFacts::default(), "mount: permission denied");
+        assert!(
+            why.starts_with(GENERIC_REASON) && why.ends_with("mount: permission denied"),
+            "{why}"
+        );
+        assert_eq!(diagnose(&HostFacts::default(), ""), GENERIC_REASON);
     }
 
     #[test]

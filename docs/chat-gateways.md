@@ -98,7 +98,9 @@ oscar gateway uninstall
 `install` writes `oscar-gateway.service`: a system unit
 (`/etc/systemd/system`) when run as root, otherwise a user unit
 (`~/.config/systemd/user`, managed with `systemctl --user`); `--system` or
-`--user` choose. The unit runs `oscar gateway serve` in your workspace with
+`--user` choose. Configure a chat platform first (`oscar setup gateways`):
+without one the gateway runs the scheduled jobs only, and `install` says
+so. `install` writes and enables the unit; `--start` also starts it. The unit runs `oscar gateway serve` in your workspace with
 `OSCAR_HOME` and `OSCAR_WORKSPACE` set, restarts it when it fails
 (`Restart=on-failure`) but gives up after five starts in ten minutes
 (`StartLimitBurst`, `StartLimitIntervalSec`; see

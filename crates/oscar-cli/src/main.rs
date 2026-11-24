@@ -958,6 +958,21 @@ fn model_flags_in(cli: &Cli, file: Option<&FileConfig>) -> (Option<String>, Opti
     }
 }
 
+/// Make Oscar's home private (0700) when this run is the one that creates
+/// it: it holds keys, sessions, memory and copies of workspace files. (A
+/// named profile's existence is checked before this; an existing home is
+/// left as it is, `oscar doctor --fix` tightens it.)
+fn create_home_private(home: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    if home.exists() {
+        return;
+    }
+    if let Some(parent) = home.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(home);
+}
+
 /// `$OSCAR_HOME`, validated before anything reads or writes inside it.
 fn resolve_home(cli: &Cli) -> Result<PathBuf> {
     // --home > --profile > OSCAR_HOME > OSCAR_PROFILE > ~/.oscar.
@@ -2390,6 +2405,7 @@ async fn main() -> Result<()> {
     if let Some(done) = ops::early(&cli, &home, &mut command).await {
         return done;
     }
+    create_home_private(&home);
     if matches!(
         command,
         None | Some(
@@ -3249,6 +3265,22 @@ fn load_history_noted(
     ))
 }
 
+/// Doctor's `confinement` line: whether the workspace sandbox can start,
+/// and what that means for the mode in use (in host, docker and ssh mode
+/// commands do not need it).
+fn confinement_line(jail: &Jail, mode: SandboxMode) -> &'static str {
+    match (jail.available(), mode) {
+        (true, _) => "user-namespace + chroot",
+        (false, SandboxMode::Workspace) => {
+            "UNAVAILABLE: the workspace sandbox cannot start here, so bash refuses every command"
+        }
+        (false, _) => {
+            "unavailable: the workspace sandbox cannot start here (not needed in this mode; \
+             --sandbox workspace would refuse commands)"
+        }
+    }
+}
+
 async fn doctor(cfg: &Cfg, probe: bool, fix: bool) -> Result<()> {
     if fix {
         let done = doctor_fix::fix(&cfg.home);
@@ -3379,15 +3411,9 @@ async fn doctor(cfg: &Cfg, probe: bool, fix: bool) -> Result<()> {
         oscar_core::workspace_context(&cfg.workspace).len(),
         cfg.workspace.display()
     );
-    println!(
-        "confinement {}",
-        match jail.backend() {
-            oscar_tools::jail::JailBackend::UserNamespaceChroot => "user-namespace + chroot",
-            oscar_tools::jail::JailBackend::Unavailable => "UNAVAILABLE (exec disabled)",
-        }
-    );
+    println!("confinement {}", confinement_line(&jail, cfg.sandbox));
     if !jail.available() {
-        println!("  reason: {}", jail.unavailable_reason());
+        println!("  reason: {}", visible_inline(jail.unavailable_reason()));
     }
     let builtin = builtin_registry(cfg, &jail);
     let (lua, problems) = lua_tools(cfg, &builtin);

@@ -365,6 +365,13 @@ pub(crate) fn install(
     extra: &[PathBuf],
 ) -> Result<()> {
     let scope = Scope::pick(flags);
+    // Without a chat platform the gateway runs the scheduled jobs only. (An
+    // extra environment file may hold the tokens, so it is not
+    // second-guessed.)
+    let no_platform = extra.is_empty() && !crate::gateway_cmd::any_platform(&cfg.home);
+    const NO_PLATFORM: &str = "no chat platform is configured, so the gateway runs scheduled \
+         jobs only: run `oscar setup gateways` (or set TELEGRAM_BOT_TOKEN, DISCORD_BOT_TOKEN, or \
+         MATRIX_HOMESERVER and MATRIX_ACCESS_TOKEN in credentials.env) to chat with it";
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .context("where is this oscar binary?")?;
@@ -402,6 +409,9 @@ pub(crate) fn install(
         for step in &steps {
             ctl.run(step, true)?;
         }
+        if no_platform {
+            eprintln!("note: {NO_PLATFORM}");
+        }
         return Ok(());
     }
     if scope == Scope::System && !is_root() && std::env::var_os("OSCAR_SYSTEMD_UNIT_DIR").is_none()
@@ -422,6 +432,9 @@ pub(crate) fn install(
         eprintln!("enabled; start it now with `oscar gateway start`");
     } else {
         eprintln!("enabled and started");
+    }
+    if no_platform {
+        eprintln!("note: {NO_PLATFORM}");
     }
     eprintln!("logs: oscar logs gateway -f (or journalctl{user} -u {name} -f)");
     if scope == Scope::User {

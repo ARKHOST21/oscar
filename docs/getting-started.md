@@ -13,12 +13,25 @@ The script reads the release manifest on Oscar's website (`latest.json`),
 checks its minisign signature by Oscar's release key (with `minisign`, or
 OpenSSL 3) and then the archive's size and SHA-256 against it, and installs
 nothing if either check fails. The binaries come from Oscar's public
-repository ([operations.md](operations.md#release-channel)).
+repository ([operations.md](operations.md#release-channel)). When it is
+done it says what to run next (`oscar setup` on a new machine). If
+`~/.local/bin` is not on your `PATH` yet it says so: a new login shell
+picks it up on most distributions (Debian, Ubuntu, Fedora), or add
+`export PATH="$HOME/.local/bin:$PATH"` to `~/.profile`.
 
-From a checkout of the repository (needs a Rust toolchain):
+From a checkout of the repository, with a Rust toolchain and a C compiler
+(some dependencies compile C code):
 ```bash
+sudo apt install git build-essential        # Debian/Ubuntu; dnf install git gcc on Fedora
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+. "$HOME/.cargo/env"
+git clone https://gitlab.com/ArkHost/oscar-agent.git && cd oscar-agent
 ./install.sh --from-source   # release build → ~/.local/bin/oscar
 ```
+rustup installs the toolchain version `rust-toolchain.toml` names on the
+first `cargo` run. A release build takes several minutes (about seven on
+five cores) and links against the system's C library; the release
+archives hold a static (musl) binary instead.
 The script also builds from source by itself when there is no release yet.
 No Python, Node or other runtime is needed to run Oscar. Later,
 `oscar update` installs newer releases the same verified way, only when you
@@ -41,8 +54,12 @@ With nothing configured, Oscar offers setup:
    used are marked.
 4. **Verify** — one small request checks the key and that the model accepts
    tools. Nothing is saved if it fails.
-5. **Sandbox** — where commands may run (see below).
-6. **Workspace** — the folder Oscar works in; leave it empty to use whichever
+5. **Sandbox** — where commands may run (see below). Choosing `workspace`
+   on a machine that cannot start the sandbox says why, and what fixes it.
+6. **Approvals** — `auto` (the default: calls that need approval run and
+   are written to the audit log; dangerous commands still ask you), `ask`,
+   `smart` or `never` (see [approvals-and-sandbox.md](approvals-and-sandbox.md)).
+7. **Workspace** — the folder Oscar works in; leave it empty to use whichever
    folder you start `oscar` in.
 
 `oscar setup` then offers the optional parts, each skippable: where commands

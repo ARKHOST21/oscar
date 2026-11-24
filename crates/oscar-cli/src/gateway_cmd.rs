@@ -259,6 +259,13 @@ impl Which {
     }
 }
 
+/// Whether any chat platform has its credentials in `home` (or the
+/// environment): without one, `oscar gateway serve` stops at once.
+pub(crate) fn any_platform(home: &std::path::Path) -> bool {
+    let lookup = Lookup::load(home);
+    Which::ALL.into_iter().any(|w| w.configured(&lookup))
+}
+
 /// What a single-platform command adds on its command line.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Overrides {
@@ -1025,14 +1032,19 @@ async fn serve_all(cfg: &Cfg) -> Result<()> {
         .into_iter()
         .filter(|w| w.configured(&lookup))
         .collect();
-    if platforms.is_empty() {
-        anyhow::bail!(
-            "no chat platform is configured: set MATRIX_HOMESERVER and MATRIX_ACCESS_TOKEN, \
-             TELEGRAM_BOT_TOKEN, or DISCORD_BOT_TOKEN (environment or credentials.env)"
-        );
-    }
     let names: Vec<&str> = platforms.iter().map(|w| w.name()).collect();
-    eprintln!("oscar gateway: serving {}", names.join(", "));
+    if platforms.is_empty() {
+        // Like a chat platform that cannot start: the process stays up for
+        // the scheduled jobs (and the board worker, webhooks, the curator).
+        let why = "no chat platform is configured: set MATRIX_HOMESERVER and \
+             MATRIX_ACCESS_TOKEN, TELEGRAM_BOT_TOKEN, or DISCORD_BOT_TOKEN (environment or \
+             credentials.env; `oscar setup gateways`)";
+        tracing::warn!("{why}; running scheduled jobs only");
+        eprintln!("oscar gateway: {why}");
+        eprintln!("oscar gateway: running scheduled jobs only");
+    } else {
+        eprintln!("oscar gateway: serving {}", names.join(", "));
+    }
     let host = Host::new(cfg)?;
     stop_on_signals(host.shared.drain.clone());
     // Under systemd: ready now, and alive while the runtime runs.
@@ -1133,6 +1145,12 @@ impl Host {
         }
         for service in services {
             beside.spawn(service(self.outbox.clone(), self.shared.clone()));
+        }
+        // No chat platform: the jobs beside run until the process stops.
+        if platforms.is_empty() {
+            self.shared.drain.started().await;
+            eprintln!("oscar gateway: stopped");
+            return Ok(());
         }
         while let Some(ended) = tasks.join_next().await {
             if let Err(e) = ended {

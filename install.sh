@@ -93,6 +93,19 @@ case "$channel" in
     stable|beta) ;;
     *) echo "--channel must be stable or beta (got '$channel')" >&2; exit 2 ;;
 esac
+
+# The install folder (or the folder it will be made in) must be writable
+# before anything is downloaded or built.
+d=$dest
+while [ ! -e "$d" ] && [ "$d" != / ] && [ "$d" != . ]; do d=$(dirname "$d"); done
+if [ ! -d "$d" ]; then
+    die "cannot install to $dest: $d is not a folder"
+elif [ ! -w "$d" ]; then
+    case "$dest" in
+        /usr/local/bin) die "cannot write to $dest: run it as root (sudo sh install.sh --system), or leave out --system to install to ~/.local/bin" ;;
+        *) die "cannot write to $d: choose a folder of yours with --dir" ;;
+    esac
+fi
 case "$SOURCE" in
     manifest) clone="git clone $RELEASES.git && cd ${RELEASES##*/}" ;;
     forge) clone="git clone $BASE/$REPO.git && cd ${REPO##*/}" ;;
@@ -109,15 +122,27 @@ case "$0" in
 esac
 
 finish() {
+    oscar=oscar
     case ":$PATH:" in
         *":$dest:"*) ;;
-        *) note "note: $dest is not on your PATH" ;;
+        *)
+            oscar="$dest/oscar"
+            # A login shell adds ~/.local/bin once it exists (Debian, Ubuntu,
+            # Fedora); other folders need a line in the shell's profile.
+            note "note: $dest is not on your PATH yet. For this shell:"
+            note "  export PATH=\"$dest:\$PATH\""
+            note "and to keep it, add that line to ~/.profile (or your shell's rc file)."
+            ;;
     esac
     "$dest/oscar" --version
-    if "$dest/oscar" doctor >/dev/null 2>&1; then
+    # `oscar doctor` passes on a fresh install (nothing set up is not
+    # broken), so the first step is told from the missing config.toml.
+    if [ ! -f "${OSCAR_HOME:-$HOME/.oscar}/config.toml" ]; then
+        echo "next: run '$oscar setup' to choose a provider and a model (or just '$oscar')"
+    elif "$dest/oscar" doctor >/dev/null 2>&1; then
         echo "oscar doctor: ok"
     else
-        echo "next: run '$dest/oscar setup' to choose a provider (oscar doctor shows what is missing)"
+        echo "next: '$oscar doctor' shows what is missing ('$oscar setup' changes the settings)"
     fi
 }
 

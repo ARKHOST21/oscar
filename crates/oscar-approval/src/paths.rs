@@ -171,7 +171,9 @@ impl PathGuard {
     /// store such as another agent's key file, a project `.env` file, a
     /// protected path), or `None`.
     pub fn read_block(&self, path: &Path) -> Option<String> {
-        if let Some(kind) = self.credential(path) {
+        if let Some(kind) = self.credential(path)
+            && !ssh_client_config(path)
+        {
             return Some(refusal(path, kind, "read"));
         }
         if let Some(StoreHit::File(kind)) = self.secret_store(path) {
@@ -415,7 +417,8 @@ enum S {
     /// Everything below: one name or more.
     Below,
     /// A private key's name in `~/.ssh`: anything but public keys
-    /// (`*.pub`), `config`, `known_hosts` and `authorized_keys`.
+    /// (`*.pub`), client configuration (`config`, `config.d`, `*.conf`),
+    /// `known_hosts` and `authorized_keys`.
     SshKey,
     /// `*.env` (`credentials.env`, `matrix.env` …).
     EnvName,
@@ -763,12 +766,35 @@ impl Stores {
     }
 }
 
-/// A private key's file name in `~/.ssh`.
+/// An SSH client configuration file other than `~/.ssh/config` itself: one
+/// `Include`d from it (`~/.ssh/work.conf`, `~/.ssh/config.d/hosts`). It
+/// names hosts, users and key paths, so it may be read; writing it stays
+/// guarded like the rest of `~/.ssh`.
+fn ssh_client_config(path: &Path) -> bool {
+    let names: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    match names.as_slice() {
+        [.., ssh, name] if ssh == ".ssh" => name.ends_with(".conf") || name.ends_with(".config"),
+        [.., ssh, dir, _] if ssh == ".ssh" => dir == "config.d",
+        _ => false,
+    }
+}
+
+/// A private key's file name in `~/.ssh`. Client configuration (`config`,
+/// `config.d/`, a file `Include`d from it such as `work.conf`) names hosts,
+/// users and key paths, not keys.
 fn ssh_private_key(name: &str) -> bool {
     !(name.ends_with(".pub")
         || name.starts_with("known_hosts")
         || name.starts_with("authorized_keys")
         || name.starts_with("config")
+        || name.ends_with(".conf")
+        || name.ends_with(".config")
         || matches!(name, "environment" | "rc"))
 }
 

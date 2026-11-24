@@ -230,8 +230,9 @@ fn choose_sandbox(existing: Option<&FileConfig>, interactive: bool) -> Result<St
     }
     eprintln!(
         "\nWhere may Oscar run commands?\n  \
-         host       on this machine as you, with network — like a terminal. Commands that\n             \
-         change things ask first; dangerous ones always ask; Oscar's own folder is off-limits.\n  \
+         host       on this machine as you, with network — like a terminal. Commands go\n             \
+         through the approval gate (next question); dangerous ones always ask; Oscar's own\n             \
+         folder is off-limits.\n  \
          workspace  sandboxed: only the workspace folder exists, no network."
     );
     loop {
@@ -242,7 +243,23 @@ fn choose_sandbox(existing: Option<&FileConfig>, interactive: bool) -> Result<St
             answer
         };
         match answer.as_str() {
-            "host" | "workspace" => return Ok(answer),
+            "host" => return Ok(answer),
+            "workspace" => {
+                // Said now rather than at the first command: the sandbox
+                // needs the kernel's user namespaces.
+                let jail = oscar_tools::jail::Jail::detect(Path::new("/"));
+                if jail.available() {
+                    return Ok(answer);
+                }
+                eprintln!(
+                    "The workspace sandbox cannot start on this machine, so every command \
+                     would be refused: {}",
+                    visible_inline(jail.unavailable_reason())
+                );
+                if confirm("Keep workspace anyway (and fix the machine later)?", false)? {
+                    return Ok(answer);
+                }
+            }
             other => eprintln!("{other}: choose host or workspace."),
         }
     }
@@ -280,13 +297,9 @@ fn choose_approve(existing: Option<&FileConfig>, interactive: bool) -> Result<St
     }
 }
 
-fn choose_workspace(existing: Option<&FileConfig>) -> Result<Option<String>> {
+fn choose_workspace(existing: Option<&FileConfig>, sandbox: &str) -> Result<Option<String>> {
     let current = existing.and_then(|f| f.workspace.clone());
-    eprintln!(
-        "\nThe workspace is the folder Oscar works in: its file tools and shell can \
-         read and change files there and nowhere else (the shell sees it as /work, \
-         with no network). Leave it empty to use whichever folder you start `oscar` in."
-    );
+    eprintln!("\n{}", workspace_help(sandbox));
     let prompt = match &current {
         Some(w) => format!(
             "Workspace directory [{w}] (Enter keeps it, `-` to use the directory you start oscar in): "
@@ -305,6 +318,20 @@ fn choose_workspace(existing: Option<&FileConfig>) -> Result<Option<String>> {
             Ok(path) if path.is_dir() => return Ok(Some(path.display().to_string())),
             _ => eprintln!("{answer} is not an existing directory."),
         }
+    }
+}
+
+/// What the workspace means in the sandbox mode just chosen.
+fn workspace_help(sandbox: &str) -> &'static str {
+    if sandbox == "workspace" {
+        "The workspace is the folder Oscar works in: its file tools and shell can read and \
+         change files there and nowhere else (the shell sees it as /work, with no network). \
+         Leave it empty to use whichever folder you start `oscar` in."
+    } else {
+        "The workspace is the folder Oscar works in: commands start there and it is the \
+         project Oscar looks at (in host mode the rest of the machine stays reachable, \
+         through the approval gate). Leave it empty to use whichever folder you start \
+         `oscar` in."
     }
 }
 
@@ -744,9 +771,16 @@ pub async fn setup_provider(
         eprintln!("Skipping the verification request (--skip-verify).");
     } else {
         eprintln!("Checking {provider} with {} ...", target.model);
-        match oscar_providers::verify_with(&target, obtained.credential()).await {
+        let credential = obtained.credential();
+        let keyless = matches!(credential, Credential::None);
+        match oscar_providers::verify_with(&target, credential).await {
             Ok(()) => eprintln!(
-                "  ok: the credential works and {} accepts a tool definition.",
+                "  ok: {} and {} accepts a tool definition.",
+                if keyless {
+                    "the endpoint answers"
+                } else {
+                    "the credential works"
+                },
                 target.model
             ),
             Err(e) => {
@@ -773,7 +807,7 @@ pub async fn setup_provider(
                 .display()
                 .to_string(),
         ),
-        None if asks => choose_workspace(existing)?,
+        None if asks => choose_workspace(existing, &sandbox)?,
         None => existing.and_then(|f| f.workspace.clone()),
     };
 

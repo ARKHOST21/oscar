@@ -37,6 +37,36 @@ One left by a process that was killed is removed at a later start, once it
 is an hour old and its process is gone (only folders of that name, owned by
 you, in the temp folder).
 
+### What the workspace sandbox needs
+The sandbox is built with `unshare` (util-linux), `chroot` and
+`/usr/sbin/capsh` (libcap2-bin), inside a user namespace that an ordinary
+user may create; it does not use bubblewrap or Docker, so installing those
+changes nothing. `oscar doctor` checks it on every run: the `confinement`
+line says whether it can start, and when it cannot, `reason:` says why and
+what fixes it (the same text `bash` answers with in the workspace sandbox).
+Host mode does not need it.
+
+- **Ubuntu 23.10 and later (24.04 included)** keep unprivileged programs
+  from using user namespaces through AppArmor
+  (`kernel.apparmor_restrict_unprivileged_userns = 1`), so for any user
+  but root the sandbox cannot start. Root is not restricted. To allow
+  them for every program on the machine:
+  ```bash
+  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+  echo 'kernel.apparmor_restrict_unprivileged_userns = 0' | sudo tee /etc/sysctl.d/60-userns.conf
+  ```
+  This turns off a hardening Ubuntu added on purpose (it narrows what an
+  attacker who already runs code as a user can reach in the kernel);
+  decide for the machine, not for Oscar. The alternatives keep it on: host
+  mode with the approval gate, `sandbox = "docker"`, or Oscar itself in a
+  container ([docker.md](docker.md)).
+- **Older Debian** kernels switch unprivileged user namespaces off with
+  `kernel.unprivileged_userns_clone = 0` (`sudo sysctl -w
+  kernel.unprivileged_userns_clone=1`); some hardened systems set
+  `user.max_user_namespaces = 0`.
+- **Inside a container** user namespaces are usually forbidden; the
+  container is the boundary there, so use host mode.
+
 ### Docker
 **docker** — `bash` runs in a long-lived container made for the workspace,
 through the `docker` program (install Docker; Oscar links no Docker client,
@@ -160,7 +190,8 @@ The secret stores, in your home folder and any other (`/root`,
   OpenClaw's (`~/.openclaw/credentials/`, `.env`, `openclaw.json`,
   `auth-profiles.json`), and the GitHub CLI's `~/.config/gh/hosts.yml`.
 - **Your own credentials**: SSH private keys (every file in `~/.ssh` but
-  public keys, `config`, `known_hosts` and `authorized_keys`),
+  public keys, client configuration — `config`, `config.d/`, `*.conf` —
+  `known_hosts` and `authorized_keys`),
   `~/.aws/credentials`, `~/.netrc`, `~/.docker/config.json`,
   `~/.kube/config`, `~/.git-credentials`, `~/.pgpass`, `~/.npmrc`,
   `~/.pypirc`, GnuPG private keys (`~/.gnupg/private-keys-v1.d/`,

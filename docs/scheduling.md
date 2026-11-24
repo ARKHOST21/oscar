@@ -9,7 +9,11 @@ that decides whether the model is needed at all (a *check*).
 
 Jobs run inside `oscar gateway serve` (the [chat gateway](chat-gateways.md)
 process). `oscar matrix serve`, `oscar telegram serve` and `oscar discord
-serve` do not run them.
+serve` do not run them. Without a chat platform configured, `oscar gateway
+serve` (and its service, `oscar gateway install --start`) says so and runs
+the scheduled jobs only, so jobs made in a terminal run too; their results
+are stored (`oscar cron runs`) or go where `--deliver` says. `oscar cron run
+<job> --here` runs a job once in the terminal.
 
 ## Making a job
 - **In a chat**, ask for it in plain words. Oscar uses the `cronjob` tool,

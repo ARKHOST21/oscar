@@ -178,15 +178,70 @@ fn a_failing_platform_is_restarted_and_the_others_keep_answering() {
     assert!(!gw.log().contains("unused-token"));
 }
 
+/// No chat platform: the gateway says what to set and stays up for the
+/// scheduled jobs (a job made from a terminal runs), until it is stopped.
 #[test]
-fn nothing_configured_says_what_to_set() {
+fn nothing_configured_says_what_to_set_and_runs_the_jobs() {
     let dir = fresh_dir("all-none");
-    let (ok, _, err) = chat_support::run(&dir, &[], &["gateway", "serve"]);
-    assert!(!ok);
+    let env = [
+        ("OSCAR_CRON_POLL", "1".to_string()),
+        ("OSCAR_UNATTENDED_APPROVE", "auto".to_string()),
+    ];
+    let mut gw = spawn(&dir, &echo_model(), &env, &["gateway", "serve"]);
+    until("the scheduler", &gw, || {
+        let log = gw.log();
+        (log.contains("running scheduled jobs only") && log.contains("cron: scheduler on"))
+            .then_some(())
+    });
+    let log = gw.log();
     assert!(
-        err.contains("no chat platform is configured")
-            && err.contains("TELEGRAM_BOT_TOKEN")
-            && err.contains("MATRIX_HOMESERVER"),
-        "{err}"
+        log.contains("no chat platform is configured")
+            && log.contains("TELEGRAM_BOT_TOKEN")
+            && log.contains("MATRIX_HOMESERVER"),
+        "{log}"
     );
+    assert!(gw.child.try_wait().unwrap().is_none(), "it stopped:\n{log}");
+
+    // A script job made from a terminal: the gateway's scheduler runs it.
+    let (ok, out, err) = chat_support::run(
+        &dir,
+        &env,
+        &[
+            "cron",
+            "add",
+            "2h",
+            "--script",
+            "echo ran-by-the-scheduler",
+            "--name",
+            "Probe",
+        ],
+    );
+    assert!(ok, "{out}\n{err}");
+    let (ok, out, err) = chat_support::run(&dir, &env, &["cron", "run", "Probe"]);
+    assert!(ok && out.contains("due now"), "{out}\n{err}");
+    until("the job's run", &gw, || {
+        let (_, out, _) = chat_support::run(&dir, &env, &["cron", "runs"]);
+        out.contains(" ok ").then_some(())
+    });
+
+    // Stopped like any gateway.
+    let pid = gw.child.id().to_string();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while gw.child.try_wait().unwrap().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "still running:\n{}",
+            gw.log()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(gw.log().contains("oscar gateway: stopped"), "{}", gw.log());
+    gw.stop();
 }

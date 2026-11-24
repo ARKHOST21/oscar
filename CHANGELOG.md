@@ -7,6 +7,8 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-24
+
 ### Added
 - The model pickers (`/model` in the full-screen chat, `!model` in chats,
   `oscar model`, editors over ACP) show the lab behind each model and its
@@ -41,6 +43,14 @@ change things in ways that need you to act; its entry says how).
   See [getting started](docs/getting-started.md#coming-from-another-agent).
 
 ### Changed
+- `oscar gateway serve` without a chat platform says so and keeps running
+  for the scheduled jobs (and the board worker, webhooks and the curator),
+  instead of stopping; `oscar gateway install --start` starts it with a
+  note. Jobs made in a terminal now run without setting up a chat platform.
+- SSH client configuration in `~/.ssh` other than `config` (a `*.conf` or
+  `*.config` file, `config.d/`) is read without asking, in the shell and the
+  file tools: it names hosts and key paths, not keys. Private keys still
+  always ask.
 - A running chat gateway follows config.toml's model: after `oscar model
   set`, `!model … --global` or an edit, the next message runs on the new main
   model without a restart (scheduled jobs, the board worker, webhooks and the
@@ -137,6 +147,31 @@ change things in ways that need you to act; its entry says how).
   provider drops extracted facts that fail the screen. What a provider
   extracts on its own side from the exchanges it is sent is not scanned by
   Oscar (see [memory providers](docs/connectors.md#memory-providers)).
+
+### Fixed
+- When the workspace sandbox cannot start, `oscar doctor` and the refusal
+  `bash` gives say why and what fixes it, instead of blaming disabled user
+  namespaces or a missing capsh: AppArmor's
+  `kernel.apparmor_restrict_unprivileged_userns` on Ubuntu 23.10 and later
+  (24.04 included) for users other than root, Debian's
+  `kernel.unprivileged_userns_clone`, `user.max_user_namespaces = 0`,
+  missing programs or a container, with what the probe itself reported.
+  In host mode the `confinement` line no longer says execution is disabled
+  (host commands do not need the sandbox). `oscar setup` says so when
+  `workspace` is chosen on such a machine, and asks before keeping it. See
+  [what the workspace sandbox needs](docs/approvals-and-sandbox.md#what-the-workspace-sandbox-needs).
+- `oscar setup`'s workspace question describes the sandbox mode just
+  chosen (in host mode the shell is not limited to `/work`), and a keyless
+  local server's check says "the endpoint answers" rather than "the
+  credential works".
+- Oscar's home is made private (0700) by the run that creates it, as
+  `oscar doctor --fix` would leave it; an existing home is not changed.
+- `install.sh` names the next step on a new machine (`oscar setup`) instead
+  of "oscar doctor: ok" (doctor passes when nothing is set up yet), says
+  how to put the install folder on `PATH`, and checks that it can write
+  the install folder before it downloads or builds anything (`--system`
+  without root used to fail only after the download, with a bare `cp`
+  error).
 
 ## [0.1.0] - 2026-11-24
 
@@ -285,5 +320,6 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.0...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.1...main
+[0.1.1]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.0...v0.1.1
 [0.1.0]: https://gitlab.com/ArkHost/oscar-agent/-/releases/v0.1.0

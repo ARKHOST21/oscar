@@ -16,6 +16,12 @@ commands go into a container.
 docker build -t oscar-agent .
 ```
 
+Docker from your distribution works (on Debian and Ubuntu: `sudo apt
+install docker.io docker-buildx docker-compose-v2`; without `docker-buildx`,
+`docker build` falls back to the deprecated legacy builder and says so).
+The build compiles everything from source and takes a while: about 20
+minutes on five cores.
+
 The build stage compiles on `rust:1-alpine` with the toolchain
 `rust-toolchain.toml` names; the final image has the binary, `bash`, `git`,
 `curl`, certificates and the usual command-line tools. Add your project's
@@ -129,6 +135,19 @@ sessions live in one store.
 build` and `docker compose up -d`: the containers are replaced, the volumes
 stay. Run `docker compose run --rm gateway doctor` afterwards to see the
 new version's checks.
+
+## A model server on the same machine
+
+Inside the container `127.0.0.1` is the container itself, so a model
+server on the machine (Ollama, vLLM, llama.cpp, all listening on
+`127.0.0.1` by default) is not reached at that address. On Linux the
+simplest way is `--network host` (`network_mode: host` in compose.yaml):
+the container shares the machine's network and
+`CUSTOM_BASE_URL=http://127.0.0.1:11434/v1` works as on the machine.
+Otherwise make the server listen where the container can reach it (for
+Ollama `OLLAMA_HOST=0.0.0.0`, kept off the internet by a firewall) and give
+the container `--add-host=host.docker.internal:host-gateway` with
+`CUSTOM_BASE_URL=http://host.docker.internal:11434/v1`.
 
 ## Where commands run
 

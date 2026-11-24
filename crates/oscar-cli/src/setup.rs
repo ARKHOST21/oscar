@@ -160,11 +160,12 @@ fn print_catalog(catalog: &Catalog, current: Option<&str>, numbered: bool) -> Ve
                     // Same width as "  1)" so ids line up with the "  -  " rows.
                     "    ".into()
                 };
-                println!(
-                    "{index} {:<36} {}{marker}",
-                    visible_inline(&entry.id),
-                    entry.mode.label()
-                );
+                // The lab that makes it (routers serve many), then the API.
+                let note = match oscar_providers::maker(&entry.id) {
+                    Some(lab) => format!("{lab} · {}", entry.mode.label()),
+                    None => entry.mode.label().to_string(),
+                };
+                println!("{index} {:<36} {note}{marker}", visible_inline(&entry.id));
             }
             Some(problem) => println!(
                 "  -  {:<36} cannot be used: {problem}{marker}",

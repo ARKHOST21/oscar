@@ -85,6 +85,33 @@ pub fn lookup(home: &Path, settings: &Settings, model: &str) -> Option<(String, 
     current(home)?.lookup(settings.provider_id(), base, model)
 }
 
+/// The note a model picker shows next to a catalogue entry: the lab that
+/// makes it and its context window (from the provider's list, else the
+/// catalogue), e.g. `Z.ai · 200k window`. Empty when neither is known.
+pub fn model_note(
+    home: &Path,
+    provider: oscar_providers::ProviderId,
+    base: Option<&str>,
+    entry: &oscar_providers::ModelEntry,
+) -> String {
+    let context = entry.context.or_else(|| {
+        if !enabled(home) {
+            return None;
+        }
+        current(home)?
+            .lookup(Some(provider), base, &entry.id)
+            .and_then(|(_, e)| e.context)
+    });
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(lab) = oscar_providers::maker(&entry.id) {
+        parts.push(lab.to_string());
+    }
+    if let Some(context) = context.filter(|c| *c >= 1000) {
+        parts.push(format!("{}k window", context / 1000));
+    }
+    parts.join(" · ")
+}
+
 /// Use the catalogue's prices for every cost from now on (process-wide).
 pub fn install(home: &Path, settings: &Settings) {
     if !enabled(home) {
@@ -275,4 +302,39 @@ pub async fn command(
     }
     println!("prices      {}", price_line(home, settings, &model));
     Ok(())
+}
+
+#[cfg(test)]
+mod model_note_tests {
+    use super::model_note;
+    use oscar_providers::{ApiMode, ModelEntry, ProviderId};
+
+    fn entry(id: &str, context: Option<u64>) -> ModelEntry {
+        ModelEntry {
+            id: id.into(),
+            mode: ApiMode::ChatCompletions,
+            tools: None,
+            vision: None,
+            context,
+            max_output: None,
+        }
+    }
+
+    #[test]
+    fn names_the_lab_and_the_window() {
+        let home = oscar_testkit::TempDir::new("model-note");
+        let provider = ProviderId::parse("opencode-go").unwrap();
+        assert_eq!(
+            model_note(&home, provider, None, &entry("glm-5.3", Some(200_000))),
+            "Z.ai · 200k window"
+        );
+        assert_eq!(
+            model_note(&home, provider, None, &entry("kimi-k3", None)),
+            "Moonshot AI"
+        );
+        assert_eq!(
+            model_note(&home, provider, None, &entry("beam-free", None)),
+            ""
+        );
+    }
 }

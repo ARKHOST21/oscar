@@ -11,6 +11,7 @@ pub mod credential;
 pub mod failover;
 pub mod http;
 pub mod limits;
+pub mod makers;
 pub mod moa;
 mod mock;
 pub mod models;
@@ -29,6 +30,7 @@ pub mod wire;
 pub use anthropic::Anthropic;
 pub use credential::{Credential, TokenSource};
 pub use failover::{Candidate, Cooldowns, Failover, Failure, Pooled, Retrying, Strategy, classify};
+pub use makers::maker;
 pub use mock::Mock;
 pub use models::{
     Catalog, CatalogSource, ModelEntry, cached_catalog, catalog, static_models, verify,

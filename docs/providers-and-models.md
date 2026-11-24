@@ -339,13 +339,25 @@ and Discord — `/model` (`!model` in Matrix and Discord) switches the model:
 Without `--global` the switch holds for this conversation (in a chat
 gateway: this room) only. `/model` alone lists models to pick from: the
 current one, your aliases, the provider's catalogue, your custom providers'
-`models` and the fallback chain. The full-screen chat opens a list you
+`models` and the fallback chain. Each catalogue model shows the lab that
+makes it and its context window where known (`Z.ai · 1000k window`), which
+matters on routers like OpenCode Go and OpenRouter that serve many labs'
+models; typing a lab's name (`moonshot`) narrows the list to its models. The full-screen chat opens a list you
 narrow by typing; the line chat prints a numbered list (`/model 3` picks
 from it); Telegram and Discord put buttons under the list; Matrix adds
 number reactions to it (react, or reply with the number). Switching a room's
 model in a chat gateway is for admins. A model on another provider brings
 that provider's key, base URL, limits and defaults; the fallback chain stays
 in place after a switch.
+
+A running chat gateway follows config.toml: after `oscar model set`, a
+`--global` switch or an edit of `provider`, `model` or `base_url`, the next
+message in every room runs on the new main model, no restart needed. A room
+that chose its own model (`!model <id>`) keeps it until `!model reset`,
+which makes it follow config.toml again. A model given at start by
+`--model` or `OSCAR_MODEL` stays for the life of the process. If the new
+setting cannot be used (an unknown provider, a missing key), the gateway
+keeps the model it had and says why in its log.
 
 ## Model aliases
 Short names for models you use often:

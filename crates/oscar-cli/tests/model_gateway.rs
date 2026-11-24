@@ -322,3 +322,89 @@ fn telegram_puts_the_models_on_buttons() {
     assert_eq!(switches, 1, "the stranger's press changed nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The main model is config.toml's, followed while the gateway runs: an
+/// edit (or `oscar model set`) takes effect on the next message, without a
+/// restart. `!model reset` makes a room follow it again; a room's own model
+/// stays its own.
+#[test]
+fn the_main_model_follows_config_toml_without_a_restart() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = oscar_testkit::TempDir::new("model-follow");
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let url = model();
+    let config = |model: &str| {
+        format!("provider = \"openai-compatible\"\nbase_url = \"{url}/v1\"\nmodel = \"{model}\"\n")
+    };
+    std::fs::write(dir.join("home/config.toml"), config("fake")).unwrap();
+    let token = hs.login(OSCAR, "OSCARDEV");
+    let child = Command::new(env!("CARGO_BIN_EXE_oscar"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &dir)
+        .env("OSCAR_HOME", dir.join("home"))
+        .env("OSCAR_WORKSPACE", dir.join("ws"))
+        .env("OPENAI_API_KEY", "test")
+        .env("OSCAR_REVIEW", "0")
+        .env("OSCAR_SESSION_TITLES", "off")
+        .env("MATRIX_HOMESERVER", &hs.url)
+        .env("MATRIX_ACCESS_TOKEN", token)
+        .env("MATRIX_ALLOWED_USERS", YURI)
+        .args(["matrix", "serve"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            std::fs::File::create(dir.join("serve.log")).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+    let gw = Gateway(child, dir);
+    assert_eq!(body(&ask_n(&hs, &gw, "hello", 1)[0]), "echo(fake): hello");
+
+    // Changed in config.toml while the gateway runs: the next message.
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(gw.1.join("home/config.toml"), config("third-model")).unwrap();
+    assert_eq!(
+        body(&ask_n(&hs, &gw, "after the edit", 1)[0]),
+        "echo(third-model): after the edit"
+    );
+    let status = body(&ask_n(&hs, &gw, "!status", 1)[0]);
+    assert!(status.contains("third-model"), "{status}");
+
+    // A room's own model wins over the main one, also after an edit.
+    let switched = body(&ask_n(&hs, &gw, "!model other-model", 1)[0]);
+    assert!(switched.contains("other-model"), "{switched}");
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(gw.1.join("home/config.toml"), config("fake")).unwrap();
+    assert_eq!(
+        body(&ask_n(&hs, &gw, "pinned", 1)[0]),
+        "echo(other-model): pinned"
+    );
+
+    // `reset`: the room follows config.toml again, now and after the next edit.
+    let back = body(&ask_n(&hs, &gw, "!model reset", 1)[0]);
+    assert!(
+        back.contains("Back to the configured model: openai-compatible:fake"),
+        "{back}"
+    );
+    assert_eq!(body(&ask_n(&hs, &gw, "reset", 1)[0]), "echo(fake): reset");
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(gw.1.join("home/config.toml"), config("third-model")).unwrap();
+    assert_eq!(
+        body(&ask_n(&hs, &gw, "followed", 1)[0]),
+        "echo(third-model): followed"
+    );
+
+    // A config.toml naming something unusable keeps the model that works.
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(
+        gw.1.join("home/config.toml"),
+        "provider = \"no-such-provider\"\nmodel = \"x\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        body(&ask_n(&hs, &gw, "still", 1)[0]),
+        "echo(third-model): still"
+    );
+}

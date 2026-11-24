@@ -895,12 +895,26 @@ fn failed(text: String) -> RunOutput {
     }
 }
 
+/// The main provider and model, and the settings they came from, as of now
+/// (the gateway's follow config.toml while it runs).
+pub(crate) type MainModel =
+    Arc<dyn Fn() -> (Arc<dyn Provider>, String, crate::config::Settings) + Send + Sync>;
+
+/// A main model that never changes.
+pub(crate) fn fixed_main(
+    provider: Arc<dyn Provider>,
+    model: String,
+    settings: crate::config::Settings,
+) -> MainModel {
+    Arc::new(move || (provider.clone(), model.clone(), settings.clone()))
+}
+
 /// Runs jobs: the check, the script or the model turn, each as the job's
 /// settings say.
 pub(crate) struct JobRunner {
     cfg: Cfg,
     /// The main provider and model, when already built (the gateway's).
-    main: Option<(Arc<dyn Provider>, String)>,
+    main: Option<MainModel>,
     store: Arc<Mutex<Store>>,
     system: String,
     /// The longest a script or check may take (`cron_timeout`).
@@ -928,7 +942,12 @@ impl JobRunner {
     fn job_model(&self, cfg: &Cfg, job: &Job) -> Result<(Arc<dyn Provider>, String, Cfg), String> {
         match model_spec(&Lookup::load(&cfg.home), job) {
             None => match &self.main {
-                Some((provider, model)) => Ok((provider.clone(), model.clone(), cfg.clone())),
+                Some(main) => {
+                    let (provider, model, settings) = main();
+                    let mut cfg = cfg.clone();
+                    cfg.settings = settings;
+                    Ok((provider, model, cfg))
+                }
                 None => {
                     let (provider, model) = cfg.provider().map_err(|e| e.to_string())?;
                     Ok((provider, model, cfg.clone()))
@@ -1192,7 +1211,13 @@ pub(crate) fn service(cfg: &Cfg) -> Option<Service> {
                 Arc::new(SystemClock),
                 Arc::new(JobRunner {
                     cfg: shared.cfg.clone(),
-                    main: Some((shared.provider.clone(), shared.model.clone())),
+                    main: Some({
+                        let shared = shared.clone();
+                        Arc::new(move || {
+                            let (provider, model) = shared.main();
+                            (provider, model, shared.main_settings())
+                        })
+                    }),
                     store: shared.store.clone(),
                     system: shared.system.clone(),
                     timeout: limits.timeout,
@@ -1705,7 +1730,10 @@ async fn run_here(
     };
     let runner = JobRunner {
         cfg: cfg.clone(),
-        main: cfg.provider().ok(),
+        main: cfg
+            .provider()
+            .ok()
+            .map(|(provider, model)| fixed_main(provider, model, cfg.settings.clone())),
         store: store.clone(),
         system: crate::system_prompt_in(
             cfg,

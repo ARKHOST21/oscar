@@ -285,11 +285,10 @@ pub(crate) async fn pick(
         .iter()
         .filter(|e| e.usable())
         .map(|e| {
-            let window = e
-                .context
-                .map(|c| format!(", {}k window", c / 1000))
-                .unwrap_or_default();
-            (e.id.clone(), format!("{}{window}", e.mode.label()))
+            (
+                e.id.clone(),
+                crate::catalogue::model_note(home, provider, base.as_deref(), e),
+            )
         })
         .collect();
     let current_model = settings.model_id().filter(|_| same);

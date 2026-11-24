@@ -189,9 +189,14 @@ fn model_choices(cfg: &Cfg, current: &str) -> Vec<(String, String)> {
             oscar_providers::cached_catalog(provider, base, &cfg.home.join("cache"))
         {
             for entry in catalog.entries.iter().filter(|e| e.usable()) {
+                let note = crate::catalogue::model_note(&cfg.home, provider, base, entry);
                 push(
                     format!("{label}:{}", entry.id),
-                    entry.mode.label().to_string(),
+                    if note.is_empty() {
+                        entry.mode.label().to_string()
+                    } else {
+                        note
+                    },
                 );
             }
         }

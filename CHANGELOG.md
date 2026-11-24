@@ -8,6 +8,10 @@ change things in ways that need you to act; its entry says how).
 ## [Unreleased]
 
 ### Added
+- The model pickers (`/model` in the full-screen chat, `!model` in chats,
+  `oscar model`, editors over ACP) show the lab behind each model and its
+  context window (`Z.ai · 1000k window`, `Moonshot AI`) instead of the API
+  type; `oscar model list` adds the lab before it.
 - `web_fetch` can read pages through Firecrawl, self-hosted
   (`FIRECRAWL_API_URL`) or hosted (`FIRECRAWL_API_KEY`): their main content
   as markdown. `web_fetch_backend` (`auto`, the default, uses Firecrawl when
@@ -37,6 +41,13 @@ change things in ways that need you to act; its entry says how).
   See [getting started](docs/getting-started.md#coming-from-another-agent).
 
 ### Changed
+- A running chat gateway follows config.toml's model: after `oscar model
+  set`, `!model … --global` or an edit, the next message runs on the new main
+  model without a restart (scheduled jobs, the board worker, webhooks and the
+  boot prompt too). Before, the gateway kept the model it started with.
+- `!model reset` makes a room follow the configured model again. It used to
+  pin the room to the model the gateway started with while saying it was
+  back on the configured one.
 - A shell command that reads a secret store always asks a human, in every
   approval mode (auto and smart included), whatever the rules; with nobody
   to ask it is refused. Secret stores: other agents' key files (`.env`,

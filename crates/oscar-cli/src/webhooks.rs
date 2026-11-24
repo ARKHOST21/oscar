@@ -654,10 +654,12 @@ async fn run_hook(state: &State, hook: &Hook, prompt: &str) {
         chrono::Utc::now().format("%Y%m%d%H%M%S%3f")
     );
     // The run's approvals: never, auto or smart; nobody is ever asked.
+    let (main_provider, main_model) = shared.main();
+    let main_cfg = shared.main_cfg();
     let unattended = crate::cron_cmd::Unattended {
-        cfg: &shared.cfg,
-        provider: shared.provider.clone(),
-        model: &shared.model,
+        cfg: &main_cfg,
+        provider: main_provider,
+        model: &main_model,
         store: &shared.store,
         system: &shared.system,
     };

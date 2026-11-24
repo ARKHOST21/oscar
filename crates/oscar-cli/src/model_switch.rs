@@ -241,7 +241,12 @@ pub async fn choices(cfg: &Cfg, current: &Settings, limit: usize) -> Vec<(String
         }
     };
     if let Some(spec) = current.spec_label() {
-        push(spec, "current".into(), &mut out);
+        let lab = current
+            .model_id()
+            .and_then(oscar_providers::maker)
+            .map(|lab| format!("current · {lab}"))
+            .unwrap_or_else(|| "current".into());
+        push(spec, lab, &mut out);
     }
     if let Some(file) = &file {
         for (name, value) in &file.model_aliases {
@@ -265,13 +270,9 @@ pub async fn choices(cfg: &Cfg, current: &Settings, limit: usize) -> Vec<(String
         )
         .await;
         for entry in catalog.entries.iter().filter(|e| e.usable()).take(40) {
-            let window = entry
-                .context
-                .map(|c| format!(", {}k window", c / 1000))
-                .unwrap_or_default();
             push(
                 format!("{label}:{}", entry.id),
-                format!("{}{window}", entry.mode.label()),
+                crate::catalogue::model_note(&cfg.home, provider, base, entry),
                 &mut out,
             );
         }

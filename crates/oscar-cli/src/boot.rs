@@ -144,10 +144,12 @@ pub(crate) fn service(cfg: &Cfg) -> Option<Service> {
 async fn run(shared: Arc<Shared>, outbox: Outbox, text: String, target: Option<String>) {
     let session = format!("boot-{}", chrono::Utc::now().format("%Y%m%d%H%M%S%3f"));
     eprintln!("boot prompt: running ({session})");
+    let (main_provider, main_model) = shared.main();
+    let main_cfg = shared.main_cfg();
     let unattended = crate::cron_cmd::Unattended {
-        cfg: &shared.cfg,
-        provider: shared.provider.clone(),
-        model: &shared.model,
+        cfg: &main_cfg,
+        provider: main_provider,
+        model: &main_model,
         store: &shared.store,
         system: &shared.system,
     };

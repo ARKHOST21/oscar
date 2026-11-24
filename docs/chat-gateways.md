@@ -134,7 +134,7 @@ shows them in its `/` menu):
 |---|---|
 | `new [title]` (or `reset`) | a fresh conversation (the old one is kept), titled when you give a title |
 | `status` | model, conversation, usage, workspace, sandbox, how approvals work |
-| `model [target] [--global] [--reasoning level]` | alone: a list of models to pick from (buttons on Telegram and Discord, number reactions or a number reply on Matrix); with a target (a model id, `provider:model`, an alias, `reset`): switch this chat (admins; `--global` also saves it to config.toml) |
+| `model [target] [--global] [--reasoning level]` | alone: a list of models to pick from (buttons on Telegram and Discord, number reactions or a number reply on Matrix); with a target (a model id, `provider:model`, an alias, `reset`): switch this chat (admins; `--global` also saves it to config.toml); `reset` makes the chat follow config.toml's model again, which a running gateway picks up on the next message |
 | `model --once <target>` | the next turn in this chat only runs on that model, then the chat's own model again (admins; `status` shows it while it waits) |
 | `fast [on\|off]` | priority processing for this chat where the provider offers it (changing it is for admins) |
 | `undo` / `retry` | remove your last message and the reply / ask it again |

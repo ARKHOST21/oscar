@@ -657,8 +657,9 @@ enum CommandOutcome {
 /// browsers never cross from one platform to another.
 pub(crate) struct Shared {
     pub cfg: Cfg,
-    pub provider: Arc<dyn Provider>,
-    pub model: String,
+    /// The main model: config.toml's, followed while the process runs (see
+    /// [`Shared::main`]).
+    main: std::sync::RwLock<MainModel>,
     pub store: Arc<Mutex<Store>>,
     pub system: String,
     /// The system prompt each conversation started with: memory and the
@@ -703,6 +704,27 @@ pub(crate) struct Shared {
     pub extras: crate::chat_extras::Extras,
 }
 
+/// The main model and the settings it came from, with the config files'
+/// modification times they were read at.
+struct MainModel {
+    provider: Arc<dyn Provider>,
+    model: String,
+    settings: crate::config::Settings,
+    stamp: Option<(std::time::SystemTime, Option<std::time::SystemTime>)>,
+}
+
+/// When config.toml and credentials.env were last changed.
+fn config_stamp(
+    home: &std::path::Path,
+) -> Option<(std::time::SystemTime, Option<std::time::SystemTime>)> {
+    let modified = |name: &str| {
+        std::fs::metadata(home.join(name))
+            .and_then(|m| m.modified())
+            .ok()
+    };
+    Some((modified("config.toml")?, modified("credentials.env")))
+}
+
 /// How often a running gateway looks for skill changes made elsewhere (the
 /// CLI, the hub, the curator) for the platforms' menus.
 const SKILLS_LOOK: Duration = Duration::from_secs(300);
@@ -720,14 +742,19 @@ impl Shared {
     /// The configured provider and store, or why not.
     pub fn new(cfg: &Cfg) -> Result<Arc<Self>> {
         let (provider, model) = cfg.provider()?;
+        let main = MainModel {
+            provider,
+            model,
+            settings: cfg.settings.clone(),
+            stamp: config_stamp(&cfg.home),
+        };
         let store = Arc::new(Mutex::new(Store::open(&cfg.db)?));
         // Goals kept from before a restart (see `standing.rs`).
         let goals = crate::standing::load_goals(&store).into_iter().collect();
         Ok(Arc::new(Self {
             drain: Drain::new(drain_timeout(&cfg.home)),
             cfg: cfg.clone(),
-            provider,
-            model,
+            main: std::sync::RwLock::new(main),
             store,
             system: system_prompt(cfg),
             systems: Default::default(),
@@ -750,6 +777,105 @@ impl Shared {
             chat_models: Default::default(),
             extras: Default::default(),
         }))
+    }
+
+    /// The main provider and model. config.toml is followed while the
+    /// process runs: after `oscar model set`, `model … --global` or an edit,
+    /// the next message runs on the new main model (a chat's own model,
+    /// `model <id>`, still wins). A model chosen by a flag or the
+    /// environment at start stays.
+    pub fn main(&self) -> (Arc<dyn Provider>, String) {
+        self.follow_config();
+        let main = self.main.read().unwrap_or_else(|e| e.into_inner());
+        (main.provider.clone(), main.model.clone())
+    }
+
+    /// The settings the main model came from (see [`Shared::main`]).
+    pub fn main_settings(&self) -> crate::config::Settings {
+        self.follow_config();
+        self.main
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .clone()
+    }
+
+    /// The shared settings with the main model's: what a chat on the main
+    /// model runs with.
+    pub fn main_cfg(&self) -> Cfg {
+        let mut cfg = self.cfg.clone();
+        cfg.settings = self.main_settings();
+        cfg
+    }
+
+    /// Read the main model again when config.toml or credentials.env
+    /// changed since it was read; keep the old one if the new one cannot be
+    /// used (said in the log).
+    fn follow_config(&self) {
+        let home = &self.cfg.home;
+        let stamp = config_stamp(home);
+        {
+            let main = self.main.read().unwrap_or_else(|e| e.into_inner());
+            if main.stamp == stamp {
+                return;
+            }
+        }
+        let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
+        if main.stamp == stamp {
+            return;
+        }
+        main.stamp = stamp;
+        // Chosen at start by a flag or the environment: config.toml does
+        // not override it.
+        let pinned = |s: &crate::config::Settings| {
+            matches!(
+                s.model.as_ref().map(|(_, source)| source),
+                Some(crate::config::Source::Flag(_) | crate::config::Source::Env(_))
+            )
+        };
+        if pinned(&self.cfg.settings) {
+            return;
+        }
+        let fresh = (|| -> Result<crate::config::Settings, String> {
+            let file = crate::config::FileConfig::load(home)?;
+            let credentials = crate::config::Credentials::load(home)?;
+            let env = |name: &str| crate::secret_refs::env_var(home, name);
+            crate::config::Settings::resolve(
+                home,
+                &crate::config::Flags::default(),
+                &env,
+                file.as_ref(),
+                &credentials,
+            )
+        })();
+        let fresh = match fresh {
+            Ok(settings) => settings,
+            Err(why) => {
+                tracing::warn!(
+                    "config.toml changed but cannot be read; keeping the main model: {why}"
+                );
+                return;
+            }
+        };
+        let same = fresh.spec_label() == main.settings.spec_label()
+            && fresh.base.as_ref().map(|(b, _)| b) == main.settings.base.as_ref().map(|(b, _)| b)
+            && fresh.key() == main.settings.key();
+        if same {
+            main.settings = fresh;
+            return;
+        }
+        match fresh.build() {
+            Ok((provider, model)) => {
+                tracing::info!(from = %main.model, to = %model, "main model changed in config.toml");
+                main.provider = Arc::from(provider);
+                main.model = model;
+                main.settings = fresh;
+            }
+            Err(why) => tracing::warn!(
+                "config.toml names a main model that cannot be used, keeping {}: {why}",
+                main.model
+            ),
+        }
     }
 
     /// The skills changed (or may have): the skill commands are read again
@@ -1069,18 +1195,21 @@ impl ChatHandler {
         // [rooms.*] table names.
         let room_model =
             room_model.or_else(|| self.effective(&inbound.room).model.map(|m| m.value));
+        let (main_provider, main_model) = shared.main();
         let (provider, model) = match room_model {
-            Some(id) if id != shared.model => {
+            Some(id) if id != main_model => {
                 // A model of the main provider, `provider:model` or an alias.
-                match crate::model_switch::room_settings(cfg, &id).and_then(|s| s.build()) {
+                match crate::model_switch::room_settings(&shared.main_cfg(), &id)
+                    .and_then(|s| s.build())
+                {
                     Ok((p, m)) => (Arc::from(p), m),
                     Err(e) => {
                         tracing::warn!("chat model unavailable, using the default: {e}");
-                        (shared.provider.clone(), shared.model.clone())
+                        (main_provider, main_model)
                     }
                 }
             }
-            _ => (shared.provider.clone(), shared.model.clone()),
+            _ => (main_provider, main_model),
         };
         if let Ok(store) = shared.store.lock() {
             if !store.session_exists(&session).unwrap_or(false) {
@@ -1117,7 +1246,7 @@ impl ChatHandler {
         let room = lane.room.as_str();
         // The room's own tools and instructions ([rooms.*]).
         let effective = self.effective(room);
-        let mut room_cfg = shared.cfg.clone();
+        let mut room_cfg = shared.main_cfg();
         // A chat on a model of another provider (its own, or the one
         // `model --once` chose for this turn): its limits and defaults.
         if let Some(settings) = settings.or_else(|| self.room_model_settings(platform, room)) {
@@ -1249,7 +1378,7 @@ impl ChatHandler {
 
     /// The settings this chat runs on now (its own model, else the main).
     fn room_current(&self, inbound: &Inbound, model: &str) -> crate::config::Settings {
-        let cfg = &self.shared.cfg;
+        let cfg = &self.shared.main_cfg();
         let stored = self
             .shared
             .store
@@ -1259,7 +1388,7 @@ impl ChatHandler {
             .and_then(|(_, m)| m)
             .or_else(|| self.effective(&inbound.room).model.map(|m| m.value));
         match stored {
-            Some(id) if id != self.shared.model => crate::model_switch::room_settings(cfg, &id)
+            Some(id) if id != self.shared.main().1 => crate::model_switch::room_settings(cfg, &id)
                 .unwrap_or_else(|_| cfg.settings.clone()),
             _ => {
                 let mut settings = cfg.settings.clone();
@@ -1337,11 +1466,12 @@ impl ChatHandler {
             .ok()?
             .1;
         let id = stored.or_else(|| self.effective(room).model.map(|m| m.value))?;
-        if id == shared.model {
+        let main = shared.main_cfg();
+        if id == shared.main().1 {
             return None;
         }
-        let settings = crate::model_switch::room_settings(&shared.cfg, &id).ok()?;
-        (settings.provider_label() != shared.cfg.settings.provider_label()).then_some(settings)
+        let settings = crate::model_switch::room_settings(&main, &id).ok()?;
+        (settings.provider_label() != main.settings.provider_label()).then_some(settings)
     }
 
     /// A skill used as a command (`!review the diff`): the skills, and the
@@ -2475,16 +2605,22 @@ impl ChatHandler {
                         match crate::model_switch::resolve(cfg, &current, &args, &listed).await {
                             Err(why) => format!("Model not switched: {why}"),
                             Ok(switch) => {
-                                // The room's own model: `provider:model`, or
-                                // the main one again after `reset`.
-                                let spec = if switch.reset {
-                                    self.shared.model.clone()
+                                // The room's own model: `provider:model`; after
+                                // `reset` none, so the room follows the main
+                                // model (config.toml) from now on.
+                                if switch.reset {
+                                    store()?
+                                        .clear_room_model(&inbound.platform, &inbound.room)
+                                        .map_err(db_err)?;
                                 } else {
-                                    switch.label.clone()
-                                };
-                                store()?
-                                    .set_room_model(&inbound.platform, &inbound.room, &spec)
-                                    .map_err(db_err)?;
+                                    store()?
+                                        .set_room_model(
+                                            &inbound.platform,
+                                            &inbound.room,
+                                            &switch.label,
+                                        )
+                                        .map_err(db_err)?;
+                                }
                                 if let Some(effort) = switch.reasoning {
                                     self.shared.chat_models.set_reasoning(&inbound.room, effort);
                                 }
@@ -2667,7 +2803,8 @@ impl ChatHandler {
                         "[For this review, look first for: {focus}]"
                     )));
                 }
-                reviewer(cfg, self.shared.provider.clone(), &self.shared.model)
+                let (main_provider, main_model) = self.shared.main();
+                reviewer(cfg, main_provider, &main_model)
                     .refine(session, &history, p)
                     .await
             }
@@ -2682,7 +2819,7 @@ impl ChatHandler {
                 }
                 let outcome = crate::learn_cmd::learn(
                     cfg,
-                    self.shared.provider.clone(),
+                    self.shared.main().0,
                     model,
                     &input,
                     crate::learn_cmd::Place::Chat,
@@ -2703,7 +2840,7 @@ impl ChatHandler {
                     .map(|i| i.created_at);
                 crate::review_cmd::start(
                     cfg,
-                    self.shared.provider.clone(),
+                    self.shared.main().0,
                     model,
                     session,
                     &history,
@@ -3315,7 +3452,8 @@ impl ChatHandler {
             } else {
                 &[]
             };
-            reviewer(cfg, shared.provider.clone(), &shared.model).after_turn_from(
+            let (main_provider, main_model) = shared.main();
+            reviewer(cfg, main_provider, &main_model).after_turn_from(
                 &session,
                 outcome.messages.clone(),
                 crate::toolsets::offers(

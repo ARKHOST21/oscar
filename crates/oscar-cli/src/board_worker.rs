@@ -144,17 +144,19 @@ pub(crate) async fn work_one(shared: &Shared, deliver: &dyn Deliver, timeout: Du
         }
         let _ = store.create_session_with_id(
             &session,
-            &shared.model,
+            &shared.main().1,
             &shared.cfg.workspace.display().to_string(),
         );
         let _ = store.link_kanban_card(card.id, "session", &session, actor);
         card
     };
     eprintln!("kanban: working on card #{}", card.id);
+    let (main_provider, main_model) = shared.main();
+    let main_cfg = shared.main_cfg();
     let unattended = Unattended {
-        cfg: &shared.cfg,
-        provider: shared.provider.clone(),
-        model: &shared.model,
+        cfg: &main_cfg,
+        provider: main_provider,
+        model: &main_model,
         store: &shared.store,
         system: &shared.system,
     };

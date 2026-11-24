@@ -849,6 +849,15 @@ impl Store {
         Ok(())
     }
 
+    /// Forget a room's own model: it follows the main model again.
+    pub fn clear_room_model(&self, platform: &str, room: &str) -> Result<(), StateError> {
+        self.conn.execute(
+            "UPDATE room_settings SET model = NULL, updated_at = ?3 WHERE platform = ?1 AND room = ?2",
+            params![platform, room, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
     pub fn messages(&self, session: &str) -> Result<Vec<Message>, StateError> {
         let mut stmt = self.conn.prepare(
             "SELECT role, content, tool_calls, tool_call_id, provider_items, images FROM messages

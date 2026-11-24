@@ -83,6 +83,11 @@ pub enum AgentEvent {
     ToolCall {
         name: String,
         summary: String,
+        /// The call's arguments as the model wrote them, for surfaces that
+        /// show what a call does (the chat activity message). Not redacted:
+        /// whoever shows them redacts first.
+        #[serde(default)]
+        arguments: serde_json::Value,
     },
     ToolResult {
         name: String,
@@ -1340,6 +1345,7 @@ where
                             AgentEvent::ToolCall {
                                 name: call.name.clone(),
                                 summary: summary.clone(),
+                                arguments: call.arguments.clone(),
                             },
                         )
                     });
@@ -1600,6 +1606,7 @@ where
                 AgentEvent::ToolCall {
                     name: calls[i].name.clone(),
                     summary: summarize(&calls[i]),
+                    arguments: calls[i].arguments.clone(),
                 },
             );
         }
@@ -1648,6 +1655,7 @@ where
                             AgentEvent::ToolCall {
                                 name: call.name.clone(),
                                 summary: summarize(call),
+                                arguments: call.arguments.clone(),
                             },
                         );
                     }

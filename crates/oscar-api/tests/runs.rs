@@ -62,6 +62,7 @@ impl Backend for Fake {
             let _ = tx.send(AgentEvent::ToolCall {
                 name: "bash".into(),
                 summary: format!("echo {SECRET}"),
+                arguments: serde_json::Value::Null,
             });
             let _ = tx.send(AgentEvent::ToolResult {
                 name: "bash".into(),

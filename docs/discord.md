@@ -124,8 +124,9 @@ post named after the file.
 - Approvals and questions come with buttons. A press from someone not on
   the list gets a reply only they can see; after a decision the buttons go
   and the decision is added to the message.
-- While working, Oscar reacts 👀, shows "typing…" and edits one quiet
-  activity message; then ✅ or ❌. A message sent during a turn gets ⚡, ⏳ or
+- While working, Oscar reacts 👀, shows "typing…" and edits a quiet
+  activity message listing each call with a short preview
+  ([tool activity](chat-gateways.md#tool-activity)); then ✅ or ❌. A message sent during a turn gets ⚡, ⏳ or
   ⏩. `DISCORD_REACTIONS=false` turns reactions off, `DISCORD_TYPING=false`
   typing; `DISCORD_PROGRESS` (`off`, `new`, `all`, `verbose`) or `!verbose`
   sets how much the activity message shows.

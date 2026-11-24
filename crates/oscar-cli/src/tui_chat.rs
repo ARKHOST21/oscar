@@ -883,7 +883,7 @@ fn apply(app: &mut App, event: AgentEvent, show_reasoning: bool) {
                 app.reasoning(&text)
             }
         }
-        AgentEvent::ToolCall { name, summary } => app.tool_call(&name, &summary),
+        AgentEvent::ToolCall { name, summary, .. } => app.tool_call(&name, &summary),
         AgentEvent::ToolResult { name, ok } => app.tool_result(&name, ok),
         AgentEvent::ToolRejected { name, code } => app.tool_refused(&name, &code),
         event @ (AgentEvent::ContextCompressed { .. }

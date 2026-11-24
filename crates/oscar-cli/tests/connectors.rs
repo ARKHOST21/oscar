@@ -175,6 +175,89 @@ fn web_search_is_on_by_default_and_gone_when_turned_off() {
 }
 
 #[test]
+fn doctor_names_the_web_fetch_backend() {
+    let dir = setup("fetch-backend");
+    let (url, _) = model();
+    let line = |out: &std::process::Output| {
+        stdout(out)
+            .lines()
+            .find(|l| l.starts_with("web_fetch "))
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    // Nothing configured: the built-in fetcher.
+    let doctor = oscar(&dir, &url, &[], &["doctor"]);
+    assert!(
+        line(&doctor).contains("backend builtin; public addresses only"),
+        "{}",
+        stdout(&doctor)
+    );
+
+    // A self-hosted Firecrawl (and a key) in credentials.env: auto picks it.
+    // doctor does not call it.
+    std::fs::write(
+        dir.join("home/credentials.env"),
+        "FIRECRAWL_API_URL=http://127.0.0.1:9/\nFIRECRAWL_API_KEY=fc-doctor-secret\n",
+    )
+    .unwrap();
+    let doctor = oscar(&dir, &url, &[], &["doctor"]);
+    let web = line(&doctor);
+    assert!(
+        web.contains(
+            "backend firecrawl at http://127.0.0.1:9 (FIRECRAWL_API_URL and FIRECRAWL_API_KEY \
+             found), the built-in fetcher when it fails"
+        ),
+        "{web}"
+    );
+    assert!(!stdout(&doctor).contains("fc-doctor-secret"));
+
+    // The environment chooses builtin.
+    let doctor = oscar(
+        &dir,
+        &url,
+        &[("OSCAR_WEB_FETCH_BACKEND", "builtin")],
+        &["doctor"],
+    );
+    assert!(
+        line(&doctor).contains("backend builtin (web_fetch_backend)"),
+        "{}",
+        line(&doctor)
+    );
+
+    // `oscar config set` takes the three values and nothing else.
+    let out = oscar(
+        &dir,
+        &url,
+        &[],
+        &["config", "set", "web_fetch_backend", "scrapy"],
+    );
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("auto, builtin, firecrawl"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = oscar(
+        &dir,
+        &url,
+        &[],
+        &["config", "set", "web_fetch_backend", "firecrawl"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doctor = oscar(&dir, &url, &[], &["doctor"]);
+    assert!(
+        line(&doctor).contains("backend firecrawl at http://127.0.0.1:9 (web_fetch_backend)"),
+        "{}",
+        line(&doctor)
+    );
+}
+
+#[test]
 fn hindsight_recalls_into_the_turn_and_saves_it() {
     let dir = setup("hindsight");
     let (url, model_log) = model();

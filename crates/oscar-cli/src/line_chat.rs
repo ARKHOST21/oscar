@@ -1576,7 +1576,7 @@ fn spawn_printer(
                 AgentEvent::Reasoning { text } if show_reasoning => view.reasoning(&text),
                 AgentEvent::ToolCall { .. } | AgentEvent::ToolRejected { .. }
                     if detail == ToolDetail::Off => {}
-                AgentEvent::ToolCall { name, summary } => view.tool_call(&name, &summary),
+                AgentEvent::ToolCall { name, summary, .. } => view.tool_call(&name, &summary),
                 AgentEvent::ToolRejected { name, code } => view.tool_rejected(&name, &code),
                 // `/verbose full`: the start of each call's output too.
                 AgentEvent::ToolOutput { output, .. } if detail == ToolDetail::Full => {

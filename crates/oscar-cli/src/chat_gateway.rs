@@ -98,8 +98,11 @@ pub(crate) struct ChatOptions {
     pub streaming: bool,
     /// A long turn says it is still working this often (zero: never).
     pub still_working: Duration,
-    /// Remove the activity message once the reply is out.
+    /// Remove the activity messages once the reply is out.
     pub cleanup_progress: bool,
+    /// Characters of a tool call's preview in the activity message (0: the
+    /// default).
+    pub tool_preview_length: usize,
     /// Where `[SILENT]` / `NO_REPLY` means saying nothing.
     pub silence: oscar_gateway::Silence,
     /// A reply longer than this many messages goes as a file (0: never).
@@ -128,6 +131,7 @@ impl Default for ChatOptions {
             streaming: true,
             still_working: oscar_gateway::STILL_WORKING,
             cleanup_progress: false,
+            tool_preview_length: 0,
             silence: oscar_gateway::Silence::Groups,
             long_reply: oscar_gateway::LONG_REPLY_MESSAGES,
             busy_ack: true,
@@ -1589,10 +1593,11 @@ impl ChatHandler {
                     match next {
                         oscar_gateway::ProgressMode::Off => "no activity message",
                         oscar_gateway::ProgressMode::New =>
-                            "a line for each tool the first time it runs",
-                        oscar_gateway::ProgressMode::All => "a line for every tool call",
+                            "a line for each tool the first time it runs, with a short preview",
+                        oscar_gateway::ProgressMode::All =>
+                            "a line for every tool call, with a short preview (the command, the file)",
                         oscar_gateway::ProgressMode::Verbose =>
-                            "every call with what it does (secrets redacted)",
+                            "every call in full: the whole command, every argument (secrets redacted)",
                     }
                 ))
             }
@@ -2174,19 +2179,26 @@ impl ChatHandler {
         compactions: &Mutex<Vec<String>>,
     ) -> Option<Result<oscar_core::RunOutcome, oscar_core::AgentError>> {
         // Agent events feed the chat's live activity message while the turn
-        // runs (tool name, status, time; summaries only in detailed mode)
-        // and the reply streamed into the chat.
+        // runs (each call with a short preview, all of it in verbose mode;
+        // status and time) and the reply streamed into the chat.
         let (events, mut feed) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let pump = async {
             while let Some(event) = feed.recv().await {
                 match event {
                     AgentEvent::Delta { text } => progress.stream_delta(&text).await,
-                    AgentEvent::ToolCall { name, summary } => {
+                    AgentEvent::ToolCall {
+                        name,
+                        summary,
+                        arguments,
+                    } => {
                         // Text before a tool call is not the answer, but
-                        // the user sees it (streamed or not).
+                        // the user sees it (streamed or not), and the call's
+                        // line goes under it.
                         progress.deliver_preamble().await;
                         progress.stream_reset(false).await;
-                        progress.step_started(&name, &summary).await
+                        progress
+                            .step_started_with(&name, &summary, &arguments)
+                            .await
                     }
                     AgentEvent::ToolResult { name, ok } => progress.step_finished(&name, ok).await,
                     AgentEvent::ToolRejected { name, .. } => progress.step_refused(&name).await,
@@ -3611,6 +3623,7 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
         .with_streaming(options.streaming)
         .with_still_working(options.still_working)
         .with_cleanup_progress(options.cleanup_progress)
+        .with_tool_preview_length(options.tool_preview_length)
         .with_silence(options.silence)
         .with_long_reply(options.long_reply)
         // A burst of short messages queued together is one turn.
@@ -3627,6 +3640,10 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
             })
         });
     let gw = Arc::new(gw);
+    // Everything else that posts into the platform's rooms goes through the
+    // gateway's transport, so a turn's tool lines follow what was posted
+    // while it ran instead of landing in an activity message above it.
+    let transport = gw.shared_transport();
     let approvals = gw.approvals();
     let options = Arc::new(options);
 

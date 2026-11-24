@@ -1415,6 +1415,7 @@ mod tests {
         let note = progress(&AgentEvent::ToolCall {
             name: "bash".into(),
             summary: "curl -H 'Authorization: sk-123' x".into(),
+            arguments: serde_json::Value::Null,
         })
         .unwrap();
         assert_eq!(note, "tool bash running");
@@ -1422,7 +1423,8 @@ mod tests {
         assert_eq!(
             progress(&AgentEvent::ToolCall {
                 name: "evil\nname".into(),
-                summary: String::new()
+                summary: String::new(),
+                arguments: serde_json::Value::Null,
             })
             .unwrap(),
             "tool evilname running"

@@ -7,6 +7,29 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+### Added
+- `web_fetch` can read pages through Firecrawl, self-hosted
+  (`FIRECRAWL_API_URL`) or hosted (`FIRECRAWL_API_KEY`): their main content
+  as markdown. `web_fetch_backend` (`auto`, the default, uses Firecrawl when
+  one of those is set; `builtin`; `firecrawl`) chooses, and `oscar doctor`
+  shows it on the `web_fetch` line. The URL is checked like a direct fetch
+  before Firecrawl gets it, and where Firecrawl says it read the page is
+  checked afterwards (private, cloud metadata, blocked or unreported: no
+  text). When Firecrawl fails, the built-in fetcher tries once and the
+  result says so.
+
+### Changed
+- Chat gateways: the activity message shows what each call does. In
+  `progress = all` and `new` a command appears in a code block (its first
+  line, cut at `tool_preview_length` characters, default 40) and any other
+  call with its main argument (`📖 read_file: "src/main.rs" ✓ 0.1s`);
+  `verbose` shows the whole command and every argument. Previews are
+  redacted. When the model's text (or any other message) is posted while a
+  turn runs, the next calls go into a new activity message under it, so
+  "Let me check the config:" is followed by the commands it introduces;
+  `cleanup_progress` removes all of the turn's activity messages. See
+  [tool activity](docs/chat-gateways.md#tool-activity).
+
 ## [0.1.0] - 2026-11-24
 
 The first release. Oscar is a local AI agent: one static binary for

@@ -36,9 +36,12 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     // The provider's own web search (openai-codex, Anthropic), on/off.
     ("web_search_native", "OSCAR_WEB_SEARCH_NATIVE"),
     // `web_fetch`: addresses on this machine and the local network (never
-    // link-local or cloud metadata), and `render: true` through the browser.
+    // link-local or cloud metadata), `render: true` through the browser, and
+    // who reads pages: auto (Firecrawl when FIRECRAWL_API_URL or
+    // FIRECRAWL_API_KEY is set), builtin or firecrawl.
     ("web_fetch_allow_private", "OSCAR_WEB_FETCH_ALLOW_PRIVATE"),
     ("web_fetch_render", "OSCAR_WEB_FETCH_RENDER"),
+    ("web_fetch_backend", "OSCAR_WEB_FETCH_BACKEND"),
     // `video_analyze` (opt-in; needs ffmpeg): on/off, the largest file in
     // MB, the longest video in seconds, frames sampled.
     ("video_analyze", "OSCAR_VIDEO_ANALYZE"),
@@ -345,7 +348,8 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     // overrides one platform): conversations answered at once per platform
     // (1-64, default 8); how much tool activity a chat sees (off, new, all,
     // verbose; per platform below); "still working" every N minutes (0
-    // off); remove the activity message after the reply; where [SILENT]
+    // off); remove the activity messages after the reply; characters of a
+    // tool call's preview in the activity (0: 40); where [SILENT]
     // means saying nothing (off, groups, on); replies longer than N
     // messages go as a file (0 never); ⚡/⏳/⏩ when a message arrives
     // during a turn; bot messages answered in a row in one room; and how
@@ -357,6 +361,7 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("discord_progress", "DISCORD_PROGRESS"),
     ("still_working_minutes", "OSCAR_STILL_WORKING_MINUTES"),
     ("cleanup_progress", "OSCAR_CLEANUP_PROGRESS"),
+    ("tool_preview_length", "OSCAR_TOOL_PREVIEW_LENGTH"),
     ("allow_silence", "OSCAR_ALLOW_SILENCE"),
     ("long_reply_messages", "OSCAR_LONG_REPLY_MESSAGES"),
     ("busy_ack", "OSCAR_BUSY_ACK"),

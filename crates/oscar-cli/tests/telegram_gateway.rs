@@ -417,7 +417,7 @@ fn approval_buttons_count_only_for_allowed_users() {
     assert_eq!(std::fs::read_to_string(dir.join("ws/b.txt")).unwrap(), "b");
 
     // Live progress: one silent status message, edited as the turn ran;
-    // safe mode shows tool names and times, never the paths.
+    // each call shows its path, never the file's content.
     let activity: Vec<Sent> = api
         .sent()
         .into_iter()
@@ -428,12 +428,18 @@ fn approval_buttons_count_only_for_allowed_users() {
     assert_eq!(activity.len(), 1, "{activity:?}");
     assert!(!activity[0].edits.is_empty(), "edited while running");
     assert_eq!(
-        activity[0].text.matches("write_file ✓").count(),
+        activity[0].text.matches("write_file: \"").count(),
         2,
         "{}",
         activity[0].text
     );
-    assert!(!activity[0].text.contains("a.txt"));
+    assert!(
+        activity[0].text.contains("write_file: \"a.txt\" ✓")
+            && activity[0].text.contains("write_file: \"b.txt\" ✓"),
+        "each call with its path: {}",
+        activity[0].text
+    );
+    assert!(!activity[0].text.contains("content"));
 }
 
 #[test]

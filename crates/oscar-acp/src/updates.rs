@@ -128,7 +128,7 @@ impl Tracker {
         match event {
             AgentEvent::Delta { text } if !text.is_empty() => self.text(&text),
             AgentEvent::Delta { .. } => {}
-            AgentEvent::ToolCall { name, summary } => {
+            AgentEvent::ToolCall { name, summary, .. } => {
                 let asked = self.asked.take();
                 let title = if summary.is_empty() || summary == name {
                     name.clone()
@@ -321,6 +321,7 @@ mod tests {
         t.event(AgentEvent::ToolCall {
             name: "read_file".into(),
             summary: "src/main.rs".into(),
+            arguments: serde_json::Value::Null,
         });
         t.event(AgentEvent::ToolResult {
             name: "read_file".into(),
@@ -348,6 +349,7 @@ mod tests {
         t.event(AgentEvent::ToolCall {
             name: "bash".into(),
             summary: "mkdir x".into(),
+            arguments: serde_json::Value::Null,
         });
         t.event(AgentEvent::ToolResult {
             name: "bash".into(),
@@ -391,6 +393,7 @@ mod tests {
         t.event(AgentEvent::ToolCall {
             name: "execute_code".into(),
             summary: "execute_code".into(),
+            arguments: serde_json::Value::Null,
         });
         let (id, nested) = t.ask("bash", "p", "ls -la | wc", 0);
         assert!(nested);
@@ -428,6 +431,7 @@ mod tests {
         t.event(AgentEvent::ToolCall {
             name: "bash".into(),
             summary: "sleep 100".into(),
+            arguments: serde_json::Value::Null,
         });
         t.take();
         t.close_open("cancelled");

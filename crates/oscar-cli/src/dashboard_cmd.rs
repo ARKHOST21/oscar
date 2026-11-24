@@ -603,7 +603,7 @@ fn page_event(event: AgentEvent) -> Option<ChatEvent> {
         AgentEvent::Reasoning { text } => ChatEvent::Reasoning {
             text: mask_text(&text),
         },
-        AgentEvent::ToolCall { name, summary } => ChatEvent::Tool {
+        AgentEvent::ToolCall { name, summary, .. } => ChatEvent::Tool {
             name,
             summary: mask_text(&summary),
             state: ToolState::Running,

@@ -23,6 +23,7 @@ lines into `credentials.env`.
 | `web_search_native` | `OSCAR_WEB_SEARCH_NATIVE` | `off` (default) or `on`: the model searches with its provider's own web search where Oscar knows one (see below) |
 | `web_fetch_allow_private` | `OSCAR_WEB_FETCH_ALLOW_PRIVATE` | `off` (default) or `on`: `web_fetch` may read addresses on this machine and the local network (never link-local ones such as cloud metadata) |
 | `web_fetch_render` | `OSCAR_WEB_FETCH_RENDER` | `off` (default) or `on`: `web_fetch` with `render: true` loads the page in the browser first |
+| `web_fetch_backend` | `OSCAR_WEB_FETCH_BACKEND` | `auto` (default), `builtin` or `firecrawl`: who reads pages for `web_fetch` (see [Reading pages through Firecrawl](#reading-pages-through-firecrawl-web_fetch)) |
 | `browser` | `BROWSER_MODE` | `auto` (default), `off`, `local`, `cdp`, `browserbase` |
 | `browser_executable` | `BROWSER_EXECUTABLE` | which Chromium to start |
 | `browser_cdp_url` | `BROWSER_CDP_URL` | a browser to attach to over CDP |
@@ -92,6 +93,62 @@ kept in the session, only the answer written from them; a reply Anthropic
 pauses during a long search ends there (say "continue"). `oscar doctor`
 (the model section) says whether the setting does anything for your
 provider.
+
+## Reading pages through Firecrawl (`web_fetch`)
+
+`web_fetch` reads pages with Oscar's own fetcher unless Firecrawl is
+configured. With `FIRECRAWL_API_URL` (a Firecrawl you run, often
+`http://127.0.0.1:3002`) or `FIRECRAWL_API_KEY` (the hosted API at
+`api.firecrawl.dev`) set, pages go through Firecrawl's scrape endpoint and
+come back as their main content in markdown: Firecrawl renders pages that
+build their text with JavaScript and leaves out menus and footers. The same
+settings turn on Firecrawl for `web_search`.
+
+`web_fetch_backend` decides:
+
+- `auto` (the default): Firecrawl when `FIRECRAWL_API_URL` or
+  `FIRECRAWL_API_KEY` is set, else the built-in fetcher;
+- `builtin`: always Oscar's own fetcher, even with Firecrawl configured;
+- `firecrawl`: Firecrawl. With neither variable set, the built-in fetcher
+  reads pages and each result says why.
+
+The key is sent (as a bearer token) only when `FIRECRAWL_API_KEY` is set,
+so a self-hosted Firecrawl without authentication gets none. Documents
+named by their URL (`.pdf`, `.docx` …) are still read by Oscar itself, and
+`render: true` (with `web_fetch_render`) still goes to the browser.
+
+**When Firecrawl fails** (not reachable, an error answer, no text), the
+built-in fetcher tries the page once, and the result starts with a line
+saying so: `[Firecrawl failed (connection failed); read with the built-in
+fetcher]`. A page that answers with an error (Firecrawl reports, say, a
+404) is reported as such and not fetched again.
+
+**Addresses.** A Firecrawl on your machine can reach your machine and your
+local network, so `web_fetch` never lets it become a way in:
+
+- the URL is checked exactly as for a direct fetch before Firecrawl hears
+  of it: public addresses only (unless `web_fetch_allow_private`), cloud
+  metadata addresses always refused, and the website blocklist. A URL that
+  fails is refused and nothing is sent;
+- Firecrawl follows redirects itself, so the address it says it read the
+  page from is checked the same way afterwards. When that address may not
+  be reached, or Firecrawl does not say, the text is dropped and the
+  result is an error (the built-in fetcher is not tried);
+- Firecrawl's own address may be loopback; that is the point of running
+  one. The pages it is asked for may not be.
+
+What Oscar cannot see: Firecrawl resolves names and loads pages itself, so
+the requests it makes along the way (a redirect hop before the last
+address, a page's images and scripts, a name that resolves differently for
+it than for Oscar) are not checked; only where the page ended up is. Their
+content is not returned, but they are made. If that matters on your
+network, run Firecrawl where it cannot reach anything private, or keep
+`web_fetch_backend = "builtin"`, whose connections are pinned to the
+addresses it checked.
+
+`oscar doctor` shows the backend at the start of its `web_fetch` line, for
+example `backend firecrawl at http://127.0.0.1:3002 (FIRECRAWL_API_URL
+found), the built-in fetcher when it fails`.
 
 ## Browser (`browser`)
 

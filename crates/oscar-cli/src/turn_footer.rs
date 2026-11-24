@@ -273,6 +273,7 @@ mod tests {
         stats.observe(&AgentEvent::ToolCall {
             name: "bash".into(),
             summary: "cargo test".into(),
+            arguments: serde_json::Value::Null,
         });
         let footer = stats.footer(2888, Some(0.0123));
         assert!(footer.contains("edited 2 files +4 −1"), "{footer}");
@@ -325,6 +326,7 @@ mod tests {
         ran.observe(&AgentEvent::ToolCall {
             name: "bash".into(),
             summary: "sed -i".into(),
+            arguments: serde_json::Value::Null,
         });
         assert!(!ran.unverified_edit("I've updated src/main.rs."));
     }

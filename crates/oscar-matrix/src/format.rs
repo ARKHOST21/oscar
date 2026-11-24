@@ -12,7 +12,12 @@ use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html
 pub fn markdown_html(text: &str) -> Option<String> {
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    let mut formatted = false;
+    // A backslash escape (`a\_b`, as the activity message writes a path) is
+    // formatting too: as a plain body the backslash would show.
+    let mut formatted = text
+        .as_bytes()
+        .windows(2)
+        .any(|w| w[0] == b'\\' && w[1].is_ascii_punctuation());
     let events: Vec<Event> = Parser::new_ext(text, options)
         .map(|event| match event {
             // Raw HTML from the model is displayed, never interpreted.
@@ -108,6 +113,15 @@ mod tests {
         );
         let html = markdown_html("# Title\nline one\nline two").unwrap();
         assert!(html.contains("line one<br />"), "{html}");
+    }
+
+    #[test]
+    fn escaped_markers_show_as_written() {
+        let html = markdown_html("📖 read_file: \"a/\\_\\_init\\_\\_.py\" ✓ 0.1s").unwrap();
+        assert!(html.contains("a/__init__.py"), "{html}");
+        assert!(!html.contains("<strong>") && !html.contains('\\'), "{html}");
+        // A lone backslash before a letter is no escape.
+        assert_eq!(markdown_html("C:\\Users\\yuri"), None);
     }
 
     #[test]

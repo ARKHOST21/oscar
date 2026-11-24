@@ -1,5 +1,6 @@
 //! Live activity: one status message per turn, edited as tools run, on
-//! platforms that can edit; arguments hidden by default.
+//! platforms that can edit; a short, redacted preview of each call by
+//! default, all of it in verbose mode.
 
 use async_trait::async_trait;
 use oscar_gateway::{Access, Gateway, GatewayError, Handler, Inbound, Ledger, Progress, Transport};
@@ -92,14 +93,21 @@ fn one_status_message_is_kept_current_and_comes_before_the_reply() {
     let log = run(false);
     let statuses: Vec<&String> = log.iter().filter(|l| l.starts_with("status ")).collect();
     assert_eq!(statuses.len(), 1, "one activity message: {log:?}");
-    assert!(statuses[0].contains("📖 read_file …"));
+    assert!(
+        statuses[0].contains("📖 read_file: \"notes.txt\" …"),
+        "{statuses:?}"
+    );
     let last_edit = log
         .iter()
         .rev()
         .find(|l| l.starts_with("edit $status "))
         .expect("final state written");
-    assert!(last_edit.contains("📖 read_file ✓"), "{last_edit}");
-    assert!(last_edit.contains("💻 bash ✗ failed"), "{last_edit}");
+    assert!(
+        last_edit.contains("📖 read_file: \"notes.txt\" ✓"),
+        "{last_edit}"
+    );
+    assert!(last_edit.contains("💻 bash\n```\ncurl"), "{last_edit}");
+    assert!(last_edit.contains("```\n✗ failed"), "{last_edit}");
     assert!(last_edit.contains("✏️ write_file × refused"), "{last_edit}");
     let reply = log
         .iter()
@@ -114,15 +122,28 @@ fn one_status_message_is_kept_current_and_comes_before_the_reply() {
 }
 
 #[test]
-fn safe_mode_shows_no_arguments_and_detailed_mode_redacts_them() {
-    let safe = run(false).join("\n");
+fn all_mode_shows_a_short_preview_and_verbose_mode_all_of_it_redacted() {
+    let all = run(false).join("\n");
+    assert!(all.contains("📖 read_file: \"notes.txt\""), "{all}");
+    // The command's first 40 characters, cut after redaction.
     assert!(
-        !safe.contains("notes.txt") && !safe.contains("curl"),
-        "safe mode: name, status, time only: {safe}"
+        all.contains("```\ncurl -H 'Authorization: Bearer <redac...\n```"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("SECRETSECRETSECRET"),
+        "secret redacted: {all}"
     );
     let detailed = run(true).join("\n");
-    assert!(detailed.contains("`notes.txt`"), "{detailed}");
-    assert!(detailed.contains("curl"), "{detailed}");
+    assert!(detailed.contains("```\nnotes.txt\n```"), "{detailed}");
+    assert!(
+        detailed.contains("```\ncurl -H 'Authorization: Bearer <redacted:"),
+        "{detailed}"
+    );
+    assert!(
+        detailed.contains("' x\n```"),
+        "the whole command: {detailed}"
+    );
     assert!(
         !detailed.contains("SECRETSECRETSECRET"),
         "secret redacted: {detailed}"
@@ -166,7 +187,7 @@ fn a_memory_recall_is_its_own_line_in_the_activity() {
         .find(|l| l.starts_with("status") || l.starts_with("edit"))
         .unwrap();
     assert!(
-        last_status.contains("🧠 hindsight: recalled 3 memories\n🔍 web_search ✓"),
+        last_status.contains("🧠 hindsight: recalled 3 memories\n🔍 web_search: \"rust\" ✓"),
         "{log:?}"
     );
 }

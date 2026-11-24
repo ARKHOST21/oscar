@@ -393,6 +393,9 @@ pub(crate) fn chat_options(
             60 * setting_number(lookup, prefix, "STILL_WORKING_MINUTES", 0..=120).unwrap_or(3),
         ),
         cleanup_progress: setting_on(lookup, prefix, "CLEANUP_PROGRESS", false),
+        tool_preview_length: setting_number(lookup, prefix, "TOOL_PREVIEW_LENGTH", 0..=1000)
+            .map(|n| n as usize)
+            .unwrap_or(0),
         silence: setting(lookup, prefix, "ALLOW_SILENCE")
             .and_then(|v| oscar_gateway::Silence::parse(&v))
             .unwrap_or_default(),

@@ -337,7 +337,7 @@ impl Helper {
                     inner.text.push_str(text);
                 }
             }
-            AgentEvent::ToolCall { name, summary } => {
+            AgentEvent::ToolCall { name, summary, .. } => {
                 Self::flush_text(&mut inner, started);
                 let line = if summary.is_empty() || summary == name {
                     format!("→ {name}")
@@ -1242,6 +1242,7 @@ mod tests {
         h.observe(&AgentEvent::ToolCall {
             name: "bash".into(),
             summary: "cargo test".into(),
+            arguments: serde_json::Value::Null,
         });
         let lines = h.activity(10);
         assert!(lines[0].ends_with("said: looking at it"), "{lines:?}");

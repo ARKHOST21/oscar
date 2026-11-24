@@ -420,8 +420,8 @@ fn allow_for_the_session_is_a_pill_and_stops_the_second_prompt() {
         "the second write_file was covered by the session grant"
     );
 
-    // Live activity: one m.notice, kept current with m.replace edits, safe
-    // mode (tool names and times, no paths).
+    // Live activity: one m.notice, kept current with m.replace edits, each
+    // call with its path (never the file's content).
     let timeline = hs.timeline(ROOM);
     let activity: Vec<&serde_json::Value> = timeline
         .iter()
@@ -446,10 +446,12 @@ fn allow_for_the_session_is_a_pill_and_stops_the_second_prompt() {
         })
         .expect("edited as the turn ran");
     let body = last["content"]["m.new_content"]["body"].as_str().unwrap();
-    assert_eq!(body.matches("✏️ write_file ✓").count(), 2, "{body}");
+    assert_eq!(body.matches("✏️ write_file: \"").count(), 2, "{body}");
+    assert!(body.contains("✏️ write_file: \"a.txt\" ✓"), "{body}");
+    assert!(body.contains("✏️ write_file: \"b.txt\" ✓"), "{body}");
     assert!(
-        !body.contains("a.txt"),
-        "safe mode shows no arguments: {body}"
+        !body.contains("content"),
+        "the path, not the arguments: {body}"
     );
     assert_eq!(std::fs::read_to_string(gw.1.join("ws/a.txt")).unwrap(), "a");
     assert_eq!(std::fs::read_to_string(gw.1.join("ws/b.txt")).unwrap(), "b");
@@ -732,6 +734,17 @@ fn a_turn_marks_the_message_working_then_done() {
 
 /// Makes the given tool calls one per request, then answers "done".
 fn scripted_model(calls: Vec<(&'static str, serde_json::Value)>) -> String {
+    talking_model(
+        calls
+            .into_iter()
+            .map(|(name, args)| (None, name, args))
+            .collect(),
+    )
+}
+
+/// Like [`scripted_model`], each call optionally with text written before
+/// it (the model saying what it is about to do).
+fn talking_model(calls: Vec<(Option<&'static str>, &'static str, serde_json::Value)>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let calls = std::sync::Arc::new(calls);
@@ -768,9 +781,15 @@ fn scripted_model(calls: Vec<(&'static str, serde_json::Value)>) -> String {
                     .map(|m| m.iter().filter(|x| x["role"] == "tool").count())
                     .unwrap_or(0);
                 let delta = match calls.get(done) {
-                    Some((name, args)) => serde_json::json!({"tool_calls":[{"index":0,
-                        "id": format!("c{done}"),
-                        "function":{"name": name, "arguments": args.to_string()}}]}),
+                    Some((said, name, args)) => {
+                        let mut delta = serde_json::json!({"tool_calls":[{"index":0,
+                            "id": format!("c{done}"),
+                            "function":{"name": name, "arguments": args.to_string()}}]});
+                        if let Some(text) = said {
+                            delta["content"] = (*text).into();
+                        }
+                        delta
+                    }
                     None => serde_json::json!({"content": "done"}),
                 };
                 let chunk = serde_json::json!({"choices": [{"delta": delta}]});
@@ -890,4 +909,100 @@ fn the_session_option_says_it_covers_one_exact_command() {
         body.contains("🔁 allow this exact command for the rest of the session"),
         "{body}"
     );
+}
+
+#[test]
+fn text_before_a_call_is_followed_by_the_calls_it_introduces() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let model = talking_model(vec![
+        (
+            Some("Let me look at the workspace:"),
+            "bash",
+            serde_json::json!({"command": "echo hello"}),
+        ),
+        (None, "bash", serde_json::json!({"command": "ls\npwd"})),
+        (
+            Some("And the notes:"),
+            "read_file",
+            serde_json::json!({"path": "notes.txt"}),
+        ),
+    ]);
+    let gw = start_env(
+        &hs,
+        "activity",
+        model,
+        &[("OSCAR_APPROVE", "auto"), ("OSCAR_CLEANUP_PROGRESS", "on")],
+    );
+    std::fs::write(gw.1.join("ws/notes.txt"), "milk").unwrap();
+    hs.inject(
+        ROOM,
+        YURI,
+        "m.room.message",
+        serde_json::json!({"msgtype": "m.text", "body": "look around"}),
+    );
+    wait_for(&hs, &gw, "final reply", |e| {
+        e["sender"] == OSCAR && e["content"]["body"] == "done"
+    });
+
+    // Oscar's messages in order (edits apart), each as last edited.
+    let timeline = hs.timeline(ROOM);
+    let ours = |e: &&serde_json::Value| e["sender"] == OSCAR && e["type"] == "m.room.message";
+    let shown: Vec<(String, serde_json::Value)> = timeline
+        .iter()
+        .filter(ours)
+        .filter(|e| e["content"]["m.relates_to"]["rel_type"] != "m.replace")
+        .map(|e| {
+            let id = e["event_id"].as_str().unwrap().to_string();
+            let last = timeline
+                .iter()
+                .rev()
+                .filter(ours)
+                .find(|r| {
+                    r["content"]["m.relates_to"]["event_id"] == id.as_str()
+                        && r["content"]["m.relates_to"]["rel_type"] == "m.replace"
+                })
+                .map(|r| r["content"]["m.new_content"].clone())
+                .unwrap_or_else(|| e["content"].clone());
+            (id, last)
+        })
+        .collect();
+    let bodies: Vec<&str> = shown
+        .iter()
+        .map(|(_, c)| c["body"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(bodies.len(), 5, "{bodies:#?}");
+    assert_eq!(bodies[0], "Let me look at the workspace:");
+    assert!(
+        bodies[1].starts_with("💻 bash\n```\necho hello\n```\n✓ ")
+            && bodies[1].contains("\n```\nls ...\n```\n✓ "),
+        "both commands under the text, one header: {bodies:#?}"
+    );
+    assert_eq!(bodies[2], "And the notes:");
+    assert!(
+        bodies[3].starts_with("📖 read_file: \"notes.txt\" ✓ "),
+        "{bodies:#?}"
+    );
+    assert_eq!(bodies[4], "done");
+    let html = shown[1].1["formatted_body"].as_str().unwrap_or("");
+    assert!(html.contains("<pre><code>echo hello"), "{html}");
+
+    // Cleaned up after the reply: both activity messages, not the text.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let cleaned = || {
+        let redacted = hs.redacted(ROOM);
+        redacted.contains(&shown[1].0) && redacted.contains(&shown[3].0)
+    };
+    while !cleaned() {
+        assert!(
+            Instant::now() < deadline,
+            "activity not cleaned up: {:?}; log:\n{}",
+            hs.redacted(ROOM),
+            std::fs::read_to_string(gw.1.join("serve.log")).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for kept in [&shown[0].0, &shown[2].0, &shown[4].0] {
+        assert!(!hs.redacted(ROOM).contains(kept), "{kept} kept");
+    }
 }

@@ -16,6 +16,14 @@
 //! - `render: true` through a [`Renderer`] (the browser tool, with its own
 //!   navigation policy and the website blocklist), after the same checks
 //!   on the URL as a direct fetch.
+//!
+//! Pages may also be read through Firecrawl (`web_fetch_backend`, see
+//! `firecrawl.rs`). A self-hosted Firecrawl runs on the owner's machine and
+//! reaches what it reaches, so it is handed only URLs that pass the checks
+//! of a direct fetch, and where it says it read the page (after its own
+//! redirects) is checked the same way: the text is dropped when that
+//! address may not be reached, or when Firecrawl does not say. When
+//! Firecrawl fails, the built-in fetcher tries once, and the result says so.
 
 #![forbid(unsafe_code)]
 
@@ -36,6 +44,8 @@ const PARALLEL: usize = 4;
 /// least this much.
 const MIN_SHARE: usize = 12_000;
 const MAX_TOTAL_CHARS: usize = 100_000;
+/// One request (one redirect hop, or one Firecrawl call).
+const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Which addresses a fetch may reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +118,8 @@ pub struct WebFetch {
     extractor: Option<std::sync::Arc<dyn crate::documents::Extractor>>,
     /// Sites not visited; `None`: the process's `website_blocklist`.
     blocklist: Option<oscar_core::website::Blocklist>,
+    /// Who reads pages (`web_fetch_backend`); built-in unless set.
+    plan: crate::firecrawl::FetchPlan,
 }
 
 impl Default for WebFetch {
@@ -124,7 +136,15 @@ impl WebFetch {
             renderer: None,
             extractor: None,
             blocklist: None,
+            plan: crate::firecrawl::FetchPlan::builtin(),
         }
+    }
+
+    /// `web_fetch_backend`: read pages through Firecrawl when the plan says
+    /// so (built-in otherwise).
+    pub fn with_backend(mut self, plan: crate::firecrawl::FetchPlan) -> Self {
+        self.plan = plan;
+        self
     }
 
     /// `web_fetch_allow_private`: also reach this machine and the local
@@ -187,19 +207,69 @@ impl WebFetch {
         Ok(format!("[rendered in a browser]\n{out}"))
     }
 
-    /// One URL: through `renderer` when given (documents, by name, are
-    /// fetched directly: a browser shows them, it does not read them).
+    /// One URL: through `renderer` when given, else through Firecrawl when
+    /// that is the backend (documents, by name, are fetched directly: Oscar
+    /// reads them itself).
     async fn fetch_one(
         &self,
         raw: &str,
         max_chars: usize,
         renderer: Option<&dyn Renderer>,
     ) -> Result<String, String> {
-        match renderer {
-            Some(renderer) if crate::documents::DocKind::from_name(raw).is_none() => {
-                self.render(renderer, raw, max_chars).await
+        let document = crate::documents::DocKind::from_name(raw).is_some();
+        match (renderer, self.plan.firecrawl()) {
+            (Some(renderer), _) if !document => self.render(renderer, raw, max_chars).await,
+            (None, Some(firecrawl)) if !document => {
+                self.via_firecrawl(firecrawl, raw, max_chars).await
             }
             _ => self.fetch(raw, max_chars).await,
+        }
+    }
+
+    /// `url` read through Firecrawl. It is checked like a direct fetch
+    /// first, and nothing is sent when it fails; then where Firecrawl says
+    /// it read the page is checked the same way, and the text is dropped
+    /// when that address may not be reached or is not reported (Firecrawl
+    /// follows redirects itself, and a self-hosted one reaches this machine
+    /// and the local network). When Firecrawl does not do the job, the
+    /// built-in fetcher tries once.
+    async fn via_firecrawl(
+        &self,
+        firecrawl: &crate::firecrawl::Firecrawl,
+        raw: &str,
+        max_chars: usize,
+    ) -> Result<String, String> {
+        let policy = self.policy();
+        let blocklist = self.blocklist();
+        check_url(raw, policy, &blocklist).await?;
+        // What was checked is what is sent: the URL as parsed, so Firecrawl
+        // cannot read a different host out of the same text.
+        let url = reqwest::Url::parse(raw)
+            .map_err(|e| format!("invalid URL: {e}"))?
+            .to_string();
+        let failed = match firecrawl.scrape(&url, FETCH_TIMEOUT, 2 * MAX_BYTES).await {
+            Ok(page) => {
+                check_scraped(&page, policy, &blocklist).await?;
+                if let Some(status) = page.status.filter(|s| *s >= 400) {
+                    return Err(format!("HTTP {status} (as Firecrawl reports it)"));
+                }
+                if !page.markdown.trim().is_empty() {
+                    return Ok(format!(
+                        "[read with Firecrawl]\n{}",
+                        clip(page.markdown.trim(), max_chars)
+                    ));
+                }
+                "no text in its answer".to_string()
+            }
+            Err(why) => why,
+        };
+        match self.fetch(raw, max_chars).await {
+            Ok(text) => Ok(format!(
+                "[Firecrawl failed ({failed}); read with the built-in fetcher]\n{text}"
+            )),
+            Err(e) => Err(format!(
+                "Firecrawl failed ({failed}), and so did the built-in fetcher: {e}"
+            )),
         }
     }
 
@@ -290,6 +360,24 @@ impl WebFetch {
     }
 }
 
+/// At most `max_chars` of `text`, marked when cut.
+fn clip(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        out.push_str("\n… [truncated]");
+    }
+    out
+}
+
+/// `text` for a message: at most `max` characters.
+fn shorten(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
 /// A NUL near the start: not text.
 fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(4096).any(|b| *b == 0)
@@ -370,6 +458,35 @@ pub async fn check_url(
     validate_host(&host, port, policy).await.map(|_| ())
 }
 
+/// Whether the text of a page Firecrawl read may be returned: where it
+/// says it read the page (`metadata.url`, after the redirects it followed,
+/// and any other address it gives for it) must pass [`check_url`] like the
+/// URL asked for. An answer that does not say where is refused: nothing
+/// vouches for it.
+pub async fn check_scraped(
+    page: &crate::firecrawl::Scraped,
+    policy: AddressPolicy,
+    blocklist: &oscar_core::website::Blocklist,
+) -> Result<(), String> {
+    let Some(final_url) = page.final_url.as_deref() else {
+        return Err(
+            "Firecrawl did not say which address it read the page from; its text is not \
+             returned"
+                .into(),
+        );
+    };
+    for landed in std::iter::once(final_url).chain(page.other_urls.iter().map(String::as_str)) {
+        if let Err(why) = check_url(landed, policy, blocklist).await {
+            return Err(format!(
+                "Firecrawl read the page at {} (after a redirect), which web_fetch may not \
+                 reach; its text is not returned: {why}",
+                shorten(landed, 200)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// [`fetch_bytes_with`] with an explicit [`AddressPolicy`].
 pub async fn fetch_bytes_policy(
     raw: &str,
@@ -410,7 +527,7 @@ pub async fn fetch_bytes_policy(
         let client = oscar_net::builder()
             // Some APIs (GitHub's among them) refuse requests without one.
             .user_agent(concat!("Oscar-Agent/", env!("CARGO_PKG_VERSION")))
-            .timeout(Duration::from_secs(20))
+            .timeout(FETCH_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .resolve(&host, addr)
             .build()
@@ -675,13 +792,18 @@ impl Tool for WebFetch {
         } else {
             "browser rendering is off here (web_fetch_render); pages are fetched directly"
         };
+        let backend = if self.plan.firecrawl().is_some() {
+            " Pages are read through Firecrawl here (their main content, as markdown)."
+        } else {
+            ""
+        };
         ToolSpec {
             name: "web_fetch".into(),
             description: format!(
                 "Fetch public http(s) URLs and return readable text: web pages, plain text, and \
                  the text of PDF, Word (docx), PowerPoint (pptx), Excel (xlsx) and OpenDocument \
                  files. `url` for one page, or `urls` for up to 8 fetched in parallel. {reach} \
-                 Caps: 2 MiB per page (20 MiB per document), 60k characters."
+                 Caps: 2 MiB per page (20 MiB per document), 60k characters.{backend}"
             ),
             parameters: serde_json::json!({
                 "type":"object",
@@ -741,12 +863,18 @@ impl Tool for WebFetch {
         let render_asked = args.get("render").and_then(|v| v.as_bool()) == Some(true);
         let renderer = self.renderer.as_deref().filter(|_| render_asked);
         // Asked for a browser that is not there: said, then fetched as usual.
-        let note = if render_asked && renderer.is_none() {
-            "[render is off here (web_fetch_render = on and a browser turn it on); fetched \
-             directly]\n"
-        } else {
-            ""
-        };
+        let mut note = String::new();
+        if render_asked && renderer.is_none() {
+            note.push_str(
+                "[render is off here (web_fetch_render = on and a browser turn it on); fetched \
+                 directly]\n",
+            );
+        }
+        // A backend chosen but not usable: said with every result.
+        if let Some(why) = self.plan.note() {
+            note.push_str(&format!("[{why}]\n"));
+        }
+        let note = note.as_str();
         if urls.len() == 1 {
             return Ok(match self.fetch_one(&urls[0], MAX_CHARS, renderer).await {
                 Ok(text) => ToolOutput::ok(format!("{note}{text}")),

@@ -252,7 +252,7 @@ impl Run {
                     self.push("message.delta", json!({"text": ready}));
                 }
             }
-            AgentEvent::ToolCall { name, summary } => self.push(
+            AgentEvent::ToolCall { name, summary, .. } => self.push(
                 "tool.started",
                 json!({"tool": clean_name(&name), "preview": clip(&summary, 300)}),
             ),

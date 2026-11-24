@@ -1,8 +1,10 @@
 //! `web_fetch` as configured: `web_fetch_allow_private` (addresses on this
 //! machine and the local network; never link-local or cloud metadata) and
 //! `web_fetch_render` (`render: true` loads the page in the browser tool,
-//! whose navigation policy and website blocklist apply). Both are off by
-//! default.
+//! whose navigation policy and website blocklist apply), both off by
+//! default; and `web_fetch_backend` (who reads pages: Firecrawl when
+//! `FIRECRAWL_API_URL` or `FIRECRAWL_API_KEY` is set, unless it says
+//! `builtin`; see `oscar_tools::firecrawl`).
 //!
 //! The renderer owns a browser tool of its own, started on the first
 //! rendered page (never at startup) and closed when it has been idle for
@@ -22,11 +24,18 @@ const SESSION: &str = "web_fetch";
 /// `web_fetch` with the configured opt-ins.
 pub(crate) fn web_fetch(cfg: &Cfg) -> oscar_tools::WebFetch {
     let lookup = Lookup::load(&cfg.home);
-    let mut fetch = oscar_tools::WebFetch::new().with_private_networks(allow_private(&lookup));
+    let mut fetch = oscar_tools::WebFetch::new()
+        .with_private_networks(allow_private(&lookup))
+        .with_backend(fetch_plan(&lookup));
     if let Some(renderer) = renderer(&lookup, &cfg.workspace) {
         fetch = fetch.with_renderer(renderer);
     }
     fetch
+}
+
+/// `web_fetch_backend` with the Firecrawl settings it depends on.
+fn fetch_plan(lookup: &Lookup) -> oscar_tools::firecrawl::FetchPlan {
+    oscar_tools::firecrawl::FetchPlan::from_lookup(&lookup.as_fn())
 }
 
 fn allow_private(lookup: &Lookup) -> bool {
@@ -175,7 +184,11 @@ pub(crate) fn report(lookup: &Lookup) -> (String, String) {
         (true, true) => "render on: `render: true` loads pages in the browser",
         (true, false) => "web_fetch_render is on but no browser backend is usable",
     };
-    ("web_fetch".to_string(), format!("{private}; {render}"))
+    let backend = fetch_plan(lookup).describe();
+    (
+        "web_fetch".to_string(),
+        format!("{backend}; {private}; {render}"),
+    )
 }
 
 fn renderer_ready(lookup: &Lookup) -> bool {
@@ -214,5 +227,41 @@ mod tests {
             line.contains("never link-local") && line.contains("no browser backend"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn the_doctor_line_starts_with_the_fetch_backend() {
+        let home = oscar_testkit::TempDir::new("web-setup-backend");
+        std::fs::write(
+            home.join("config.toml"),
+            "browser = \"off\"\nweb_fetch_backend = \"builtin\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("credentials.env"),
+            "FIRECRAWL_API_URL=http://127.0.0.1:9\nFIRECRAWL_API_KEY=fc-unit-secret\n",
+        )
+        .unwrap();
+        let lookup = Lookup::load(&home);
+        assert_eq!(
+            fetch_plan(&lookup).backend,
+            oscar_tools::firecrawl::FetchBackend::Builtin
+        );
+        let (label, line) = report(&lookup);
+        assert_eq!(label, "web_fetch");
+        assert!(
+            line.starts_with("backend builtin (web_fetch_backend); "),
+            "{line}"
+        );
+        std::fs::write(
+            home.join("config.toml"),
+            "browser = \"off\"\nweb_fetch_backend = \"firecrawl\"\n",
+        )
+        .unwrap();
+        let lookup = Lookup::load(&home);
+        assert!(fetch_plan(&lookup).firecrawl().is_some());
+        let (_, line) = report(&lookup);
+        assert!(line.starts_with("backend firecrawl at "), "{line}");
+        assert!(!line.contains("fc-unit-secret"), "{line}");
     }
 }

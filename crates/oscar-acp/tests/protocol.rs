@@ -76,6 +76,7 @@ impl Session for FakeSession {
                     let _ = events.send(AgentEvent::ToolCall {
                         name: "bash".into(),
                         summary: "mkdir build".into(),
+                        arguments: serde_json::Value::Null,
                     });
                     let _ = events.send(AgentEvent::ToolResult {
                         name: "bash".into(),

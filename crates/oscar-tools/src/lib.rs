@@ -13,6 +13,7 @@ pub mod env_pass;
 pub mod file_search;
 pub mod file_state;
 pub mod files;
+pub mod firecrawl;
 pub mod fs_tools;
 pub mod fuzzy;
 pub mod hindsight;

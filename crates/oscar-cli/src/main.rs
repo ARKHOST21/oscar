@@ -155,11 +155,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[derive(Parser)]
-#[command(
-    name = "oscar",
-    version,
-    about = "Oscar Agent — a local AI agent"
-)]
+#[command(name = "oscar", version, about = "Oscar Agent — a local AI agent")]
 struct Cli {
     /// Workspace root. Defaults to the current directory.
     #[arg(long, global = true, env = "OSCAR_WORKSPACE")]

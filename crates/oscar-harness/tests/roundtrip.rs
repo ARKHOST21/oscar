@@ -13,6 +13,7 @@ impl Runner for Scripted {
         emit.emit(AgentEvent::ToolCall {
             name: "read_file".into(),
             summary: "notes.txt".into(),
+            arguments: serde_json::Value::Null,
         });
         emit.emit(AgentEvent::ToolResult {
             name: "read_file".into(),

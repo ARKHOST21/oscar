@@ -270,7 +270,7 @@ offered Oscar's names.
 ## Web
 | Tool | Asks | What it does |
 |---|---|---|
-| `web_fetch` | yes | read public http(s) pages as text, and the text of PDF and office documents; up to 8 URLs per call |
+| `web_fetch` | yes | read public http(s) pages as text (or through Firecrawl, as markdown), and the text of PDF and office documents; up to 8 URLs per call |
 | `web_search` | yes | titles, URLs and snippets ([connectors](connectors.md)) |
 | `x_search` | yes | posts on X through xAI, answered with links to them (only with `XAI_API_KEY`) |
 | `browser` | yes | a real Chromium: open, snapshot, click, fill, press, scroll, text, js, screenshot, raw CDP, answer dialogs (optional) |
@@ -286,6 +286,23 @@ fails one fetch and nothing else. Every URL and every redirect is checked
 against private and link-local addresses, and the connection is pinned to
 the checked address. Caps: 2 MiB per page, 20 MiB per document, 60,000
 characters of text (shared out when several URLs are fetched).
+
+**Through Firecrawl.** With `FIRECRAWL_API_URL` (a Firecrawl you run) or
+`FIRECRAWL_API_KEY` (the hosted API) set, pages are read through
+Firecrawl instead: their main content, as markdown, under a
+`[read with Firecrawl]` line. `web_fetch_backend` chooses: `auto` (the
+default; Firecrawl when one of the two is set), `builtin` or `firecrawl`.
+The URL gets the same checks as a direct fetch before it is handed over
+(nothing is sent when it fails), and the address Firecrawl says it read the
+page from, after its redirects, is checked the same way afterwards: when
+that address is private, cloud metadata, blocked or not reported, the text
+is dropped. When Firecrawl fails (not reachable, an error, no text), the
+built-in fetcher tries once and the result's first line says so. Documents
+named by their URL and `render: true` are not sent to Firecrawl. The caps,
+the approval and the redaction of what comes back are the same. See
+[connectors](connectors.md#reading-pages-through-firecrawl-web_fetch),
+including what Oscar cannot check about the requests Firecrawl makes
+itself.
 
 Two opt-ins, both off by default:
 - `web_fetch_allow_private = "on"` lets `web_fetch` read addresses on this

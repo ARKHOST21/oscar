@@ -1,8 +1,8 @@
 //! A fake homeserver implementing the E2EE subset of the client-server API
 //! for tests: whoami, keys upload/query/claim/signatures,
 //! sendToDevice, sync (to-device, device lists, one-time-key counts, room
-//! timelines), room send, joined members, encryption state, join, and the
-//! media repository (upload; authenticated and legacy download). It does
+//! timelines), room send, redaction, joined members, encryption state,
+//! join, and the media repository (upload; authenticated and legacy download). It does
 //! no cryptography; it stores and relays what real clients send, which is
 //! exactly what a real homeserver does for E2EE.
 
@@ -44,6 +44,8 @@ struct State {
     rate_limit_retry_ms: u64,
     /// Global account data by (user, type): secret storage lives there.
     account_data: BTreeMap<(String, String), Value>,
+    /// Redacted events by room, in order (kept out of the timeline).
+    redactions: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Default, Clone)]
@@ -120,6 +122,17 @@ impl FakeHomeserver {
     /// Room events as stored (what the server can see).
     pub fn timeline(&self, room: &str) -> Vec<Value> {
         self.state.lock().unwrap().rooms[room].timeline.clone()
+    }
+
+    /// The events redacted in `room`, in order.
+    pub fn redacted(&self, room: &str) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .redactions
+            .get(room)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn published_ed25519(&self, user: &str, device: &str) -> Option<String> {
@@ -714,6 +727,23 @@ fn route(
                 return (403, json!({"errcode": "M_FORBIDDEN"}));
             }
             let id = append(state, room, &me.0, kind, body.clone());
+            (200, json!({"event_id": id}))
+        }
+        ("PUT", ["rooms", room, "redact", event, _txn]) => {
+            if !state
+                .rooms
+                .get(*room)
+                .is_some_and(|r| r.members.contains(&me.0))
+            {
+                return (403, json!({"errcode": "M_FORBIDDEN"}));
+            }
+            state.next_event += 1;
+            let id = format!("$event{}", state.next_event);
+            state
+                .redactions
+                .entry(room.to_string())
+                .or_default()
+                .push(event.to_string());
             (200, json!({"event_id": id}))
         }
         ("GET", ["rooms", room, "joined_members"]) => match state.rooms.get(*room) {

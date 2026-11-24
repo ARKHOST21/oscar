@@ -739,7 +739,7 @@ tool at a browser on the host).
 Recent Chrome versions refuse remote debugging on your everyday profile, so
 the `--user-data-dir` above is a separate folder (sign in there once). To
 start Oscar's own browser on a private copy of your everyday profile
-instead, see `browser_profile = "real"` in [connectors](connectors.md#browser).
+instead, see `browser_profile = "real"` in [connectors](connectors.md#browser-browser).
 
 ## Running work: /agents, the dock and the monitor
 Besides its turn, a conversation can have helpers at work — started by

@@ -99,9 +99,12 @@ commands get only ✅/❌). For a shell command 🔁 covers that exact command
 only. With `approve = "auto"` ([approval modes](approvals-and-sandbox.md#approval-modes))
 only dangerous commands are asked; the rest run and are written to the audit
 log. A bare "yes" or "no" in the room answers the waiting approval too.
-While working, one activity message lists each tool
-(`📖 read_file ✓ 0.2s`) and is edited in place; `MATRIX_PROGRESS` (`off`,
-`new`, `all`, `verbose`) or `!verbose` sets how much it shows. Replies use
+While working, an activity message lists each tool call with a short
+preview (`📖 read_file: "src/main.rs" ✓ 0.2s`, a command in a code block)
+and is edited in place; when Oscar writes something before its next call,
+the next calls go into a new activity message under that text.
+`MATRIX_PROGRESS` (`off`, `new`, `all`, `verbose`) or `!verbose` sets how
+much it shows ([tool activity](chat-gateways.md#tool-activity)). Replies use
 Matrix formatting for Markdown.
 
 When Oscar needs a decision it posts the question with numbered choices and

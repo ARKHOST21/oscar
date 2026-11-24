@@ -76,6 +76,7 @@ impl Backend for Fake {
         send(AgentEvent::ToolCall {
             name: "bash".into(),
             summary: "curl -H 'Authorization: Bearer SECRET-ARGUMENT'".into(),
+            arguments: serde_json::Value::Null,
         });
         send(AgentEvent::ToolResult {
             name: "bash".into(),

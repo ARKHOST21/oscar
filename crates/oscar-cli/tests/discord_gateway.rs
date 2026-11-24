@@ -296,12 +296,18 @@ fn approval_buttons_count_only_for_allowed_users() {
     assert_eq!(activity.len(), 1, "{activity:?}");
     assert!(!activity[0].edits.is_empty());
     assert_eq!(
-        activity[0].content.matches("write_file ✓").count(),
+        activity[0].content.matches("write_file: \"").count(),
         2,
         "{}",
         activity[0].content
     );
-    assert!(!activity[0].content.contains("a.txt"));
+    assert!(
+        activity[0].content.contains("write_file: \"a.txt\" ✓")
+            && activity[0].content.contains("write_file: \"b.txt\" ✓"),
+        "each call with its path: {}",
+        activity[0].content
+    );
+    assert!(!activity[0].content.contains("content"));
 }
 
 #[test]

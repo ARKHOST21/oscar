@@ -175,6 +175,7 @@ mod tests {
         busy.saw(&AgentEvent::ToolCall {
             name: "bash".into(),
             summary: "cargo test".into(),
+            arguments: serde_json::Value::Null,
         });
         let started = Instant::now();
         busy.stalled(Some(limit)).await;

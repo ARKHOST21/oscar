@@ -306,6 +306,19 @@ mod tests {
     }
 
     #[test]
+    fn the_activity_message_keeps_its_code_blocks_and_literal_paths() {
+        // As the gateway writes it: commands in blocks under one header,
+        // a path with Markdown's markers escaped.
+        let out = html(
+            "💻 bash\n```\nnginx -t\n```\n✓ 0.3s\n```\ncat a.conf\n```\n…\n📖 read_file: \"a/\\_\\_init\\_\\_.py\" ✓ 0.1s",
+        );
+        assert_eq!(
+            out,
+            "💻 bash\n\n<pre>nginx -t</pre>\n\n✓ 0.3s\n\n<pre>cat a.conf</pre>\n\n…\n📖 read_file: \"a/__init__.py\" ✓ 0.1s"
+        );
+    }
+
+    #[test]
     fn visible_text_drops_tags() {
         assert_eq!(visible("<b>a</b> &lt;b&gt; &amp;"), "a <b> &");
     }

@@ -95,9 +95,11 @@ details (for example @RawDataBot) tell you a group's id.
 - Approvals and questions come with buttons; after a press the buttons go
   and the decision is added to the message. A press from someone not on the
   list gets a short "not on this bot's list" and changes nothing.
-- While working, Oscar shows "typing…" and edits one quiet activity message
-  with a line for each new tool (`TELEGRAM_PROGRESS`: `off`, `new` (the
-  default here), `all`, `verbose`; `/verbose` cycles them for one chat).
+- While working, Oscar shows "typing…" and edits a quiet activity message
+  with a line for each new tool and a short preview of what it does
+  (`TELEGRAM_PROGRESS`: `off`, `new` (the default here), `all`, `verbose`;
+  `/verbose` cycles them for one chat; see
+  [tool activity](chat-gateways.md#tool-activity)).
   Reactions are off by default (`TELEGRAM_REACTIONS=on` adds 👀 while working
   and 👍 or 👎 after; Telegram allows only a fixed set of reaction emoji);
   `TELEGRAM_TYPING=false` turns the typing indicator off. A message sent

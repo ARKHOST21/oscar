@@ -214,6 +214,7 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "web_backend" => oscar_tools::search::Backend::parse(value)
             .map(|_| ())
             .ok_or_else(|| format!("must be one of {}", oscar_tools::search::Backend::ids())),
+        "web_fetch_backend" => one_of(value, &oscar_tools::firecrawl::CHOICES),
         "browser" => oscar_browser::Mode::parse(value)
             .map(|_| ())
             .ok_or_else(|| "must be one of auto, local, cdp, browserbase, off".to_string()),
@@ -302,7 +303,7 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "helper_timeout" => number(value, 0, 86_400),
         "max_concurrent_turns" => number(value, 1, 64),
         "still_working_minutes" => number(value, 0, 120),
-        "long_reply_messages" => number(value, 0, 1000),
+        "long_reply_messages" | "tool_preview_length" => number(value, 0, 1000),
         "bot_loop_max" => number(value, 0, 100),
         "drain_timeout" => number(value, 0, 3600),
         "matrix_max_media_mb" => number(value, 1, 2048),

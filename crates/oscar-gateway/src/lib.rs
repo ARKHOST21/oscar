@@ -7,13 +7,17 @@
 
 #![forbid(unsafe_code)]
 
+mod activity;
 pub mod chat;
 pub mod commands;
 pub mod outbox;
 
+pub use activity::DEFAULT_PREVIEW_LENGTH;
+
 /// What a file is, from its bytes (for the adapters' media decisions).
 pub use oscar_core::mime;
 
+use activity::{Step, StepOutcome};
 use async_trait::async_trait;
 use chat::{Offer, OfferStyle, Offers};
 use serde::{Deserialize, Serialize};
@@ -369,12 +373,14 @@ impl Busy {
 pub enum ProgressMode {
     /// No activity message.
     Off,
-    /// A line for each tool the first time it runs.
+    /// A line for each tool the first time it runs in an activity message
+    /// (repeats counted), with a short preview of the latest call.
     New,
-    /// A line for every tool call (the default).
+    /// A line for every tool call with a short preview: the command in a
+    /// code block, else the main argument (the default).
     #[default]
     All,
-    /// Every call with its (redacted) summary.
+    /// Every call in full: the whole command, every argument (redacted).
     Verbose,
 }
 
@@ -2366,14 +2372,23 @@ pub struct Progress {
     seen: std::sync::Mutex<BTreeSet<String>>,
     room: String,
     approvals: Option<Arc<Approvals>>,
-    /// Set when the platform can edit: one activity message, kept current.
+    /// Set when the platform can edit: activity messages, kept current.
     live: Option<Arc<dyn Transport>>,
-    /// Show each call's summary (redacted) as well as the tool name.
-    detailed: bool,
-    /// One line per tool, the first time it runs (`progress = new`).
-    only_new: bool,
+    /// How much of the activity shows (`progress`).
+    mode: ProgressMode,
+    /// Characters of a call's preview in `all` and `new` (0: the default,
+    /// [`DEFAULT_PREVIEW_LENGTH`]).
+    preview_len: usize,
     /// No activity at all (`progress = off`): no message, no notices.
     quiet: bool,
+    /// The most characters an activity message holds (0: no limit); a full
+    /// one is finished and the next lines go into a new one.
+    max_chars: usize,
+    /// Messages posted in each room through the gateway, beyond the
+    /// activity messages: something posted under an activity message (the
+    /// model's text before a call, a notice, a question) finishes it, and
+    /// the next lines go into a new one under it.
+    posts: Option<Arc<Posts>>,
     state: tokio::sync::Mutex<LiveState>,
     /// Set when replies stream: where, and the most characters per message.
     stream_to: Option<(Arc<dyn Transport>, usize)>,
@@ -2428,32 +2443,234 @@ fn streamable(text: &str) -> &str {
 
 #[derive(Default)]
 struct LiveState {
+    /// The turn's activity messages, oldest first; new lines go to the last.
+    segments: Vec<Segment>,
+    /// When an activity message was last written: edits come at most every
+    /// [`EDIT_EVERY`], whichever message they are for.
+    rendered: Option<std::time::Instant>,
+    /// "⏳ still working — N min" under the newest activity message, on
+    /// long turns.
+    footer: Option<String>,
+    /// Messages posted in the room (see [`Progress::posts`]) when the last
+    /// line was added.
+    posts_seen: u64,
+}
+
+/// One activity message and its lines.
+#[derive(Default)]
+struct Segment {
     message: Option<String>,
     steps: Vec<Step>,
-    rendered: Option<std::time::Instant>,
+    /// Changed since it was last written.
     dirty: bool,
-    /// "⏳ still working — N min" under the steps, on long turns.
-    footer: Option<String>,
 }
 
-struct Step {
-    name: String,
-    detail: String,
-    started: std::time::Instant,
-    outcome: StepOutcome,
-    /// Calls this line stands for (`progress = new` folds repeats).
-    count: u32,
+/// Messages posted per room through a gateway's transport, not counting the
+/// activity messages (`status`, `edit`).
+#[derive(Default)]
+pub(crate) struct Posts(Mutex<HashMap<String, u64>>);
+
+impl Posts {
+    fn bump(&self, room: &str) {
+        if let Ok(mut rooms) = self.0.lock() {
+            *rooms.entry(room.to_string()).or_default() += 1;
+        }
+    }
+
+    /// How many messages went into `room` so far.
+    fn count(&self, room: &str) -> u64 {
+        self.0
+            .lock()
+            .map(|rooms| rooms.get(room).copied().unwrap_or(0))
+            .unwrap_or(0)
+    }
 }
 
-enum StepOutcome {
-    Running,
-    Finished {
-        ok: bool,
-        took: Duration,
-    },
-    Refused,
-    /// Not a tool call: a line of its own, e.g. a memory recall.
-    Note(String),
+/// A transport that counts what is posted in each room (see [`Posts`]).
+/// The gateway sends through one, and so should everything that posts into
+/// its rooms while turns run (notices, questions, the outbox): see
+/// [`Gateway::shared_transport`].
+struct Counted {
+    inner: Arc<dyn Transport>,
+    posts: Arc<Posts>,
+}
+
+impl Counted {
+    fn count<T>(&self, room: &str, sent: Result<T, GatewayError>) -> Result<T, GatewayError> {
+        if sent.is_ok() {
+            self.posts.bump(room);
+        }
+        sent
+    }
+}
+
+#[async_trait]
+impl Transport for Counted {
+    async fn send(&self, room: &str, text: &str) -> Result<String, GatewayError> {
+        self.count(room, self.inner.send(room, text).await)
+    }
+
+    async fn send_keyed(&self, room: &str, text: &str, key: &str) -> Result<String, GatewayError> {
+        self.count(room, self.inner.send_keyed(room, text, key).await)
+    }
+
+    async fn send_reply(
+        &self,
+        room: &str,
+        text: &str,
+        key: &str,
+        reply_to: &str,
+        index: usize,
+    ) -> Result<String, GatewayError> {
+        let sent = self
+            .inner
+            .send_reply(room, text, key, reply_to, index)
+            .await;
+        self.count(room, sent)
+    }
+
+    async fn react(&self, room: &str, target: &str, key: &str) -> Result<(), GatewayError> {
+        self.inner.react(room, target, key).await
+    }
+
+    async fn notice(&self, room: &str, text: &str) -> Result<(), GatewayError> {
+        self.count(room, self.inner.notice(room, text).await)
+    }
+
+    fn can_edit(&self) -> bool {
+        self.inner.can_edit()
+    }
+
+    async fn status(&self, room: &str, text: &str) -> Result<String, GatewayError> {
+        self.inner.status(room, text).await
+    }
+
+    async fn edit(&self, room: &str, event_id: &str, text: &str) -> Result<(), GatewayError> {
+        self.inner.edit(room, event_id, text).await
+    }
+
+    fn can_stream(&self) -> bool {
+        self.inner.can_stream()
+    }
+
+    fn stream_every(&self) -> Duration {
+        self.inner.stream_every()
+    }
+
+    async fn edit_reply(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        last: bool,
+    ) -> Result<(), GatewayError> {
+        self.inner.edit_reply(room, event_id, text, last).await
+    }
+
+    fn command_prefix(&self) -> &'static str {
+        self.inner.command_prefix()
+    }
+
+    fn has_buttons(&self) -> bool {
+        self.inner.has_buttons()
+    }
+
+    async fn send_choices(
+        &self,
+        room: &str,
+        text: &str,
+        offers: &Offers,
+    ) -> Result<String, GatewayError> {
+        self.count(room, self.inner.send_choices(room, text, offers).await)
+    }
+
+    async fn typing(&self, room: &str) -> Result<(), GatewayError> {
+        self.inner.typing(room).await
+    }
+
+    fn typing_every(&self) -> Duration {
+        self.inner.typing_every()
+    }
+
+    async fn stop_typing(&self, room: &str) -> Result<(), GatewayError> {
+        self.inner.stop_typing(room).await
+    }
+
+    async fn read_receipt(&self, room: &str, event_id: &str) -> Result<(), GatewayError> {
+        self.inner.read_receipt(room, event_id).await
+    }
+
+    async fn mark_working(&self, room: &str, event_id: &str) -> Result<(), GatewayError> {
+        self.inner.mark_working(room, event_id).await
+    }
+
+    async fn mark_done(
+        &self,
+        room: &str,
+        event_id: &str,
+        outcome: TurnOutcome,
+    ) -> Result<(), GatewayError> {
+        self.inner.mark_done(room, event_id, outcome).await
+    }
+
+    async fn fetch_media(&self, media: &Media) -> Result<Vec<u8>, GatewayError> {
+        self.inner.fetch_media(media).await
+    }
+
+    async fn send_media(&self, room: &str, media: &OutboundMedia) -> Result<String, GatewayError> {
+        self.count(room, self.inner.send_media(room, media).await)
+    }
+
+    async fn send_album(
+        &self,
+        room: &str,
+        items: &[OutboundMedia],
+    ) -> Vec<Result<String, GatewayError>> {
+        let sent = self.inner.send_album(room, items).await;
+        if sent.iter().any(Result::is_ok) {
+            self.posts.bump(room);
+        }
+        sent
+    }
+
+    async fn acknowledge(
+        &self,
+        room: &str,
+        event_id: &str,
+        busy: Busy,
+    ) -> Result<(), GatewayError> {
+        self.inner.acknowledge(room, event_id, busy).await
+    }
+
+    async fn delete(&self, room: &str, event_id: &str) -> Result<(), GatewayError> {
+        self.inner.delete(room, event_id).await
+    }
+
+    fn download_limit(&self) -> Option<u64> {
+        self.inner.download_limit()
+    }
+
+    async fn recent(
+        &self,
+        room: &str,
+        before: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>, GatewayError> {
+        self.inner.recent(room, before, limit).await
+    }
+
+    async fn open_thread(
+        &self,
+        room: &str,
+        title: &str,
+        opening: &str,
+    ) -> Result<Option<String>, GatewayError> {
+        self.inner.open_thread(room, title, opening).await
+    }
+
+    async fn rename_thread(&self, room: &str, title: &str) -> Result<bool, GatewayError> {
+        self.inner.rename_thread(room, title).await
+    }
 }
 
 /// Minimum time between edits of the activity message; the last state is
@@ -2499,44 +2716,6 @@ pub fn tool_icon(name: &str) -> &'static str {
     }
 }
 
-/// The activity message for `steps`. Safe mode (the default): tool
-/// name, status and duration only. Detailed mode adds each call's summary.
-fn render_steps(steps: &[Step], detailed: bool) -> String {
-    steps
-        .iter()
-        .map(|step| {
-            if let StepOutcome::Note(text) = &step.outcome {
-                return format!("{} {text}", tool_icon(&step.name));
-            }
-            let status = match &step.outcome {
-                StepOutcome::Running => "…".to_string(),
-                StepOutcome::Finished { ok: true, took } => format!("✓ {:.1}s", took.as_secs_f32()),
-                StepOutcome::Finished { ok: false, took } => {
-                    format!("✗ failed {:.1}s", took.as_secs_f32())
-                }
-                StepOutcome::Refused => "× refused".to_string(),
-                StepOutcome::Note(_) => String::new(),
-            };
-            let detail = if detailed && !step.detail.is_empty() {
-                format!(" `{}`", step.detail.replace('`', "'"))
-            } else {
-                String::new()
-            };
-            let times = if step.count > 1 {
-                format!(" ×{}", step.count)
-            } else {
-                String::new()
-            };
-            format!(
-                "{} {}{times}{detail} {status}",
-                tool_icon(&step.name),
-                step.name
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 impl Progress {
     pub fn new(session: impl Into<String>) -> Self {
         Self {
@@ -2549,28 +2728,53 @@ impl Progress {
         &self.session
     }
 
-    /// Show each call's summary in the activity message (redacted, escaped).
+    /// Show every call in full (`verbose`) or with a short preview (`all`).
     pub fn set_detailed(&mut self, detailed: bool) {
-        self.detailed = detailed;
+        self.mode = if detailed {
+            ProgressMode::Verbose
+        } else {
+            ProgressMode::All
+        };
     }
 
     /// How much of the activity to show (`progress`).
     pub fn set_mode(&mut self, mode: ProgressMode) {
+        self.mode = mode;
         self.quiet = mode == ProgressMode::Off;
-        self.only_new = mode == ProgressMode::New;
-        self.detailed = mode == ProgressMode::Verbose;
         if self.quiet {
             self.live = None;
         }
     }
 
-    /// The activity message, once one was posted (for `cleanup_progress`).
+    /// Characters of a call's preview in `all` and `new` (0: the default,
+    /// [`DEFAULT_PREVIEW_LENGTH`]).
+    pub fn set_preview_length(&mut self, chars: usize) {
+        self.preview_len = chars;
+    }
+
+    fn verbose(&self) -> bool {
+        self.mode == ProgressMode::Verbose
+    }
+
+    /// The newest activity message, once one was posted.
     pub async fn activity_message(&self) -> Option<String> {
-        self.state.lock().await.message.clone()
+        let state = self.state.lock().await;
+        state.segments.iter().rev().find_map(|s| s.message.clone())
+    }
+
+    /// Every activity message of the turn, oldest first (for
+    /// `cleanup_progress`).
+    pub async fn activity_messages(&self) -> Vec<String> {
+        let state = self.state.lock().await;
+        state
+            .segments
+            .iter()
+            .filter_map(|s| s.message.clone())
+            .collect()
     }
 
     /// A long turn is still running after `elapsed`: say so under the
-    /// activity (posting the activity message if there is none yet).
+    /// newest activity (posting an activity message if there is none yet).
     pub async fn heartbeat(&self, elapsed: Duration) {
         if self.live.is_none() {
             return;
@@ -2578,7 +2782,11 @@ impl Progress {
         let minutes = (elapsed.as_secs() / 60).max(1);
         let mut state = self.state.lock().await;
         state.footer = Some(format!("⏳ still working — {minutes} min"));
-        self.render(&mut state, true).await;
+        if state.segments.is_empty() {
+            state.segments.push(Segment::default());
+        }
+        let last = state.segments.len() - 1;
+        self.render(&mut state, last, true).await;
     }
 
     /// True when progress is one live, edited message (no separate notices).
@@ -2586,56 +2794,69 @@ impl Progress {
         self.live.is_some()
     }
 
-    /// A tool call started. `summary` is shown only in detailed mode.
+    /// A tool call started; `summary` is the loop's one-line summary of it.
+    /// Without the arguments the summary stands in for them (see
+    /// [`Self::step_started_with`]).
     pub async fn step_started(&self, name: &str, summary: &str) {
+        self.step_started_with(name, summary, &serde_json::Value::Null)
+            .await
+    }
+
+    /// A tool call started, with the arguments the model gave it: `all` and
+    /// `new` show a short preview of them (a command in a code block, else
+    /// the main argument), `verbose` all of them. Redacted, cleaned and
+    /// escaped before they are shown.
+    pub async fn step_started_with(
+        &self,
+        name: &str,
+        summary: &str,
+        arguments: &serde_json::Value,
+    ) {
         self.tool(name);
         if self.quiet {
             return;
         }
+        let shown = activity::shown(
+            name,
+            summary,
+            arguments,
+            self.preview_len,
+            self.max_chars.saturating_mul(3) / 4,
+        );
         let mut state = self.state.lock().await;
-        let detail: String = oscar_core::redact(summary)
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(120)
-            .collect();
-        if self.only_new
-            && let Some(step) = state
+        if self.mode == ProgressMode::New {
+            let at = self.open_segment(&mut state).await;
+            if let Some(step) = state.segments[at]
                 .steps
                 .iter_mut()
                 .find(|s| s.name == name && !matches!(s.outcome, StepOutcome::Note(_)))
-        {
-            // Seen before: the same line counts it and runs again.
-            step.count += 1;
-            step.started = std::time::Instant::now();
-            step.outcome = StepOutcome::Running;
-            self.render(&mut state, false).await;
-            return;
+            {
+                // Seen before in this message: the same line counts it and
+                // shows the latest call.
+                step.count += 1;
+                step.started = std::time::Instant::now();
+                step.outcome = StepOutcome::Running;
+                step.shown = shown;
+                self.render(&mut state, at, false).await;
+                return;
+            }
         }
-        state.steps.push(Step {
-            name: name.to_string(),
-            detail,
-            started: std::time::Instant::now(),
-            outcome: StepOutcome::Running,
-            count: 1,
-        });
-        self.render(&mut state, false).await;
+        let at = self
+            .add_line(&mut state, Step::new(name, shown, StepOutcome::Running))
+            .await;
+        self.render(&mut state, at, false).await;
     }
 
     /// The most recent running call of `name` ended.
     pub async fn step_finished(&self, name: &str, ok: bool) {
         let mut state = self.state.lock().await;
-        if let Some(step) = state
-            .steps
-            .iter_mut()
-            .rev()
-            .find(|s| s.name == name && matches!(s.outcome, StepOutcome::Running))
-        {
+        if let Some((at, step)) = running(&mut state, name) {
             step.outcome = StepOutcome::Finished {
                 ok,
                 took: step.started.elapsed(),
             };
+            self.render(&mut state, at, false).await;
         }
-        self.render(&mut state, false).await;
     }
 
     /// A call was refused (policy or approval) and never ran.
@@ -2644,22 +2865,21 @@ impl Progress {
             return;
         }
         let mut state = self.state.lock().await;
-        match state
-            .steps
-            .iter_mut()
-            .rev()
-            .find(|s| s.name == name && matches!(s.outcome, StepOutcome::Running))
-        {
-            Some(step) => step.outcome = StepOutcome::Refused,
-            None => state.steps.push(Step {
-                name: name.to_string(),
-                detail: String::new(),
-                started: std::time::Instant::now(),
-                outcome: StepOutcome::Refused,
-                count: 1,
-            }),
-        }
-        self.render(&mut state, false).await;
+        let at = match running(&mut state, name) {
+            Some((at, step)) => {
+                step.outcome = StepOutcome::Refused;
+                at
+            }
+            None => {
+                let bare = activity::Shown::Line {
+                    short: None,
+                    full: None,
+                };
+                self.add_line(&mut state, Step::new(name, bare, StepOutcome::Refused))
+                    .await
+            }
+        };
+        self.render(&mut state, at, false).await;
     }
 
     /// A line that is not a tool call, shown with `name`'s icon, e.g.
@@ -2669,41 +2889,120 @@ impl Progress {
             return;
         }
         let mut state = self.state.lock().await;
-        state.steps.push(Step {
-            name: name.to_string(),
-            detail: String::new(),
-            started: std::time::Instant::now(),
-            outcome: StepOutcome::Note(text.chars().filter(|c| !c.is_control()).collect()),
-            count: 1,
-        });
-        self.render(&mut state, false).await;
+        let text = StepOutcome::Note(text.chars().filter(|c| !c.is_control()).collect());
+        let bare = activity::Shown::Line {
+            short: None,
+            full: None,
+        };
+        let at = self.add_line(&mut state, Step::new(name, bare, text)).await;
+        self.render(&mut state, at, false).await;
     }
 
-    /// Write the final state of the activity message.
+    /// Write the final state of the activity messages.
     pub async fn finish(&self) {
         let mut state = self.state.lock().await;
-        if state.footer.take().is_some() {
-            state.dirty = true;
+        if state.footer.take().is_some()
+            && let Some(last) = state.segments.last_mut()
+        {
+            last.dirty = true;
         }
-        for step in state.steps.iter_mut() {
-            if matches!(step.outcome, StepOutcome::Running) {
-                step.outcome = StepOutcome::Finished {
-                    ok: true,
-                    took: step.started.elapsed(),
-                };
+        for segment in state.segments.iter_mut() {
+            for step in segment.steps.iter_mut() {
+                if matches!(step.outcome, StepOutcome::Running) {
+                    step.outcome = StepOutcome::Finished {
+                        ok: true,
+                        took: step.started.elapsed(),
+                    };
+                    segment.dirty = true;
+                }
             }
         }
-        if state.dirty {
-            self.render(&mut state, true).await;
+        for at in 0..state.segments.len() {
+            if state.segments[at].dirty {
+                self.render(&mut state, at, true).await;
+            }
         }
     }
 
-    async fn render(&self, state: &mut LiveState, force: bool) {
+    /// The activity message new lines go to. When something was posted in
+    /// the room since the last line (the model's text before a call, a
+    /// notice, a question), the newest activity message is finished as it
+    /// is and the next lines go into a new one under it, so text that
+    /// introduces a command is followed by it. Only then: a burst of calls
+    /// with nothing posted between them stays in one message.
+    async fn open_segment(&self, state: &mut LiveState) -> usize {
+        if let Some(posts) = &self.posts {
+            let now = posts.count(&self.room);
+            let moved = now != state.posts_seen;
+            state.posts_seen = now;
+            let shown = state.segments.last().is_some_and(|s| s.message.is_some());
+            if moved && shown {
+                self.close_newest(state).await;
+            }
+        }
+        if state.segments.is_empty() {
+            state.segments.push(Segment::default());
+        }
+        state.segments.len() - 1
+    }
+
+    /// Add `step` as a line of its own, in the activity message it belongs
+    /// in: a new one after a post (see [`Self::open_segment`]) or when the
+    /// newest is full.
+    async fn add_line(&self, state: &mut LiveState, step: Step) -> usize {
+        let at = self.open_segment(state).await;
+        state.segments[at].steps.push(step);
+        // Room for the status and the footer to grow.
+        let room = self.max_chars.saturating_sub(120);
+        if self.max_chars > 0
+            && state.segments[at].steps.len() > 1
+            && activity::render_steps(&state.segments[at].steps, self.verbose())
+                .chars()
+                .count()
+                > room
+        {
+            let step = state.segments[at].steps.pop().expect("just added");
+            self.close_newest(state).await;
+            let at = state.segments.len() - 1;
+            state.segments[at].steps.push(step);
+            return at;
+        }
+        at
+    }
+
+    /// Finish the newest activity message as it is (its last changes
+    /// written, the footer moved to the next) and start a new one.
+    async fn close_newest(&self, state: &mut LiveState) {
+        let Some(at) = state.segments.len().checked_sub(1) else {
+            state.segments.push(Segment::default());
+            return;
+        };
+        let had_footer = state.footer.is_some() && state.segments[at].message.is_some();
+        state.segments.push(Segment::default());
+        if state.segments[at].steps.is_empty() {
+            // It only said "still working": the new one says it now.
+            if let (Some(transport), Some(id)) = (&self.live, state.segments[at].message.clone())
+                && transport.delete(&self.room, &id).await.is_ok()
+            {
+                state.segments.remove(at);
+            }
+            return;
+        }
+        if had_footer || state.segments[at].dirty {
+            self.render(state, at, true).await;
+        }
+    }
+
+    /// Write activity message `at` (posting it the first time). Edits wait
+    /// [`EDIT_EVERY`] after the last write unless `force`d; what waits is
+    /// written by a later one, or by [`Self::finish`].
+    async fn render(&self, state: &mut LiveState, at: usize, force: bool) {
         let Some(transport) = &self.live else {
             return;
         };
-        let mut text = render_steps(&state.steps, self.detailed);
-        if let Some(footer) = &state.footer {
+        let newest = at + 1 == state.segments.len();
+        let mut text = activity::render_steps(&state.segments[at].steps, self.verbose());
+        if newest && let Some(footer) = &state.footer {
             if !text.is_empty() {
                 text.push('\n');
             }
@@ -2712,25 +3011,32 @@ impl Progress {
         if text.is_empty() {
             return;
         }
-        match state.message.clone() {
+        match state.segments[at].message.clone() {
             None => {
+                // What was posted before it is above it (read first: a post
+                // in between costs at most a new message, never order).
+                let above = self.posts.as_ref().map(|p| p.count(&self.room));
                 if let Ok(id) = transport.status(&self.room, &text).await {
-                    state.message = Some(id);
+                    let segment = &mut state.segments[at];
+                    segment.message = Some(id);
+                    segment.dirty = false;
                     state.rendered = Some(std::time::Instant::now());
-                    state.dirty = false;
+                    if newest && let Some(above) = above {
+                        state.posts_seen = above;
+                    }
                 }
             }
             Some(id) => {
                 let due = force || state.rendered.is_none_or(|t| t.elapsed() >= EDIT_EVERY);
                 if !due {
-                    state.dirty = true;
+                    state.segments[at].dirty = true;
                     return;
                 }
                 if transport.edit(&self.room, &id, &text).await.is_ok() {
+                    state.segments[at].dirty = false;
                     state.rendered = Some(std::time::Instant::now());
-                    state.dirty = false;
                 } else {
-                    state.dirty = true;
+                    state.segments[at].dirty = true;
                 }
             }
         }
@@ -2936,6 +3242,24 @@ impl Progress {
     }
 }
 
+/// The most recent running call of `name`, in whichever activity message
+/// it is, and that message's index.
+fn running<'a>(state: &'a mut LiveState, name: &str) -> Option<(usize, &'a mut Step)> {
+    state
+        .segments
+        .iter_mut()
+        .enumerate()
+        .rev()
+        .find_map(|(at, segment)| {
+            segment
+                .steps
+                .iter_mut()
+                .rev()
+                .find(|s| s.name == name && matches!(s.outcome, StepOutcome::Running))
+                .map(|step| (at, step))
+        })
+}
+
 #[async_trait]
 pub trait Handler: Send + Sync {
     async fn respond(&self, inbound: &Inbound, progress: &Progress)
@@ -2968,8 +3292,12 @@ pub struct Gateway {
     fold: Duration,
     /// A long turn says it is still working this often (zero: never).
     still_every: Duration,
-    /// Remove the activity message once the reply is out.
+    /// Remove the activity messages once the reply is out.
     cleanup_progress: bool,
+    /// Characters of a call's preview in the activity (0: the default).
+    preview_len: usize,
+    /// What went into each room through `transport` (see [`Posts`]).
+    posts: Arc<Posts>,
     /// Where `[SILENT]` / `NO_REPLY` means saying nothing.
     silence: Silence,
     /// A reply longer than this many messages goes out as a file with a
@@ -3011,7 +3339,11 @@ fn preview_of(text: &str, limit: usize) -> String {
 
 impl Gateway {
     pub fn new<T: Transport + 'static>(transport: T, ledger: Ledger, limit: usize) -> Self {
-        let transport: Arc<dyn Transport> = Arc::new(transport);
+        let posts = Arc::new(Posts::default());
+        let transport: Arc<dyn Transport> = Arc::new(Counted {
+            inner: Arc::new(transport),
+            posts: posts.clone(),
+        });
         let approvals = Approvals::new(transport.clone(), Duration::from_secs(300));
         Self {
             transport,
@@ -3026,6 +3358,8 @@ impl Gateway {
             fold: Duration::ZERO,
             still_every: STILL_WORKING,
             cleanup_progress: false,
+            preview_len: 0,
+            posts,
             silence: Silence::Groups,
             long_reply: 0,
         }
@@ -3087,9 +3421,16 @@ impl Gateway {
         self
     }
 
-    /// Remove the activity message once the reply is out.
+    /// Remove the turn's activity messages once the reply is out.
     pub fn with_cleanup_progress(mut self, on: bool) -> Self {
         self.cleanup_progress = on;
+        self
+    }
+
+    /// Characters of a call's preview in the activity message (`all`,
+    /// `new`; 0: [`DEFAULT_PREVIEW_LENGTH`]).
+    pub fn with_tool_preview_length(mut self, chars: usize) -> Self {
+        self.preview_len = chars;
         self
     }
 
@@ -3125,6 +3466,14 @@ impl Gateway {
 
     pub fn transport(&self) -> &dyn Transport {
         self.transport.as_ref()
+    }
+
+    /// The gateway's transport, to share: whatever else posts into its
+    /// rooms while turns run (notices, questions, the outbox) should send
+    /// through it, so a turn's next tool lines go under what was posted
+    /// rather than into an activity message above it.
+    pub fn shared_transport(&self) -> Arc<dyn Transport> {
+        self.transport.clone()
     }
 
     /// The progress mode `room` uses: its own (`!verbose`) or the
@@ -3453,9 +3802,12 @@ impl Gateway {
             say_to: Some((self.transport.clone(), self.limit)),
             stream_cap: self.long_reply,
             reply_to: Some(event_id.to_string()),
+            max_chars: self.limit,
+            posts: Some(self.posts.clone()),
             ..Default::default()
         };
         progress.set_mode(self.progress_for(&inbound.platform, &inbound.room));
+        progress.set_preview_length(self.preview_len);
         let asking = {
             let approvals = self.approvals.clone();
             let waiting = self.waiting.clone();
@@ -3624,10 +3976,10 @@ impl Gateway {
             Err(e) => return Err(e),
         };
         self.ledger.mark_sent(&inbound.platform, &key)?;
-        if self.cleanup_progress
-            && let Some(id) = progress.activity_message().await
-        {
-            let _ = self.transport.delete(&inbound.room, &id).await;
+        if self.cleanup_progress {
+            for id in progress.activity_messages().await {
+                let _ = self.transport.delete(&inbound.room, &id).await;
+            }
         }
         if let Some(done) = marks {
             let _ = done.send(outcome);

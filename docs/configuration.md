@@ -31,6 +31,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # web_search_native = "off"         # on: the provider's own web search (Anthropic, openai-codex) instead of web_search
 # web_fetch_allow_private = "off"   # on: web_fetch may read this machine and the local network (never link-local)
 # web_fetch_render = "off"          # on: web_fetch with render: true loads the page in the browser first
+# web_fetch_backend = "auto"        # auto | builtin | firecrawl: who reads pages (auto: Firecrawl when FIRECRAWL_API_URL or FIRECRAWL_API_KEY is set)
 # video_analyze = "off"             # on: video_analyze (needs ffmpeg; see voice-and-images.md)
 # video_frames = "8"                # frames video_analyze samples (1-16)
 # video_max_mb = "200"              # largest video file
@@ -217,7 +218,8 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # max_concurrent_turns = "8"        # chats answered at once per platform (each chat one turn at a time)
 # progress = "all"                  # off | new | all | verbose: tool activity in chats (telegram_progress default new)
 # still_working_minutes = "3"       # "still working" on long turns (0: off)
-# cleanup_progress = "off"          # on: remove the activity message after the reply
+# cleanup_progress = "off"          # on: remove the turn's activity messages after the reply
+# tool_preview_length = "40"        # characters of a tool call's preview in the activity message (all, new; 0: 40)
 # allow_silence = "groups"          # groups | on | off: where [SILENT] / NO_REPLY sends nothing
 # long_reply_messages = "8"         # longer replies go as a reply-<id>.md file (0: never)
 # busy_ack = "on"                   # ⚡/⏳/⏩ for messages sent during a turn
@@ -535,7 +537,8 @@ and writes it to `credentials.env`, mode 0600.
 | `NO_COLOR` | no colours |
 | `OSCAR_COLOR` | `truecolor`, `256` or `none`: override the detected colour depth |
 | `OSCAR_WEB_BACKEND`, `OSCAR_WEB_KEYLESS` | web search backend; keyless tier on/off |
-| `TAVILY_API_KEY`, `EXA_API_KEY`, `PARALLEL_API_KEY`, `FIRECRAWL_API_KEY`, `FIRECRAWL_API_URL`, `BRAVE_SEARCH_API_KEY`, `SEARXNG_URL` | web search backends |
+| `TAVILY_API_KEY`, `EXA_API_KEY`, `PARALLEL_API_KEY`, `FIRECRAWL_API_KEY`, `FIRECRAWL_API_URL`, `BRAVE_SEARCH_API_KEY`, `SEARXNG_URL` | web search backends (the Firecrawl ones also let `web_fetch` read pages through Firecrawl) |
+| `OSCAR_WEB_FETCH_BACKEND` | who reads pages for `web_fetch`: `auto` (default: Firecrawl when `FIRECRAWL_API_URL` or `FIRECRAWL_API_KEY` is set), `builtin` or `firecrawl` (config `web_fetch_backend`; see [tools](tools.md#web)) |
 | `BROWSER_MODE`, `BROWSER_EXECUTABLE`, `BROWSER_CDP_URL`, `BROWSER_USER_DATA_DIR`, `BROWSER_HEADED`, `BROWSER_CHROMIUM_ARGS`, `BROWSER_ALLOW_PRIVATE` | the browser tool |
 | `BROWSER_DIALOGS`, `BROWSER_DIALOG_TIMEOUT` | JavaScript dialogs: `ask` (default; the model answers, dismissed after the timeout), `accept` or `dismiss`; the wait in seconds (default 60; config `browser_dialogs`, `browser_dialog_timeout`) |
 | `BROWSER_PROFILE`, `BROWSER_PROFILE_PATH`, `BROWSER_PROFILE_NAME` | `real`: a local browser starts on a private copy of your own Chrome profile (cookies and local storage; see [connectors](connectors.md#your-own-browser-profile)); config `browser_profile`, `browser_profile_path`, `browser_profile_name` |
@@ -606,7 +609,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_SSH_PROGRAM` | the program used instead of `ssh` |
 | `OSCAR_TOOLS`, `OSCAR_TOOLS_CLI`, `OSCAR_TOOLS_TUI`, `OSCAR_TOOLS_MATRIX`, `OSCAR_TOOLS_TELEGRAM`, `OSCAR_TOOLS_DISCORD`, `OSCAR_TOOLS_API`, `OSCAR_TOOLS_ACP`, `OSCAR_TOOLS_CRON` | which tools are offered, for every surface or one (config `tools`, `tools_<surface>`; see [tools](tools.md#toolsets)) |
 | `OSCAR_PROCESS_NOTIFY_WAKE` | `off`: a background-process report does not start a turn of its own (config `process_notify_wake`; default on in the full-screen chat and the chat gateways) |
-| `OSCAR_LSP`, `OSCAR_LSP_WAIT_MS`, `OSCAR_LSP_<LANGUAGE>` | diagnostics after edits: on/off, how long to wait (ms), a server command per language or `off` (config `lsp`, `lsp_wait_ms`, `lsp_rust` …; see [tools](tools.md#diagnostics-after-edits)) |
+| `OSCAR_LSP`, `OSCAR_LSP_WAIT_MS`, `OSCAR_LSP_<LANGUAGE>` | diagnostics after edits: on/off, how long to wait (ms), a server command per language or `off` (config `lsp`, `lsp_wait_ms`, `lsp_rust` …; see [tools](tools.md#files-and-commands)) |
 | `OSCAR_STALE_FILE_GUARD` | `off`: write to files even when they changed since the model read them (config `stale_file_guard`) |
 | `OSCAR_TOOL_OUTPUT_SAVE`, `OSCAR_TOOL_OUTPUT_LIMIT` | save long tool outputs to a file (on/off) and above how many bytes (config `tool_output_save`, `tool_output_limit`; default on, 49152) |
 | `OSCAR_BASH_AUTO_BACKGROUND_SECS` | seconds after which a foreground `bash` command moves to the background by itself (config `bash_auto_background_secs`; off by default; the workspace sandbox and host only) |

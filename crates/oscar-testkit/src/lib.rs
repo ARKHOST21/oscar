@@ -5,8 +5,12 @@
 //! - [`write_executable`]: a fake program a test writes and then runs,
 //!   without the "text file busy" race of writing it in a process whose
 //!   other threads start programs.
+//! - [`http::FakeServer`]: a fake HTTP service on 127.0.0.1 that records
+//!   each request and answers it with a closure.
 
 #![forbid(unsafe_code)]
+
+pub mod http;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

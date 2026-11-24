@@ -345,15 +345,14 @@ at once, even while a turn runs:
 - **While Oscar works** it shows "typing…" (paused while it waits for you),
   reacts 👀 to your message and ✅ or ❌ when done (on Matrix and Discord;
   Telegram leaves reactions off unless `telegram_reactions = "on"`), and
-  keeps one activity message up to date (`📖 read_file ✓ 0.2s`). How much it
-  shows is `progress` (per platform `<platform>_progress`; a chat changes its
-  own with `verbose`): `off` (no activity message), `new` (a line per tool
-  the first time it runs, repeats counted: `💻 bash ×3 ✓`; Telegram's
-  default), `all` (every call; the default elsewhere) or `verbose` (every
-  call with its redacted summary; `detailed` is the older name). On a long
-  turn the activity message says "⏳ still working — N min" every few minutes
-  (`still_working_minutes`, default 3, 0 off). `cleanup_progress = "on"`
-  removes the activity message once the reply is out.
+  keeps an activity message up to date with the tools it runs
+  (`📖 read_file: "src/main.rs" ✓ 0.2s`). How much it shows is `progress`
+  (per platform `<platform>_progress`; a chat changes its own with
+  `verbose`): `off`, `new` (Telegram's default), `all` (the default
+  elsewhere) or `verbose` — see [tool activity](#tool-activity). On a long
+  turn the newest activity message says "⏳ still working — N min" every few
+  minutes (`still_working_minutes`, default 3, 0 off). `cleanup_progress =
+  "on"` removes the turn's activity messages once the reply is out.
   `<PLATFORM>_REACTIONS=false` turns the reactions off,
   `<PLATFORM>_TYPING=false` the typing indicator.
 - **Group rooms**: the model sees who wrote each message, as
@@ -418,6 +417,66 @@ at once, even while a turn runs:
   (`<platform>_home_channel`, or the chat an admin chose with `sethome`,
   which wins), or (Telegram) an allowed user's private chat. Oscar
   remembers which chats those are as messages from allowed users arrive.
+
+### Tool activity
+While a turn runs, Oscar keeps an activity message (a notice on Matrix, a
+silent message on Telegram and Discord) up to date with the tools it calls,
+each with its status: `…` while it runs, then `✓ 0.3s`, `✗ failed 1.2s` or
+`× refused`. `progress` (per platform `<platform>_progress`, per chat
+`verbose`) decides how much it shows:
+
+| Mode | Shows |
+|---|---|
+| `off` | no activity message |
+| `all` | every call with a short preview (the default; Telegram's is `new`) |
+| `new` | like `all`, but one line per tool in each activity message: a tool run again counts on its line (`💻 bash ×3`) and shows its latest call |
+| `verbose` | every call in full: the whole command and every argument (`detailed` is the older name) |
+
+The preview of a command (`bash`, and any tool that takes a `command`; the
+code of `execute_code`) is its first line in a code block under a
+`💻 bash` header, cut at `tool_preview_length` characters (default 40) with
+`...` when it is cut or when more lines follow; commands in a row share
+the header. Any other call is one line with its main argument — the path,
+URL, query, pattern, skill name or memory action (never the entry's text):
+`🔍 web_search: "nginx 502 bad gateway"`, or `💾 checkpoint…` when there is
+nothing to show. `verbose` shows the whole command, every line of it, and
+every argument of other calls (as JSON), cut only to fit a message.
+
+The model's text before a call goes into the chat as a message of its own.
+When it, or anything else (a question, a notice, an approval prompt), is
+posted while the turn runs, the earlier activity message is left as it is
+and the next calls go into a new one under it, so text that ends in ":" is
+followed by the commands it introduces. Calls with nothing posted between
+them stay in one message, edited at most every three seconds. In `all`
+the chat shows, for example:
+
+~~~text
+Let me check the nginx config:
+
+💻 bash
+```
+nginx -t
+```
+✓ 0.3s
+```
+cat /etc/nginx/sites-enabled/default
+```
+✓ 0.1s
+
+And the main file:
+
+📖 read_file: "/etc/nginx/nginx.conf" ✓ 0.1s
+~~~
+
+In `verbose` the same turn shows each command whole, and
+`📖 read_file ✓ 0.1s` with `{"path":"/etc/nginx/nginx.conf"}` in a code
+block under it; in `new` the first message reads `💻 bash ×2` with the
+second command only.
+
+Previews are redacted like everything Oscar sends (API keys, tokens and
+registered secrets never show, also not half of one cut off), control
+characters are dropped, nothing in a command can close its code block, and
+a path or a query shows as written, never as formatting.
 
 ## Conversations from the terminal (handoff)
 `/handoff telegram` (or `discord`, `matrix`, with a chat id or the home
@@ -654,7 +713,8 @@ oscar webhooks test github --payload p.json --event push --send  # signed, to th
 | `OSCAR_PROGRESS` (`progress`), `MATRIX_PROGRESS` (`matrix_progress`), `TELEGRAM_PROGRESS`, `DISCORD_PROGRESS` | `off`, `new`, `all`, `verbose` (default `all`; Telegram `new`) |
 | `OSCAR_MAX_CONCURRENT_TURNS` (`max_concurrent_turns`) | conversations answered at once per platform (default 8) |
 | `OSCAR_STILL_WORKING_MINUTES` (`still_working_minutes`) | "still working" on long turns every N minutes (default 3, 0 off) |
-| `OSCAR_CLEANUP_PROGRESS` (`cleanup_progress`) | `on`: remove the activity message after the reply |
+| `OSCAR_CLEANUP_PROGRESS` (`cleanup_progress`) | `on`: remove the turn's activity messages after the reply |
+| `OSCAR_TOOL_PREVIEW_LENGTH` (`tool_preview_length`) | characters of a call's preview in the activity message, `all` and `new` (default 40; 0 the default) ([tool activity](#tool-activity)) |
 | `OSCAR_ALLOW_SILENCE` (`allow_silence`) | where `[SILENT]` / `NO_REPLY` sends nothing: `groups` (default), `on`, `off` |
 | `OSCAR_LONG_REPLY_MESSAGES` (`long_reply_messages`) | longer replies go as a file (default 8 messages, 0 never) |
 | `OSCAR_BUSY_ACK` (`busy_ack`) | `off`: no ⚡/⏳/⏩ for messages sent during a turn |

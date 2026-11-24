@@ -315,6 +315,25 @@ pub fn cached_catalog(
     })
 }
 
+/// The built-in fallback catalogue for `provider` at `base` (what
+/// [`catalog`] offers when there is neither a live nor a cached list).
+pub fn static_catalog(provider: ProviderId, base: Option<&str>) -> Catalog {
+    let target = Target::new(provider, "", base);
+    Catalog {
+        provider,
+        entries: entries(
+            provider,
+            &target.base,
+            static_models(provider)
+                .iter()
+                .map(|id| RawModel::bare(id))
+                .collect(),
+        ),
+        source: CatalogSource::Static,
+        note: None,
+    }
+}
+
 /// The base URL a provider's list endpoint hangs off.
 pub fn listing_base(target: &Target) -> String {
     match target.provider.spec().listing {

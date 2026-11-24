@@ -3110,34 +3110,68 @@ pub fn auto_detect(
     env: &dyn Fn(&str) -> Option<String>,
     credentials: &Credentials,
 ) -> Option<(ProviderId, String)> {
+    AUTO_ORDER
+        .iter()
+        .filter_map(|id| ProviderId::parse(id))
+        .find_map(|provider| {
+            has_credential(home, env, credentials, provider).map(|why| (provider, why))
+        })
+}
+
+/// Why `provider` has a credential here (a key in the environment or
+/// credentials.env, or a saved sign-in), never the value; `None` if it
+/// has none.
+pub fn has_credential(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    credentials: &Credentials,
+    provider: ProviderId,
+) -> Option<String> {
     use oscar_providers::oauth::LoginState;
-    for id in AUTO_ORDER {
-        let Some(provider) = ProviderId::parse(id) else {
-            continue;
-        };
-        let spec = provider.spec();
-        for var in spec.key_envs() {
-            if env(var).is_some_and(|v| !v.trim().is_empty()) {
-                return Some((provider, format!("{var} is set")));
-            }
-            if credentials.get(var).is_some() {
-                return Some((provider, format!("{var} is in credentials.env")));
-            }
+    let spec = provider.spec();
+    for var in spec.key_envs() {
+        if env(var).is_some_and(|v| !v.trim().is_empty()) {
+            return Some(format!("{var} is set"));
         }
-        if spec.is_oauth()
-            && matches!(
-                oscar_providers::oauth::login_state(home, provider),
-                LoginState::SignedIn { .. }
-                    | LoginState::Expired {
-                        refreshable: true,
-                        ..
-                    }
-            )
-        {
-            return Some((provider, format!("signed in to {provider}")));
+        if credentials.get(var).is_some() {
+            return Some(format!("{var} is in credentials.env"));
         }
     }
+    if spec.is_oauth()
+        && matches!(
+            oscar_providers::oauth::login_state(home, provider),
+            LoginState::SignedIn { .. }
+                | LoginState::Expired {
+                    refreshable: true,
+                    ..
+                }
+        )
+    {
+        return Some(format!("signed in to {provider}"));
+    }
     None
+}
+
+/// Every built-in provider with a credential here ([`has_credential`]):
+/// those of [`AUTO_ORDER`] first, in that order, then the rest. Local,
+/// keyless providers are not listed (nothing says they are running).
+pub fn usable_providers(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    credentials: &Credentials,
+) -> Vec<ProviderId> {
+    let rank = |p: &ProviderId| {
+        AUTO_ORDER
+            .iter()
+            .position(|id| *id == p.id())
+            .unwrap_or(AUTO_ORDER.len())
+    };
+    let mut out: Vec<ProviderId> = ProviderId::ALL
+        .into_iter()
+        .filter(|p| has_credential(home, env, credentials, *p).is_some())
+        .collect();
+    out.sort_by_key(rank);
+    out
 }
 
 impl Settings {

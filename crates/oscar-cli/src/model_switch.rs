@@ -109,59 +109,95 @@ pub async fn resolve(
     let file = FileConfig::load(home)?;
     let credentials = Credentials::load(home)?;
     let env = |name: &str| crate::secret_refs::env_var(home, name);
-    let settings = if args.reset {
-        // The configured model, as config.toml and the environment say.
-        Settings::resolve(home, &Flags::default(), &env, file.as_ref(), &credentials)?
+    let plan = if args.reset {
+        None
     } else {
-        let mut target = args.target.clone().unwrap_or_default();
-        if let Ok(n) = target.parse::<usize>()
-            && n >= 1
-            && n <= listed.len()
-            && !target.is_empty()
-        {
-            target = listed[n - 1].clone();
-        }
-        let (named, model) = split_spec(&target, file.as_ref());
-        let provider = match (&args.provider, named) {
-            (Some(p), _) => {
-                let choice =
-                    crate::model_config::parse_provider(p, file.as_ref()).ok_or_else(|| {
-                        format!(
-                            "unknown provider `{p}` (known: {})",
-                            crate::model_config::known_providers(file.as_ref())
-                        )
-                    })?;
-                Some(choice.label())
-            }
-            (None, Some(choice)) => Some(choice.label()),
-            (None, None) => current.provider_label(),
-        };
-        let model = if model.is_empty() {
-            // `--provider P` alone: that provider's configured or suggested model.
-            None
-        } else {
-            Some(model)
-        };
-        // A mixture's presets are not models of a provider's list.
-        let same_provider = provider == current.provider_label() && current.moa.is_none();
-        if same_provider
-            && let Some(id) = &model
+        let plan = plan_switch(file.as_ref(), current, args, listed)?;
+        if plan.same_provider
+            && let Some(id) = &plan.flags.model
             && current.custom.is_none()
         {
             let known = crate::known_models_for(cfg, current).await;
             crate::check_model_switch(&[id.as_str()], &known)?;
         }
-        let flags = Flags {
+        Some(plan)
+    };
+    finish_switch(home, &env, file.as_ref(), &credentials, current, args, plan)
+}
+
+/// Where a `/model` choice goes: the provider and model to resolve, and
+/// whether it stays on the chat's provider.
+struct Plan {
+    flags: Flags,
+    same_provider: bool,
+}
+
+/// Read a choice (a number from `listed`, `provider:model`, an alias, a
+/// model of the chat's provider, `--provider P`) into what to resolve.
+/// A choice that names another provider switches to it.
+fn plan_switch(
+    file: Option<&FileConfig>,
+    current: &Settings,
+    args: &ModelArgs,
+    listed: &[String],
+) -> Result<Plan, String> {
+    let mut target = args.target.clone().unwrap_or_default();
+    if let Ok(n) = target.parse::<usize>()
+        && n >= 1
+        && n <= listed.len()
+    {
+        target = listed[n - 1].clone();
+    }
+    let (named, model) = split_spec(&target, file);
+    let provider = match (&args.provider, named) {
+        (Some(p), _) => {
+            let choice = crate::model_config::parse_provider(p, file).ok_or_else(|| {
+                format!(
+                    "unknown provider `{p}` (known: {})",
+                    crate::model_config::known_providers(file)
+                )
+            })?;
+            Some(choice.label())
+        }
+        (None, Some(choice)) => Some(choice.label()),
+        (None, None) => current.provider_label(),
+    };
+    // `--provider P` alone: that provider's configured or suggested model.
+    let model = (!model.is_empty()).then_some(model);
+    // A mixture's presets are not models of a provider's list.
+    let same_provider = provider == current.provider_label() && current.moa.is_none();
+    Ok(Plan {
+        flags: Flags {
             provider,
             model,
             base_url: None,
-        };
-        let mut next = Settings::resolve(home, &flags, &env, file.as_ref(), &credentials)?;
-        // The same provider: the same endpoint as now (a --base-url).
-        if same_provider && current.custom.is_none() {
-            next.base = current.base.clone();
+        },
+        same_provider,
+    })
+}
+
+/// Resolve a planned switch (`None`: back to the configured model) into
+/// settings checked to build.
+fn finish_switch(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    file: Option<&FileConfig>,
+    credentials: &Credentials,
+    current: &Settings,
+    args: &ModelArgs,
+    plan: Option<Plan>,
+) -> Result<Switch, String> {
+    let settings = match plan {
+        // The configured model, as config.toml and the environment say.
+        None => Settings::resolve(home, &Flags::default(), env, file, credentials)?,
+        Some(plan) => {
+            let mut next = Settings::resolve(home, &plan.flags, env, file, credentials)?;
+            // The same provider: the same endpoint as now (a --base-url).
+            if plan.same_provider && current.custom.is_none() {
+                next.base = current.base.clone();
+            }
+            next
         }
-        next
     };
     if settings.model.is_none() {
         return Err(format!(
@@ -295,7 +331,73 @@ pub async fn choices(cfg: &Cfg, current: &Settings, limit: usize) -> Vec<(String
             push(spec, "fallback".into(), &mut out);
         }
     }
+    if let Ok(credentials) = Credentials::load(&cfg.home) {
+        let env = |name: &str| crate::secret_refs::env_var(&cfg.home, name);
+        for (spec, note) in
+            other_provider_choices(&cfg.home, &env, file.as_ref(), &credentials, current)
+        {
+            push(spec, note, &mut out);
+        }
+    }
     out.truncate(limit.max(1));
+    out
+}
+
+/// Most models listed per provider other than the chat's.
+const PER_OTHER_PROVIDER: usize = 25;
+
+/// The models of every other provider with a credential here (a key or a
+/// sign-in), grouped by provider in auto-detection order, as
+/// (`provider:model`, `provider · note`). Lists come from the cache that
+/// `oscar model list` and earlier pickers wrote, else the built-in ones:
+/// no request is made, so a slow or unreachable provider never holds up
+/// the picker and no key is sent anywhere.
+pub fn other_provider_choices(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    file: Option<&FileConfig>,
+    credentials: &Credentials,
+    current: &Settings,
+) -> Vec<(String, String)> {
+    let skip = (current.custom.is_none() && current.moa.is_none())
+        .then(|| current.provider_id())
+        .flatten();
+    let cache = home.join("cache");
+    let mut out = Vec::new();
+    for provider in crate::config::usable_providers(home, env, credentials) {
+        if Some(provider) == skip {
+            continue;
+        }
+        // The provider's endpoint as a switch to it would resolve it (an
+        // `*_BASE_URL`), so its cached list is the one that switch uses.
+        let flags = Flags {
+            provider: Some(provider.id().to_string()),
+            model: None,
+            base_url: None,
+        };
+        let base = Settings::resolve(home, &flags, env, file, credentials)
+            .ok()
+            .and_then(|s| s.base.map(|(b, _)| b));
+        let catalog = oscar_providers::cached_catalog(provider, base.as_deref(), &cache)
+            .unwrap_or_else(|| oscar_providers::static_catalog(provider, base.as_deref()));
+        let built_in = catalog.source == oscar_providers::CatalogSource::Static;
+        for entry in catalog
+            .entries
+            .iter()
+            .filter(|e| e.usable())
+            .take(PER_OTHER_PROVIDER)
+        {
+            let mut note = vec![provider.id().to_string()];
+            let detail = crate::catalogue::model_note(home, provider, base.as_deref(), entry);
+            if !detail.is_empty() {
+                note.push(detail);
+            }
+            if built_in {
+                note.push("built-in list".into());
+            }
+            out.push((format!("{provider}:{}", entry.id), note.join(" · ")));
+        }
+    }
     out
 }
 
@@ -687,5 +789,232 @@ mod tests {
         assert!(text.contains("1. anthropic:claude-sonnet-5 — current"));
         assert!(text.contains("2. fav — alias"));
         assert!(text.contains("!model <n>"));
+    }
+
+    // ---- across providers -------------------------------------------------------------
+
+    fn temp_home(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "oscar-model-switch-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let map: std::collections::BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    /// A chat on the Codex sign-in (no sign-in needed to describe it).
+    fn codex(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Settings {
+        let flags = Flags {
+            provider: Some("openai-codex".into()),
+            model: Some("gpt-5.5".into()),
+            base_url: None,
+        };
+        Settings::resolve(home, &flags, env, None, &Credentials::default()).unwrap()
+    }
+
+    /// Answers every request with `body` and counts them.
+    fn serve(body: String) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, hits)
+    }
+
+    #[test]
+    fn a_codex_chat_lists_opencode_go_models_by_provider() {
+        let home = temp_home("list");
+        let env = env_of(&[("OPENCODE_GO_API_KEY", "sk-go-secret")]);
+        let current = codex(&home, &env);
+        let listed = other_provider_choices(&home, &env, None, &Credentials::default(), &current);
+        // No cache yet: the built-in list, labelled as such.
+        let go: Vec<_> = listed
+            .iter()
+            .filter(|(spec, _)| spec.starts_with("opencode-go:"))
+            .collect();
+        assert!(!go.is_empty(), "OpenCode Go has a key: {listed:?}");
+        assert!(go.iter().any(|(spec, _)| spec == "opencode-go:glm-5.3"));
+        assert!(
+            go.iter()
+                .all(|(_, note)| note.starts_with("opencode-go") && note.contains("built-in list")),
+            "{go:?}"
+        );
+        // The chat's own provider is listed by `choices` (live), not here,
+        // and a provider without a credential is not listed.
+        assert!(!listed.iter().any(|(s, _)| s.starts_with("openai-codex:")));
+        assert!(!listed.iter().any(|(s, _)| s.starts_with("openrouter:")));
+        // Nothing of the key leaks into the list.
+        assert!(
+            !listed
+                .iter()
+                .any(|(s, n)| s.contains("secret") || n.contains("secret"))
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn providers_without_a_credential_add_nothing() {
+        let home = temp_home("none");
+        let env = env_of(&[]);
+        let current = codex(&home, &env);
+        assert!(
+            other_provider_choices(&home, &env, None, &Credentials::default(), &current).is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn another_providers_cached_list_is_used_without_a_request() {
+        let home = temp_home("cache");
+        let body = serde_json::json!({"data": [
+            {"id": "go-cached-one"}, {"id": "go-cached-two"}
+        ]})
+        .to_string();
+        let (url, hits) = serve(body);
+        let env = env_of(&[
+            ("OPENCODE_GO_API_KEY", "sk-go-secret"),
+            ("OPENCODE_GO_BASE_URL", url.as_str()),
+        ]);
+        // What `oscar model list --provider opencode-go` leaves behind.
+        let go = Settings::resolve(
+            &home,
+            &Flags {
+                provider: Some("opencode-go".into()),
+                ..Default::default()
+            },
+            &env,
+            None,
+            &Credentials::default(),
+        )
+        .unwrap();
+        let base = go.base.as_ref().map(|(b, _)| b.clone());
+        let fetched = oscar_providers::catalog(
+            oscar_providers::ProviderId::OpenCodeGo,
+            base.as_deref(),
+            go.key(),
+            Some(&home.join("cache")),
+            true,
+        )
+        .await;
+        assert_eq!(fetched.source, oscar_providers::CatalogSource::Live);
+        let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+
+        let current = codex(&home, &env);
+        let listed = other_provider_choices(&home, &env, None, &Credentials::default(), &current);
+        let specs: Vec<&str> = listed.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(
+            specs,
+            ["opencode-go:go-cached-one", "opencode-go:go-cached-two"]
+        );
+        assert!(listed.iter().all(|(_, n)| !n.contains("built-in")));
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            before,
+            "the picker never asks a provider"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn picking_an_opencode_go_entry_from_codex_switches_provider_and_model() {
+        let home = temp_home("switch");
+        let env = env_of(&[("OPENCODE_GO_API_KEY", "sk-go-secret")]);
+        let current = codex(&home, &env);
+        let creds = Credentials::default();
+        let listed: Vec<String> = std::iter::once(current.spec_label().unwrap())
+            .chain(
+                other_provider_choices(&home, &env, None, &creds, &current)
+                    .into_iter()
+                    .map(|(s, _)| s),
+            )
+            .collect();
+        let n = listed
+            .iter()
+            .position(|s| s == "opencode-go:glm-5.3")
+            .unwrap()
+            + 1;
+
+        // As the picker (its id) and as the line chat's `/model <n>`.
+        for typed in ["opencode-go:glm-5.3".to_string(), n.to_string()] {
+            let args = parse_args(&typed).unwrap();
+            let plan = plan_switch(None, &current, &args, &listed).unwrap();
+            assert!(!plan.same_provider, "{typed}");
+            let switch =
+                finish_switch(&home, &env, None, &creds, &current, &args, Some(plan)).unwrap();
+            assert_eq!(
+                switch.settings.provider_id(),
+                Some(oscar_providers::ProviderId::OpenCodeGo)
+            );
+            assert_eq!(switch.settings.model_id(), Some("glm-5.3"));
+            assert_eq!(switch.label, "opencode-go:glm-5.3");
+            // Codex's endpoint is not carried over.
+            assert_ne!(switch.settings.base, current.base);
+            assert!(!switch.global, "for this conversation only");
+            let note = switched_note(&switch, None, "for this chat");
+            assert!(note.contains("--global saves it"), "{note}");
+        }
+
+        // `--global` still asks to save it, and `--provider` still works.
+        let args = parse_args("glm-5.3 --provider opencode-go --global").unwrap();
+        let plan = plan_switch(None, &current, &args, &listed).unwrap();
+        let switch = finish_switch(&home, &env, None, &creds, &current, &args, Some(plan)).unwrap();
+        assert!(switch.global);
+        assert_eq!(switch.label, "opencode-go:glm-5.3");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn same_provider_choices_aliases_and_reset_still_resolve() {
+        let home = temp_home("same");
+        let env = env_of(&[("OPENCODE_GO_API_KEY", "sk-go-secret")]);
+        let creds = Credentials::default();
+        let current = codex(&home, &env);
+
+        // A bare model stays on the chat's provider and endpoint.
+        let args = parse_args("gpt-5.6-sol").unwrap();
+        let plan = plan_switch(None, &current, &args, &[]).unwrap();
+        assert!(plan.same_provider);
+        assert_eq!(plan.flags.provider.as_deref(), Some("openai-codex"));
+
+        // An alias to another provider switches to it.
+        let file =
+            FileConfig::parse("[model_aliases]\nfast = \"opencode-go:glm-5.3-flash\"\n").unwrap();
+        let args = parse_args("fast").unwrap();
+        let plan = plan_switch(Some(&file), &current, &args, &[]).unwrap();
+        assert_eq!(plan.flags.provider.as_deref(), Some("opencode-go"));
+        assert_eq!(plan.flags.model.as_deref(), Some("glm-5.3-flash"));
+
+        // `reset`: back to config.toml's provider and model.
+        let file = FileConfig::parse("provider = \"opencode-go\"\nmodel = \"kimi-k3\"\n").unwrap();
+        let args = parse_args("reset").unwrap();
+        let switch =
+            finish_switch(&home, &env, Some(&file), &creds, &current, &args, None).unwrap();
+        assert!(switch.reset);
+        assert_eq!(switch.label, "opencode-go:kimi-k3");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

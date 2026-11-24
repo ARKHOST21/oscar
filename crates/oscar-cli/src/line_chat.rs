@@ -1104,7 +1104,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                 if args.is_bare() {
                     // A numbered list; `/model <n>` picks from it.
                     let current = chat.now().settings.clone();
-                    let choices = crate::model_switch::choices(cfg, &current, 30).await;
+                    let choices = crate::model_switch::choices(cfg, &current, 60).await;
                     chat.listed = choices.iter().map(|(s, _)| s.clone()).collect();
                     if let Some(e) = args.reasoning {
                         effort = Some(Some(e));

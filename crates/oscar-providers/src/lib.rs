@@ -33,8 +33,8 @@ pub use failover::{Candidate, Cooldowns, Failover, Failure, Pooled, Retrying, St
 pub use makers::maker;
 pub use mock::Mock;
 pub use models::{
-    Catalog, CatalogSource, ModelEntry, cached_catalog, catalog, static_models, verify,
-    verify_with, vision_rule,
+    Catalog, CatalogSource, ModelEntry, cached_catalog, catalog, static_catalog, static_models,
+    verify, verify_with, vision_rule,
 };
 pub use openai::{OpenAiCompat, ReasoningWire};
 pub use profiles::{Auth, Group, OAuthFlow, ProviderSpec};

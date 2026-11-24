@@ -7,6 +7,17 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-11-24
+
+### Changed
+- A bare `/model` also lists the models of every other provider you have a
+  key for or are signed in to (an `openai-codex` chat shows `opencode-go:`
+  models when OpenCode Go has a key), grouped by provider; picking one
+  switches provider and model for the chat, and `--global` still saves it.
+  Those lists come from the cache or the built-in list, never a request, so
+  a slow provider does not hold the list up. The line chat lists up to 60.
+  Contributed by RockyRoad226 (merge request !2).
+
 ## [0.1.5] - 2026-11-24
 
 ### Fixed
@@ -393,7 +404,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.5...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.6...main
+[0.1.6]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.5...v0.1.6
 [0.1.5]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.4...v0.1.5
 [0.1.4]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.3...v0.1.4
 [0.1.3]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.2...v0.1.3

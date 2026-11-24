@@ -1016,20 +1016,29 @@ mod tests {
     #[tokio::test]
     async fn a_recorder_is_stopped_with_sigint_and_its_file_read() {
         let dir = scratch("record");
-        // Writes a WAV-sized file, then waits for SIGINT and appends a mark
-        // (a real recorder finishes its header there).
+        // Waits for SIGINT (the handler set before anything is written) and
+        // appends a mark, as a real recorder finishes its header there.
         script(
             &dir,
             "arecord",
             r#"for a in "$@"; do out="$a"; done
-printf 'RIFF----WAVEfmt 0123456789012345678901234567890123456789-audio' > "$out"
 trap 'printf -- "-finished" >> "$out"; exit 0' INT
+printf 'RIFF----WAVEfmt 0123456789012345678901234567890123456789-audio' > "$out"
 while true; do sleep 0.05; done"#,
         );
         let path = dir.display().to_string();
         let recorder = find_recorder(&lookup(&[("PATH", &path)])).unwrap();
         let mut recording = Recording::start(&recorder).unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Stopped once it is recording (the file written: the handler is
+        // set), however slow a loaded machine is to start it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::fs::metadata(&recording.file).map_or(true, |m| m.len() <= 44) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the recorder never started"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert!(recording.exited().is_none(), "still recording");
         let audio = recording.stop().await.unwrap();
         let text = String::from_utf8_lossy(&audio);

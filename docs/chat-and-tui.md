@@ -508,10 +508,15 @@ a git checkout and the host or workspace sandbox mode.
 
 ### Switching models
 `/model` alone opens a list of models — the current one, your aliases, the
-provider's catalogue, your custom providers' models and the fallback chain.
-In the full-screen chat you narrow it by typing and pick with Enter; the
-line chat prints it numbered and `/model 3` picks the third. With a target,
-`/model` switches at once:
+provider's catalogue, your custom providers' models, the fallback chain, and
+then the models of every other provider you have a key for or are signed in
+to, each written `provider:model` and grouped by provider. Picking one of
+those switches provider and model together for this chat. Other providers'
+lists come from the cache (`oscar model list --provider P` refreshes one) or
+the built-in list, never from a request, so the list opens at once.
+In the full-screen chat you narrow it by typing (`opencode-go` narrows to
+one provider) and pick with Enter; the line chat prints it numbered and
+`/model 3` picks the third. With a target, `/model` switches at once:
 
 - `/model glm-5.3`: a model of the chat's provider (Tab completes ids);
 - `/model openrouter:anthropic/claude-sonnet-5`, `/model mylab:qwen3-coder`:

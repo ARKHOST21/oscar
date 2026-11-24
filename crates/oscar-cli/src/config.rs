@@ -487,11 +487,15 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("memory_enabled", "OSCAR_MEMORY_ENABLED"),
     ("user_profile_enabled", "OSCAR_USER_PROFILE_ENABLED"),
     ("memory_write_approval", "OSCAR_MEMORY_WRITE_APPROVAL"),
-    // Background skill reviews: write proposals (propose, default) or
-    // apply their changes to your skills directly (direct).
+    // Background skill reviews and `/learn`: change your skills at once
+    // (direct, default) or write proposals for you to accept (propose).
     ("skill_review_apply", "OSCAR_SKILL_REVIEW_APPLY"),
+    // The background skill review runs at the end of a turn once this many
+    // tool-calling steps passed since the last review or `skill_manage` use
+    // (default 10; 0: never). `review_skill_after` is its older name.
+    ("creation_nudge_interval", "OSCAR_CREATION_NUDGE_INTERVAL"),
     // The background reviews (see `learning.rs`): user turns between memory
-    // reviews and tool steps before a skill review (0: never), the tokens of
+    // reviews, the older name of `creation_nudge_interval`, the tokens of
     // conversation one review reads at most, the model they run on
     // (`model` or `provider:model`; default: the provider's cheaper model)
     // and what a chat is told when one changed something (off, brief,

@@ -1416,6 +1416,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                 reviewer(cfg, chat.provider.clone(), &chat.model).after_turn(
                     &chat.session,
                     out.messages,
+                    toolsets::offers(cfg, toolsets::Surface::Cli, learning::SKILL_TOOL),
                     Some(notify),
                 );
                 if let Some(minutes) = crate::keep_warm::minutes(chat.now())

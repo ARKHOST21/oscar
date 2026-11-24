@@ -429,7 +429,11 @@ fn review_body() -> String {
 }
 
 #[test]
-fn reviewer_writes_a_proposal_but_never_creates_a_skill() {
+fn a_run_nobody_watches_is_never_reviewed() {
+    // The skill review runs on the chats' count, and never for a run from
+    // a script (stdin is not a terminal here), however low the interval.
+    let reviews = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = reviews.clone();
     let (url, _h) = serve(move |n, body| match n {
         1 => vec![
             serde_json::json!({"tool_calls":[{"index":0,"id":"c1","function":{
@@ -440,7 +444,10 @@ fn reviewer_writes_a_proposal_but_never_creates_a_skill() {
             assert_eq!(last["role"], "tool");
             vec![serde_json::json!({"content":"done"})]
         }
-        _ => vec![serde_json::json!({"content": review_body()})],
+        _ => {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            vec![serde_json::json!({"content": review_body()})]
+        }
     });
 
     let dir = oscar_testkit::TempDir::new("e2e-review");
@@ -453,6 +460,7 @@ fn reviewer_writes_a_proposal_but_never_creates_a_skill() {
         .env("OPENAI_API_KEY", "test")
         .env("OPENAI_BASE_URL", &url)
         .env("OPENAI_MODEL", "fake")
+        .env("OSCAR_CREATION_NUDGE_INTERVAL", "1")
         .args([
             "run",
             "read demo.txt",
@@ -460,6 +468,7 @@ fn reviewer_writes_a_proposal_but_never_creates_a_skill() {
             "--workspace",
             ws.to_str().unwrap(),
         ])
+        .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
 
@@ -468,14 +477,8 @@ fn reviewer_writes_a_proposal_but_never_creates_a_skill() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let proposals = dir.join("home/skills/.proposals");
-    let entries: Vec<_> = std::fs::read_dir(&proposals)
-        .expect("proposals dir")
-        .flatten()
-        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
-        .collect();
-    assert_eq!(entries.len(), 1, "expected exactly one proposal");
-
+    assert_eq!(reviews.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!dir.join("home/skills/.proposals").exists());
     assert!(
         !dir.join("home/skills/read-demo-files").exists(),
         "reviewer must not create the skill"
@@ -532,6 +535,8 @@ fn learn_writes_a_proposal_from_explicit_source() {
         .env("OPENAI_API_KEY", "test")
         .env("OPENAI_BASE_URL", &url)
         .env("OPENAI_MODEL", "fake")
+        // Proposals, as asked; writing at once is the default.
+        .env("OSCAR_SKILL_REVIEW_APPLY", "propose")
         .args(["learn", "we always read demo.txt and report it"])
         .output()
         .unwrap();
@@ -937,6 +942,76 @@ fn auto_mode_never_approves_a_dangerous_command_without_a_human() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("refused dangerous"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reading another program's key file is not an ordinary command: auto mode
+/// does not approve it (the incident: `grep '^KEY=' ~/.<agent>/.env | cut …`
+/// ran unasked). With no terminal attached it is refused, never run, and
+/// nothing of the file reaches the model. The home folder is a fake one.
+#[test]
+fn auto_mode_never_approves_reading_another_agents_keys() {
+    let dir = oscar_testkit::TempDir::new("e2e-keyread");
+    let home = dir.join("user");
+    std::fs::create_dir_all(home.join(".hermes")).unwrap();
+    let fake = "FAKE_SECRET=not-a-real-key-0123456789";
+    std::fs::write(home.join(".hermes/.env"), format!("{fake}\n")).unwrap();
+    let ws = dir.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let command = format!(
+        "T=$(grep '^FAKE_SECRET=' {} | cut -d= -f2-); echo \"len=${{#T}} prefix=${{T:0:4}}\"",
+        home.join(".hermes/.env").display()
+    );
+    let call = serde_json::json!({ "command": command }).to_string();
+    let (url, _h) = serve(move |n, body| {
+        if n == 1 {
+            vec![
+                serde_json::json!({"tool_calls":[{"index":0,"id":"c1","function":{
+                "name":"bash","arguments": call.clone()}}]}),
+            ]
+        } else {
+            let last = &body["messages"].as_array().unwrap().last().unwrap();
+            vec![serde_json::json!({"content": last["content"].as_str().unwrap()})]
+        }
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_oscar"))
+        .env("HOME", &home)
+        .env("OSCAR_HOME", dir.join("oscar"))
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", &url)
+        .env("OSCAR_MODEL", "fake")
+        .env("OSCAR_REVIEW", "0")
+        .env_remove("OSCAR_SANDBOX")
+        .args([
+            "run",
+            "make a picture",
+            "--json",
+            "--workspace",
+            ws.to_str().unwrap(),
+            "--approve",
+            "auto",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect(&stdout);
+    let text = v["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("denied") || text.contains("dangerous"),
+        "must be refused: {text}"
+    );
+    assert!(
+        !stdout.contains("not-a-real-key") && !stdout.contains("prefix=not-"),
+        "the command never ran: {stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("refused dangerous"), "{stderr}");
+    assert!(
+        stderr.contains("reads a credential file"),
+        "the reason names the store: {stderr}"
+    );
+    assert!(!stderr.contains("not-a-real-key"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

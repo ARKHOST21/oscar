@@ -147,7 +147,10 @@ pub fn assemble_at(
     };
     let mut context = format!(
         "Workspace: {}\nCalls that need approval pass the approval gate first; dangerous \
-         commands always need the human's yes.\n{reach_text}",
+         commands always need the human's yes.\nNever print secrets or any part of them \
+         (prefixes, lengths); keys are set by the user or `oscar setup`, not read from other \
+         programs' key files. Prefer the `task` tool (a helper can use another model) and \
+         `vision_analyze` for images over starting another oscar from the shell.\n{reach_text}",
         workspace.display()
     );
     let rendered = crate::identity::render_context(context_files);

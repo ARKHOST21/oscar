@@ -465,7 +465,9 @@ titles fall back along the main chain when their model fails; the judge and
 the vision model do not (a judge that cannot answer means a person is
 asked). Unset, a task uses `aux_model`, then the provider's documented cheap
 model (titles, the judge), then the main model. `oscar doctor` shows which
-model each task uses.
+model each task uses. `oscar import` sets them from the side-task models of
+your previous agent where they are not set yet (see
+[getting started](getting-started.md#coming-from-another-agent)).
 
 ## Per-model settings
 Settings for one model, read before any catalogue and before the settings

@@ -686,7 +686,7 @@ starts for real when its first tool is called.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `command`, `args`, `env` | | a local server, spoken to over stdio; it gets only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR` and its own `env`, never Oscar's keys |
+| `command`, `args`, `env` | | a local server, spoken to over stdio; it gets only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR` and its own `env`, never Oscar's keys; `args` and `env` values may use `${NAME}` (environment or `credentials.env`), so a key stays out of mcp.json |
 | `cwd` | Oscar's folder | the folder a local server runs in |
 | `url`, `headers` | | a remote server (Streamable HTTP); header values may use `${NAME}` (environment or `credentials.env`) |
 | `auth` | `none` | `oauth`: sign in with `oscar mcp login <name>` |
@@ -725,7 +725,7 @@ covered by an allow rule or a session grant, and is refused where nobody can
 answer (scheduled jobs, the board worker). Any value other than `trusted`
 counts as untrusted. Its resource and prompt tools only read and ask as
 usual. An untrusted server's `${NAME}` references (URL, headers, OAuth
-client, certificate paths) may only read variables named `MCP_<SERVER>_*` —
+client, certificate paths, a local server's args and env) may only read variables named `MCP_<SERVER>_*` —
 the server's name upper-cased, other characters as `_` (`tickets` →
 `MCP_TICKETS_TOKEN`); any other name is refused when Oscar connects, so a
 server from an import, a profile or an editor cannot have your provider key

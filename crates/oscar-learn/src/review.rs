@@ -1,10 +1,10 @@
 //! The reviewer: one call to a cheap model, strict JSON out, a proposal in.
 
 use crate::dedupe;
-use crate::proposal::{Kind, Proposal, Scores, diff, new_id};
+use crate::proposal::{Kind, Proposal, ProposalFile, Scores, diff, new_id, valid_file_path};
 use chrono::Utc;
 use oscar_core::{CompletionRequest, Message, Provider};
-use oscar_skills::Library;
+use oscar_skills::{Library, Origin};
 use serde::Deserialize;
 
 /// Below any of these, no proposal is written at all. Mirrors the rubric in
@@ -30,6 +30,18 @@ pub struct RawSkill {
     name: String,
     description: String,
     body: String,
+    /// The existing skill this extends (one shown as in play).
+    #[serde(default)]
+    extends: Option<String>,
+    /// A support file under the skill (`references/<topic>.md`).
+    #[serde(default)]
+    file: Option<RawFile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawFile {
+    path: String,
+    content: String,
 }
 
 #[derive(Debug, Clone)]
@@ -88,23 +100,51 @@ fn render_all(messages: &[Message]) -> String {
 }
 
 pub fn prompt(transcript: &str, existing_index: &str) -> Vec<Message> {
+    prompt_with(transcript, existing_index, "")
+}
+
+/// [`prompt`] with the skills that were in play and may be extended, as
+/// they are now (`in_play`; empty when none).
+pub fn prompt_with(transcript: &str, existing_index: &str, in_play: &str) -> Vec<Message> {
+    let in_play = match in_play.trim_end() {
+        "" => "(none)",
+        text => text,
+    };
     let system = format!(
-        "You review finished agent tasks and decide whether a reusable skill should be captured.\n\
+        "You review finished agent tasks and decide whether a reusable skill should be captured \
+         or updated, so the next session already knows how to do this class of task for this \
+         user. Most sessions with reusable work end with an update: a technique, fix or \
+         workaround that worked, a correction or stated preference from the user (about the work \
+         or how it is presented), or a skill that proved wrong or incomplete. One-off questions, \
+         chit-chat and task state are not skills.\n\
+         Where the lesson goes, the first that fits:\n\
+         1. A skill under \"Skills you may extend\" (it was in play): set \"extends\" to its \
+         name. You see its current text; \"body\" is only the section it lacks, never a copy.\n\
+         2. Depth needed only sometimes (a decision table, a recipe, quirks): \"file\" = \
+         {{\"path\":\"references/<topic>.md\",\"content\":\"...\"}} under that skill, named by \
+         topic, with a one-line pointer to it in \"body\".\n\
+         3. Nothing covers the class of task: a new skill named for the class \
+         (deploy-web-services), never for today's instance (no ticket numbers, error strings, \
+         dates, fix-x-today). If a skill with the same purpose exists, your text is added to it.\n\
+         Locked skills stay as they are: say in the rationale what you would change. Never \
+         delete or rename a skill.\n\
          Score each dimension 0-5:\n\
-         - reusability: will this recur for this user?\n\
-         - generality: is it parameterizable, or one specific path?\n\
-         - verifiability: did it succeed, and can success be checked by a command?\n\
-         - novelty: is it NOT already covered by an existing skill?\n\
-         A skill is only worth writing if reusability>={}, generality>={}, verifiability>={}, \
+         - reusability: will this class of task come up again for this user?\n\
+         - generality: does the lesson hold beyond this one instance?\n\
+         - verifiability: did it work, or did the user confirm or correct it?\n\
+         - novelty: does it add something the skills do not say yet?\n\
+         Write the change only if reusability>={}, generality>={}, verifiability>={}, \
          novelty>={}.\n\
-         The description must be ONE sentence of at most 60 characters ending with '.', with no \
-         marketing words and without repeating the name. Write lowercase-hyphenated names of at \
-         most 64 characters. The body is markdown and must include '## When to Use'.\n\
+         For a new skill the description is ONE sentence of at most 60 characters ending with \
+         '.', with no marketing words and without repeating the name; the name is \
+         lowercase-hyphenated, at most 64 characters; the body is markdown with '## When to Use'.\n\
          Reply with JSON only, no prose and no code fence:\n\
          {{\"scores\":{{\"reusability\":0,\"generality\":0,\"verifiability\":0,\"novelty\":0}},\
-         \"skill\":{{\"name\":\"...\",\"description\":\"...\",\"body\":\"...\"}}|null,\
-         \"rationale\":\"one or two sentences\"}}\n\n\
-         Existing skills:\n{existing_index}",
+         \"skill\":{{\"name\":\"...\",\"description\":\"...\",\"body\":\"...\",\
+         \"extends\":\"name\"|null,\"file\":{{\"path\":\"references/topic.md\",\
+         \"content\":\"...\"}}|null}}|null,\"rationale\":\"one or two sentences\"}}\n\n\
+         Existing skills:\n{existing_index}\n\n\
+         Skills you may extend, as they are now:\n{in_play}",
         THRESHOLDS.reusability, THRESHOLDS.generality, THRESHOLDS.verifiability, THRESHOLDS.novelty
     );
     vec![
@@ -156,7 +196,21 @@ pub async fn run_with(
     existing_index: &str,
     max_tokens: u32,
 ) -> Result<Review, String> {
-    let mut request = CompletionRequest::new(model, prompt(transcript, existing_index));
+    run_review(provider, model, transcript, existing_index, "", max_tokens).await
+}
+
+/// [`run_with`] showing the skills in play that may be extended (see
+/// [`prompt_with`]).
+pub async fn run_review(
+    provider: &dyn Provider,
+    model: &str,
+    transcript: &str,
+    existing_index: &str,
+    in_play: &str,
+    max_tokens: u32,
+) -> Result<Review, String> {
+    let mut request =
+        CompletionRequest::new(model, prompt_with(transcript, existing_index, in_play));
     request.max_tokens = max_tokens.clamp(256, 8_000);
     request.temperature = 0.0;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -168,55 +222,104 @@ pub async fn run_with(
 }
 
 /// Turn a review into a proposal, choosing Patch when a near-duplicate exists.
+///
+/// The skill the review `extends` is updated when it is one in the user's
+/// folder (a locked one: no proposal at all); otherwise a near-duplicate is,
+/// else the skill is new. A support file goes with it, and the skill gets
+/// a pointer to it when the new text has none.
 pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
     if !review.should_create() {
         return None;
     }
     let skill = review.skill.as_ref()?;
     let now = Utc::now();
+    let file = skill
+        .file
+        .as_ref()
+        .map(|f| ProposalFile {
+            path: f.path.trim().to_string(),
+            content: f.content.clone(),
+        })
+        .filter(|f| valid_file_path(&f.path) && !f.content.trim().is_empty());
+    let mut addition = skill.body.trim().to_string();
+    if let Some(file) = &file
+        && !addition.contains(&file.path)
+    {
+        if !addition.is_empty() {
+            addition.push_str("\n\n");
+        }
+        addition.push_str(&format!("More in `{}`.", file.path));
+    }
 
-    let (kind, body, diff_text) = match dedupe::nearest(library, &skill.name, &skill.description) {
-        Some((existing_name, _score)) => {
-            let existing = library.get(&existing_name).ok()?;
+    let extended = skill
+        .extends
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .and_then(|n| library.get(n).ok());
+    if extended
+        .as_ref()
+        .is_some_and(|s| library.is_locked(&s.name))
+    {
+        return None;
+    }
+    let (target, description) = match extended {
+        Some(existing) if matches!(existing.origin, Origin::Agent | Origin::User) => {
+            let description = existing.description.clone();
+            (Some(existing), description)
+        }
+        _ => (
+            dedupe::nearest(library, &skill.name, &skill.description)
+                .and_then(|(name, _score)| library.get(&name).ok()),
+            skill.description.clone(),
+        ),
+    };
+
+    let (kind, name, body, diff_text) = match target {
+        Some(existing) => {
+            if addition.is_empty() {
+                return None;
+            }
             // The patch appends the new material to the existing body; the
             // diff makes that visible at review time.
-            let merged = format!("{}\n\n{}", existing.body.trim_end(), skill.body.trim());
+            let merged = format!("{}\n\n{addition}", existing.body.trim_end());
+            let diff_text = diff(&existing.body, &merged);
             (
                 Kind::Patch {
                     base_body: existing.body.clone(),
                 },
+                existing.name.clone(),
                 merged,
-                diff(
-                    &existing.body,
-                    &format!("{}\n\n{}", existing.body.trim_end(), skill.body.trim()),
-                ),
+                diff_text,
             )
         }
         None => (
             Kind::Create,
-            skill.body.clone(),
+            skill.name.clone(),
+            addition,
             String::from("+ (new skill)\n"),
         ),
     };
-
-    let name = match &kind {
-        Kind::Patch { .. } => dedupe::nearest(library, &skill.name, &skill.description)
-            .map(|(n, _)| n)
-            .unwrap_or_else(|| skill.name.clone()),
-        Kind::Create => skill.name.clone(),
-    };
+    let mut diff_text = diff_text;
+    if let Some(file) = &file {
+        diff_text.push_str(&format!(
+            "+ {} ({} characters)\n",
+            file.path,
+            file.content.chars().count()
+        ));
+    }
 
     Some(Proposal {
         id: new_id(),
         kind,
         name,
-        description: skill.description.clone(),
+        description,
         body,
         diff: diff_text,
         scores: review.scores,
         rationale: review.rationale.clone(),
         created_at: now,
-        files: Vec::new(),
+        files: file.into_iter().collect(),
         source: Some("review".into()),
     })
 }

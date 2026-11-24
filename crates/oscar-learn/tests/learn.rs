@@ -161,7 +161,7 @@ fn patch_refuses_when_the_skill_changed_since_review() {
 }
 
 #[test]
-fn patch_refuses_user_and_bundled_skills() {
+fn patch_refuses_bundled_skills_and_locked_user_skills() {
     let dir = tmp("untouchable");
     let bundled = dir.join("bundled");
     let user = dir.join("skills");
@@ -185,7 +185,8 @@ fn patch_refuses_user_and_bundled_skills() {
     let err = apply(&proposal, &lib).unwrap_err();
     assert!(err.contains("bundled"), "{err}");
 
-    // A patch proposal against a user-authored skill is refused.
+    // A patch proposal against a user-authored skill applies only while the
+    // skill is unlocked: locking it is what keeps changes off it.
     lib.create(&skill(
         "my-notes",
         "My own deploy notes.",
@@ -202,8 +203,21 @@ fn patch_refuses_user_and_bundled_skills() {
     .unwrap();
     let patch = to_proposal(&review, &lib).unwrap();
     assert!(matches!(patch.kind, Kind::Patch { .. }));
+    lib.set_flags(
+        "my-notes",
+        oscar_skills::Flags {
+            locked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let err = apply(&patch, &lib).unwrap_err();
-    assert!(err.contains("not agent-managed"), "{err}");
+    assert!(err.contains("locked"), "{err}");
+    assert!(!lib.get("my-notes").unwrap().body.contains("injected"));
+    lib.set_flags("my-notes", oscar_skills::Flags::default())
+        .unwrap();
+    apply(&patch, &lib).unwrap();
+    assert!(lib.get("my-notes").unwrap().body.contains("## Extra"));
 }
 
 #[test]
@@ -261,4 +275,98 @@ fn accepted_and_rejected_proposals_are_kept() {
     );
     let log = std::fs::read_to_string(dir.join("proposals/rejected.jsonl")).unwrap();
     assert!(log.contains("rejected"));
+}
+
+/// A review that extends `target` (or makes a new skill when `None`), with
+/// an optional support file.
+fn extending(target: Option<&str>, name: &str, body: &str, file: Option<(&str, &str)>) -> String {
+    serde_json::json!({
+        "scores": {"reusability": 5, "generality": 4, "verifiability": 5, "novelty": 4},
+        "skill": {
+            "name": name,
+            "description": "Ship the web tier safely.",
+            "body": body,
+            "extends": target,
+            "file": file.map(|(path, content)| serde_json::json!({"path": path, "content": content})),
+        },
+        "rationale": "the user corrected the rollout order"
+    })
+    .to_string()
+}
+
+#[test]
+fn the_skill_in_play_is_extended_with_a_support_file_and_a_pointer() {
+    let dir = tmp("extend");
+    let lib = Library::new(dir.join("skills"));
+    lib.create(&skill(
+        "web-rollout",
+        "Roll out the web tier.",
+        "# Rollout\n\n## When to Use\n- web deploys\n",
+        Origin::Agent,
+    ))
+    .unwrap();
+    let review = parse(&extending(
+        Some("web-rollout"),
+        "web-rollout",
+        "## Pitfalls\n\n- drain the old pool first",
+        Some(("references/rollback.md", "1. switch the pool back\n")),
+    ))
+    .unwrap();
+    let proposal = to_proposal(&review, &lib).expect("an update");
+    assert!(matches!(proposal.kind, Kind::Patch { .. }));
+    assert_eq!(proposal.name, "web-rollout");
+    assert_eq!(proposal.description, "Roll out the web tier.");
+    assert!(proposal.body.starts_with("# Rollout"), "{}", proposal.body);
+    assert!(proposal.body.contains("drain the old pool first"));
+    assert!(
+        proposal.body.contains("More in `references/rollback.md`."),
+        "{}",
+        proposal.body
+    );
+    assert_eq!(proposal.files.len(), 1);
+    assert_eq!(proposal.files[0].path, "references/rollback.md");
+    assert!(proposal.diff.contains("references/rollback.md"));
+}
+
+#[test]
+fn a_locked_skill_is_never_extended_and_odd_files_are_dropped() {
+    let dir = tmp("extend-locked");
+    let lib = Library::new(dir.join("skills"));
+    lib.create(&skill(
+        "web-rollout",
+        "Roll out the web tier.",
+        "# Rollout\n\n## When to Use\n- web deploys\n",
+        Origin::Agent,
+    ))
+    .unwrap();
+    lib.set_flags(
+        "web-rollout",
+        oscar_skills::Flags {
+            locked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let review = parse(&extending(
+        Some("web-rollout"),
+        "web-rollout",
+        "## Pitfalls\n\n- drain first",
+        None,
+    ))
+    .unwrap();
+    assert!(to_proposal(&review, &lib).is_none(), "locked: no proposal");
+
+    // A file outside references/ never goes with a new skill.
+    let review = parse(&extending(
+        None,
+        "invoice-export",
+        "# Invoices\n\n## When to Use\n- exporting invoices\n",
+        Some(("../../etc/passwd", "x")),
+    ))
+    .unwrap();
+    let empty = Library::new(dir.join("empty"));
+    let proposal = to_proposal(&review, &empty).unwrap();
+    assert!(matches!(proposal.kind, Kind::Create));
+    assert!(proposal.files.is_empty());
+    assert!(!proposal.body.contains("passwd"));
 }

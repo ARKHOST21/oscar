@@ -436,6 +436,12 @@ pub fn select(
     selection
 }
 
+/// Whether the configured rules and this run's flags leave `tool` on for
+/// `surface` (the background skill review asks about `skill_manage`).
+pub fn offers(cfg: &crate::Cfg, surface: Surface, tool: &str) -> bool {
+    resolve(&[tool.to_string()], &[], &layers(cfg, surface)).is_on(tool)
+}
+
 /// Every layer for `surface`: config, then this run's flags.
 fn layers(cfg: &crate::Cfg, surface: Surface) -> Vec<Layer> {
     let lookup = crate::connectors::Lookup::load(&cfg.home);

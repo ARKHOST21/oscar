@@ -279,7 +279,7 @@ const TOPICS: &[(&str, &[&str], &[&str])] = &[
             "!memory [user|pending] — what I remember; !memory approve|reject <id> decides on memory changes waiting for a yes",
             "!refine [focus] — review our conversation now for memories and skills, and say what I kept",
             "!proposals — skills I proposed from our work; !accept <id> / !reject <id> to decide",
-            "!learn <url|path|text> — turn a source into a skill proposal (a large one gets reference files)",
+            "!learn <url|path|text> — turn a source into a skill, written at once or proposed (a large one gets reference files)",
             "!skills [list|search <words>|show <name>] — my skills (read only); !reload-skills makes this conversation see new or changed ones",
             "!bundle [name] [prompt] — load a bundle of skills for this message; alone, the bundles",
             "!<skill> [prompt] — use one of my skills for this message",

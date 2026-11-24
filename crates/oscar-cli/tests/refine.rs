@@ -116,6 +116,8 @@ fn refine_in_the_line_chat_runs_both_reviews_now() {
     let dir = fresh("line");
     let url = model();
     let mut child = base(&dir, &url)
+        // Proposals (writing at once is the default; see below).
+        .env("OSCAR_SKILL_REVIEW_APPLY", "propose")
         .args(["--line", "chat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -142,6 +144,55 @@ fn refine_in_the_line_chat_runs_both_reviews_now() {
     assert!(stdout.contains("/accept p"), "{stdout}");
     let user = std::fs::read_to_string(dir.join("home/USER.md")).unwrap();
     assert!(user.contains("Deploys on Fridays are banned."));
+    assert!(!dir.join("home/skills/friday-freeze").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn by_default_refine_writes_the_skill_into_the_ledger() {
+    let dir = fresh("direct");
+    let url = model();
+    let mut child = base(&dir, &url)
+        .args(["--line", "chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, "we never deploy on Fridays").unwrap();
+        writeln!(stdin, "/refine").unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Skills: created `friday-freeze`"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("`oscar skills rollback friday-freeze` undoes it"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("/accept p"), "{stdout}");
+    let skill = dir.join("home/skills/friday-freeze/SKILL.md");
+    assert!(skill.is_file());
+    let oscar = |args: &[&str]| {
+        let out = base(&dir, &url).args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    let (ok, history) = oscar(&["skills", "history", "friday-freeze"]);
+    assert!(
+        ok && history.contains("create") && history.contains("review"),
+        "{history}"
+    );
+    let (ok, said) = oscar(&["skills", "rollback", "friday-freeze"]);
+    assert!(ok, "{said}");
+    assert!(!skill.exists(), "rolled back to the archive");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -192,6 +243,7 @@ fn refine_in_a_chat_gateway_reports_what_it_kept() {
     let token = hs.login(OSCAR, "OSCARDEV");
     let log = dir.join("serve.log");
     let mut child = base(&dir, &model())
+        .env("OSCAR_SKILL_REVIEW_APPLY", "propose")
         .env("MATRIX_HOMESERVER", &hs.url)
         .env("MATRIX_ACCESS_TOKEN", token)
         .env("MATRIX_ALLOWED_USERS", YURI)

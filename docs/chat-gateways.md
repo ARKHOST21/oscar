@@ -143,7 +143,7 @@ shows them in its `/` menu):
 | `usage` | this conversation: duration, context fill, tokens and the cost split (input, output, cache reads); the provider account's limits where its API tells (OpenRouter credits, recent rate-limit headers) |
 | `compress [focus]` | summarise the older part of this conversation now; the rest of the line says what to keep |
 | `refine [focus]` | review this conversation now for memories and skills, and say what was kept; the focus says what to look for first ([learning](skills-and-learning.md#learning)) |
-| `learn <url\|path\|text> [what you want]` | turn a source into a skill proposal (a large one gets reference files); paths only inside the workspace ([learning from a source](skills-and-learning.md#learning-from-a-source-learn)) |
+| `learn <url\|path\|text> [what you want]` | turn a source into a skill, written at once (so for admins), or a proposal anyone allowed may ask for with `skill_review_apply = "propose"`; a large one gets reference files; paths only inside the workspace ([learning from a source](skills-and-learning.md#learning-from-a-source-learn)) |
 | `review [focus]` | an independent reviewer (read-only, a background helper) checks the recent work and the changes since this conversation started; its findings come back here |
 | `bundle [name] [prompt]` | load a bundle of skills for this message, like typing them as commands; alone, the bundles ([bundles](skills-and-learning.md#bundles)) |
 | `proposals`, `accept <id>`, `reject <id>` | skills Oscar proposed from your work |
@@ -528,7 +528,7 @@ it — a bare "yes" too.
 | Who | May |
 |---|---|
 | allowed users (`<platform>_allowed_users`, and people approved by [pairing](#pairing)) | talk to Oscar, `new`, `queue`, `steer`, `btw`, `stop` on their own turns, `bg` for their own background prompts, see their own scheduled jobs (`cron`) |
-| admins (`<platform>_admins`; default: the configured allowed users) | also `approvals` (any mode, `smart` too), `model <id>`, `accept` / `reject` skill proposals, everyone's jobs in the chat (`cron`), everyone's background prompts (`bg` lists them; `bg stop <user>#<n>`), stop someone else's turn, and the [admin commands](#in-a-chat) (`pair`, `voice`, `platform`, `restart`, `update`, `reload-mcp`, `sethome`, `mention on\|off`, `curator`) |
+| admins (`<platform>_admins`; default: the configured allowed users) | also `approvals` (any mode, `smart` too), `model <id>`, `accept` / `reject` skill proposals, `learn` (unless `skill_review_apply = "propose"`), everyone's jobs in the chat (`cron`), everyone's background prompts (`bg` lists them; `bg stop <user>#<n>`), stop someone else's turn, and the [admin commands](#in-a-chat) (`pair`, `voice`, `platform`, `restart`, `update`, `reload-mcp`, `sethome`, `mention on\|off`, `curator`) |
 | approvers (`approvers`, or `<platform>_approvers`; default: the admins) | answer approval prompts, including 📌 always allow (`approve always`), so only they can save an allow rule; a press or `approve` from anyone else is refused and logged |
 
 With the defaults every configured allowed user is an admin and an

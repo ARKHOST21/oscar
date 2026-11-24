@@ -250,6 +250,11 @@ fn assembled_prompt_is_stable_for_unchanged_state() {
         "the model is told what the shell sandbox looks like"
     );
 
+    assert!(
+        a.context.contains("Never print secrets") && a.context.contains("`vision_analyze`"),
+        "the secret and helper rules are in the cached context tier"
+    );
+
     let c = build("2026-11-23");
     assert!(a.same_prefix(&c), "date belongs in the volatile tier");
 

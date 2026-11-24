@@ -1,6 +1,7 @@
 //! Checks on what a command carries, beyond which programs it runs:
 //! invisible or direction-changing characters (the command a human reads
-//! is not the one that runs), and secrets sent out by `curl` or `wget`.
+//! is not the one that runs), and secrets sent out by `curl` or `wget`
+//! (keys, secret variables, credential files and secret stores).
 
 use crate::paths::{PathGuard, is_env_file};
 
@@ -238,6 +239,9 @@ fn body_secret(option: &str, value: &str, guard: &PathGuard) -> Option<String> {
             return None;
         }
         if let Some(kind) = guard.word_credential(file) {
+            return Some(format!("{option} uploads {file}, {kind}"));
+        }
+        if let Some(kind) = guard.word_secret_store(file) {
             return Some(format!("{option} uploads {file}, {kind}"));
         }
         if !guard.allow_credentials && is_env_file(std::path::Path::new(file)) {

@@ -1794,7 +1794,16 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         };
                         if out.turns > 0 {
                             crate::reviewer(chat.cfg, chat.provider.clone(), &chat.model)
-                                .after_turn(&chat.session, out.messages.clone(), Some(notify));
+                                .after_turn(
+                                    &chat.session,
+                                    out.messages.clone(),
+                                    crate::toolsets::offers(
+                                        chat.cfg,
+                                        crate::toolsets::Surface::Tui,
+                                        crate::learning::SKILL_TOOL,
+                                    ),
+                                    Some(notify),
+                                );
                             // The first exchange gets a title, in the background.
                             let titled: crate::titles::Notify = {
                                 let (ui, session) = (chat.ui.clone(), chat.session.clone());

@@ -134,7 +134,7 @@ user or bundled skill of the same name inside that project (the one it
 replaces is listed as not used); extra folders never do.
 
 **What they are.** Read-only for Oscar: never maintained by the curator,
-never patched by proposals, whatever their frontmatter says. They are linted
+never patched by the skill review or proposals, whatever their frontmatter says. They are linted
 with the rules for skills someone else wrote, appear in the skill index
 marked `[project]` or `[extra]`, and `oscar skills list` shows each one's
 origin and folder, the folders not trusted yet and how to trust them. A
@@ -311,40 +311,65 @@ never slows a turn down:
   saves what is worth keeping to `MEMORY.md` or `USER.md`, or nothing.
   Recalled memories from a memory provider are left out, so they are never
   copied back.
-- **Skill review**, after 10 tool-using steps since the last one
-  (`review_skill_after`; and after each `oscar run` with tool use): the
-  reviewer scores the work and may write a **proposal**, a new skill or a
-  patch to an existing one. A locked skill is never proposed for change.
-- Proposals never apply themselves. Decide with `oscar proposals list`,
-  `show <id>`, `accept <id>`, `reject <id>`; in the chat with `/proposals`,
-  `/accept <id>`, `/reject <id>`; in Matrix with `!proposals`, `!accept <id>`,
-  `!reject <id>`.
-- `skill_review_apply = "direct"` lets the skill review apply what it
-  would propose at once, through `skill_manage`: the same lint, scan and
-  origin rules (only skills in your folder; a new one is marked
-  agent-managed, so the curator may later archive it), an audit line
-  (`review_applied`) in `$OSCAR_HOME/audit/approvals.jsonl`, the skill
-  ledger (so `oscar skills rollback <name>` undoes it), and a notice
-  ("created the skill …"). What `skill_manage` refuses is proposed as usual.
-  The default, `propose`, keeps every change for you to accept.
+- **Skill review**, at the end of a turn once 10 tool-calling steps passed
+  since the last skill review or the last time `skill_manage` was used
+  (`creation_nudge_interval`; 0 turns it off; chat, the full-screen chat,
+  the dashboard chat, chat gateways). Steps count only where the skills
+  tools are offered (`tools_<surface>`), and the count is taken from the
+  stored conversation, so it carries across messages and restarts. Never
+  for helpers, scheduled jobs, the HTTP API or a run from a script; nothing
+  is ever added to the conversation itself. The reviewer reads the recent
+  conversation and the skills that were in play (read with `skill_view`),
+  and when there is a lesson worth keeping — a technique or fix that
+  worked, a correction or preference you stated, a skill that proved wrong
+  or incomplete — it **writes it at once** through `skill_manage`, in this
+  order: a section added to the skill that was in play, a support file
+  (`references/<topic>.md`) under it with a pointer, or a new skill named
+  for the class of task (never for today's instance):
+  - the same lint, scan and origin rules as the model's own changes; it
+    may improve any skill in your folder — one you wrote, adopted or
+    imported, or the agent's own (a new one is marked agent-managed, so
+    the curator may later archive it); bundled, project and extra skills
+    are read-only. A **locked** skill is never touched: **lock a skill
+    (`oscar skills lock <name>`) to keep the review off it**;
+  - every change is in the **skill ledger**, so `oscar skills history
+    <name>` shows it and `oscar skills rollback <name>` undoes it, with an
+    audit line (`review_applied`) in `$OSCAR_HOME/audit/approvals.jsonl`;
+  - the conversation gets a short **notice** ("📚 created the skill … from
+    this conversation", or "updated the skill …"), as `review_notice` says;
+  - what `skill_manage` refuses (the scan) is kept as a proposal instead.
+- **To decide every change yourself**, set `skill_review_apply = "propose"`
+  (`oscar config set skill_review_apply propose`, or
+  `OSCAR_SKILL_REVIEW_APPLY=propose`): the review then writes a
+  **proposal**, which never applies itself. Decide with `oscar proposals
+  list`, `show <id>`, `accept <id>`, `reject <id>`; in the chat with
+  `/proposals`, `/accept <id>`, `/reject <id>`; in chat gateways with
+  `!proposals`, `!accept <id>`, `!reject <id>`. `direct` (the default)
+  brings the writes back; a value that is neither proposes.
+- `oscar run` on a terminal gets the same skill review when its steps
+  reach the interval (it waits for it and prints the notice); from a
+  script it gets none.
 - **Settings** (config.toml):
 
   | Key | Default | Means |
   |---|---|---|
   | `review_memory_every` | 10 | user turns between memory reviews (0: never) |
-  | `review_skill_after` | 10 | tool-using steps before a skill review (0: never) |
+  | `creation_nudge_interval` | 10 | tool-calling steps since the last skill review or `skill_manage` call before the next skill review (0: never). `review_skill_after` is its older name and still works; when both are set, `creation_nudge_interval` wins (Oscar warns once, and `oscar doctor` says so) |
   | `review_max_tokens` | 3000 | tokens of conversation one review reads at most (the recent part) |
   | `review_model` | `aux_model`, else the provider's cheaper model, else the chat model | the model reviews run on: `model`, `provider:model` (another provider's key from credentials.env; a custom provider works) or an alias |
   | `review_notice` | brief | what the chat is told: `off` (nothing; the reviews still run), `brief` ("memory updated"), `verbose` (the entries saved, the skill's description, why no skill) |
+  | `skill_review_apply` | direct | `direct`: the skill review and `/learn` change your skills at once (in the ledger); `propose`: they write proposals for you to accept |
 
   `OSCAR_REVIEW=0` turns the automatic reviews off; `aux_model` (`OSCAR_AUX_MODEL`)
   still picks the model when `review_model` is not set. The chat waits for a
-  review that is still running before it exits.
+  review that is still running before it exits. `oscar doctor` shows how
+  the reviews run on its `learning` line.
 - **`/refine`** (the full-screen and line chats) and **`!refine`** (chat
   gateways; `/refine` on Telegram) run both reviews now on the current
   conversation instead of waiting for the cadence, and report what they did:
-  the memory entries added or removed (`+ USER.md: …`), and the skill
-  proposal with its id (accept or reject it as usual) or why there was none.
+  the memory entries added or removed (`+ USER.md: …`), and the skill it
+  created or updated (with `propose`: the proposal with its id, to accept
+  or reject as usual) or why there was none.
   It runs also with `OSCAR_REVIEW=0` — you asked — and the cadence counts
   from there.
 - `skill_create` (your tool) also writes a proposal.
@@ -375,13 +400,16 @@ something you already have into a skill:
   and an index saying which file answers what (read with `skill_view`).
   Capped: 12 sections (what is left over is named), 12,000 characters per
   reference file, the material read and each reply.
-- The result is a **proposal** (accept or reject it like the review's), or,
-  with `skill_review_apply = "direct"`, the skill itself, written through
-  `skill_manage` and in the ledger. Learning about a topic an agent skill
-  covers already updates that skill (a locked one never: a new skill is
-  proposed instead). The material is never copied into the skill; it is
-  distilled.
-- `oscar learn --apply` accepts the proposal at once.
+- The result is **the skill itself**, written through `skill_manage` and in
+  the ledger (`oscar skills rollback <name>` undoes it), or, with
+  `skill_review_apply = "propose"` (or when `skill_manage` refuses the
+  write), a **proposal** to accept or reject like the review's. Learning
+  about a topic a skill in your folder covers already updates that skill,
+  yours or the agent's (a locked one never: a new skill is made instead).
+  The material is never copied into the skill; it is distilled.
+- Because it writes skills at once, `!learn` in a chat gateway is for the
+  bot's admins; with `propose` anyone allowed may use it.
+- `oscar learn --apply` accepts the proposal at once (with `propose`).
 
 ## The curator
 The curator keeps the agent's own skills tidy: an agent-managed skill (one
@@ -408,8 +436,9 @@ oscar curator purge [--days N] [--dry-run]
 - **Purge** deletes archived skills older than `curator_purge_after_days`
   (or `--days`), only when you run it, each backed up to the ledger first.
 - **Adopt**: `oscar skills adopt <name>` makes an agent-managed skill yours
-  (the `created_by: agent` marker goes): the curator and the background
-  review leave it alone from then on.
+  (the `created_by: agent` marker goes): the curator leaves it alone from
+  then on. The background review and `/learn` may still improve it; lock it
+  (`oscar skills lock <name>`) to keep them off it.
 - `oscar curator consolidate` merges overlapping agent skills (never
   automatic).
 

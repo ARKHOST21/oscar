@@ -394,10 +394,10 @@ pub async fn run(
     })
 }
 
-/// The proposal for what was learned: a change to the agent-managed skill
-/// on the same topic when there is one (the new material folded in, its
-/// references added), else a new skill (renamed when one of the user's
-/// has the name).
+/// The proposal for what was learned: a change to the unlocked skill of
+/// the user's folder on the same topic when there is one (the new material
+/// folded in, its references added), else a new skill (renamed when
+/// another skill has the name).
 pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposal {
     let mut name = oscar_skills::hub::slug(&learned.name);
     if name.is_empty() {
@@ -408,7 +408,10 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
         .or_else(|| library.get(&name).ok().map(|s| s.name));
     let existing = near.and_then(|n| library.get(&n).ok());
     let (kind, name, body, diff_text) = match existing {
-        Some(skill) if skill.origin == Origin::Agent && !library.is_locked(&skill.name) => {
+        Some(skill)
+            if matches!(skill.origin, Origin::Agent | Origin::User)
+                && !library.is_locked(&skill.name) =>
+        {
             let merged = format!("{}\n\n{}", skill.body.trim_end(), learned.body.trim());
             (
                 Kind::Patch {

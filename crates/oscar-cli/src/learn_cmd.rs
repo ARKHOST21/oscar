@@ -1,6 +1,6 @@
 //! `/learn <url|path|text>` in the terminal chats, `!learn` in chat
 //! gateways and `oscar learn` on the command line: a source becomes a
-//! skill proposal (see `oscar_learn::learn`).
+//! skill (see `oscar_learn::learn`).
 //!
 //! The first word is the source when it is a URL or a path that exists;
 //! the rest says what you want from it. Anything else is taken as the text
@@ -13,9 +13,10 @@
 //! inside the workspace are read (never Oscar's home or credential files);
 //! on the terminal any readable path but credential files.
 //!
-//! The result is a proposal (`accept` / `reject`), or, with
-//! `skill_review_apply = direct`, the skill itself, written through
-//! `skill_manage` and in the skill ledger.
+//! The result is the skill itself, written through `skill_manage` and in
+//! the skill ledger (`skill_review_apply = direct`, the default), or a
+//! proposal (`accept` / `reject`) with `skill_review_apply = propose` or
+//! when `skill_manage` refuses the write.
 
 use crate::Cfg;
 use oscar_core::Provider;
@@ -325,16 +326,24 @@ async fn run(
         crate::visible_inline(&label),
         crate::visible_inline(&proposal.description)
     );
-    let direct = crate::learning::applies_directly(&cfg.home);
     let store = crate::proposals_store(cfg);
-    if direct
-        && crate::learning::apply_directly_as(&cfg.home, &library, &proposal, "learn")
-            .await
-            .is_ok()
-    {
+    // Written at once unless `skill_review_apply = propose`; what
+    // skill_manage refuses (the scan, a locked skill) is proposed.
+    let written = crate::learning::applies_directly(&cfg.home)
+        && match crate::learning::apply_directly_as(&cfg.home, &library, &proposal, "learn").await {
+            Ok(_) => true,
+            // The reason on the terminal only: it may name local paths.
+            Err(why) => {
+                notes.push(match place {
+                    Place::Terminal => format!("not written at once, proposed instead: {why}"),
+                    Place::Chat => "not written at once (refused), proposed instead".into(),
+                });
+                false
+            }
+        };
+    if written {
         out.push_str(&format!(
-            "\nWritten at once (skill_review_apply = direct); `oscar skills rollback {}` undoes \
-             it.",
+            "\nWritten at once; `oscar skills rollback {}` undoes it.",
             proposal.name
         ));
     } else if apply_now {

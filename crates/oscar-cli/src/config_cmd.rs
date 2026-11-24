@@ -292,7 +292,10 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         // The background reviews, the curator and helpers (learning.rs,
         // curator_cmd.rs, helpers.rs).
         "review_notice" => one_of(value, &["off", "brief", "verbose"]),
-        "review_memory_every" | "review_skill_after" => number(value, 0, 10_000),
+        "review_memory_every" | "review_skill_after" | "creation_nudge_interval" => {
+            number(value, 0, 10_000)
+        }
+        "skill_review_apply" => one_of(value, &["direct", "propose"]),
         "review_max_tokens" => number(value, 250, 1_000_000),
         "review_model" => crate::helpers::Pick::parse(value).map(|_| ()),
         "curator" | "project_skills_override" => boolean(),

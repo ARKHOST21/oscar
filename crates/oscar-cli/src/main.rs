@@ -732,17 +732,18 @@ enum Command {
         #[command(subcommand)]
         cmd: MemoryCmd,
     },
-    /// Distill a source into a skill proposal: a URL, a file or folder, or
-    /// text (a large source becomes a skill with reference files).
+    /// Distill a source into a skill: a URL, a file or folder, or text (a
+    /// large source becomes a skill with reference files). Written at once,
+    /// or proposed with `skill_review_apply = propose`.
     Learn {
         /// URL, file, directory, or literal text (and what you want from it).
         #[arg(required = true, num_args = 1..)]
         source: Vec<String>,
-        /// Accept immediately if the proposal passes lint.
+        /// Accept a proposal immediately if it passes lint.
         #[arg(long)]
         apply: bool,
     },
-    /// Review skill proposals written by the background reviewer.
+    /// Review skill proposals waiting for you.
     Proposals {
         #[command(subcommand)]
         cmd: ProposalsCmd,
@@ -3351,6 +3352,10 @@ async fn doctor(cfg: &Cfg, probe: bool, fix: bool) -> Result<()> {
     for (label, line) in helpers::report(cfg) {
         println!("{label:<11} {}", visible_inline(&line));
     }
+    println!(
+        "learning    {}",
+        visible_inline(&learning::doctor_line(&cfg.home))
+    );
     let theme_note = match connectors::Lookup::load(&cfg.home).get("OSCAR_THEME") {
         Some(raw) if oscar_tui::ThemeName::parse(&raw).is_none() => {
             format!(" (\"{raw}\" is not a theme; using oscar)")
@@ -3823,49 +3828,6 @@ fn memory(cfg: &Cfg, cmd: MemoryCmd) -> Result<()> {
             "{}",
             memory_cmd::command(&cfg.home, &format!("reject {id}"), "oscar ")
         ),
-    }
-    Ok(())
-}
-
-async fn maybe_review(
-    cfg: &Cfg,
-    provider: Arc<dyn Provider>,
-    model: &str,
-    messages: &[oscar_core::Message],
-) -> Result<()> {
-    let lib = library(cfg);
-    let index = lib.index().unwrap_or_default();
-    let transcript = oscar_learn::render_transcript(messages);
-    if transcript.trim().is_empty() {
-        return Ok(());
-    }
-    let store = proposals_store(cfg);
-    // `review_model`, else the provider's cheaper model, else this one.
-    let (provider, aux) = learning::review_route(cfg, provider, model);
-    let review = oscar_learn::review::run(provider.as_ref(), &aux, &transcript, &index)
-        .await
-        .map_err(|e| anyhow!(e))?;
-
-    match oscar_learn::to_proposal(&review, &lib) {
-        Some(proposal) => {
-            let kind = match proposal.kind {
-                oscar_learn::Kind::Create => "create",
-                oscar_learn::Kind::Patch { .. } => "patch",
-            };
-            store.save(&proposal).map_err(|e| anyhow!(e))?;
-            eprintln!(
-                "[review] proposal {} ({kind} {}) — review with `oscar proposals list`",
-                proposal.id, proposal.name
-            );
-        }
-        None => {
-            eprintln!(
-                "[review] no proposal ({:?}): {}",
-                review.scores,
-                visible_inline(&review.rationale)
-            );
-            let _ = store.log_rejection(review.scores, &review.rationale);
-        }
     }
     Ok(())
 }

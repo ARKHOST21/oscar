@@ -472,8 +472,15 @@ See [operations.md](operations.md) for each in detail.
   what would change. Memory is merged within Oscar's budgets; what does not
   fit is listed and saved to `$OSCAR_HOME/import-leftovers/`. Skills are
   linted and scanned; ones that name your previous agent are flagged for you
-  to review, never edited. Approvals are never loosened. MCP servers are
-  shown first (what each runs or where it connects, values masked) and
+  to review, never edited. Approvals are never loosened. Its side-task
+  models: the `provider:model` most of them shared becomes `aux_model`;
+  vision, summaries, titles, the approval judge and reviews (its curator or
+  background review) set `vision_model`, `compression_model`,
+  `title_model`, `approval_model` and `review_model` where they differ.
+  Each setting is written only where config.toml has none, checked like
+  `oscar config set`; providers Oscar does not have, side tasks it has no
+  setting for, and per-task reasoning and timeouts are listed as left out.
+  MCP servers are shown first (what each runs or where it connects, values masked) and
   added untrusted (their writes ask a person); a `${NAME}` they read is
   renamed to `MCP_<SERVER>_<NAME>`, the only variables an untrusted server
   may read. API keys from its `.env` are read only with `--keys` (names listed, values never shown; on a
@@ -529,7 +536,9 @@ See [operations.md](operations.md) for each in detail.
 - `oscar skills adopt <name>` — an agent-managed skill becomes yours.
 - `oscar skills bundle list|show <name>` — skill bundles (`/bundle`).
 - `oscar learn <url|file|dir|text> [what you want from it] [--apply]` — turn
-  a source into a skill proposal (a large one: a skill with reference files).
+  a source into a skill (a large one: a skill with reference files), written
+  at once, or a proposal with `skill_review_apply = "propose"` (`--apply`
+  accepts it at once).
 - `oscar proposals list|show <id>|accept <id>|reject <id>` — review.
 - `oscar curator status|run [--now] [--dry-run]|state|consolidate|purge
   [--days <n>] [--dry-run]` — skill lifecycle. `run --idle-hours <n>`

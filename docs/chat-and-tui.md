@@ -272,8 +272,9 @@ assumed.
 [on|off]`, `/refine` (review this
 conversation now for memories and skills, see
 [skills and learning](skills-and-learning.md#learning)),
-`/learn <url|path|text> [what you want from it]` (turn a source into a skill
-proposal; a large one becomes a skill with reference files, see
+`/learn <url|path|text> [what you want from it]` (turn a source into a skill,
+written at once or, with `skill_review_apply = "propose"`, proposed; a large
+one becomes a skill with reference files, see
 [learning from a source](skills-and-learning.md#learning-from-a-source-learn)),
 `/review [focus]` (an independent reviewer checks the recent work and
 reports back, see below), `/curator [status|run]` (the skill curator's
@@ -286,7 +287,7 @@ yes when `memory_write_approval = "ask"`, see
 [skills and learning](skills-and-learning.md#memory); `!memory …` in the chat
 gateways), `/theme [name]` (switch the colour theme and save it),
 `/proposals`, `/accept <id>`, `/reject <id>` (skill
-proposals from the background review), `/checkpoint`, `/rollback [n|id]`,
+proposals waiting for you, e.g. with `skill_review_apply = "propose"`), `/checkpoint`, `/rollback [n|id]`,
 `/cron [run|pause|resume|remove|runs <id>]` ([scheduled jobs](scheduling.md)),
 `/blueprint [name [key=value…]|confirm|cancel]` (a ready-made scheduled job,
 shown before it is created) and `/suggestions` (jobs proposed from your

@@ -7,8 +7,8 @@
 //!   background review or `/learn`, not the agent's skill tools;
 //! - history / rollback: the skill ledger, every automatic change with a
 //!   backup, undone one change at a time;
-//! - adopt: an agent-managed skill becomes the user's (the curator and the
-//!   review leave it alone from then on);
+//! - adopt: an agent-managed skill becomes the user's (the curator leaves
+//!   it alone from then on; lock it to keep the review off it too);
 //! - bundle: skills loaded together (`/bundle`, see `skill_bundles`).
 //!
 //! These need only Oscar's home.
@@ -50,8 +50,8 @@ pub enum MoreCmd {
         name: String,
         change: Option<String>,
     },
-    /// Make an agent-managed skill yours: the curator and the background
-    /// review leave it alone from now on.
+    /// Make an agent-managed skill yours: the curator leaves it alone from
+    /// now on (lock it to keep the background review off it too).
     Adopt {
         name: String,
     },

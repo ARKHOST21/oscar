@@ -150,8 +150,15 @@ where
             format!("invalid arguments for {}{called}: {e}", call.name),
         ));
     }
+    // The workspace is the owner's project: its `.env` files are judged as
+    // before, one elsewhere is a secret store. In the sandbox it is also
+    // mounted at /work.
+    let mut paths = ctx.paths.clone().with_workspace(&ctx.workspace);
+    if matches!(ctx.reach, crate::tool::Reach::Workspace) {
+        paths = paths.with_workspace("/work");
+    }
     let mut gate =
-        oscar_approval::gate_with(&call.name, &call.arguments, spec.needs_approval, &ctx.paths);
+        oscar_approval::gate_with(&call.name, &call.arguments, spec.needs_approval, &paths);
     // A tool that always needs a person asks as a dangerous call does,
     // before any rule could spare it the question.
     if is_human_only(&call.name) {

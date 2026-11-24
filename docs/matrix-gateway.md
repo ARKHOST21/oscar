@@ -137,7 +137,8 @@ file (up to 100 KiB) is also put into the message itself. See
   until you verify it from another client. The key is never stored or
   logged by Oscar.
 - `MATRIX_E2EE=on` serves encrypted rooms; otherwise they are refused.
-  Plaintext is never sent into an encrypted room.
+  Messages and files are never sent unencrypted into an encrypted room
+  (reactions travel in the clear, as most Matrix clients send them).
 - Default trust: decrypt only from, and share keys only with, devices their
   owner cross-signed. `MATRIX_E2EE_TRUST=any` relaxes both.
 - "I couldn't decrypt your last message" notices name the reason: the key

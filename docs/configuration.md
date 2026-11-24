@@ -134,9 +134,10 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # memory_enabled = "on"             # off: no MEMORY.md in the prompt or the tool
 # user_profile_enabled = "on"       # off: the same for USER.md
 # memory_write_approval = "off"     # ask: memory changes wait for /memory approve
-# skill_review_apply = "propose"    # direct: background skill reviews and /learn change your skills at once
+# skill_review_apply = "direct"     # propose: background skill reviews and /learn write proposals instead of changing your skills at once
+# creation_nudge_interval = "10"    # tool-calling steps since the last skill review or skill_manage call before a skill review; 0: never
 # review_memory_every = "10"        # user turns between memory reviews; 0: never
-# review_skill_after = "10"         # tool-using steps before a skill review; 0: never
+# review_skill_after = "10"         # older name of creation_nudge_interval (which wins when both are set)
 # review_max_tokens = "3000"        # tokens of conversation one review reads at most
 # review_model = "openrouter:small-model"   # the reviews' model (an alias works); default aux_model, then the provider's cheaper model
 # review_notice = "brief"           # off | brief | verbose: what the chat is told
@@ -617,7 +618,8 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_PROTECTED_PATHS`, `OSCAR_ALLOW_CREDENTIAL_PATHS` | more paths no tool reads or writes, and turning the built-in credential list off — dangerous (config `protected_paths`, `allow_credential_paths`; see [approvals and sandbox](approvals-and-sandbox.md#credential-files-and-protected-paths)) |
 | `OSCAR_WEBSITE_BLOCKLIST` | sites the web tools and the browser never visit (config `website_blocklist`; see [below](#website-blocklist)) |
 | `OSCAR_MEMORY_CHAR_LIMIT`, `OSCAR_USER_CHAR_LIMIT`, `OSCAR_MEMORY_ENABLED`, `OSCAR_USER_PROFILE_ENABLED`, `OSCAR_MEMORY_WRITE_APPROVAL` | built-in memory: budgets, each file on/off, and `ask` to approve every change (config `memory_char_limit`, `user_char_limit`, `memory_enabled`, `user_profile_enabled`, `memory_write_approval`; see [skills and learning](skills-and-learning.md#memory)) |
-| `OSCAR_SKILL_REVIEW_APPLY` | `direct`: background skill reviews change your skills at once through `skill_manage` instead of proposing (config `skill_review_apply`; default `propose`) |
+| `OSCAR_SKILL_REVIEW_APPLY` | `direct` (default): background skill reviews and `/learn` change your skills at once through `skill_manage`, in the skill ledger; `propose`: they write proposals for you to accept (config `skill_review_apply`; see [skills and learning](skills-and-learning.md#learning)) |
+| `OSCAR_CREATION_NUDGE_INTERVAL`, `OSCAR_REVIEW_SKILL_AFTER` | the background skill review runs at the end of a turn once this many tool-calling steps passed since the last one or the last `skill_manage` call, where the skills tools are offered; 0 turns it off (config `creation_nudge_interval`, default 10; `review_skill_after` is its older name, and `creation_nudge_interval` wins when both are set; see [skills and learning](skills-and-learning.md#learning)) |
 
 | `OSCAR_TOOL_SEARCH`, `OSCAR_TOOL_SEARCH_MAX_TOOLS`, `OSCAR_TOOL_SEARCH_MAX_CHARS` | tool search `auto`/`on`/`off` and the thresholds for `auto` (40 tools, 40,000 characters) (config `tool_search`, `tool_search_max_tools`, `tool_search_max_chars`; see [tools](tools.md#tool-search)) |
 | `OSCAR_OPENROUTER_SORT`, `OSCAR_OPENROUTER_ONLY`, `OSCAR_OPENROUTER_IGNORE`, `OSCAR_OPENROUTER_ORDER`, `OSCAR_OPENROUTER_DATA_COLLECTION`, `OSCAR_OPENROUTER_ALLOW_FALLBACKS` | OpenRouter provider routing (config `openrouter_sort` …; see [providers-and-models](providers-and-models.md#openrouter-provider-routing)) |

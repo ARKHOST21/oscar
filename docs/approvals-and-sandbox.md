@@ -141,6 +141,70 @@ turns the built-in list off (never your `protected_paths`, never Oscar's own
 folder or `.git`): **dangerous** — a prompt injection could then plant an SSH
 key or read your cloud credentials; use it only for a run you watch.
 
+## Secret stores: reading keys always asks
+Some files are nothing but keys. A shell command that reads one is
+dangerous (confirm tier): a human answers every time, in every approval
+mode — auto and smart included — whatever your allow rules, it is never
+remembered for the session, and with nobody to ask it is refused. A key
+read into the conversation is a key the model, the provider and the
+transcript have seen, and it takes one line (`echo ${KEY:0:4}`) to start
+leaking it. The prompt names the file and what it holds — `reads a
+credential file: ~/.codex/auth.json (another agent's keys)` — never its
+contents.
+
+The secret stores, in your home folder and any other (`/root`,
+`/home/<user>`, `/Users/<user>`):
+- **Other agents' key files**: the `.env`, `auth.json` and credential files
+  in another agent's home folder (for the agents Oscar can import from),
+  `~/.claude/.credentials.json` and `~/.claude.json`, `~/.codex/auth.json`,
+  OpenClaw's (`~/.openclaw/credentials/`, `.env`, `openclaw.json`,
+  `auth-profiles.json`), and the GitHub CLI's `~/.config/gh/hosts.yml`.
+- **Your own credentials**: SSH private keys (every file in `~/.ssh` but
+  public keys, `config`, `known_hosts` and `authorized_keys`),
+  `~/.aws/credentials`, `~/.netrc`, `~/.docker/config.json`,
+  `~/.kube/config`, `~/.git-credentials`, `~/.pgpass`, `~/.npmrc`,
+  `~/.pypirc`, GnuPG private keys (`~/.gnupg/private-keys-v1.d/`,
+  `secring.gpg`).
+- **Oscar's own keys**, in any of its homes (`OSCAR_HOME`, `~/.oscar` and
+  its profiles): `credentials.env`, `matrix.env` and every other `*.env`,
+  `*-secret` files, `dashboard.token`, `auth/`, `mcp/tokens/`, `vault/`.
+  These are not asked about but refused, in every mode: Oscar's home is out
+  of reach for tools (in host mode a command naming it does not run either).
+- **`.env` files outside the workspace** (`.env`, `.env.<name>`, `.envrc`;
+  templates like `.env.example` excepted). Inside the workspace they are
+  your project's, and reading one through the shell is judged as before.
+- Your `protected_paths`.
+
+What counts as reading: any program that names such a file (`cat`, `less`,
+`head`, `grep`, `awk`, `sed`, `cut`, `strings`, `xxd`, `base64`, `jq`, `cp`,
+`scp`, `rsync`, `tar`, `zip`, `source` or `.`, a path in `python -c`,
+`node -e` or `ssh host '…'` code …); input redirection (`< file`,
+`$(< file)`); a folder that holds one, given to a program that copies,
+archives or searches folders (`cp -r ~/.ssh …`, `tar czf x.tgz ~`, `grep -r
+KEY ~`, `rg KEY ~/.codex`); and names handed to a reader by `xargs` or
+`find -exec`. The path is found however it is written — `~`, `$HOME`,
+`$OSCAR_HOME`, `/root/…`, a variable set earlier in the command, after `cd`,
+a glob that could match (`~/.ssh/*`, `~/.codex/*`), braces — and wherever it
+sits: inside `sh -c`, `$( … )`, backticks or `eval`, behind `env`, `sudo`,
+`timeout` or `nice`. Sending one away (`curl -d @file`, `-F f=@file`, `-T`,
+`wget --post-file`) is refused outright, like any credential file.
+
+What does not count: listing names or looking at metadata (`ls`, `stat`,
+`test -f`, `du`, `find` without `-exec`, `echo` of the path) — `ls
+~/.codex` is judged as before, since names are not keys; using a key
+without showing it (`ssh -i ~/.ssh/id_ed25519`, `ssh-add`, `ssh-keygen
+-y`); public keys, `known_hosts` and `config`. The file tools (`read_file`,
+`search_files`, `@` references) do not read secret stores at all, as with
+the credential files above. `allow_credential_paths = "on"` turns this list
+off too (never your `protected_paths`). Like the rest of the classifier,
+this reads the command's words: a script that opens a key file by a path it
+computes is not seen, which is why the workspace sandbox or a container is
+what keeps a key out of reach.
+
+To give Oscar a key, use `oscar setup` (or write `credentials.env`
+yourself). The model is told never to print a secret or any part of one,
+and not to take keys from other programs' files.
+
 ## What commands may carry
 Two checks read what a command carries, beyond which programs it runs, and
 refuse it outright (deny tier: no mode, rule or person lets it run):
@@ -181,7 +245,7 @@ and keep the list short.
 |---|---|---|
 | allow | `ls`, `cat`, `grep`, `head` | runs |
 | ask | writing files, `git commit`, `cargo build`, unknown programs, pipelines | asks (auto mode approves, smart mode lets the reviewer decide first, an allow rule runs it) |
-| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `dd of=`, `truncate -s` | always asks a human, even in auto or smart mode and with an allow rule; refused when nobody can answer |
+| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `dd of=`, `truncate -s`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) | always asks a human, even in auto or smart mode and with an allow rule; refused when nobody can answer |
 | deny | `rm -rf /`, writing to block devices, `mkfs`, `shred`, writing a credential file, invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
 
 A command's verdict includes what runs inside it: `sh -c '…'`, `$( … )`,

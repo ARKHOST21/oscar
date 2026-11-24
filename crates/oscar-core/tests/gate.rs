@@ -111,6 +111,42 @@ async fn validation_comes_before_policy_and_policy_before_the_human() {
     assert_eq!(prompts[0].depth, 2);
 }
 
+/// Reading another program's key file, or a `.env` file outside the
+/// workspace, is a dangerous call; the workspace's own `.env` is not.
+#[tokio::test]
+async fn reading_a_secret_store_is_dangerous_the_workspace_env_is_not() {
+    let tools = registry();
+    let ctx =
+        ToolContext::new("/fake/ws").with_paths(oscar_core::PathGuard::for_home("/fake/home"));
+    let seen = Seen::default();
+    authorize(&tools, &seen, &bash(json!("cat .env")), &ctx)
+        .await
+        .unwrap();
+    authorize(&tools, &seen, &bash(json!("cat /fake/ws/app/.env")), &ctx)
+        .await
+        .unwrap();
+    assert!(seen.0.lock().unwrap().is_empty(), "read-only, never asked");
+    for command in [
+        "grep KEY /fake/home/.hermes/.env | cut -d= -f2-",
+        "cat /srv/app/.env",
+        "head -c 4 ~/.codex/auth.json",
+    ] {
+        authorize(&tools, &seen, &bash(json!(command)), &ctx)
+            .await
+            .unwrap();
+    }
+    let prompts = seen.0.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 3);
+    for prompt in &prompts {
+        assert!(prompt.dangerous, "{}", prompt.phrase);
+        assert!(
+            prompt.phrase.contains("reads a credential file"),
+            "{}",
+            prompt.phrase
+        );
+    }
+}
+
 #[tokio::test]
 async fn output_is_redacted_and_announced_only_when_it_runs() {
     let tools = registry();

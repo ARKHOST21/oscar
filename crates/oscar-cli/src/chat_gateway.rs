@@ -3311,6 +3311,11 @@ impl ChatHandler {
             reviewer(cfg, shared.provider.clone(), &shared.model).after_turn(
                 &session,
                 outcome.messages.clone(),
+                crate::toolsets::offers(
+                    cfg,
+                    crate::toolsets::Surface::of_platform(&inbound.platform),
+                    crate::learning::SKILL_TOOL,
+                ),
                 Some(notify),
             );
             // The first exchange gets a title, in the background.

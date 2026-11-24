@@ -1090,7 +1090,12 @@ impl McpManager {
         let lookup = config.scoped_lookup(server, &self.lookup);
         let client = match config.transport().map_err(config_error)? {
             Transport::Stdio { .. } => {
-                McpClient::spawn_with(server, config, self.handler.clone()).await?
+                // `${NAME}` in args and env resolve here, through the same
+                // scoped lookup as a remote server's headers.
+                let mut resolved = config.clone();
+                resolved.args = config.resolved_args(&lookup).map_err(config_error)?;
+                resolved.env = config.resolved_env(&lookup).map_err(config_error)?;
+                McpClient::spawn_with(server, &resolved, self.handler.clone()).await?
             }
             Transport::Http { .. } => {
                 let url = config.resolved_url(&lookup).map_err(config_error)?;

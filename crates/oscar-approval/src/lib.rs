@@ -13,9 +13,10 @@ pub mod aliases;
 pub mod content;
 pub mod oscar_self;
 pub mod paths;
+mod reads;
 pub mod rules;
 
-pub use paths::PathGuard;
+pub use paths::{PathGuard, StoreHit};
 pub use rules::{Rule, Rules};
 
 use std::collections::BTreeSet;
@@ -284,6 +285,50 @@ impl Policy {
     }
 
     pub fn evaluate(&self, command: &str) -> Verdict {
+        self.evaluate_from(command, None)
+    }
+
+    /// [`evaluate`](Self::evaluate) for a command that starts in `workdir`
+    /// (relative to the workspace, or absolute) instead of the workspace.
+    ///
+    /// A command that reads a secret store (another agent's key file, an
+    /// SSH private key, a `.env` file outside the workspace; see `reads`)
+    /// is dangerous: a human answers every time. Oscar's own keys are out
+    /// of reach for tools, like the rest of its home: refused.
+    pub fn evaluate_from(&self, command: &str, workdir: Option<&str>) -> Verdict {
+        let verdict = self.evaluate_command(command);
+        if verdict.tier == Tier::Deny {
+            return verdict;
+        }
+        let Some(read) = reads::store_read(&self.guard, command, workdir) else {
+            return verdict;
+        };
+        if read.oscars_own {
+            return Verdict::new(
+                Tier::Deny,
+                format!(
+                    "{}: Oscar's own data is out of reach for tools, in every approval mode",
+                    read.reason
+                ),
+            );
+        }
+        let read = read.reason;
+        // The same read seen again inside a substitution or `sh -c` is not
+        // repeated; other dangers are.
+        let mut reasons = vec![read.clone()];
+        if verdict.tier == Tier::Confirm {
+            reasons.extend(
+                verdict
+                    .reason
+                    .split("; ")
+                    .filter(|r| !r.contains(&read))
+                    .map(str::to_string),
+            );
+        }
+        Verdict::new(Tier::Confirm, reasons.join("; "))
+    }
+
+    fn evaluate_command(&self, command: &str) -> Verdict {
         // What a human reads must be what runs.
         if let Some(what) = content::invisible(command) {
             return Verdict::new(
@@ -1013,7 +1058,7 @@ pub fn gate_with(
         };
         let verdict = Policy::default()
             .with_guard(guard.clone())
-            .evaluate(command);
+            .evaluate_from(command, workdir);
         return match verdict.tier {
             Tier::Allow => Gate::Allow,
             Tier::Deny => Gate::Deny(Reason(verdict.reason)),

@@ -199,6 +199,43 @@ async fn the_topics_agent_skill_is_updated_and_a_locked_one_left_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn the_users_own_skill_on_the_topic_is_updated_unless_locked() {
+    let teacher = Teacher {
+        calls: Mutex::default(),
+    };
+    let parts = [Part {
+        label: "notes".into(),
+        text: "receipts must be attached before submitting".into(),
+    }];
+    let learned = learn::run(&teacher, "m", &parts, "", "").await.unwrap();
+    let dir = tmp("update-users");
+    let skills = dir.join("skills");
+    std::fs::create_dir_all(skills.join("expense-filing")).unwrap();
+    // Written by the user: no agent marker.
+    std::fs::write(
+        skills.join("expense-filing/SKILL.md"),
+        "---\nname: expense-filing\ndescription: File an expense through the portal.\nauthor: Me\n---\n# Expenses\n\n## When to Use\n\n- expenses\n",
+    )
+    .unwrap();
+    let lib = Library::new(&skills);
+    let proposal = learn::to_proposal(&learned, &lib, "notes");
+    assert!(matches!(proposal.kind, Kind::Patch { .. }));
+    assert_eq!(proposal.name, "expense-filing");
+    lib.set_flags(
+        "expense-filing",
+        Flags {
+            pinned: false,
+            locked: true,
+        },
+    )
+    .unwrap();
+    let proposal = learn::to_proposal(&learned, &lib, "notes");
+    assert!(matches!(proposal.kind, Kind::Create));
+    assert_eq!(proposal.name, "expense-filing-2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn proposal_files_stay_under_references() {
     use oscar_learn::proposal::valid_file_path;

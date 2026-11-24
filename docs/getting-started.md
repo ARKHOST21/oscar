@@ -83,8 +83,14 @@ oscar import --apply --keys  # also copies its API keys (you confirm first)
 Nothing is written without `--apply`. Memory is merged within Oscar's
 budgets and anything that does not fit is saved to
 `~/.oscar/import-leftovers/` rather than dropped. Skills that mention your
-previous agent by name are flagged for you to review. Its MCP servers are
-added untrusted: their writes ask you each time, and the variables they read
+previous agent by name are flagged for you to review. The models it used
+for side tasks come over too: the one most of them shared becomes
+`aux_model`, and image descriptions, summaries, titles, the approval judge
+and background reviews get `vision_model`, `compression_model`,
+`title_model`, `approval_model` and `review_model` where theirs differed
+(side tasks Oscar does not have, and per-task reasoning and timeouts, are
+listed as left out). Settings Oscar already has are never changed. Its MCP
+servers are added untrusted: their writes ask you each time, and the variables they read
 are renamed `MCP_<SERVER>_*` (the plan says which to set). Sign-ins do not
 carry over: run `oscar auth login <provider>` for subscription providers. Oscar
 finds your previous agent's home folder in its usual place; use
@@ -113,9 +119,10 @@ What maps cleanly comes over, and the rest is listed as skipped:
   Scripts inside a skill folder are listed for you to copy by hand.
 - **Never**: API keys, sign-ins and credential files. `.credentials.json`,
   `auth.json`, `cli-config.json` and env files are not even opened; an MCP
-  server's secret-looking environment value is left out (named in the
-  report), and a secret header becomes a `${MCP_<SERVER>_<HEADER>}`
-  reference for credentials.env. `--keys` is refused with an agent name.
+  server's secret environment value becomes a `${MCP_<SERVER>_<NAME>}`
+  reference and a secret header a `${MCP_<SERVER>_<HEADER>}` one; the
+  values go to credentials.env only with `--keys` (otherwise the report
+  says what to set). `--keys` is refused with an agent name.
   Approval rules, hooks and model settings are not carried over either.
 
 A server or skill whose name Oscar already has is skipped, so running the

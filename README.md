@@ -138,7 +138,7 @@ timestamp, before execution.
 | Web dashboard | `oscar dashboard`: a local page (loopback, token sign-in, CSRF, strict CSP) for status, chat with approvals in the page, sessions, jobs and the board, skills and proposals, memory, settings and logs ([docs/dashboard.md](docs/dashboard.md)) |
 | Skills | `SKILL.md` format, 60-char lint, index, archive/restore, `.usage.json` |
 | Skill provenance | bundled (read-only) / user / agent; bundled can't be archived, shadowed, or managed |
-| Learning loop | `oscar learn`, background reviewer (scores + proposal), `oscar proposals accept/reject`, dedupe → patch |
+| Learning loop | `oscar learn`, background reviewer (scores, then writes the skill, in the ledger, or a proposal), `oscar proposals accept/reject`, dedupe → patch |
 | Identity & context | `SOUL.md` (stable tier); project files `.oscar.md`/`OSCAR.md`, the `AGENTS.md` chain, `CLAUDE.md` or `.cursorrules` (context tier, capped); `MEMORY.md`/`USER.md` with fixed budgets |
 | Curator | inactivity-gated lifecycle; never deletes; pinned skills never move |
 | Secret handling | `Secret` newtype (zeroize, no Debug leak), shared redactor for provider errors |
@@ -165,7 +165,7 @@ full file asks the agent to consolidate.
 ### Learning
 
 ```
-oscar learn <file|dir|text>     # distill into a skill proposal
+oscar learn <file|dir|text>     # distill into a skill (or a proposal)
 oscar proposals list            # queue written by the background reviewer
 oscar proposals show <id>       # see the diff and scores
 oscar proposals accept <id>     # apply (never automatic)
@@ -290,7 +290,7 @@ keys and sessions live in `$OSCAR_HOME/matrix-crypto/` (mode 0700; set
 `MATRIX_CRYPTO_PASSPHRASE` to encrypt the store at rest). On first start it
 publishes device keys and a cross-signing identity for the account. Encrypted
 rooms are served when the gateway runs with `MATRIX_E2EE=on`; otherwise they
-are **refused** — plaintext is never sent into an encrypted room, and if the
+are **refused** (messages and files are never sent unencrypted into an encrypted room), and if the
 crypto layer cannot start the room is refused too. By default Oscar decrypts
 messages only from, and shares its keys only with, devices their owner has
 cross-signed (`MATRIX_E2EE_TRUST=any` relaxes both). It joins a room only when

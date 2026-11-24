@@ -380,8 +380,8 @@ pub fn purge(
 }
 
 /// Hand an agent-managed skill to the user: the `created_by: agent` marker
-/// goes, so the curator and the background review leave it alone. Backed
-/// up and in the ledger.
+/// goes, so the curator leaves it alone (the background review may still
+/// improve it unless it is locked). Backed up and in the ledger.
 pub fn adopt(library: &Library, name: &str) -> Result<String, String> {
     let skill = library.get(name).map_err(|e| e.to_string())?;
     if skill.origin.is_bundled() || skill.origin.is_external() {
@@ -417,6 +417,7 @@ pub fn adopt(library: &Library, name: &str) -> Result<String, String> {
         let _ = library.write_usage_map(&usage);
     }
     Ok(format!(
-        "`{name}` is your skill now: the curator and the background review leave it alone"
+        "`{name}` is your skill now: the curator leaves it alone (`oscar skills lock {name}` \
+         keeps the background review off it too)"
     ))
 }

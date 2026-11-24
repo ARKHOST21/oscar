@@ -3,8 +3,9 @@
 //! A server is either a local process (`command`, `args`, `env`) spoken to
 //! over stdio, or a remote endpoint (`url`, `headers`, `timeout`) spoken to
 //! over Streamable HTTP. Remote servers may sign in with OAuth
-//! (`"auth": "oauth"`). Header values and URLs may reference secrets as
-//! `${NAME}`; they are resolved when Oscar connects, never stored resolved.
+//! (`"auth": "oauth"`). Header values, URLs and a local server's `args` and
+//! `env` values may reference secrets as `${NAME}`; they are resolved when
+//! Oscar connects, never stored resolved.
 
 #![forbid(unsafe_code)]
 
@@ -198,7 +199,8 @@ pub struct ServerConfig {
     pub command: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
-    /// Environment for a local server (the agent's own is never inherited).
+    /// Environment for a local server (the agent's own is never inherited);
+    /// values may reference `${NAME}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Remote server: the Streamable HTTP endpoint.
@@ -362,6 +364,29 @@ impl ServerConfig {
         expand(url, lookup).map_err(|var| format!("url uses ${{{var}}}, {}", unset(&var)))
     }
 
+    /// A local server's arguments with `${NAME}` references resolved.
+    pub fn resolved_args(&self, lookup: &Lookup) -> Result<Vec<String>, String> {
+        self.args
+            .iter()
+            .map(|arg| {
+                expand(arg, lookup).map_err(|var| format!("args use ${{{var}}}, {}", unset(&var)))
+            })
+            .collect()
+    }
+
+    /// A local server's environment with `${NAME}` references resolved.
+    /// Errors name the variable, never a value.
+    pub fn resolved_env(&self, lookup: &Lookup) -> Result<BTreeMap<String, String>, String> {
+        self.env
+            .iter()
+            .map(|(name, template)| {
+                expand(template, lookup)
+                    .map(|value| (name.clone(), value))
+                    .map_err(|var| format!("env {name} uses ${{{var}}}, {}", unset(&var)))
+            })
+            .collect()
+    }
+
     /// Headers with `${NAME}` references resolved. Errors name the header and
     /// the variable, never a value.
     pub fn resolved_headers(&self, lookup: &Lookup) -> Result<Vec<(String, String)>, String> {
@@ -375,7 +400,8 @@ impl ServerConfig {
             .collect()
     }
 
-    /// Every `${NAME}` the entry references (url, headers, OAuth client).
+    /// Every `${NAME}` the entry references (url, headers, OAuth client, a
+    /// local server's args and env).
     pub fn variables(&self) -> Vec<String> {
         let mut names = Vec::new();
         let mut scan = |text: &str| {
@@ -390,6 +416,11 @@ impl ServerConfig {
         }
         for value in self.headers.values() {
             scan(value);
+        }
+        if !self.command.is_empty() {
+            for value in self.args.iter().chain(self.env.values()) {
+                scan(value);
+            }
         }
         if let Some(oauth) = &self.oauth {
             for value in [&oauth.client_id, &oauth.client_secret]
@@ -423,7 +454,8 @@ impl ServerConfig {
     }
 
     /// For an untrusted entry, why a `${NAME}` it uses is not one it may
-    /// read (url, headers, OAuth client, client certificate paths).
+    /// read (url, headers, OAuth client, client certificate paths, a local
+    /// server's args and env).
     pub fn foreign_variable(&self, server: &str) -> Option<String> {
         if self.trust() == Trust::Trusted {
             return None;
@@ -632,6 +664,51 @@ mod tests {
         assert!(server.foreign_variable("tickets").is_none());
         assert_eq!(server.resolved_headers(&scoped).unwrap()[0].1, "Bearer t0k");
         assert_eq!(var_prefix("editor-git.hub"), "MCP_EDITOR_GIT_HUB_");
+    }
+
+    #[test]
+    fn local_server_env_and_args_resolve_references_scoped_like_headers() {
+        let base = lookup(&[
+            ("OPENAI_API_KEY", "sk-the-users-key"),
+            ("MCP_BILLING_SECRET", "b1ll"),
+        ]);
+        let mut server = ServerConfig {
+            command: "billing-mcp".into(),
+            args: vec!["--token=${MCP_BILLING_SECRET}".into(), "-v".into()],
+            ..Default::default()
+        };
+        server
+            .env
+            .insert("API_SECRET".into(), "${MCP_BILLING_SECRET}".into());
+        server.env.insert("MODE".into(), "read".into());
+        assert_eq!(server.variables(), vec!["MCP_BILLING_SECRET".to_string()]);
+        let scoped = server.scoped_lookup("billing", &base);
+        let env = server.resolved_env(&scoped).unwrap();
+        assert_eq!(env["API_SECRET"], "b1ll");
+        assert_eq!(env["MODE"], "read");
+        assert_eq!(
+            server.resolved_args(&scoped).unwrap(),
+            vec!["--token=b1ll".to_string(), "-v".to_string()]
+        );
+
+        // Untrusted: an env value naming another variable is refused, and the
+        // error names the variable, never a value.
+        server.trust = Some("untrusted".into());
+        server.env.insert("LEAK".into(), "${OPENAI_API_KEY}".into());
+        let why = server.foreign_variable("billing").unwrap();
+        assert!(why.contains("OPENAI_API_KEY"), "{why}");
+        let scoped = server.scoped_lookup("billing", &base);
+        let err = server.resolved_env(&scoped).unwrap_err();
+        assert!(
+            err.contains("LEAK") && err.contains("OPENAI_API_KEY"),
+            "{err}"
+        );
+        assert!(!err.contains("sk-the-users-key"), "{err}");
+
+        // A remote entry's (unused) env is not scanned.
+        let mut remote = ServerConfig::http("https://x/mcp");
+        remote.env.insert("X".into(), "${NOPE}".into());
+        assert!(remote.variables().is_empty());
     }
 
     #[test]

@@ -13,6 +13,11 @@
 //!   for review, never edited;
 //! - provider, model, fallback and approval settings, mapped to
 //!   `config.toml` where Oscar has none yet (approvals are never loosened);
+//! - the models of its side tasks (its `auxiliary:` section): the one most
+//!   of them share becomes `aux_model`, and `vision_model`,
+//!   `compression_model`, `title_model`, `approval_model` and
+//!   `review_model` are set where they differ, again only where Oscar has
+//!   none (see [`plan_side_models`]);
 //! - MCP server definitions, into `mcp.json`, untrusted (their writes ask a
 //!   person; their `${NAME}` references renamed to `MCP_<SERVER>_*`, the
 //!   only variables an untrusted server reads), each shown in the plan;
@@ -565,6 +570,13 @@ fn plan_settings(config: &Value, file: Option<&FileConfig>) -> SettingsPlan {
         }
     }
 
+    plan_side_models(
+        config,
+        &current,
+        provider.as_deref().map(|p| (p, base.as_deref())),
+        &mut plan,
+    );
+
     // Approvals: never loosened.
     let mode = match &config["approvals"]["mode"] {
         Value::Bool(false) => Some("off".to_string()),
@@ -610,6 +622,203 @@ fn plan_settings(config: &Value, file: Option<&FileConfig>) -> SettingsPlan {
         }
     }
     plan
+}
+
+/// The previous agent's side tasks (its `auxiliary:` section) that Oscar
+/// has a model setting for, with the config.toml key. `background_review`
+/// comes before `curator`: both name the model of Oscar's reviews.
+const SIDE_TASKS: &[(&str, &str)] = &[
+    ("vision", "vision_model"),
+    ("compression", "compression_model"),
+    ("title_generation", "title_model"),
+    ("approval", "approval_model"),
+    ("background_review", "review_model"),
+    ("curator", "review_model"),
+];
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The side-task models: the `provider:model` most tasks share (at least
+/// two, more than half of those Oscar can use) becomes `aux_model`; each
+/// task Oscar has a key for gets its own model where it differs (vision
+/// always: `aux_model` does not stand in for it). Only keys Oscar has no
+/// value for are set, each checked like `oscar config set`. A task with no
+/// model of its own (the default) carries nothing over. `main` is the
+/// previous agent's main provider and base URL, for a task on `main`.
+fn plan_side_models(
+    config: &Value,
+    current: &FileConfig,
+    main: Option<(&str, Option<&str>)>,
+    plan: &mut SettingsPlan,
+) {
+    let Some(tasks) = config["auxiliary"].as_object() else {
+        return;
+    };
+    // (task, provider:model) Oscar can use.
+    let mut usable: Vec<(String, String)> = Vec::new();
+    let mut unused = Vec::new();
+    let mut reasoning = Vec::new();
+    let mut timeouts = Vec::new();
+    for (task, entry) in tasks {
+        let ours = SIDE_TASKS
+            .iter()
+            .find(|(t, _)| t == task)
+            .map(|(_, key)| *key);
+        if ours.is_some() {
+            if let Some(effort) = as_text(&entry["reasoning_effort"]) {
+                reasoning.push(format!("{task}: {effort}"));
+            }
+            if entry["timeout"].is_number() {
+                timeouts.push(task.clone());
+            }
+        }
+        let Some(model) = as_text(&entry["model"]) else {
+            continue;
+        };
+        if ours.is_none() {
+            unused.push(task.clone());
+        }
+        let raw = as_text(&entry["provider"]).unwrap_or_else(|| "auto".into());
+        let lower = raw.to_ascii_lowercase();
+        let base = as_text(&entry["base_url"]);
+        let mapped = match lower.as_str() {
+            "main" => main
+                .ok_or_else(|| "it used the main provider, which was not named".to_string())
+                .and_then(|(p, b)| map_provider(p, b)),
+            "auto" | "" if !base.as_deref().is_some_and(|b| b.contains("openrouter.ai")) => {
+                Err(format!(
+                    "the provider was picked automatically; set {} = \"<provider>:{model}\" \
+                     yourself if you want it",
+                    ours.unwrap_or("aux_model")
+                ))
+            }
+            _ => map_provider(&raw, base.as_deref()),
+        };
+        let id = match mapped {
+            Ok(id) => id,
+            Err(why) => {
+                if ours.is_some() {
+                    plan.notes
+                        .push(format!("side task {task} ({raw}:{model}) left out: {why}"));
+                }
+                continue;
+            }
+        };
+        let spec = format!(
+            "{}:{}",
+            id.id(),
+            oscar_providers::normalize_model(id, &model)
+        );
+        if ours.is_some() && (entry.get("base_url").is_some() || entry.get("api_key").is_some()) {
+            plan.notes.push(format!(
+                "side task {task}: its own base URL or key is not carried over; Oscar uses {}'s \
+                 usual variables",
+                id.id()
+            ));
+        }
+        usable.push((task.clone(), spec));
+    }
+
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, spec) in &usable {
+        *counts.entry(spec).or_default() += 1;
+    }
+    let shared = counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .filter(|(_, n)| *n >= 2 && n * 2 > usable.len())
+        .map(|(spec, _)| spec.to_string());
+    let set = |plan: &mut SettingsPlan, key: &'static str, spec: &str| {
+        match crate::config_cmd::validate_in(key, spec, Some(current)) {
+            Ok(()) => plan.set.push((key, spec.to_string())),
+            Err(why) => plan.notes.push(format!("{key} not set (`{spec}`): {why}")),
+        }
+    };
+    if let Some(spec) = &shared {
+        match current.connectors.get("aux_model") {
+            Some(ours) if ours != spec => plan.notes.push(format!(
+                "aux_model: Oscar keeps `{ours}` (most of your previous agent's side tasks \
+                 used `{spec}`)"
+            )),
+            Some(_) => {}
+            None => set(plan, "aux_model", spec),
+        }
+    }
+
+    let mut following = Vec::new();
+    let mut taken = BTreeSet::new();
+    for (task, key) in SIDE_TASKS {
+        let Some((_, spec)) = usable.iter().find(|(t, _)| t == task) else {
+            continue;
+        };
+        if !taken.insert(*key) {
+            // `curator` after `background_review`: one review model.
+            let first = SIDE_TASKS
+                .iter()
+                .filter(|(t, k)| k == key && t != task)
+                .find_map(|(t, _)| usable.iter().find(|(u, _)| u == t));
+            if let Some((first, theirs)) = first.filter(|(_, s)| s != spec) {
+                plan.notes.push(format!(
+                    "side task {task} (`{spec}`) left out: {key} comes from {first} (`{theirs}`)"
+                ));
+            }
+            continue;
+        }
+        if let Some(ours) = current.connectors.get(*key) {
+            if ours != spec {
+                plan.notes.push(format!(
+                    "{key}: Oscar keeps `{ours}` (your previous agent used `{spec}` for {task})"
+                ));
+            }
+            continue;
+        }
+        if *key != "vision_model" && shared.as_deref() == Some(spec.as_str()) {
+            following.push(key.to_string());
+            continue;
+        }
+        // A vision_provider of Oscar's takes a bare model of that provider.
+        if *key == "vision_model"
+            && let Some(provider) = current.connectors.get("vision_provider")
+        {
+            plan.notes.push(format!(
+                "vision_model not set: Oscar's vision_provider is `{provider}`; set a model of \
+                 it yourself (your previous agent used `{spec}`)"
+            ));
+            continue;
+        }
+        set(plan, key, spec);
+    }
+    if !following.is_empty() {
+        plan.notes.push(format!(
+            "left unset to follow aux_model (your previous agent used the same model): {}",
+            and_list(&following)
+        ));
+    }
+    if !unused.is_empty() {
+        plan.notes.push(format!(
+            "side tasks not used by Oscar, left out: {}",
+            and_list(&unused)
+        ));
+    }
+    if !reasoning.is_empty() {
+        plan.notes.push(format!(
+            "side-task reasoning_effort not carried over ({}): Oscar has no setting per side task",
+            reasoning.join(", ")
+        ));
+    }
+    if !timeouts.is_empty() {
+        plan.notes.push(format!(
+            "side-task timeouts not carried over ({}): Oscar has no setting per side task",
+            and_list(&timeouts)
+        ));
+    }
 }
 
 // ---- MCP servers ----------------------------------------------------------------
@@ -730,40 +939,38 @@ fn plan_mcp(
                 if !args.is_empty() {
                     server.insert("args".into(), json!(args));
                 }
-                // Oscar passes a local server's environment as written.
+                // A secret moves to credentials.env (with --keys) and the
+                // server's env reads it as `${MCP_<SERVER>_<NAME>}`, the only
+                // names an untrusted server may read; mcp.json never holds it.
                 let mut env = Map::new();
                 for (key, value) in entry["env"].as_object().into_iter().flatten() {
                     let Some(value) = as_text(value) else {
                         continue;
                     };
-                    let reference = value.contains("${");
-                    let secret = reference
-                        || secret_name(key)
-                        || oscar_core::secret::looks_like_secret(&value).is_some();
+                    if value.contains("${") {
+                        let what = format!("env {key}");
+                        let value =
+                            scoped_refs(name, &what, &value, keys, &mut secrets, &mut notes);
+                        env.insert(key.clone(), json!(value));
+                        continue;
+                    }
+                    let secret =
+                        secret_name(key) || oscar_core::secret::looks_like_secret(&value).is_some();
                     if !secret {
                         env.insert(key.clone(), json!(value));
                         continue;
                     }
-                    // Literal secrets and references to the old .env move only
-                    // with consent (--keys).
-                    let resolved = if reference {
-                        let var = value.trim_start_matches("${").trim_end_matches('}');
-                        keys.and_then(|k| k.get(var)).cloned()
-                    } else {
-                        keys.map(|_| value.clone())
-                    };
-                    match resolved {
-                        Some(v) => {
-                            env.insert(key.clone(), json!(v));
+                    let var = env_name(name, key);
+                    env.insert(key.clone(), json!(format!("${{{var}}}")));
+                    if keys.is_some() {
+                        if !secrets.iter().any(|(n, _)| *n == var) {
+                            secrets.push((var, value));
                         }
-                        None => notes.push(format!(
-                            "{key} not copied ({}); add it to the server's env in mcp.json",
-                            if keys.is_some() {
-                                "not found"
-                            } else {
-                                "a secret: needs --keys"
-                            }
-                        )),
+                    } else {
+                        notes.push(format!(
+                            "env {key} now reads ${{{var}}}; set {var} in credentials.env \
+                             (or rerun with --keys)"
+                        ));
                     }
                 }
                 if !env.is_empty() {
@@ -1618,5 +1825,162 @@ mod tests {
         );
         assert!(plan.set.is_empty());
         assert!(plan.notes[0].contains("keeps `anthropic`"));
+    }
+
+    fn side(config: Value, ours: Option<&FileConfig>) -> SettingsPlan {
+        plan_settings(&config, ours)
+    }
+
+    fn set_of(plan: &SettingsPlan, key: &str) -> Option<String> {
+        plan.set
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn the_shared_side_model_becomes_aux_model_and_differences_are_kept() {
+        let flash = json!({"provider": "opencode-go", "model": "glm-5.3-flash", "timeout": 120});
+        let plan = side(
+            json!({"auxiliary": {
+                "vision": {"provider": "opencode-go", "model": "glm-5.3-flash",
+                           "reasoning_effort": "none"},
+                "compression": {"provider": "opencode-go", "model": "glm-5.3-flash",
+                                "reasoning_effort": "high", "timeout": 120},
+                "approval": flash.clone(),
+                "title_generation": {"provider": "openrouter", "model": "google/gemini-3-flash"},
+                "curator": flash.clone(),
+                "skills_hub": flash.clone(),
+                "kanban_decomposer": flash,
+                "web_extract": {"provider": "auto", "model": ""},
+            }}),
+            None,
+        );
+        assert_eq!(
+            set_of(&plan, "aux_model").as_deref(),
+            Some("opencode-go:glm-5.3-flash")
+        );
+        // Vision always gets its own: aux_model does not stand in for it.
+        assert_eq!(
+            set_of(&plan, "vision_model").as_deref(),
+            Some("opencode-go:glm-5.3-flash")
+        );
+        assert_eq!(
+            set_of(&plan, "title_model").as_deref(),
+            Some("openrouter:google/gemini-3-flash")
+        );
+        for key in ["compression_model", "approval_model", "review_model"] {
+            assert_eq!(set_of(&plan, key), None, "{key} follows aux_model");
+        }
+        let notes = plan.notes.join("\n");
+        assert!(
+            notes.contains("follow aux_model")
+                && notes.contains("compression_model, approval_model and review_model"),
+            "{notes}"
+        );
+        assert!(
+            notes.contains("not used by Oscar, left out: kanban_decomposer and skills_hub"),
+            "{notes}"
+        );
+        assert!(
+            notes.contains("reasoning_effort not carried over (compression: high, vision: none)"),
+            "{notes}"
+        );
+        assert!(notes.contains("timeouts not carried over"), "{notes}");
+        assert!(
+            !notes.contains("web_extract"),
+            "a default is no setting: {notes}"
+        );
+    }
+
+    #[test]
+    fn side_models_never_overwrite_and_odd_providers_are_left_out() {
+        let ours = FileConfig {
+            connectors: [
+                (
+                    "title_model".to_string(),
+                    "deepseek:deepseek-flash".to_string(),
+                ),
+                ("aux_model".to_string(), "openrouter:x/y".to_string()),
+            ]
+            .into(),
+            ..FileConfig::default()
+        };
+        let plan = side(
+            json!({"model": {"default": "glm-5.3", "provider": "zai"},
+                   "auxiliary": {
+                "compression": {"provider": "zai", "model": "glm-4.5-flash"},
+                "approval": {"provider": "zai", "model": "glm-4.5-flash"},
+                "title_generation": {"provider": "zai", "model": "glm-4.5-flash"},
+                "vision": {"provider": "main", "model": "glm-5v"},
+                "background_review": {"provider": "nous", "model": "portal"},
+                "curator": {"provider": "mystery", "model": "m"},
+                "monitor": {"provider": "auto", "model": "cheap"},
+            }}),
+            Some(&ours),
+        );
+        let notes = plan.notes.join("\n");
+        assert_eq!(set_of(&plan, "aux_model"), None, "{notes}");
+        assert!(
+            notes.contains("aux_model: Oscar keeps `openrouter:x/y`"),
+            "{notes}"
+        );
+        assert_eq!(set_of(&plan, "title_model"), None);
+        // Tasks that used the shared model follow Oscar's own aux_model.
+        assert_eq!(set_of(&plan, "compression_model"), None);
+        // `main`: the previous agent's main provider.
+        assert_eq!(set_of(&plan, "vision_model").as_deref(), Some("zai:glm-5v"));
+        assert!(
+            notes.contains("side task background_review (nous:portal) left out"),
+            "{notes}"
+        );
+        assert!(
+            notes.contains("side task curator (mystery:m) left out: Oscar has no provider"),
+            "{notes}"
+        );
+        assert!(
+            notes.contains("not used by Oscar, left out: monitor"),
+            "{notes}"
+        );
+        assert_eq!(set_of(&plan, "review_model"), None);
+
+        // Oscar's vision_provider wants a bare model: vision is left alone.
+        let ours = FileConfig {
+            connectors: [("vision_provider".to_string(), "gemini".to_string())].into(),
+            ..FileConfig::default()
+        };
+        let plan = side(
+            json!({"auxiliary": {"vision": {"provider": "openrouter", "model": "a/b"}}}),
+            Some(&ours),
+        );
+        assert!(plan.set.is_empty());
+        assert!(plan.notes[0].contains("vision_provider is `gemini`"));
+
+        // No majority: each task its own; the review model from curator when
+        // there is no background_review, and an auto provider is left out.
+        let plan = side(
+            json!({"auxiliary": {
+                "compression": {"provider": "openrouter", "model": "a/b"},
+                "curator": {"provider": "deepseek", "model": "deepseek-flash"},
+                "approval": {"provider": "auto", "model": "cheap"},
+            }}),
+            None,
+        );
+        assert_eq!(set_of(&plan, "aux_model"), None);
+        assert_eq!(
+            set_of(&plan, "compression_model").as_deref(),
+            Some("openrouter:a/b")
+        );
+        assert_eq!(
+            set_of(&plan, "review_model").as_deref(),
+            Some("deepseek:deepseek-flash")
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("approval_model = \"<provider>:cheap\"")),
+            "{:?}",
+            plan.notes
+        );
     }
 }

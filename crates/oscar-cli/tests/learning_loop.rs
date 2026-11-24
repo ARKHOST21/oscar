@@ -12,6 +12,30 @@ type Log = Arc<Mutex<Vec<serde_json::Value>>>;
 /// A model that chats ("ok"), and when asked to review memory, saves one
 /// fact with the memory tool and then stops.
 fn model() -> (String, Log) {
+    serve(|body| {
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        let system = messages
+            .first()
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("")
+            .to_string();
+        let reviewing = system.contains("belongs in Oscar's long-term memory");
+        let tool_done = messages.iter().any(|m| m["role"] == "tool");
+        if reviewing && !tool_done {
+            serde_json::json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                "function": {"name": "memory", "arguments":
+                    "{\"action\":\"add\",\"scope\":\"user\",\"text\":\"Prefers short answers.\"}"}}]})
+        } else if reviewing {
+            serde_json::json!({"content": "Saved."})
+        } else {
+            serde_json::json!({"content": "ok"})
+        }
+    })
+}
+
+/// A model server: `script` maps each request body to the delta streamed
+/// back; every body is kept.
+fn serve(script: fn(&serde_json::Value) -> serde_json::Value) -> (String, Log) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let log: Log = Arc::default();
@@ -47,23 +71,7 @@ fn model() -> (String, Log) {
             let body: serde_json::Value =
                 serde_json::from_slice(&buf[start..]).unwrap_or(serde_json::Value::Null);
             seen.lock().unwrap().push(body.clone());
-            let messages = body["messages"].as_array().cloned().unwrap_or_default();
-            let system = messages
-                .first()
-                .and_then(|m| m["content"].as_str())
-                .unwrap_or("")
-                .to_string();
-            let reviewing = system.contains("belongs in Oscar's long-term memory");
-            let tool_done = messages.iter().any(|m| m["role"] == "tool");
-            let delta = if reviewing && !tool_done {
-                serde_json::json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
-                    "function": {"name": "memory", "arguments":
-                        "{\"action\":\"add\",\"scope\":\"user\",\"text\":\"Prefers short answers.\"}"}}]})
-            } else if reviewing {
-                serde_json::json!({"content": "Saved."})
-            } else {
-                serde_json::json!({"content": "ok"})
-            };
+            let delta = script(&body);
             let out = format!(
                 "data: {}\n\ndata: [DONE]\n\n",
                 serde_json::json!({"choices": [{"delta": delta}]})
@@ -225,4 +233,150 @@ fn oscar_review_off_means_no_review() {
             .iter()
             .all(|b| !b.to_string().contains("long-term memory"))
     );
+}
+
+const SKILL_REVIEW: &str = "decide whether a reusable skill should be captured";
+
+fn system_of(body: &serde_json::Value) -> String {
+    body["messages"][0]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Reads two notes per message, then says "ok"; as the skill reviewer,
+/// captures how notes are read.
+fn note_reader(body: &serde_json::Value) -> serde_json::Value {
+    if system_of(body).contains(SKILL_REVIEW) {
+        let review = serde_json::json!({
+            "scores": {"reusability": 5, "generality": 4, "verifiability": 5, "novelty": 4},
+            "skill": {
+                "name": "note-reading",
+                "description": "Read the notes one by one.",
+                "body": "# Notes\n\n## When to Use\n\n- the user asks about the notes\n"
+            },
+            "rationale": "comes up every week"
+        });
+        return serde_json::json!({"content": review.to_string()});
+    }
+    let messages = body["messages"].as_array().cloned().unwrap_or_default();
+    let since_user = messages
+        .iter()
+        .rev()
+        .take_while(|m| m["role"] != "user")
+        .filter(|m| m["role"] == "tool")
+        .count();
+    if since_user < 2 {
+        let n = since_user + 1;
+        return serde_json::json!({"tool_calls": [{"index": 0, "id": format!("r{n}"),
+            "type": "function", "function": {"name": "read_file",
+            "arguments": format!("{{\"path\":\"note{n}.txt\"}}")}}]});
+    }
+    serde_json::json!({"content": "ok"})
+}
+
+/// One message to the line chat with `env` set; its stderr and every
+/// request the model got.
+fn read_notes(tag: &str, env: &[(&str, &str)]) -> (oscar_testkit::TempDir, String, Log) {
+    let dir = setup(tag);
+    for n in 1..=2 {
+        std::fs::write(dir.join("ws").join(format!("note{n}.txt")), "a note\n").unwrap();
+    }
+    let (url, log) = serve(note_reader);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_oscar"));
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &*dir)
+        .env("OSCAR_HOME", dir.join("home"))
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", &url)
+        .env("OSCAR_MODEL", "fake")
+        .env("OSCAR_REVIEW_MEMORY_EVERY", "0")
+        .args([
+            "--workspace",
+            dir.join("ws").to_str().unwrap(),
+            "--line",
+            "chat",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let mut child = cmd.spawn().unwrap();
+    writeln!(child.stdin.as_mut().unwrap(), "read my notes").unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (dir, String::from_utf8_lossy(&out.stderr).to_string(), log)
+}
+
+fn skill_reviews(log: &Log) -> usize {
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter(|b| system_of(b).contains(SKILL_REVIEW))
+        .count()
+}
+
+#[test]
+fn the_skill_review_runs_at_the_end_of_the_turn_after_n_tool_steps() {
+    // Two tool steps, interval 2: reviewed once, the skill written at once
+    // and the chat told; the conversation itself never carries a word
+    // about skills.
+    let (dir, stderr, log) = read_notes("skills-due", &[("OSCAR_CREATION_NUDGE_INTERVAL", "2")]);
+    assert_eq!(skill_reviews(&log), 1, "{stderr}");
+    assert!(dir.join("home/skills/note-reading/SKILL.md").is_file());
+    assert!(
+        stderr.contains("created the skill note-reading"),
+        "{stderr}"
+    );
+    for body in log.lock().unwrap().iter() {
+        if system_of(body).contains(SKILL_REVIEW) {
+            continue;
+        }
+        for message in body["messages"].as_array().unwrap().iter().skip(1) {
+            let text = message["content"].to_string();
+            assert!(
+                !text.contains("skill_manage") && !text.contains("reusable skill"),
+                "nothing about skills in the conversation: {text}"
+            );
+        }
+    }
+
+    // 0: never.
+    let (dir, _, log) = read_notes("skills-off", &[("OSCAR_CREATION_NUDGE_INTERVAL", "0")]);
+    assert_eq!(skill_reviews(&log), 0);
+    assert!(!dir.join("home/skills/note-reading").exists());
+
+    // Not due yet: two steps of three.
+    let (_, _, log) = read_notes("skills-early", &[("OSCAR_CREATION_NUDGE_INTERVAL", "3")]);
+    assert_eq!(skill_reviews(&log), 0);
+
+    // The older name still works; the new one wins when both are set.
+    let (_, _, log) = read_notes("skills-old-name", &[("OSCAR_REVIEW_SKILL_AFTER", "2")]);
+    assert_eq!(skill_reviews(&log), 1);
+    let (_, _, log) = read_notes(
+        "skills-both",
+        &[
+            ("OSCAR_CREATION_NUDGE_INTERVAL", "0"),
+            ("OSCAR_REVIEW_SKILL_AFTER", "2"),
+        ],
+    );
+    assert_eq!(skill_reviews(&log), 0);
+
+    // Skills off for the line chat: no review.
+    let (_, _, log) = read_notes(
+        "skills-not-offered",
+        &[
+            ("OSCAR_CREATION_NUDGE_INTERVAL", "2"),
+            ("OSCAR_TOOLS_CLI", "-skills"),
+        ],
+    );
+    assert_eq!(skill_reviews(&log), 0);
 }

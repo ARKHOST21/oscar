@@ -255,9 +255,11 @@ fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
                     proposal.name
                 ));
             }
-            if current.origin != Origin::Agent {
+            // Any skill of the user's folder (accepting is the user's
+            // decision; a locked one was refused above).
+            if !matches!(current.origin, Origin::Agent | Origin::User) {
                 return Err(format!(
-                    "'{}' is not agent-managed (origin {:?}); patch requires explicit authorship",
+                    "'{}' is not in your skill folder (origin {:?}) and is not Oscar's to modify",
                     proposal.name, current.origin
                 ));
             }

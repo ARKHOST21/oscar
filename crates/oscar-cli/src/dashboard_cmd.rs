@@ -1460,7 +1460,16 @@ impl oscar_dashboard::Backend for DashBackend {
         let cost = record_turn(&self.store, &session, &model, out.usage);
         // The first exchange gets a title, in the background.
         crate::titles::after_turn(cfg, provider.clone(), &model, &self.store, &session, None);
-        reviewer(cfg, provider, &model).after_turn(&session, out.messages, None);
+        reviewer(cfg, provider, &model).after_turn(
+            &session,
+            out.messages,
+            crate::toolsets::offers(
+                cfg,
+                crate::toolsets::Surface::Tui,
+                crate::learning::SKILL_TOOL,
+            ),
+            None,
+        );
         Ok(ChatReply {
             session,
             text: mask_text(&out.text),

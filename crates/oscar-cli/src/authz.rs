@@ -150,9 +150,9 @@ pub(crate) fn refusal(prefix: &str, name: &str) -> String {
     format!("{prefix}{name} is for admins of this bot; ask one of them.")
 }
 
-/// `learn` only proposes a skill, which anyone allowed may do, unless
-/// `skill_review_apply = direct` makes it write the skill at once: then it
-/// is for admins.
+/// `learn` writes the skill at once (`skill_review_apply = direct`, the
+/// default): then it is for admins. With `propose` it only proposes a
+/// skill, which anyone allowed may do.
 pub(crate) fn learn_refusal(prefix: &str, admin: bool, direct: bool) -> Option<String> {
     (direct && !admin).then(|| {
         format!(
@@ -258,5 +258,28 @@ mod tests {
         let no = learn_refusal("!", false, true).expect("refused");
         assert!(no.starts_with("!learn") && no.contains("admins"), "{no}");
         assert!(refusal("!", "model").starts_with("!model is for admins"));
+    }
+
+    #[test]
+    fn learn_is_for_admins_by_default_and_for_everyone_allowed_with_propose() {
+        let home = oscar_testkit::TempDir::new("authz-learn");
+        let direct = || crate::learning::applies_directly(&home);
+        // Nothing set: writes are direct, so only admins learn.
+        assert!(direct());
+        assert!(learn_refusal("!", false, direct()).is_some());
+        assert_eq!(learn_refusal("!", true, direct()), None);
+        std::fs::write(
+            home.join("config.toml"),
+            "skill_review_apply = \"propose\"\n",
+        )
+        .unwrap();
+        assert!(!direct());
+        assert_eq!(learn_refusal("!", false, direct()), None);
+        std::fs::write(
+            home.join("config.toml"),
+            "skill_review_apply = \"direct\"\n",
+        )
+        .unwrap();
+        assert!(learn_refusal("!", false, direct()).is_some());
     }
 }

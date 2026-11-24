@@ -250,7 +250,7 @@ pub fn security_change(args: &[String]) -> Option<String> {
 }
 
 /// A shell word as the shell would read it: backslash escapes removed.
-fn unescape(word: &str) -> String {
+pub(crate) fn unescape(word: &str) -> String {
     let mut out = String::with_capacity(word.len());
     let mut chars = word.chars();
     while let Some(c) = chars.next() {

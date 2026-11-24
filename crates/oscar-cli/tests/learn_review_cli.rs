@@ -189,6 +189,12 @@ fn oscar_learn_makes_a_knowledge_base_from_a_large_file_and_writes_directly_when
         vec![paragraph.as_str(); 30].join("\n\n"),
     )
     .unwrap();
+    // Proposals first (writing at once is the default, below).
+    std::fs::write(
+        dir.join("home/config.toml"),
+        "skill_review_apply = \"propose\"\n",
+    )
+    .unwrap();
     let (ok, out, err) = oscar(&dir, &url, &["learn", "handbook.md", "the rules"]);
     assert!(ok, "{out}{err}");
     assert!(out.contains("a new skill `big-handbook`"), "{out}");
@@ -233,6 +239,24 @@ fn oscar_learn_makes_a_knowledge_base_from_a_large_file_and_writes_directly_when
         history.contains("create") && history.contains("learn"),
         "{history}"
     );
+
+    // Nothing set: written at once too, here as an update of the agent's
+    // own skill, in the ledger, and rolled back from there.
+    std::fs::remove_file(dir.join("home/config.toml")).unwrap();
+    let (ok, out, err) = oscar(
+        &dir,
+        &url,
+        &["learn", "expenses over 500 need a second approver"],
+    );
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("an update to `expense-filing`"), "{out}");
+    assert!(out.contains("Written at once"), "{out}");
+    assert!(!out.contains("Proposed as"), "{out}");
+    let (_, history, _) = oscar(&dir, &url, &["skills", "history", "expense-filing"]);
+    assert!(history.contains("edit"), "{history}");
+    let (ok, out, err) = oscar(&dir, &url, &["skills", "rollback", "expense-filing"]);
+    assert!(ok, "{out}{err}");
+    assert!(dir.join("home/skills/expense-filing/SKILL.md").is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -255,9 +279,10 @@ fn the_line_chat_learns_curates_loads_bundles_and_starts_a_reviewer() {
         "---\nname: everywhere\ndescription: Use it anywhere at all.\nauthor: Oscar\n---\n# x\n\n## When to Use\n\nSKILL-TEXT-7\n",
     )
     .unwrap();
+    // `/learn` proposes here (writing at once is the default).
     std::fs::write(
         dir.join("home/config.toml"),
-        "[bundles.ship]\nskills = [\"everywhere\"]\n",
+        "skill_review_apply = \"propose\"\n[bundles.ship]\nskills = [\"everywhere\"]\n",
     )
     .unwrap();
     let mut child = base(&dir, &url)
@@ -520,9 +545,11 @@ fn a_chat_gateway_learns_loads_bundles_and_keeps_the_curator_for_admins() {
         "---\nname: everywhere\ndescription: Use it anywhere at all.\nauthor: Oscar\n---\n# x\n\n## When to Use\n\nSKILL-TEXT-9\n",
     )
     .unwrap();
+    // With proposals anyone allowed may `!learn`.
+    let bundles = "[bundles.ship]\nskills = [\"everywhere\"]\n";
     std::fs::write(
         dir.join("home/config.toml"),
-        "[bundles.ship]\nskills = [\"everywhere\"]\n",
+        format!("skill_review_apply = \"propose\"\n{bundles}"),
     )
     .unwrap();
     let token = hs.login(OSCAR, "OSCARDEV");
@@ -546,8 +573,16 @@ fn a_chat_gateway_learns_loads_bundles_and_keeps_the_curator_for_admins() {
     let curator = reply(&hs, "!curator", &log);
     let bundle = reply(&hs, "!bundle ship hello there", &log);
     let outside = reply(&hs, "!learn /etc/hostname", &log);
+    // Writing at once (the default) makes `!learn` an admin's.
+    std::fs::write(dir.join("home/config.toml"), bundles).unwrap();
+    let direct = reply(&hs, "!learn filing an expense: attach the receipt", &log);
     let _ = child.kill();
     let _ = child.wait();
+    assert!(
+        direct.starts_with("!learn writes skills at once here") && direct.contains("admins"),
+        "{direct}"
+    );
+    assert!(!dir.join("home/skills/expense-filing").exists());
     assert!(
         learned.contains("a new skill `expense-filing`"),
         "{learned}"

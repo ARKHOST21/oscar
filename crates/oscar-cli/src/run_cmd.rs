@@ -705,16 +705,19 @@ async fn run(
         println!();
     }
 
-    // Implicit reviewer: off with OSCAR_REVIEW=0. It only writes proposals.
-    let review_on = std::env::var("OSCAR_REVIEW")
-        .map(|v| v != "0")
-        .unwrap_or(true);
-    if review_on
+    // The skill review on the chats' count (`creation_nudge_interval`),
+    // when someone watches; a run nobody watches is never reviewed.
+    if pace == crate::tuning::Pace::Attended
         && !was_interrupted
-        && outcome.turns >= 2
-        && let Err(e) = crate::maybe_review(cfg, reviewer.clone(), &model, &outcome.messages).await
+        && let Some(note) = crate::reviewer(cfg, reviewer.clone(), &model)
+            .skill_review_when_due(
+                &session,
+                &outcome.messages,
+                toolsets::offers(cfg, toolsets::Surface::Cli, crate::learning::SKILL_TOOL),
+            )
+            .await
     {
-        eprintln!("[review] skipped: {e}");
+        eprintln!("[review] {}", crate::visible_inline(&note));
     }
 
     let cost = crate::record_turn(&store, &session, &model, outcome.usage);

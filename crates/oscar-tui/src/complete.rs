@@ -178,7 +178,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "/learn",
         args: "<url|path|text>",
-        help: "turn a source into a skill proposal (a large one gets reference files)",
+        help: "turn a source into a skill, written at once or proposed (a large one gets reference files)",
     },
     Command {
         name: "/review",

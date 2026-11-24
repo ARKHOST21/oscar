@@ -251,7 +251,9 @@ fn the_dry_run_shows_everything_and_writes_nothing() {
     assert!(all.contains("Oscar keeps asking"), "{all}");
     assert!(all.contains("+ time (command uvx)"), "{all}");
     assert!(
-        all.contains("GITHUB_PERSONAL_ACCESS_TOKEN not copied"),
+        all.contains(
+            "env GITHUB_PERSONAL_ACCESS_TOKEN now reads ${MCP_GITHUB_GITHUB_PERSONAL_ACCESS_TOKEN}"
+        ),
         "{all}"
     );
     assert!(all.contains("old: not copied: disabled"), "{all}");
@@ -326,11 +328,12 @@ fn apply_merges_without_keys_and_never_loosens_approvals() {
     let mcp: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(env.home.join("mcp.json")).unwrap()).unwrap();
     assert_eq!(mcp["servers"]["time"]["command"], "uvx");
-    assert!(
-        mcp["servers"]["github"]["env"]
-            .get("GITHUB_PERSONAL_ACCESS_TOKEN")
-            .is_none()
+    // The secret stays out of mcp.json: the env reads it from credentials.env.
+    assert_eq!(
+        mcp["servers"]["github"]["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"],
+        "${MCP_GITHUB_GITHUB_PERSONAL_ACCESS_TOKEN}"
     );
+    assert!(!mcp.to_string().contains(GH_PAT));
     assert_eq!(mcp["servers"]["github"]["env"]["LOG_LEVEL"], "info");
     assert_eq!(
         mcp["servers"]["notion"]["headers"]["Authorization"],
@@ -412,10 +415,14 @@ fn keys_move_only_with_keys_and_never_the_token_file() {
     assert!(
         !creds.contains(OAUTH_TOKEN) && !creds.contains("nous-xyz") && !creds.contains("RANDOM")
     );
+    assert!(
+        creds.contains(&format!("MCP_GITHUB_GITHUB_PERSONAL_ACCESS_TOKEN={GH_PAT}")),
+        "consented: the server's token moves to credentials.env"
+    );
     let mcp = std::fs::read_to_string(env.home.join("mcp.json")).unwrap();
     assert!(
-        mcp.contains(GH_PAT),
-        "consented: the server keeps its token (mcp.json is 0600)"
+        !mcp.contains(GH_PAT) && mcp.contains("${MCP_GITHUB_GITHUB_PERSONAL_ACCESS_TOKEN}"),
+        "mcp.json keeps only the reference: {mcp}"
     );
     assert_eq!(
         std::fs::metadata(env.home.join("mcp.json"))
@@ -446,4 +453,160 @@ fn the_default_folder_is_used_when_present() {
     // The folder's own path is the only place its name may appear.
     let path = env.root.join("user/.hermes").canonicalize().unwrap();
     clean(&all.replace(path.to_str().unwrap(), "<from>"));
+}
+
+// ---- Side-task models (the previous agent's `auxiliary:` section) ----------
+
+const SIDE_CONFIG: &str = r#"
+model:
+  default: glm-5.3
+  provider: opencode-go
+auxiliary:
+  vision:      {provider: opencode-go, model: glm-5.3-flash, timeout: 120, reasoning_effort: none}
+  compression: {provider: opencode-go, model: glm-5.3-flash, timeout: 120, reasoning_effort: high}
+  approval:    {provider: mystery-cloud, model: m1, timeout: 30}
+  title_generation: {provider: deepseek, model: deepseek-flash}
+  curator:     {provider: openrouter, model: google/gemini-3-flash}
+  skills_hub:  {provider: opencode-go, model: glm-5.3-flash}
+  mcp:         {provider: opencode-go, model: glm-5.3-flash}
+  monitor:     {provider: mystery-cloud, model: m2}
+  web_extract: {provider: auto, model: ""}
+"#;
+
+/// Oscar's own config.toml before the import: comments, a side model of its
+/// own, and a table.
+const OSCAR_CONFIG: &str = "# My Oscar settings.\n\
+# Titles stay on OpenRouter.\n\
+title_model = \"openrouter:google/gemini-3-flash\"   # keep this one\n\
+\n\
+[models.\"openrouter:google/gemini-3-flash\"]\n\
+# a per-model note\n\
+context_window = 1000000\n";
+
+impl Env {
+    /// A previous home holding only `config.yaml`, and Oscar's config.toml.
+    fn side_models(tag: &str) -> Self {
+        let root = oscar_testkit::TempDir::new(&format!("import-{tag}"));
+        std::fs::create_dir_all(root.join("user")).unwrap();
+        std::fs::create_dir_all(root.join("bundled")).unwrap();
+        let env = Self {
+            home: root.join("oscar-home"),
+            prev: root.join("previous"),
+            root,
+        };
+        write(&env.prev.join("config.yaml"), SIDE_CONFIG);
+        write(&env.home.join("config.toml"), OSCAR_CONFIG);
+        env
+    }
+}
+
+/// The value of a top-level `key = "value"` line.
+fn value_of(config: &str, key: &str) -> Option<String> {
+    config.lines().find_map(|line| {
+        let (k, v) = line.split_once('=')?;
+        (k.trim() == key).then(|| v.split('"').nth(1).unwrap_or_default().to_string())
+    })
+}
+
+#[test]
+fn the_dry_run_lists_the_side_models() {
+    let env = Env::side_models("side-dry");
+    let out = env.import(&[]);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    clean(&all);
+    for line in [
+        "+ aux_model = \"opencode-go:glm-5.3-flash\"",
+        "+ vision_model = \"opencode-go:glm-5.3-flash\"",
+        "+ review_model = \"openrouter:google/gemini-3-flash\"",
+        "title_model: Oscar keeps `openrouter:google/gemini-3-flash` (your previous agent used \
+         `deepseek:deepseek-flash` for title_generation)",
+        "left unset to follow aux_model (your previous agent used the same model): \
+         compression_model",
+        "side task approval (mystery-cloud:m1) left out: Oscar has no provider `mystery-cloud`",
+        "side tasks not used by Oscar, left out: mcp, monitor and skills_hub",
+        "side-task reasoning_effort not carried over (compression: high, vision: none)",
+        "side-task timeouts not carried over (approval, compression and vision)",
+    ] {
+        assert!(all.contains(line), "missing `{line}`:\n{all}");
+    }
+    for absent in [
+        "+ title_model",
+        "+ compression_model",
+        "+ approval_model",
+        "web_extract",
+    ] {
+        assert!(!all.contains(absent), "`{absent}`:\n{all}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(env.home.join("config.toml")).unwrap(),
+        OSCAR_CONFIG,
+        "the dry run wrote config.toml"
+    );
+}
+
+#[test]
+fn apply_writes_the_side_models_and_keeps_comments_and_own_values() {
+    let env = Env::side_models("side-apply");
+    let out = env.import(&["--apply"]);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    clean(&all);
+    let config = std::fs::read_to_string(env.home.join("config.toml")).unwrap();
+    for (key, want) in [
+        ("aux_model", "opencode-go:glm-5.3-flash"),
+        ("vision_model", "opencode-go:glm-5.3-flash"),
+        ("review_model", "openrouter:google/gemini-3-flash"),
+        ("provider", "opencode-go"),
+        // Oscar's own value is never overwritten.
+        ("title_model", "openrouter:google/gemini-3-flash"),
+    ] {
+        assert_eq!(value_of(&config, key).as_deref(), Some(want), "{config}");
+    }
+    // Nothing for a task that follows aux_model, or whose provider Oscar
+    // does not have.
+    for key in ["compression_model", "approval_model"] {
+        assert_eq!(value_of(&config, key), None, "{key}: {config}");
+    }
+    assert!(!config.contains("mystery"), "{config}");
+    // What the owner wrote survives the write.
+    for kept in [
+        "# My Oscar settings.\n# Titles stay on OpenRouter.\n",
+        "title_model = \"openrouter:google/gemini-3-flash\"   # keep this one\n",
+        "[models.\"openrouter:google/gemini-3-flash\"]\n# a per-model note\ncontext_window = 1000000\n",
+    ] {
+        assert!(config.contains(kept), "lost `{kept}`:\n{config}");
+    }
+    // New top-level keys go above the first table.
+    let table = config.find("[models.").unwrap();
+    assert!(config.find("aux_model").unwrap() < table, "{config}");
+
+    // A second import has nothing left to set.
+    let again = text(&env.import(&["--apply"]));
+    assert!(
+        !again.contains("+ aux_model") && !again.contains("+ vision_model"),
+        "{again}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(env.home.join("config.toml")).unwrap(),
+        config
+    );
+
+    // The doctor reads what was written.
+    let out = env
+        .oscar()
+        .args(["--workspace", env.root.join("user").to_str().unwrap()])
+        .args([
+            "--allow-home-workspace",
+            env.root.join("user").to_str().unwrap(),
+        ])
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let doctor = text(&out);
+    assert!(
+        doctor.contains("vision_model opencode-go:glm-5.3-flash")
+            && doctor.contains("compression_model opencode-go:glm-5.3-flash"),
+        "{doctor}"
+    );
 }

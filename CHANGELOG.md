@@ -17,8 +17,48 @@ change things in ways that need you to act; its entry says how).
   checked afterwards (private, cloud metadata, blocked or unreported: no
   text). When Firecrawl fails, the built-in fetcher tries once and the
   result says so.
+- `oscar doctor` has a `learning` line: when the skill and memory reviews
+  run and whether skill changes are written at once or proposed.
+- `oscar import` brings over the models your previous agent used for side
+  tasks. The `provider:model` most of them shared becomes `aux_model`;
+  image descriptions, summaries, titles, the approval judge and background
+  reviews (its curator) get `vision_model`, `compression_model`,
+  `title_model`, `approval_model` and `review_model` where theirs differed.
+  As with the other settings, only keys config.toml does not have yet are
+  written (its comments kept), each shown in the dry run and checked like
+  `oscar config set`. Providers Oscar does not have, side tasks it has no
+  setting for, and per-task reasoning and timeouts are listed as left out.
+- A local MCP server's `args` and `env` values may use `${NAME}` (from the
+  environment or credentials.env), like a remote server's headers, so its
+  key stays out of mcp.json; an untrusted server reads only
+  `MCP_<SERVER>_*`. `oscar import` now turns a server's secret environment
+  value into such a reference (the value goes to credentials.env with
+  `--keys`) instead of leaving it out.
+  See [getting started](docs/getting-started.md#coming-from-another-agent).
 
 ### Changed
+- A shell command that reads a secret store always asks a human, in every
+  approval mode (auto and smart included), whatever the rules; with nobody
+  to ask it is refused. Secret stores: other agents' key files (`.env`,
+  `auth.json` and credential files in their home folders,
+  `~/.claude/.credentials.json`, `~/.claude.json`, `~/.codex/auth.json`,
+  `~/.config/gh/hosts.yml`), SSH private keys, `~/.aws/credentials`,
+  `~/.netrc`, `~/.docker/config.json`, `~/.kube/config`,
+  `~/.git-credentials`, `~/.pgpass`, `~/.npmrc`, `~/.pypirc`, GnuPG private
+  keys, and `.env` files outside the workspace; reading Oscar's own
+  `credentials.env`, `matrix.env` or `*-secret` files, in any of its homes,
+  is refused outright. Reading covers `cat`, `grep`, `head`, `cut`,
+  `base64`, `cp`, `tar`, `source`, `< file`, paths in `python -c` code and
+  more, however the path is written (`~`, `$HOME`, a variable, `cd`, a glob
+  such as `~/.ssh/*`) and wherever it sits (`$( … )`, `sh -c`, `env`,
+  `sudo`). The prompt names the file and what it
+  holds, never its contents. Listing names (`ls`, `stat`, `find`) and using
+  a key (`ssh -i`) are judged as before, and so is a `.env` file in the
+  workspace. Sending one by `curl`/`wget` is refused, and the file tools do
+  not read them. The model is told never to print secrets or any part of
+  them, and to prefer the `task` tool and `vision_analyze` over starting
+  another oscar from the shell. See [secret
+  stores](docs/approvals-and-sandbox.md#secret-stores-reading-keys-always-asks).
 - Chat gateways: the activity message shows what each call does. In
   `progress = all` and `new` a command appears in a code block (its first
   line, cut at `tool_preview_length` characters, default 40) and any other
@@ -29,6 +69,34 @@ change things in ways that need you to act; its entry says how).
   "Let me check the config:" is followed by the commands it introduces;
   `cleanup_progress` removes all of the turn's activity messages. See
   [tool activity](docs/chat-gateways.md#tool-activity).
+- **Skills are learned at once by default.** The background skill review
+  and `/learn` now create or patch the skill right away through
+  `skill_manage` (`skill_review_apply = "direct"` is the default): the same
+  lint and skill scan, locked skills never touched, every change in the
+  skill ledger (`oscar skills history`, `oscar skills rollback <name>`
+  undoes it), and a short notice in the conversation saying what was
+  created or updated (as `review_notice` says). To keep deciding every
+  change yourself, set `skill_review_apply = "propose"`: proposals and
+  `/accept` / `!accept` work as before. Since `!learn` now writes skills,
+  it is for the bot's admins unless writes are set to `propose`. Reviews,
+  `/learn` and accepted proposals may improve any unlocked skill in your
+  folder (one you wrote, adopted or imported, or the agent's own); lock a
+  skill (`oscar skills lock <name>`) to keep them off it.
+- **One trigger for the skill review: `creation_nudge_interval`** (default
+  10; 0 turns it off). The review runs at the end of a turn once that many
+  tool-calling steps passed since the last skill review or the last
+  `skill_manage` call, counting only where the skills tools are offered;
+  nothing is added to the conversation. `review_skill_after` is its older
+  name and still works; when both are set, `creation_nudge_interval` wins
+  (with one warning). `oscar run` on a terminal follows the same count
+  instead of reviewing after every run, and a run from a script, like
+  scheduled jobs and the HTTP API, is no longer reviewed.
+- The skill review aims for an update whenever a session had reusable work
+  (a technique that worked, a correction or preference you stated, a skill
+  that proved wrong): it first extends the skill that was in play (it is
+  shown the skill's current text), then adds a support file
+  (`references/<topic>.md`) under it, and only then makes a new skill named
+  for the class of task.
 
 ## [0.1.0] - 2026-11-24
 

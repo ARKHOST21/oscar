@@ -158,7 +158,7 @@ use std::sync::{Arc, Mutex};
 #[command(
     name = "oscar",
     version,
-    about = "Oscar Agent — local-first agent runtime"
+    about = "Oscar Agent — a local AI agent"
 )]
 struct Cli {
     /// Workspace root. Defaults to the current directory.

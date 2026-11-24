@@ -1,6 +1,6 @@
 # Oscar Agent
 
-A local-first AI agent in Rust, extensible in Lua: a terminal chat, one-shot
+A local AI agent in Rust, extensible in Lua: a terminal chat, one-shot
 runs, and chat gateways (Matrix with end-to-end encryption, Telegram and
 Discord, in one process or as a system service), with tools that
 run in a sandbox behind an approval gate, durable sessions, long-term memory,

@@ -9,7 +9,7 @@ change things in ways that need you to act; its entry says how).
 
 ## [0.1.0] - 2026-11-24
 
-The first release. Oscar is a local-first AI agent: one static binary for
+The first release. Oscar is a local AI agent: one static binary for
 Linux (x86_64 and aarch64) with no Python, Node or package manager needed,
 extensible in Lua, with a terminal chat, one-shot runs, chat gateways and an
 API, tools that run behind an approval gate in the sandbox you choose,

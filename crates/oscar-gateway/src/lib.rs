@@ -3506,8 +3506,15 @@ impl Gateway {
         match access.admit(inbound) {
             Admission::Ignored(_) => return Ok(None),
             Admission::Refused(reason) => {
-                if let Some(event_id) = &inbound.event_id {
-                    self.refuse(inbound, event_id, reason).await?;
+                // Best effort: a room Oscar may not post in must not turn a
+                // stranger's message into an error.
+                if let Some(event_id) = &inbound.event_id
+                    && let Err(e) = self.refuse(inbound, event_id, reason).await
+                {
+                    eprintln!(
+                        "{}: could not tell {} no ({e}); ignored",
+                        inbound.platform, inbound.sender
+                    );
                 }
                 return Ok(None);
             }
@@ -3603,7 +3610,17 @@ impl Gateway {
                 return Ok(Worked::Ignored { event_id });
             }
             Admission::Refused(reason) => {
-                self.refuse(inbound, &event_id, reason).await?;
+                // Best effort: when the refusal cannot be sent (a room Oscar
+                // may not post in, the platform down), the message is
+                // ignored rather than left running for ever.
+                if let Err(e) = self.refuse(inbound, &event_id, reason).await {
+                    eprintln!(
+                        "{platform}: could not tell {} no ({e}); ignored",
+                        inbound.sender
+                    );
+                    self.ledger.mark_ignored(platform, &key)?;
+                    return Ok(Worked::Ignored { event_id });
+                }
                 self.ledger.mark_sent(platform, &key)?;
                 return Ok(Worked::Refused { event_id });
             }

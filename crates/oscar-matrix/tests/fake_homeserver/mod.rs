@@ -38,6 +38,9 @@ struct State {
     media: BTreeMap<String, (Vec<u8>, String)>,
     /// Answer the authenticated download endpoint with 404 (an older server).
     legacy_media_only: bool,
+    /// Leave out the rooms' member-count summaries (a sync after a restart,
+    /// where nothing about the members changed).
+    no_summaries: bool,
     /// Answer this many room sends with 429 `M_LIMIT_EXCEEDED` first.
     rate_limited_sends: usize,
     /// The `retry_after_ms` those answers carry (0: 200 ms).
@@ -90,6 +93,11 @@ impl FakeHomeserver {
             .tokens
             .insert(token.clone(), (user.into(), device.into()));
         token
+    }
+
+    /// Syncs carry no member counts from now on.
+    pub fn without_summaries(&self) {
+        self.state.lock().unwrap().no_summaries = true;
     }
 
     pub fn create_room(&self, room: &str, members: &[&str], encrypted: bool) {
@@ -701,7 +709,7 @@ fn route(
                 }
                 let mut entry =
                     json!({"timeline": {"events": fresh}, "state": {"events": state_events}});
-                if seen == 0 {
+                if seen == 0 && !state.no_summaries {
                     entry["summary"] = json!({"m.joined_member_count": room.members.len()});
                 }
                 join.insert(id, entry);

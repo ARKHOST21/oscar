@@ -116,6 +116,36 @@ async fn group_rooms_need_a_mention_and_private_chats_do_not() {
     assert!(dm.direct && !dm.inbound.meta.group);
 }
 
+/// A sync after a restart may carry no member counts. A group room is still
+/// a group then: Oscar asks the homeserver for its members, so a message
+/// without a mention is not answered there (and a stranger's would not be
+/// taken for a private chat). A real private chat stays one.
+#[tokio::test]
+async fn a_room_without_a_member_count_is_asked_not_guessed() {
+    let hs = FakeHomeserver::start();
+    hs.without_summaries();
+    rooms(&hs);
+    let platform = platform(&hs, MatrixSettings::default());
+    hs.inject(GROUP, YURI, "m.room.message", text("just chatting"));
+    hs.inject(GROUP, YURI, "m.room.message", text("@oscar:test: hello"));
+    hs.inject(DM, YURI, "m.room.message", text("no mention here"));
+    let incoming = platform.next(None).await.unwrap();
+    let got: Vec<(String, String, bool)> = incoming
+        .messages
+        .iter()
+        .map(|m| (m.inbound.room.clone(), m.inbound.text.clone(), m.direct))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (DM.to_string(), "no mention here".to_string(), true),
+            (GROUP.to_string(), "hello".to_string(), false),
+        ],
+        "{:#?}",
+        incoming.messages
+    );
+}
+
 #[tokio::test]
 async fn free_allowed_and_switched_rooms() {
     let hs = FakeHomeserver::start();

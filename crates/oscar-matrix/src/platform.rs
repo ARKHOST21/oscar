@@ -293,6 +293,25 @@ impl Platform for MatrixPlatform {
             batch.reactions.extend(extra.reactions);
         }
         note_members(&raw, &mut state.members);
+        // A sync after a restart may carry no summary for a room whose
+        // members did not change: ask the homeserver once, rather than
+        // taking a group room for a private chat (a stranger there would
+        // be answered instead of ignored).
+        let unknown: BTreeSet<String> = batch
+            .messages
+            .iter()
+            .map(|m| m.room.clone())
+            .filter(|room| !state.members.contains_key(room))
+            .collect();
+        for room in unknown {
+            match self.client.room_members(&room).await {
+                Ok(members) if !members.is_empty() => {
+                    state.members.insert(room, members.len() as u64);
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("matrix: members of {room}: {e}"),
+            }
+        }
         for (room, user, name) in &batch.names {
             state
                 .names

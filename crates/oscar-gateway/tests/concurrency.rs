@@ -279,6 +279,33 @@ async fn two_rooms_answer_side_by_side_while_one_turn_is_slow() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A stranger's message whose refusal cannot be sent (a room Oscar may not
+/// post in, the platform down) is ignored, never left running.
+#[tokio::test]
+async fn a_refusal_that_cannot_be_sent_leaves_the_message_ignored() {
+    let dir = tmp("refuse");
+    let db = dir.join("g.db");
+    let wire = Wire::default();
+    let gw = Gateway::new(wire.clone(), Ledger::open(&db).unwrap(), 1000);
+    queue(&Ledger::open(&db).unwrap(), vec![says("x1", "!x", "hello")]);
+    wire.down.store(true, Ordering::SeqCst);
+    let nobody = Access::default();
+    let worked = gw.work_one(&nobody, "test", &script()).await.unwrap();
+    assert!(
+        matches!(worked, Some(Worked::Ignored { ref event_id }) if event_id == "x1"),
+        "{worked:?}"
+    );
+    let ledger = Ledger::open(&db).unwrap();
+    assert_eq!(ledger.entry("test", "inbound:x1").unwrap().0, "ignored");
+    // With the platform up, a stranger is still told no.
+    wire.down.store(false, Ordering::SeqCst);
+    queue(&ledger, vec![says("x2", "!x", "hello again")]);
+    let worked = gw.work_one(&nobody, "test", &script()).await.unwrap();
+    assert!(matches!(worked, Some(Worked::Refused { .. })), "{worked:?}");
+    assert!(wire.texts().iter().any(|t| t.starts_with("Not allowed")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn a_reply_the_platform_could_not_take_is_sent_again_labelled() {
     let dir = tmp("retry");

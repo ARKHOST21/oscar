@@ -7,6 +7,19 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-11-24
+
+### Fixed
+- Matrix: a group room whose member count a sync did not carry (after a
+  restart, when nothing about its members changed) is no longer taken for
+  a private chat. Oscar asks the homeserver for its members once, so a
+  message there still needs a mention and a stranger's message is
+  ignored, as in any group room, instead of being answered "Not allowed".
+- A "Not allowed" answer that cannot be sent (a room Oscar may not post
+  in, the platform down) no longer leaves the stranger's message running
+  for ever (which also held up a restart waiting for idle): it is logged
+  and the message ignored.
+
 ## [0.1.4] - 2026-11-24
 
 ### Added
@@ -380,7 +393,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.4...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.5...main
+[0.1.5]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.4...v0.1.5
 [0.1.4]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.3...v0.1.4
 [0.1.3]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.2...v0.1.3
 [0.1.2]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.1...v0.1.2

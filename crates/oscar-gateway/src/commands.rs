@@ -425,8 +425,14 @@ pub const MENU: [(&str, &str); 56] = [
     ("deny", "Refuse what I am waiting for"),
     ("usage", "Tokens and cost for this conversation"),
     ("proposals", "Skills I proposed from our work"),
-    ("accept", "Accept a skill proposal: /accept <id>"),
-    ("reject", "Reject a skill proposal: /reject <id>"),
+    (
+        "accept",
+        "Accept skill proposals: /accept <id> [<id>…] or /accept all",
+    ),
+    (
+        "reject",
+        "Reject skill proposals: /reject <id> [<id>…] or /reject all",
+    ),
     (
         "rollback",
         "Undo my file changes: /rollback lists, /rollback <n> restores",
@@ -549,6 +555,16 @@ pub const MENU: [(&str, &str); 56] = [
 /// Whether the words after `model` are a target and its options:
 /// `--global`/`-g`, `--provider <p>`, `--reasoning <level>` (or `=value`),
 /// `reset`, and at most one other word.
+/// `all`, one word, or several proposal ids (`p-…`, spaces or commas).
+fn proposal_ids(tail: Option<&str>) -> bool {
+    let words: Vec<&str> = tail
+        .unwrap_or("")
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.len() == 1 || (words.len() > 1 && words.iter().all(|w| w.starts_with("p-")))
+}
+
 fn model_options(tail: &str) -> bool {
     let mut words = tail.split_whitespace();
     let mut targets = 0;
@@ -636,8 +652,9 @@ pub fn parse(text: &str) -> Option<RoomCommand> {
         "usage" | "cost" => RoomCommand::Usage,
         "whoami" => RoomCommand::Whoami,
         "proposals" | "proposal" if arg.is_none() => RoomCommand::Proposals,
-        "accept" if !extra => RoomCommand::Accept(arg?),
-        "reject" if !extra => RoomCommand::Reject(arg?),
+        // One id, several, or `all`; other words make it chat.
+        "accept" if proposal_ids(tail.as_deref()) => RoomCommand::Accept(tail?),
+        "reject" if proposal_ids(tail.as_deref()) => RoomCommand::Reject(tail?),
         "rollback" if !extra => RoomCommand::Rollback(arg),
         "kanban" | "board" => {
             // An action takes the rest of the line (a title, a comment);
@@ -746,11 +763,45 @@ pub fn parse(text: &str) -> Option<RoomCommand> {
             Some(_) => return None,
         },
         "reload-skills" | "reloadskills" if arg.is_none() => RoomCommand::ReloadSkills,
-        "skills" => match arg.as_deref().map(str::to_ascii_lowercase).as_deref() {
-            None | Some("list") if !extra => RoomCommand::Skills(String::new()),
-            Some("search" | "show") if extra => RoomCommand::Skills(tail.unwrap_or_default()),
-            _ => return None,
-        },
+        "skills" => {
+            // What follows the action word (`!skills approve p-1 p-2`).
+            let after = tail
+                .as_deref()
+                .and_then(|t| t.split_once(char::is_whitespace))
+                .map(|(_, rest)| rest.trim().to_string())
+                .filter(|rest| !rest.is_empty());
+            match arg.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                None | Some("list") if !extra => RoomCommand::Skills(String::new()),
+                Some("search" | "show") if extra => RoomCommand::Skills(tail.unwrap_or_default()),
+                // The proposals, in the words of the skill-approval commands.
+                Some("pending") if !extra => RoomCommand::Proposals,
+                Some("approve" | "apply") if extra && proposal_ids(after.as_deref()) => {
+                    RoomCommand::Accept(after?)
+                }
+                Some("reject" | "deny" | "drop") if extra && proposal_ids(after.as_deref()) => {
+                    RoomCommand::Reject(after?)
+                }
+                // Alone: the usage. `diff` one id; `approval` alone, on or off.
+                Some("approve" | "apply" | "reject" | "deny" | "drop") if !extra => {
+                    RoomCommand::Skills(tail.unwrap_or_default())
+                }
+                Some("diff")
+                    if after
+                        .as_deref()
+                        .is_none_or(|a| !a.contains(char::is_whitespace)) =>
+                {
+                    RoomCommand::Skills(tail.unwrap_or_default())
+                }
+                Some("approval" | "mode")
+                    if after.as_deref().is_none_or(|a| {
+                        matches!(a.to_ascii_lowercase().as_str(), "on" | "off")
+                    }) =>
+                {
+                    RoomCommand::Skills(tail.unwrap_or_default())
+                }
+                _ => return None,
+            }
+        }
         "discard" if arg.is_none() => RoomCommand::Discard,
         "memory" | "memories" => RoomCommand::Memory(tail.unwrap_or_default()),
         "verbose" | "progress" if arg.is_none() => RoomCommand::Verbose,
@@ -845,6 +896,55 @@ mod tests {
         );
         assert_eq!(parse("!accept"), None, "an id is required");
         assert_eq!(parse("!accept the offer please"), None);
+        assert_eq!(
+            parse("!accept all"),
+            Some(RoomCommand::Accept("all".into()))
+        );
+        assert_eq!(
+            parse("!accept p-1 p-2, p-3"),
+            Some(RoomCommand::Accept("p-1 p-2, p-3".into()))
+        );
+        assert_eq!(
+            parse("/reject p-1,p-2"),
+            Some(RoomCommand::Reject("p-1,p-2".into()))
+        );
+        assert_eq!(parse("!accept p-1 and the rest"), None);
+        // The skill-approval words.
+        assert_eq!(parse("!skills pending"), Some(RoomCommand::Proposals));
+        assert_eq!(
+            parse("!skills approve all"),
+            Some(RoomCommand::Accept("all".into()))
+        );
+        assert_eq!(
+            parse("/skills apply p-1 p-2"),
+            Some(RoomCommand::Accept("p-1 p-2".into()))
+        );
+        assert_eq!(
+            parse("!skills reject all"),
+            Some(RoomCommand::Reject("all".into()))
+        );
+        assert_eq!(
+            parse("!skills drop p-1"),
+            Some(RoomCommand::Reject("p-1".into()))
+        );
+        assert_eq!(
+            parse("!skills approve"),
+            Some(RoomCommand::Skills("approve".into()))
+        );
+        assert_eq!(
+            parse("!skills diff p-1"),
+            Some(RoomCommand::Skills("diff p-1".into()))
+        );
+        assert_eq!(
+            parse("!skills approval off"),
+            Some(RoomCommand::Skills("approval off".into()))
+        );
+        assert_eq!(
+            parse("!skills approval"),
+            Some(RoomCommand::Skills("approval".into()))
+        );
+        assert_eq!(parse("!skills approve whatever you think"), None);
+        assert_eq!(parse("!skills approval is annoying"), None);
         assert_eq!(parse("!rollback"), Some(RoomCommand::Rollback(None)));
         assert_eq!(
             parse("!rollback 2"),

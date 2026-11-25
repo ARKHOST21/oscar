@@ -73,7 +73,7 @@ pub fn parse_expiry(text: &str) -> Result<(u8, u16), String> {
     let text = text.trim();
     let (month, year) = match text.split_once(['/', '-', ' ']) {
         Some((m, y)) => (m.trim(), y.trim()),
-        None if text.len() == 4 => (&text[..2], &text[2..]),
+        None if text.len() == 4 && text.is_char_boundary(2) => (&text[..2], &text[2..]),
         None => return Err("give the expiry as MM/YY".into()),
     };
     let month: u8 = month
@@ -316,6 +316,12 @@ impl AddressMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expiry_with_a_multi_byte_letter_is_refused_not_a_panic() {
+        assert!(parse_expiry("aéb").is_err());
+        assert!(parse_expiry("1é2").is_err());
+    }
 
     #[test]
     fn numbers_expiries_and_codes() {

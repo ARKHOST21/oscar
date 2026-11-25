@@ -317,3 +317,46 @@ fn the_line_chat_takes_aliases_shows_the_footer_and_plans_with_read_only_tools()
     assert!(wait_exit(&mut child, &screen).success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_chat_cut_off_by_its_terminal_is_named_at_the_next_start_in_that_folder() {
+    let dir = fresh_dir("tui-hangup");
+    let model = model();
+    home_with(&dir, "approve = \"auto\"\n");
+    let (mut screen, mut child) = start(&dir, &model, &["chat"]);
+    screen.wait_for("Ask Oscar anything", Duration::from_secs(20));
+    screen.typed("remember the hangup");
+    screen.send(b"\r");
+    wait_sent("remember the hangup", Duration::from_secs(20));
+    screen.wait_for("echo: remember the hangup", Duration::from_secs(10));
+
+    // The terminal hangs up, as when an SSH connection drops.
+    let killed = std::process::Command::new("kill")
+        .args(["-HUP", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = wait_exit(&mut child, &screen);
+    assert_eq!(status.code(), Some(129), "{}", screen.text());
+    let notes = std::fs::read_to_string(dir.join("home").join("hangups.json")).unwrap();
+    let notes: Value = serde_json::from_str(&notes).unwrap();
+    let ws = std::fs::canonicalize(dir.join("ws")).unwrap();
+    let cut = notes
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(folder, _)| std::fs::canonicalize(folder).ok().as_ref() == Some(&ws))
+        .map(|(_, cut)| cut["session"].as_str().unwrap().to_string())
+        .unwrap_or_else(|| panic!("no note for the folder: {notes}"));
+    assert!(cut.starts_with("s-"), "{cut}");
+
+    // The next chat there names it and the way back, once.
+    let (mut screen, mut child) = start(&dir, &model, &["chat"]);
+    screen.wait_for("cut off when its terminal closed", Duration::from_secs(20));
+    screen.wait_for(&format!("/resume {cut}"), Duration::from_secs(5));
+    screen.send(b"\x04");
+    let status = wait_exit(&mut child, &screen);
+    assert!(status.success(), "{}", screen.text());
+    assert!(!dir.join("home").join("hangups.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

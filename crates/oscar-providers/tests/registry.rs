@@ -585,3 +585,12 @@ fn the_family_rule_knows_only_the_well_known() {
     assert_eq!(vision_rule("glm-5.3"), None);
     assert_eq!(vision_rule("kimi-k3"), None);
 }
+
+#[test]
+fn a_model_name_with_a_multi_byte_character_is_kept() {
+    for id in ProviderId::ALL {
+        for model in ["opencode-gé/x", "é", "日本/model", "opencodé", "models/é"] {
+            let _ = normalize_model(id, model);
+        }
+    }
+}

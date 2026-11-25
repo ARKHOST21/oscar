@@ -1,4 +1,4 @@
-//! Termi            .map(|c| c.contains(key))al chat commands that only show or change settings, shared by the
+//! Terminal chat commands that only show or change settings, shared by the
 //! full-screen chat and the line chat: `/history [n]`, `/version`,
 //! `/debug`, `/plugins`, `/toolsets`, `/config [key [value]]`, and the two
 //! that reach the network, `/skills …` and `/update …`.
@@ -403,6 +403,17 @@ fn show_key(home: &Path, key: &str) -> String {
 static PENDING: Mutex<Option<oscar_skills::hub::Prepared>> = Mutex::new(None);
 
 pub async fn skills(cfg: &Cfg, args: &str) -> String {
+    // The proposals: `pending`, `approve <id…|all>`, `reject …`, `diff <id>`,
+    // `approval [on|off]`.
+    if let Some(text) = crate::learning::skills_review(
+        &crate::proposals_store(cfg),
+        &crate::library(cfg),
+        &cfg.home,
+        args,
+        "/",
+    ) {
+        return visible(&text);
+    }
     let (word, rest) = split(args);
     match word {
         "" | "list" => {
@@ -427,7 +438,8 @@ pub async fn skills(cfg: &Cfg, args: &str) -> String {
             prepare(cfg, rest).await
         }
         _ => "usage: /skills [list | search <words> | show <name> | install <hub-id> | install \
-              confirm]"
+              confirm | pending | approve <id…|all> | reject <id…|all> | diff <id> | approval \
+              [on|off]]"
             .into(),
     }
 }

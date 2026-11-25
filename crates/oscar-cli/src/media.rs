@@ -527,7 +527,7 @@ async fn picture_or_file(
                 "[The user sent a file ({mime}, {}), saved at {path}.]\n{}",
                 human_size(bytes.len() as u64),
                 if caption.is_empty() {
-                    "(no caption)"
+                    NO_CAPTION
                 } else {
                     caption
                 }
@@ -537,6 +537,12 @@ async fn picture_or_file(
         Err(e) => Prepared::Reply(format!("I couldn't keep that file: {e}")),
     }
 }
+
+/// What stands for the user's words when a file or picture came alone:
+/// people often send a screenshot and say what they want next, so the
+/// model asks rather than guessing a task.
+const NO_CAPTION: &str = "(no caption: if what the user wants done with it is not clear, ask \
+                          them before doing anything)";
 
 /// A text file's contents as part of the user's message, between marker
 /// lines that name it, so the model can tell the file from what was typed.
@@ -562,7 +568,7 @@ fn inline_text(
         human_size(contents.len() as u64),
         contents.trim_end_matches('\n'),
         if caption.is_empty() {
-            "(no caption)"
+            NO_CAPTION
         } else {
             caption
         }
@@ -593,7 +599,7 @@ async fn picture(cfg: &Cfg, bytes: &[u8], media: &Media, caption: &str, model: &
         Err(_) => prepared.image.clone(),
     };
     let ask = if caption.is_empty() {
-        "(no caption)"
+        NO_CAPTION
     } else {
         caption
     };
@@ -615,7 +621,7 @@ async fn picture(cfg: &Cfg, bytes: &[u8], media: &Media, caption: &str, model: &
                 .run(
                     serde_json::json!({
                         "image_url": source,
-                        "question": "Describe this picture briefly (2-4 sentences), including any text in it."
+                        "question": "Describe this picture briefly (2-4 sentences), including any text in it. Name an app, site or product only when its name is visible in the picture."
                     }),
                     &ctx,
                 )

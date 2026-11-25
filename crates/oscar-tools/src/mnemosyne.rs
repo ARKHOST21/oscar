@@ -898,7 +898,11 @@ fn is_cjk(c: char) -> bool {
 fn strip_role(content: &str) -> &str {
     let c = content.trim();
     for prefix in ["[USER]", "[ASSISTANT]", "[IDENTITY]"] {
-        if c.len() >= prefix.len() && c[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        // `get`: a memory that starts with a multi-byte character (`Oscar’s`)
+        // has no character boundary at the prefix's length.
+        if let Some(head) = c.get(..prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+        {
             return c[prefix.len()..].trim();
         }
     }
@@ -1433,4 +1437,26 @@ fn spec_for(name: &str) -> Option<Spec> {
         ),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod utf8_tests {
+    use super::*;
+
+    #[test]
+    fn a_memory_starting_with_a_multi_byte_character_is_read() {
+        // `Oscar’s`: the apostrophe spans bytes 5 to 7, inside `[USER]`'s
+        // length; this used to abort the process.
+        for text in [
+            "Oscar’s test note about the brief.",
+            "é",
+            "日本語のメモ",
+            "[USER] Oscar’s",
+        ] {
+            let _ = tokens(text);
+        }
+        assert_eq!(strip_role("Oscar’s note"), "Oscar’s note");
+        assert_eq!(strip_role("[user] Oscar’s note"), "Oscar’s note");
+        assert!(tokens("Oscar’s test note about the brief.").contains("brief"));
+    }
 }

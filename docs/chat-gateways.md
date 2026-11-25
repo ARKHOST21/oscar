@@ -153,7 +153,7 @@ shows them in its `/` menu):
 | `learn <url\|path\|text> [what you want]` | turn a source into a skill, written at once (so for admins), or a proposal anyone allowed may ask for with `skill_review_apply = "propose"`; a large one gets reference files; paths only inside the workspace ([learning from a source](skills-and-learning.md#learning-from-a-source-learn)) |
 | `review [focus]` | an independent reviewer (read-only, a background helper) checks the recent work and the changes since this conversation started; its findings come back here |
 | `bundle [name] [prompt]` | load a bundle of skills for this message, like typing them as commands; alone, the bundles ([bundles](skills-and-learning.md#bundles)) |
-| `proposals`, `accept <id>`, `reject <id>` | skills Oscar proposed from your work |
+| `proposals`, `accept <id>`, `reject <id>` | skills Oscar proposed from your work; several ids or `all` at once (`accept all`) |
 | `memory [user]`, `memory pending`, `memory approve\|reject <id\|all>` | what Oscar remembers, and memory changes waiting for a yes when `memory_write_approval = "ask"` (deciding is for admins) ([memory](skills-and-learning.md#memory)) |
 | `rollback [n]` | list the files Oscar changed per turn, or put a turn's files back (asks first) |
 | `cron`, `cron status`, `cron run\|pause\|resume\|cancel\|remove <id>` | this chat's [scheduled jobs](scheduling.md#managing-jobs); `status` and `cancel` act at once, even during a turn |
@@ -167,6 +167,7 @@ shows them in its `/` menu):
 | `save [md\|json\|html]` | this conversation as a file, sent into the chat (Markdown by default) |
 | `insights [days]` | sessions, messages, tokens, cost, models, tools and approvals over the last 30 days (or 1-365), short |
 | `skills`, `skills search <words>`, `skills show <name>` | the skills this chat may use, read only (installing and removing stay on the command line) |
+| `skills pending`, `skills diff <id>`, `skills approve <id>` / `all`, `skills reject <id>` / `all`, `skills approval [on\|off]` | the skill proposals, as `proposals`, `accept` and `reject` do; changing `approval` is for admins |
 | `reload-skills` | this conversation sees new, changed and removed skills from its next reply on, without `new`; Telegram's `/` menu and Discord's slash commands are published again when their commands changed |
 | `queue`, `queue <text>`, `queue clear` (or `q`) | the messages waiting for the current turn to end; add one; drop them |
 | `steer <text>` (or `s <text>`) | add to what Oscar is doing, after its next step |

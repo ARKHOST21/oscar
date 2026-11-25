@@ -289,14 +289,18 @@ pub const FAILURE: &str = "[CRON_FAILURE]";
 /// Is this answer the silent marker (alone, or leading the text)?
 pub fn is_silent(text: &str) -> bool {
     let t = text.trim_start();
-    t.len() >= SILENT.len() && t[..SILENT.len()].eq_ignore_ascii_case(SILENT)
+    // `get`: no slice through a multi-byte character at the marker's length.
+    t.get(..SILENT.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(SILENT))
 }
 
 /// When the answer starts with [`FAILURE`]: what follows it (the
 /// evidence), else `None`.
 pub fn failure_marker(text: &str) -> Option<String> {
     let t = text.trim_start();
-    if t.len() >= FAILURE.len() && t[..FAILURE.len()].eq_ignore_ascii_case(FAILURE) {
+    if t.get(..FAILURE.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(FAILURE))
+    {
         let rest = t[FAILURE.len()..].trim();
         Some(if rest.is_empty() {
             "The run reported a failure without saying why.".into()
@@ -1157,6 +1161,24 @@ fn recompose(job: Option<&Job>, run: &JobRun, tz: Tz, wrap: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markers_are_read_through_multi_byte_answers() {
+        for text in [
+            "Oscar’s report",
+            "Résumé prêt",
+            "日本語の報告です。",
+            "aé",
+            "[CRON_FAILURÉ",
+        ] {
+            assert!(!is_silent(text), "{text}");
+            assert_eq!(failure_marker(text), None, "{text}");
+        }
+        assert_eq!(
+            failure_marker("[cron_failure] le disque est plein"),
+            Some("le disque est plein".into())
+        );
+    }
 
     #[test]
     fn markers_and_targets() {

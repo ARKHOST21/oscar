@@ -540,7 +540,8 @@ See [operations.md](operations.md) for each in detail.
   a source into a skill (a large one: a skill with reference files), written
   at once, or a proposal with `skill_review_apply = "propose"` (`--apply`
   accepts it at once).
-- `oscar proposals list|show <id>|accept <id>|reject <id>` — review.
+- `oscar proposals list|show <id>|accept <id>…|reject <id>…` — review;
+  accept and reject take several ids, or `all`.
 - `oscar curator status|run [--now] [--dry-run]|state|consolidate|purge
   [--days <n>] [--dry-run]` — skill lifecycle. `run --idle-hours <n>`
   pretends Oscar has been idle that long (for testing the thresholds);

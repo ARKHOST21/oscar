@@ -964,6 +964,8 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     let (provider, model) = cfg.provider()?;
     let session_skills = crate::live::session_skills(cfg, skills)?;
     let store = Arc::new(Mutex::new(Store::open(&cfg.db)?));
+    // A new session (not `-c`/`-r`): told about one a dropped terminal cut off.
+    let fresh = session.is_none();
     let session = session.unwrap_or_else(|| crate::fresh_session(&store));
     ensure_session(&store, &session, &model, cfg)?;
     // A session a chat holds comes back here (see `handoff`).
@@ -1044,15 +1046,12 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
             models: vec![chat.model.clone()],
             paths: Some(Arc::new(crate::file_refs::Paths::new(cfg))),
             skills: chat.skills.clone(),
+            proposals: Some(Arc::new(crate::learning::WaitingProposals(
+                cfg.home.join("skills").join(".proposals"),
+            ))),
             ..Default::default()
         },
     );
-    if let Some(note) = crate::model_switch::auto_note(&cfg.settings) {
-        app.notice(&note);
-    }
-    if let Some(note) = back {
-        app.notice(&note);
-    }
     chat.refresh_sessions(&mut app.completer);
     app.busy_mode = tui_mode(chat.busy);
     // The status line's fields, times beside messages, quick commands.
@@ -1068,13 +1067,24 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         .get("OSCAR_EDITOR_MODE")
         .map(|v| oscar_tui::EditorMode::parse(&v))
         .unwrap_or_default();
+    // The transcript from the store (a resumed session's conversation);
+    // the notes come after it, or the redraw would wipe them.
+    chat.redraw(&mut app);
+    if let Some(note) = crate::model_switch::auto_note(&cfg.settings) {
+        app.notice(&note);
+    }
+    if let Some(note) = crate::hangup::notice(cfg, &chat.session, fresh) {
+        app.notice(&note);
+    }
+    if let Some(note) = back {
+        app.notice(&note);
+    }
     if !skills.is_empty() {
         app.notice(&format!(
             "Skills loaded for this session: {}",
             skills.join(", ")
         ));
     }
-    chat.redraw(&mut app);
     let mut agent = Some(chat.agent(&mut app)?);
 
     // Models for `/model <Tab>`: the chat's provider's (cached or live
@@ -1174,6 +1184,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         crate::term_status::Place::Screen,
         Some(release_terminal),
     );
+    // A terminal that hangs up (SSH dropped): note the session for the next
+    // chat here (see `hangup`).
+    crate::hangup::watch(cfg);
     // What the terminal shows when no turn runs and nothing waits for you:
     // idle, done after a turn, error after a failed one.
     let mut after = crate::term_status::State::Idle;
@@ -1285,7 +1298,12 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         }
         tokio::select! {
             event = input.next() => {
-                let Some(Ok(event)) = event else { break Ok(()) };
+                let Some(Ok(event)) = event else {
+                    // The terminal is gone (quitting is an action, not
+                    // this): the next chat here says how to get back.
+                    crate::hangup::lost(chat.cfg);
+                    break Ok(());
+                };
                 match app.on_event(event) {
                     Action::None => {}
                     Action::Quit => break Ok(()),

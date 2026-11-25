@@ -114,6 +114,10 @@ pub(crate) fn admin_only(command: &RoomCommand) -> Option<&'static str> {
         // Skills belong to everyone who talks to Oscar.
         RoomCommand::Accept(_) => Some("accept"),
         RoomCommand::Reject(_) => Some("reject"),
+        // Whether skill changes wait for a human.
+        RoomCommand::Skills(args) if crate::learning::sets_skills_approval(args) => {
+            Some("skills approval")
+        }
         // Memory is shared too: deciding on a waiting change is an admin's.
         RoomCommand::Memory(args) if args.starts_with("approve") || args.starts_with("reject") => {
             Some("memory approve/reject")
@@ -258,6 +262,13 @@ mod tests {
         let no = learn_refusal("!", false, true).expect("refused");
         assert!(no.starts_with("!learn") && no.contains("admins"), "{no}");
         assert!(refusal("!", "model").starts_with("!model is for admins"));
+        // Looking at the skill approval setting is anyone's; changing it an admin's.
+        assert_eq!(admin_only(&RoomCommand::Skills("approval".into())), None);
+        assert_eq!(
+            admin_only(&RoomCommand::Skills("approval off".into())),
+            Some("skills approval")
+        );
+        assert_eq!(admin_only(&RoomCommand::Skills("diff p-1".into())), None);
     }
 
     #[test]

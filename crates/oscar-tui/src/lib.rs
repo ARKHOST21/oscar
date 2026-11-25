@@ -24,7 +24,9 @@ pub use app::{
     Status, Timestamps, ToolBody, ToolDetail, ToolState, TranscriptView, VoiceState, WorkItem,
     WorkKind, WorkState, sanitize,
 };
-pub use complete::{ALIASES, COMMANDS, Completer, PathSource, Suggestion, closest, normalize};
+pub use complete::{
+    ALIASES, COMMANDS, Completer, PathSource, ProposalSource, Suggestion, closest, normalize,
+};
 pub use ratatui;
 pub use select::{Point, RowInfo, Selection};
 pub use theme::{

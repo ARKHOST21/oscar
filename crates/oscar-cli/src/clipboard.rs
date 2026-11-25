@@ -31,6 +31,9 @@ pub struct Clipboard {
     pub wayland: bool,
     /// `DISPLAY` is set.
     pub x11: bool,
+    /// Over SSH (`SSH_CONNECTION` or `SSH_TTY`): the clipboard is on the
+    /// other computer.
+    pub ssh: bool,
 }
 
 impl Clipboard {
@@ -40,6 +43,7 @@ impl Clipboard {
             path: std::env::var_os("PATH"),
             wayland: set("WAYLAND_DISPLAY"),
             x11: set("DISPLAY"),
+            ssh: set("SSH_CONNECTION") || set("SSH_TTY"),
         }
     }
 
@@ -95,6 +99,15 @@ impl Clipboard {
             return Err(
                 "no image file on the clipboard (xsel reads text only: install xclip or \
                         wl-clipboard to paste images themselves)"
+                    .into(),
+            );
+        }
+        // A terminal passes text over SSH, never an image: say what works.
+        if tried.is_empty() && self.ssh && !self.wayland && !self.x11 {
+            return Err(
+                "over SSH the clipboard is on your own computer, and a terminal passes no \
+                 images: copy the picture here (scp shot.png <this server>:) and attach it \
+                 with /image <path>, or paste the path of an image file on this server"
                     .into(),
             );
         }
@@ -269,6 +282,7 @@ mod tests {
             path: Some(dir.as_os_str().to_owned()),
             wayland,
             x11,
+            ssh: false,
         }
     }
 
@@ -300,6 +314,16 @@ esac"#,
         // Not on Wayland: wl-paste is not asked.
         let err = clipboard(&dir, false, false).image().await.unwrap_err();
         assert!(err.contains("no clipboard tool"), "{err}");
+        // Over SSH, without a display: no install advice, the way that works.
+        let over_ssh = Clipboard {
+            ssh: true,
+            ..clipboard(&dir, false, false)
+        };
+        let err = over_ssh.image().await.unwrap_err();
+        assert!(
+            err.starts_with("over SSH") && err.contains("/image"),
+            "{err}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

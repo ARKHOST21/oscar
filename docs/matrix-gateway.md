@@ -48,7 +48,7 @@ Type `!name` (Matrix clients keep `/` for themselves): `!new` (fresh
 conversation; the old one is kept), `!status`, `!model [id]` (this room),
 `!undo`, `!retry`, `!stop` (stop what Oscar is doing), `!approve`,
 `!approve session`, `!deny`, `!usage`, `!whoami`, `!proposals` (skills Oscar
-proposed from your work), `!accept <id>`, `!reject <id>`, `!rollback`
+proposed from your work), `!accept <id>`, `!reject <id>` (several ids, or `all`), `!rollback`
 (the files Oscar changed per turn; `!rollback <n>` puts a turn's files back,
 asking in the room first), `!verbose`, `!mention`, `!sethome`, `!help` (the
 full list is in [chat-gateways.md](chat-gateways.md#in-a-chat)). Unknown

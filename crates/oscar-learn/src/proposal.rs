@@ -111,6 +111,16 @@ impl ProposalStore {
     }
 
     pub fn load(&self, id: &str) -> Result<Proposal> {
+        // A plain name only: an id never reaches outside the folder (accept
+        // and reject load first, then move the file).
+        let plain = !id.is_empty()
+            && !id.starts_with('.')
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !plain {
+            return Err(format!("no proposal '{id}'"));
+        }
         let text =
             std::fs::read_to_string(self.path(id)).map_err(|_| format!("no proposal '{id}'"))?;
         serde_json::from_str(&text).map_err(|e| e.to_string())

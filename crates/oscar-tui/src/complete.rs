@@ -202,13 +202,13 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/accept",
-        args: "<id>",
-        help: "accept a skill proposal",
+        args: "<id>… | all",
+        help: "accept skill proposals",
     },
     Command {
         name: "/reject",
-        args: "<id>",
-        help: "reject a skill proposal",
+        args: "<id>… | all",
+        help: "reject skill proposals",
     },
     Command {
         name: "/checkpoint",
@@ -357,8 +357,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/skills",
-        args: "[search <words>|show <name>|install <hub-id>|install confirm]",
-        help: "your skills; search the hubs, or fetch and scan one (installed only after confirm)",
+        args: "[search <words>|show <name>|install <hub-id>|install confirm|pending|approve <id…|all>|reject <id…|all>|diff <id>|approval on|off]",
+        help: "your skills; search the hubs, or fetch and scan one (installed only after confirm); the proposals waiting for you",
     },
     Command {
         name: "/config",
@@ -520,6 +520,13 @@ pub trait PathSource: Send + Sync + std::fmt::Debug {
     fn complete(&self, partial: &str) -> Vec<String>;
 }
 
+/// The skill proposals waiting, for `/accept <Tab>`: read when asked (the
+/// review adds them during a chat, accepting removes them).
+pub trait ProposalSource: Send + Sync + std::fmt::Debug {
+    /// Each waiting proposal: id, skill name, what it is for.
+    fn waiting(&self) -> Vec<(String, String, String)>;
+}
+
 /// Completion sources that change at runtime (models, sessions).
 #[derive(Debug, Clone, Default)]
 pub struct Completer {
@@ -544,6 +551,9 @@ pub struct Completer {
     pub quick: Vec<(String, String)>,
     /// The tools of this session, for `/tools enable|disable <Tab>`.
     pub tools: Vec<String>,
+    /// The skill proposals, for `/accept <Tab>` and friends; none: no
+    /// completion of ids.
+    pub proposals: Option<std::sync::Arc<dyn ProposalSource>>,
 }
 
 impl Completer {
@@ -551,6 +561,9 @@ impl Completer {
     /// command or nothing matches.
     pub fn suggest(&self, input: &str) -> Vec<Suggestion> {
         if let Some(found) = self.suggest_path(input) {
+            return found;
+        }
+        if let Some(found) = self.suggest_proposals(input) {
             return found;
         }
         if !input.starts_with('/') || input.contains('\n') {
@@ -680,6 +693,13 @@ impl Completer {
                     ),
                     "/subgoal" => (vec!["remove", "clear"], "the goal's sub-goals"),
                     "/diff" => (vec!["--stat"], "only the summary"),
+                    "/skills" => (
+                        vec![
+                            "list", "search", "show", "install", "pending", "approve", "reject",
+                            "diff", "approval",
+                        ],
+                        "your skills, or the proposals waiting",
+                    ),
                     _ => return Vec::new(),
                 };
                 let arg = arg.trim_start();
@@ -720,6 +740,61 @@ impl Completer {
 }
 
 impl Completer {
+    /// `/accept <Tab>`, `/reject <Tab>`, `/skills approve|reject|diff <Tab>`:
+    /// `all` and the proposals waiting, found by id or by the skill's name;
+    /// ids already typed stay, so Tab adds one more each time. `None`: not
+    /// one of those commands.
+    fn suggest_proposals(&self, input: &str) -> Option<Vec<Suggestion>> {
+        let source = self.proposals.as_ref()?;
+        let (rest, several) = if let Some(rest) = input
+            .strip_prefix("/accept ")
+            .or_else(|| input.strip_prefix("/reject "))
+        {
+            (rest, true)
+        } else {
+            let after = input.strip_prefix("/skills ")?.trim_start();
+            let (action, rest) = after.split_once(' ')?;
+            let several = match action.to_ascii_lowercase().as_str() {
+                "approve" | "apply" | "accept" | "reject" | "deny" | "drop" => true,
+                "diff" => false,
+                _ => return None,
+            };
+            (rest, several)
+        };
+        let head = &input[..input.len() - rest.len()];
+        // The words typed already, then the one being completed.
+        let (typed, partial) = match rest.rfind([' ', ',']) {
+            Some(i) => (&rest[..=i], &rest[i + 1..]),
+            None => ("", rest),
+        };
+        let done: Vec<&str> = typed.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+        if done.iter().any(|w| w.eq_ignore_ascii_case("all")) || (!several && !done.is_empty()) {
+            return Some(Vec::new());
+        }
+        let partial_lower = partial.to_ascii_lowercase();
+        let mut out = Vec::new();
+        if several && done.is_empty() && "all".starts_with(&partial_lower) && partial != "all" {
+            out.push(Suggestion {
+                replacement: format!("{head}all"),
+                label: "all".into(),
+                help: "every proposal waiting".into(),
+            });
+        }
+        for (id, name, about) in source.waiting() {
+            let fits =
+                id.starts_with(partial) || name.to_ascii_lowercase().contains(&partial_lower);
+            if done.contains(&id.as_str()) || id == partial || !fits {
+                continue;
+            }
+            out.push(Suggestion {
+                replacement: format!("{head}{typed}{id}"),
+                label: id,
+                help: format!("{name}: {}", about.chars().take(80).collect::<String>()),
+            });
+        }
+        Some(out)
+    }
+
     /// Everything the command palette (Ctrl+P, `/commands`) lists: the
     /// built-in commands, then skills and quick commands not shadowed by
     /// one, each as (what choosing it puts in the input box, label, help).
@@ -813,6 +888,61 @@ pub fn command_without_args(input: &str) -> Option<&'static Command> {
 
 #[cfg(test)]
 mod tests {
+
+    #[derive(Debug)]
+    struct Waiting;
+
+    impl ProposalSource for Waiting {
+        fn waiting(&self) -> Vec<(String, String, String)> {
+            vec![
+                (
+                    "p-1".into(),
+                    "belgian-papers".into(),
+                    "Apostille documents.".into(),
+                ),
+                (
+                    "p-2".into(),
+                    "php-sessions".into(),
+                    "Flush stale sessions.".into(),
+                ),
+            ]
+        }
+    }
+
+    #[test]
+    fn proposal_ids_complete_one_after_another() {
+        let c = Completer {
+            proposals: Some(std::sync::Arc::new(Waiting)),
+            ..Default::default()
+        };
+        let labels = |input: &str| -> Vec<String> {
+            c.suggest(input).into_iter().map(|s| s.label).collect()
+        };
+        assert_eq!(labels("/accept "), ["all", "p-1", "p-2"]);
+        // By the skill's name too.
+        let found = c.suggest("/accept bel");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].replacement, "/accept p-1");
+        assert!(
+            found[0].help.starts_with("belgian-papers: "),
+            "{}",
+            found[0].help
+        );
+        // One more each time; typed ids are not offered again.
+        let next = c.suggest("/accept p-1 ");
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].replacement, "/accept p-1 p-2");
+        assert_eq!(labels("/reject p-1,"), ["p-2"]);
+        assert!(labels("/accept all ").is_empty());
+        assert_eq!(labels("/skills approve al"), ["all"]);
+        assert_eq!(labels("/skills diff "), ["p-1", "p-2"]);
+        assert!(labels("/skills diff p-1 ").is_empty());
+        assert!(labels("/skills pending ").is_empty());
+        assert!(labels("/skills ").contains(&"approve".to_string()));
+        // Without a source, nothing.
+        assert!(Completer::default().suggest("/accept ").is_empty());
+    }
+
     use super::*;
 
     fn completer() -> Completer {

@@ -7,6 +7,51 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-11-25
+
+### Added
+- Skill proposals can be accepted or rejected several at once: `accept all`,
+  or a list of ids (`accept p-1 p-2`, commas work too), in the chat
+  (`/accept`), the chat gateways (`!accept`) and `oscar proposals accept`.
+  Before, each id had to be typed out on its own. Accepting stays yours:
+  Oscar can't accept its own proposals.
+- Tab completes proposals: after `/accept`, `/reject` or `/skills approve`
+  it offers `all` and the proposals waiting, with the skill's name and what
+  it is for; typing part of the name finds one, and Tab adds one more id
+  each time.
+- The skill-approval words work as well: `skills pending`, `skills diff
+  <id>` (the whole change and why), `skills approve <id>` or `all`, `skills
+  reject <id>` or `all`, and `skills approval on|off` (sets
+  `skill_review_apply`; in the chat gateways changing it is for admins).
+
+### Changed
+- A picture or file sent without words no longer starts a guessed task:
+  the model is told to ask what you want done with it when that isn't
+  clear. The vision model that describes pictures for models that can't see
+  names an app or site only when its name is visible.
+- A chat whose terminal goes away (an SSH connection that drops) is no
+  longer lost track of: the next chat started in that folder says the last
+  one was cut off and gives its `/resume <id>` (`oscar -c` also starts
+  there). The chat still ends as the hang-up would have; inside `tmux` or
+  `screen` it keeps running instead.
+- Ctrl+V over SSH says what works (copy the picture to the server and use
+  `/image`, or paste a path there) instead of advising a clipboard tool the
+  server can't use: a terminal passes no images.
+
+### Fixed
+- A recalled Mnemosyne memory that starts with a multi-byte character
+  (`Oscar’s note…`) no longer aborts Oscar: the chat closed and the gateway
+  restarted over and over. The same slip (cutting text at a byte inside a
+  character) is fixed where scheduled jobs' answers are checked for their
+  silent and failure markers, in model names, in the approval checks of
+  short options like `-é…`, and in card expiry dates. Thanks to
+  RockyRoad226 for finding and reporting it.
+- The full-screen chat's startup notes were wiped before they showed: the
+  model switched by `model_auto`, the note when a chat hands a session back,
+  and "Skills loaded" with `-s`. They show now.
+- A proposal id is a plain name: `accept`, `reject` and `show` refuse
+  anything that would reach outside the proposals folder.
+
 ## [0.1.10] - 2026-11-25
 
 ### Added
@@ -454,7 +499,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.10...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.11...main
+[0.1.11]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.10...v0.1.11
 [0.1.10]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.9...v0.1.10
 [0.1.9]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.8...v0.1.9
 [0.1.8]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.7...v0.1.8

@@ -45,6 +45,7 @@ mod fallback_cmd;
 mod file_refs;
 mod gateway_cmd;
 mod handoff;
+mod hangup;
 mod helpers;
 mod hooks;
 mod hooks_cmd;
@@ -400,9 +401,19 @@ enum SkillsCmd {
 #[derive(Subcommand)]
 enum ProposalsCmd {
     List,
-    Show { id: String },
-    Accept { id: String },
-    Reject { id: String },
+    Show {
+        id: String,
+    },
+    /// One or more ids, or `all`.
+    Accept {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// One or more ids, or `all`.
+    Reject {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3048,7 +3059,9 @@ fn slash_command(
                 "/accept" if !arg.is_empty() => learning::ProposalAction::Accept(arg),
                 "/reject" if !arg.is_empty() => learning::ProposalAction::Reject(arg),
                 "/accept" | "/reject" => {
-                    return Ok(Some(format!("usage: {cmd} <id> (see /proposals)")));
+                    return Ok(Some(format!(
+                        "usage: {cmd} <id> [<id>…] or {cmd} all (see /proposals)"
+                    )));
                 }
                 _ => learning::ProposalAction::List,
             };
@@ -3949,13 +3962,17 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
             );
             println!("scores: {:?}\n\n{}", p.scores, p.diff);
         }
-        ProposalsCmd::Accept { id } => {
-            let path = store.accept(&id, &lib).map_err(|e| anyhow!(e))?;
-            println!("applied {}", path.display());
+        ProposalsCmd::Accept { ids } => {
+            for id in learning::proposal_ids(&store, &ids.join(" ")).map_err(|e| anyhow!(e))? {
+                let path = store.accept(&id, &lib).map_err(|e| anyhow!(e))?;
+                println!("applied {}", path.display());
+            }
         }
-        ProposalsCmd::Reject { id } => {
-            store.reject(&id).map_err(|e| anyhow!(e))?;
-            println!("rejected {id}");
+        ProposalsCmd::Reject { ids } => {
+            for id in learning::proposal_ids(&store, &ids.join(" ")).map_err(|e| anyhow!(e))? {
+                store.reject(&id).map_err(|e| anyhow!(e))?;
+                println!("rejected {id}");
+            }
         }
     }
     Ok(())

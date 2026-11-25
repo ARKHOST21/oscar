@@ -1490,33 +1490,230 @@ pub fn proposals_command(
                         p.description.chars().take(160).collect::<String>()
                     ));
                 }
-                out.push_str("Accept with `accept <id>`, reject with `reject <id>`.");
+                out.push_str(
+                    "Accept with `accept <id>` (several ids, or `accept all`), reject with \
+                     `reject <id>` (or `reject all`).",
+                );
                 out
             }
             Err(e) => format!("could not list proposals: {e}"),
         },
-        ProposalAction::Accept(id) => match proposals.accept(id, library) {
-            Ok(path) => format!(
-                "Accepted `{id}`: {} is in your skills now.",
-                path.parent()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.display().to_string())
-            ),
-            Err(e) => format!("could not accept `{id}`: {e}"),
+        ProposalAction::Accept(arg) => match proposal_ids(proposals, arg) {
+            Err(why) => why,
+            Ok(ids) => ids
+                .iter()
+                .map(|id| match proposals.accept(id, library) {
+                    Ok(path) => format!(
+                        "Accepted `{id}`: {} is in your skills now.",
+                        path.parent()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.display().to_string())
+                    ),
+                    Err(e) => format!("could not accept `{id}`: {e}"),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
         },
-        ProposalAction::Reject(id) => match proposals.reject(id) {
-            Ok(()) => format!("Rejected `{id}`."),
-            Err(e) => format!("could not reject `{id}`: {e}"),
+        ProposalAction::Show(id) => {
+            let id = id.trim();
+            match proposals.load(id) {
+                Err(e) => format!("no proposal `{id}`: {e}"),
+                Ok(p) => {
+                    let (kind, change) = match p.kind {
+                        oscar_learn::Kind::Create => ("new", p.body.trim().to_string()),
+                        oscar_learn::Kind::Patch { .. } => ("update", p.diff.trim().to_string()),
+                    };
+                    let mut shown: String = change.chars().take(3000).collect();
+                    if change.chars().count() > 3000 {
+                        shown.push_str(&format!(
+                            "\n… (the whole proposal: {})",
+                            proposals.path(id).display()
+                        ));
+                    }
+                    let files = if p.files.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "\nWith: {}",
+                            p.files
+                                .iter()
+                                .map(|f| f.path.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    format!(
+                        "`{}` {kind} **{}**: {}\nWhy: {}{files}\n\n{shown}\n\nAccept with \
+                         `accept {}`, reject with `reject {}`.",
+                        p.id, p.name, p.description, p.rationale, p.id, p.id
+                    )
+                }
+            }
+        }
+        ProposalAction::Reject(arg) => match proposal_ids(proposals, arg) {
+            Err(why) => why,
+            Ok(ids) => ids
+                .iter()
+                .map(|id| match proposals.reject(id) {
+                    Ok(()) => format!("Rejected `{id}`."),
+                    Err(e) => format!("could not reject `{id}`: {e}"),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
         },
     }
+}
+
+/// The proposals waiting, for `/accept <Tab>` in the chats.
+#[derive(Debug)]
+pub struct WaitingProposals(pub std::path::PathBuf);
+
+impl oscar_tui::ProposalSource for WaitingProposals {
+    fn waiting(&self) -> Vec<(String, String, String)> {
+        oscar_learn::ProposalStore::new(&self.0)
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.id, p.name, p.description))
+            .collect()
+    }
+}
+
+/// The proposals an `accept`/`reject` argument names: `all` (every one
+/// waiting), or one or more ids separated by spaces or commas.
+pub fn proposal_ids(
+    proposals: &oscar_learn::ProposalStore,
+    arg: &str,
+) -> Result<Vec<String>, String> {
+    let words: Vec<&str> = arg
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() == 1 && words[0].eq_ignore_ascii_case("all") {
+        let all: Vec<String> = proposals
+            .list()
+            .map_err(|e| format!("could not list proposals: {e}"))?
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        if all.is_empty() {
+            return Err("No skill proposals are waiting.".into());
+        }
+        return Ok(all);
+    }
+    if words.is_empty() {
+        return Err("Name a proposal (`proposals` lists them), several, or `all`.".into());
+    }
+    Ok(words.into_iter().map(str::to_string).collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalAction<'a> {
     List,
+    /// One id, several (spaces or commas), or `all`.
     Accept(&'a str),
+    /// One id, several (spaces or commas), or `all`.
     Reject(&'a str),
+    /// One proposal in full: why, and the change.
+    Show(&'a str),
+}
+
+/// `skills pending | approve <id…|all> | reject <id…|all> | diff <id> |
+/// approval [on|off]` (also `apply`, `deny`, `drop`, `mode`): the skill
+/// proposals in the words of the skill-approval commands people know from
+/// other agents. `None`: not one of them (`skills` alone, `search`, …).
+pub fn skills_review(
+    proposals: &oscar_learn::ProposalStore,
+    library: &oscar_skills::Library,
+    home: &Path,
+    args: &str,
+    prefix: &str,
+) -> Option<String> {
+    let args = args.trim();
+    let (word, rest) = args
+        .split_once(char::is_whitespace)
+        .map(|(w, r)| (w, r.trim()))
+        .unwrap_or((args, ""));
+    let word = word.to_ascii_lowercase();
+    let action = match word.as_str() {
+        "pending" => ProposalAction::List,
+        "approve" | "apply" | "accept" if !rest.is_empty() => ProposalAction::Accept(rest),
+        "reject" | "deny" | "drop" if !rest.is_empty() => ProposalAction::Reject(rest),
+        "diff" if !rest.is_empty() => ProposalAction::Show(rest),
+        "approve" | "apply" | "accept" | "reject" | "deny" | "drop" => {
+            return Some(format!(
+                "usage: {prefix}skills {word} <id> [<id>…] or {prefix}skills {word} all \
+                 ({prefix}skills pending lists them)"
+            ));
+        }
+        "diff" => return Some(format!("usage: {prefix}skills diff <id>")),
+        "approval" | "mode" => return Some(skills_approval(home, rest, prefix)),
+        _ => return None,
+    };
+    Some(proposals_command(proposals, library, action))
+}
+
+/// Whether `skills approval …` arguments change the setting (rather than
+/// show it): in the chat gateways that is an admin's.
+pub fn sets_skills_approval(args: &str) -> bool {
+    let mut words = args.split_whitespace();
+    matches!(
+        words.next().map(str::to_ascii_lowercase).as_deref(),
+        Some("approval" | "mode")
+    ) && words.next().is_some()
+}
+
+/// `skills approval [on|off]`: whether skill changes wait for you
+/// (`skill_review_apply = propose`) or are written at once (`direct`);
+/// with a value, set it in config.toml.
+pub fn skills_approval(home: &Path, value: &str, prefix: &str) -> String {
+    let wanted = match value.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "on" | "true" | "yes" | "1" | "enable" | "enabled" | "propose" => Some(true),
+        "off" | "false" | "no" | "0" | "disable" | "disabled" | "direct" => Some(false),
+        other => {
+            return format!(
+                "Invalid value `{}`. Use: {prefix}skills approval on, or off.",
+                crate::visible(other)
+            );
+        }
+    };
+    if let Some(on) = wanted {
+        let mode = if on { "propose" } else { "direct" };
+        if let Err(e) = crate::config_cmd::set_key(home, "skill_review_apply", mode) {
+            return format!("not set: {e}");
+        }
+    }
+    let on = !applies_directly(home);
+    let lookup = crate::connectors::Lookup::load(home);
+    let untrusted = ReviewSettings::from_lookup(&|var: &str| lookup.get(var)).untrusted;
+    let mut out = if on {
+        format!(
+            "Skill approval is on (skill_review_apply = propose): every skill change from the \
+             skill review and {prefix}learn waits for you as a proposal ({prefix}skills pending; \
+             {prefix}skills approve <id> or all). {prefix}skills approval off writes them at once."
+        )
+    } else {
+        format!(
+            "Skill approval is off (skill_review_apply = direct): the skill review and \
+             {prefix}learn change skills at once (each change is in the ledger, so it can be \
+             rolled back). {}{prefix}skills approval on makes every change wait for you.",
+            match untrusted {
+                Untrusted::Propose => {
+                    "After web or other untrusted content a change still waits for you \
+                     (review_untrusted = propose). "
+                }
+                Untrusted::Direct => "",
+            }
+        )
+    };
+    if wanted.is_some_and(|w| w != on) {
+        out.push_str(
+            " OSCAR_SKILL_REVIEW_APPLY in the environment decides, not config.toml: change it there.",
+        );
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1776,6 +1973,107 @@ mod tests {
         );
         assert!(said.starts_with("Accepted"), "{said}");
         assert!(home.join("skills/friday-freeze/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn several_proposals_or_all_are_decided_at_once() {
+        let home = oscar_testkit::TempDir::new("proposals-batch");
+        let library = oscar_skills::Library::new(home.join("skills"));
+        let store = oscar_learn::ProposalStore::new(home.join("skills/.proposals"));
+        let propose = |id: &str, name: &str| {
+            let json = serde_json::json!({
+                "scores": {"reusability": 5, "generality": 5, "verifiability": 5, "novelty": 5},
+                "skill": {
+                    "name": name,
+                    "description": "Check the calendar before shipping.",
+                    "body": format!(
+                        "# {name}\n\n## When to Use\n\n- before any {name}\n\n## Procedure\n\n\
+                         1. Check the calendar.\n"
+                    ),
+                },
+                "rationale": "comes back",
+            })
+            .to_string();
+            let review = oscar_learn::parse(&json).unwrap();
+            let mut p = oscar_learn::to_proposal(&review, &library).unwrap();
+            p.id = id.to_string();
+            store.save(&p).unwrap();
+        };
+        let say = |action| proposals_command(&store, &library, action);
+
+        assert_eq!(
+            say(ProposalAction::Accept("all")),
+            "No skill proposals are waiting."
+        );
+        propose("p-1", "first-thing");
+        propose("p-2", "second-thing");
+        propose("p-3", "third-thing");
+        propose("p-4", "fourth-thing");
+        let list = say(ProposalAction::List);
+        assert!(list.contains("`accept all`"), "{list}");
+
+        // Several ids, with commas or spaces; an unknown one is said so.
+        let said = say(ProposalAction::Accept("p-1, p-2 p-9"));
+        assert_eq!(said.lines().count(), 3, "{said}");
+        assert!(
+            said.lines().next().unwrap().starts_with("Accepted `p-1`"),
+            "{said}"
+        );
+        assert!(
+            said.lines().nth(1).unwrap().starts_with("Accepted `p-2`"),
+            "{said}"
+        );
+        assert!(
+            said.lines()
+                .nth(2)
+                .unwrap()
+                .starts_with("could not accept `p-9`"),
+            "{said}"
+        );
+        assert!(home.join("skills/first-thing/SKILL.md").is_file());
+        assert!(home.join("skills/second-thing/SKILL.md").is_file());
+
+        // The skills words: pending, diff, reject all.
+        let review = |args: &str| skills_review(&store, &library, &home, args, "/");
+        assert!(review("pending").unwrap().contains("2 skill proposal(s)"));
+        let diff = review("diff p-3").unwrap();
+        assert!(
+            diff.contains("third-thing") && diff.contains("## When to Use"),
+            "{diff}"
+        );
+        assert!(
+            review("approve")
+                .unwrap()
+                .starts_with("usage: /skills approve")
+        );
+        assert_eq!(review("search deploy"), None);
+        assert_eq!(review(""), None);
+        let said = review("reject all").unwrap();
+        assert_eq!(said.lines().count(), 2, "{said}");
+        assert!(said.lines().all(|l| l.starts_with("Rejected")), "{said}");
+        assert!(!home.join("skills/third-thing").exists());
+        assert!(store.list().unwrap().is_empty());
+        assert_eq!(
+            say(ProposalAction::Reject(" , ")),
+            "Name a proposal (`proposals` lists them), several, or `all`."
+        );
+    }
+
+    #[test]
+    fn skills_approval_shows_and_sets_skill_review_apply() {
+        let home = oscar_testkit::TempDir::new("skills-approval");
+        let off = skills_approval(&home, "", "!");
+        assert!(off.starts_with("Skill approval is off"), "{off}");
+        assert!(off.contains("review_untrusted = propose"), "{off}");
+        let on = skills_approval(&home, "on", "!");
+        assert!(on.starts_with("Skill approval is on"), "{on}");
+        assert!(!applies_directly(&home));
+        assert!(skills_approval(&home, "off", "!").starts_with("Skill approval is off"));
+        assert!(applies_directly(&home));
+        assert!(skills_approval(&home, "maybe", "!").starts_with("Invalid value"));
+        assert!(sets_skills_approval("approval on"));
+        assert!(!sets_skills_approval("approval"));
+        assert!(!sets_skills_approval("pending"));
     }
 
     #[tokio::test]

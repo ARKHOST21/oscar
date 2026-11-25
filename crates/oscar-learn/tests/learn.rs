@@ -240,6 +240,33 @@ fn reject_removes_the_queue_entry() {
 }
 
 #[test]
+fn an_id_never_reaches_outside_the_proposals_folder() {
+    let dir = tmp("outside");
+    let lib = Library::new(dir.join("skills"));
+    let store = ProposalStore::new(dir.join("proposals"));
+    let review = parse(&review_json(
+        (5, 5, 5, 5),
+        "outside",
+        "Do something reusable.",
+        "## When to Use\n- x\n",
+    ))
+    .unwrap();
+    let proposal = to_proposal(&review, &lib).unwrap();
+    // A valid proposal file one folder up: still not one of the queue's.
+    let path = store.save(&proposal).unwrap();
+    let outside = dir.join("elsewhere.json");
+    std::fs::copy(&path, &outside).unwrap();
+    for id in ["../elsewhere", "/etc/passwd", ".hidden", "", "a/b"] {
+        assert!(store.load(id).is_err(), "{id:?} was loaded");
+        assert!(store.reject(id).is_err(), "{id:?} was rejected");
+        assert!(store.accept(id, &lib).is_err(), "{id:?} was accepted");
+    }
+    assert!(outside.exists());
+    assert!(lib.get("outside").is_err());
+    assert!(store.load(&proposal.id).is_ok());
+}
+
+#[test]
 fn accepted_and_rejected_proposals_are_kept() {
     let dir = tmp("keep");
     let lib = Library::new(dir.join("skills"));

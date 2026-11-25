@@ -440,6 +440,8 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
     let mut pending_images = images;
     let (provider, model) = cfg.provider()?;
     let store = Arc::new(Mutex::new(Store::open(&cfg.db)?));
+    // A new session (not `-c`/`-r`): told about one a dropped terminal cut off.
+    let fresh = session.is_none();
     let session = session.unwrap_or_else(|| fresh_session(&store));
     ensure_session(&store, &session, &model, cfg)?;
     // A session a chat holds comes back here (see `handoff`).
@@ -512,6 +514,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
     if let Some(note) = crate::model_switch::auto_note(&cfg.settings) {
         chat.note(&note);
     }
+    if let Some(note) = crate::hangup::notice(cfg, &chat.session, fresh) {
+        chat.note(&note);
+    }
     if let Some(note) = back {
         chat.note(&note);
     }
@@ -545,6 +550,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
             skills: chat.skills.clone(),
             quick: crate::quick_cmds::listing(cfg),
             tools: agent.tool_names(),
+            proposals: Some(Arc::new(crate::learning::WaitingProposals(
+                cfg.home.join("skills").join(".proposals"),
+            ))),
             ..Default::default()
         },
         vi: connectors::Lookup::load(&cfg.home)
@@ -572,6 +580,11 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
     // now, working during a turn, blocked while a question waits for you,
     // done or error after it, cleared on leaving (see `term_status`).
     let _status = crate::term_status::start(cfg, crate::term_status::Place::Line, None);
+    // A terminal that hangs up (SSH dropped): note the session for the next
+    // chat here (see `hangup`). Piped input has no terminal to lose.
+    if interactive {
+        crate::hangup::watch(cfg);
+    }
     loop {
         // The goal and the repeats kept in the database; those of a
         // session just opened come back.

@@ -98,7 +98,9 @@ impl VisionAnalyze {
         question: &str,
     ) -> Result<String, String> {
         let prompt = format!(
-            "Describe this image in detail, including any text in it, then answer the question.\n\n\
+            "Describe this image in detail, including any text in it, then answer the question. \
+             Name an app, site or product only when its name is visible in the image, and say \
+             when you are not sure.\n\n\
              Question: {question}"
         );
         let mut request = CompletionRequest::new(

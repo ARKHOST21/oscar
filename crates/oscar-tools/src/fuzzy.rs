@@ -200,7 +200,13 @@ pub fn ambiguous(content: &str, strategy: Strategy, spans: &[Span]) -> FindError
 
 /// 1-based line number of byte offset `at`.
 pub fn line_of(content: &str, at: usize) -> usize {
-    content[..at.min(content.len())].matches('\n').count() + 1
+    // Bytes, so an offset inside a character never panics.
+    let end = at.min(content.len());
+    content.as_bytes()[..end]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
+        + 1
 }
 
 /// The outcome of a replacement.
@@ -424,6 +430,14 @@ fn closest(content: &str, old: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_an_offset_inside_a_character_does_not_panic() {
+        let text = "é\né\n";
+        assert_eq!(line_of(text, 1), 1);
+        assert_eq!(line_of(text, 4), 2);
+        assert_eq!(line_of(text, 99), 3);
+    }
 
     #[test]
     fn exact_first_and_ambiguity_is_reported_with_lines() {

@@ -153,7 +153,11 @@ pub fn normalize_model(provider: ProviderId, model: &str) -> String {
         _ => &[spec.strip_prefix],
     };
     for prefix in prefixes.iter().filter(|p| !p.is_empty()) {
-        if model.len() > prefix.len() && model[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        if model.len() > prefix.len()
+            && model
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
             return model[prefix.len()..].to_string();
         }
     }

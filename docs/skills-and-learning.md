@@ -378,8 +378,14 @@ never slows a turn down:
   **proposal**, which never applies itself. Decide with `oscar proposals
   list`, `show <id>`, `accept <id>`, `reject <id>`; in the chat with
   `/proposals`, `/accept <id>`, `/reject <id>`; in chat gateways with
-  `!proposals`, `!accept <id>`, `!reject <id>`. `direct` (the default)
-  brings the writes back; a value that is neither proposes.
+  `!proposals`, `!accept <id>`, `!reject <id>`. Each takes several ids at
+  once (`accept p-1 p-2`, or with commas) or `all` for every proposal
+  waiting (`/accept all`, `oscar proposals accept all`), and the chats
+  also take `skills pending`, `skills diff <id>`, `skills approve <id>` or
+  `all`, `skills reject <id>` or `all`, and `skills approval on|off` (which
+  sets this). `direct` (the default) brings the writes back; a value that
+  is neither proposes. Accepting is always yours: Oscar can't accept its
+  own proposals.
 - `oscar run` on a terminal gets the same skill review when its steps
   reach the interval (it waits for it and prints the notice); from a
   script it gets none.

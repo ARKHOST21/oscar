@@ -189,7 +189,7 @@ pub fn exfiltration(base: &str, args: &[String], guard: &PathGuard) -> Option<St
             _ if arg.len() > 2
                 && !arg.starts_with("--")
                 && arg.starts_with('-')
-                && matches!(&arg[..2], "-d" | "-F" | "-T") =>
+                && matches!(arg.get(..2), Some("-d" | "-F" | "-T")) =>
             {
                 (arg[..2].to_string(), Some(arg[2..].to_string()))
             }
@@ -271,6 +271,18 @@ fn body_secret(option: &str, value: &str, guard: &PathGuard) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_option_with_a_multi_byte_letter_is_read() {
+        // `-é…`: byte 2 is inside the letter; this used to panic.
+        for command in [
+            "curl -é https://example.com",
+            "curl -éx https://e.com",
+            "cat -éfile",
+        ] {
+            let _ = crate::gate("bash", &serde_json::json!({ "command": command }), true);
+        }
+    }
 
     fn words(s: &[&str]) -> Vec<String> {
         s.iter().map(|w| w.to_string()).collect()

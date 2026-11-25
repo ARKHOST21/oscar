@@ -437,6 +437,17 @@ pub(crate) fn with_hint(cfg: &Cfg, system: String, surface: Option<&str>) -> Str
 /// `skills [list | search <words> | show <name>]` in a chat: read only.
 pub(crate) fn skills_command(cfg: &Cfg, args: &str, prefix: &str, surface: &str) -> String {
     let library = crate::library(cfg);
+    // `diff <id>`, `approval [on|off]`, and the usage of `approve`/`reject`
+    // alone (with ids they arrive as `accept`/`reject`).
+    if let Some(text) = crate::learning::skills_review(
+        &crate::proposals_store(cfg),
+        &library,
+        &cfg.home,
+        args,
+        prefix,
+    ) {
+        return text;
+    }
     let view = oscar_skills::View::here().on(surface);
     let skills = match library.list_in(&view) {
         Ok((shown, _)) => shown,

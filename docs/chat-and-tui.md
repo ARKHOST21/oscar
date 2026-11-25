@@ -12,7 +12,15 @@ session started in this workspace from a terminal instead of starting a new
 one (`-c "<title>"`: the most recent session with that title); `oscar -r
 <session>` (or `oscar chat --session <session>`) continues any session by
 id, id prefix or title — a name that matches nothing, or several, is an
-error that lists what there is, never a new empty session. `oscar chat -q
+error that lists what there is, never a new empty session. When a chat's
+terminal goes away (an SSH connection that drops), the chat ends as it
+would have, but the next chat you start in that folder says the last one
+was cut off and gives its `/resume <id>`; the conversation is all there up
+to the last message saved, and a turn that was running stops where it was
+(a tool call cut off is repaired when you resume). To keep a chat running
+through a dropped connection, start it inside `tmux` or `screen` on the
+server; `ServerAliveInterval 30` in your SSH config keeps idle connections
+from being dropped by routers in between. `oscar chat -q
 "<text>"` opens the chat with that first message already sent (exactly as
 typed, never read as a `/command`), and `--image <path>` attaches a picture
 to the first message. `oscar -w` (or `oscar chat -w` / `--worktree`) works in
@@ -119,7 +127,10 @@ The line chat uses its line editor's vi mode for the same setting.
   address on the clipboard), and so does a copied path to one; `xsel` reads
   text only, so with it only those do. Text is pasted by your terminal
   (often Ctrl+Shift+V). Terminals that keep Ctrl+V for their own paste
-  leave Alt+V and `/paste`.
+  leave Alt+V and `/paste`. Over SSH the clipboard is on your own computer
+  and a terminal passes no images, so Oscar says so: copy the picture to
+  the server (`scp shot.png server:`) and attach it with `/image ~/shot.png`,
+  or paste the path of an image file that is on the server.
 - **The stash.** Ctrl+S puts the draft aside and empties the box, so you
   can send something else first; Ctrl+S on an empty prompt brings the last
   draft back. Several drafts stack (the status line says `2 stashed`), none
@@ -405,7 +416,7 @@ yes when `memory_write_approval = "ask"`, see
 [skills and learning](skills-and-learning.md#memory); `!memory …` in the chat
 gateways), `/theme [name]` (switch the colour theme and save it),
 `/proposals`, `/accept <id>`, `/reject <id>` (skill
-proposals waiting for you, e.g. with `skill_review_apply = "propose"`), `/checkpoint`, `/rollback [n|id]`,
+proposals waiting for you; several ids or `all` at once, e.g. with `skill_review_apply = "propose"`), `/checkpoint`, `/rollback [n|id]`,
 `/cron [run|pause|resume|remove|runs <id>]` ([scheduled jobs](scheduling.md)),
 `/blueprint [name [key=value…]|confirm|cancel]` (a ready-made scheduled job,
 shown before it is created) and `/suggestions` (jobs proposed from your
@@ -728,6 +739,12 @@ changes are not in checkpoints.
   nothing: **`/skills install confirm`** installs exactly what was shown. A
   skill the scan calls dangerous, or one that fails the lint, is not offered
   (`oscar skills install --force` in a terminal, after reading it).
+  The skill proposals waiting for you are there too: `/skills pending`,
+  `/skills diff <id>` (the whole change and why), `/skills approve <id>`
+  or `all`, `/skills reject <id>` or `all`, and `/skills approval on|off`
+  (`skill_review_apply` propose or direct). Tab after `/accept`, `/reject`
+  or `/skills approve` offers `all` and the waiting proposals, found by id
+  or by the skill's name, one more id each time.
 - **`/model --once <model>`** runs the next turn on another model, then the
   chat is back on its own; **`/moa <preset> <prompt>`** runs one prompt
   through a mixture-of-agents preset (`[moa.<preset>]`) the same way, at

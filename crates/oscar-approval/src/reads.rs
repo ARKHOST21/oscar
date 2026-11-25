@@ -657,7 +657,9 @@ impl Scan<'_> {
             if word.len() > 2
                 && word.starts_with('-')
                 && !word.starts_with("--")
-                && word[2..].starts_with(['/', '~', '$'])
+                && word
+                    .get(2..)
+                    .is_some_and(|w| w.starts_with(['/', '~', '$']))
             {
                 forms.push((word[2..].to_string(), false, reads));
             }

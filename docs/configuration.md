@@ -196,6 +196,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # status_fields = "model, context, tokens, session"   # the full-screen status line's fields, in order (default: all)
 # timestamps = "off"                # off | time | full: times beside messages in the full-screen chat
 # theme = "auto"                    # a theme or skin, or auto: light or dark from the terminal's background
+# copy_on_select = "on"             # on | off: dragging over the full-screen transcript copies the text (off: the terminal's Shift+drag only)
 # inline_images = "auto"            # auto | off: images drawn in the full-screen chat's transcript
 # exit_transcript = "5"             # exchanges printed to the scrollback when the full-screen chat closes; 0: none
 # terminal_status = "auto"          # auto (in a Herdr terminal) | on | off: tell the terminal what Oscar is doing (OSC 7501)
@@ -558,6 +559,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_EXIT_TRANSCRIPT` | exchanges printed to the normal scrollback when the full-screen chat closes (default 5; `0`: none) (config `exit_transcript`) |
 | `OSCAR_TERMINAL_STATUS` | the terminal chats and `oscar run` on a terminal tell the terminal what Oscar is doing (idle, working, blocked on an approval, a question or a sign-in, done, error; cleared on leaving) with OSC 7501, the Program Status Protocol: `auto` (default) in a Herdr terminal only (`HC_TERMINAL_ID` set), `on` in any terminal, `off` never; never into a pipe or a file (config `terminal_status`; see [chat-and-tui](chat-and-tui.md#terminal-status-herdr-and-others)) |
 | `OSCAR_MOUSE` | `off`: the full-screen chat leaves the mouse to the terminal (selection without Shift); on by default, the wheel scrolls the transcript (config `mouse`; `/mouse` switches it for the session) |
+| `OSCAR_COPY_ON_SELECT` | on by default: dragging over the full-screen chat's transcript selects text, and letting go copies it to the clipboard (a clipboard program on a desktop, else OSC 52 through the terminal, also over SSH; see [chat-and-tui](chat-and-tui.md#selecting-and-copying)); `off`: the left button does nothing in the chat, the wheel still scrolls (config `copy_on_select`) |
 | `OSCAR_EDITOR_MODE` | `vim`: the chats' input box has vim's normal and insert modes (Esc, `h j k l w b e 0 $ x dd i a o A I`, `u`); `emacs` (default): readline keys (config `editor_mode`; see [chat-and-tui](chat-and-tui.md#vim-mode)) |
 | `OSCAR_HISTORY_SIZE` | sent lines `$OSCAR_HOME/history` keeps for ↑ and Ctrl+R in both chats (default 5000; `0`: nothing is saved) (config `history_size`) |
 | `VISUAL`, `EDITOR` | the editor Ctrl+G, Ctrl+X Ctrl+E and `/prompt` open (`VISUAL` first; default `vi`, else `nano`) |

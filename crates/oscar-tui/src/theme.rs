@@ -876,6 +876,11 @@ impl Theme {
                 .add_modifier(Modifier::BOLD | Modifier::REVERSED),
         }
     }
+    /// Text marked with the mouse: its own colours, reversed (as a
+    /// terminal shows a selection).
+    pub fn selection(&self) -> Style {
+        Style::default().add_modifier(Modifier::REVERSED)
+    }
 }
 
 #[cfg(test)]

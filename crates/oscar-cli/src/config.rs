@@ -96,8 +96,10 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     // solarized-dark, ayu-dark, nightfox, light.
     ("theme", "OSCAR_THEME"),
     // The mouse wheel scrolls the full-screen chat (on/off; off keeps the
-    // terminal's own text selection).
+    // terminal's own text selection), and dragging over its transcript
+    // selects text and copies it (on/off; off: the mouse only scrolls).
     ("mouse", "OSCAR_MOUSE"),
+    ("copy_on_select", "OSCAR_COPY_ON_SELECT"),
     // How the chats' input box edits: emacs (default) or vim (normal and
     // insert modes); and how many sent lines `$OSCAR_HOME/history` keeps
     // (5000 by default; 0 keeps none).

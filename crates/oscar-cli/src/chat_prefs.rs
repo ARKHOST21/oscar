@@ -3,7 +3,8 @@
 //! long turn ends or a question waits while you look elsewhere (`notify`,
 //! `notify_after`), the status line's fields (`status_fields`), times
 //! beside messages (`timestamps`), the transcript left in the scrollback
-//! on leaving the full screen (`exit_transcript`), and skins of your own
+//! on leaving the full screen (`exit_transcript`), copying what the mouse
+//! selects in the full screen (`copy_on_select`), and skins of your own
 //! (`$OSCAR_HOME/skins/<name>.toml`).
 
 use crate::connectors::Lookup;
@@ -52,6 +53,9 @@ pub struct ChatPrefs {
     pub timestamps: oscar_tui::Timestamps,
     /// Exchanges printed to the scrollback on leaving; 0: none.
     pub exit_transcript: usize,
+    /// Dragging over the full screen's transcript selects text and copies
+    /// it (on unless `copy_on_select = off`).
+    pub copy_on_select: bool,
 }
 
 impl Default for ChatPrefs {
@@ -63,6 +67,7 @@ impl Default for ChatPrefs {
             status_fields: Vec::new(),
             timestamps: oscar_tui::Timestamps::Off,
             exit_transcript: EXIT_TRANSCRIPT_TURNS,
+            copy_on_select: true,
         }
     }
 }
@@ -118,6 +123,12 @@ impl ChatPrefs {
                     Some(true) => prefs.exit_transcript = EXIT_TRANSCRIPT_TURNS,
                     None => warn("exit_transcript", &v),
                 },
+            }
+        }
+        if let Some(v) = get("OSCAR_COPY_ON_SELECT") {
+            match oscar_browser::parse_bool(&v) {
+                Some(on) => prefs.copy_on_select = on,
+                None => warn("copy_on_select", &v),
             }
         }
         prefs
@@ -246,6 +257,7 @@ mod tests {
         assert_eq!(prefs, ChatPrefs::default());
         assert!(prefs.footer);
         assert_eq!(prefs.exit_transcript, 5);
+        assert!(prefs.copy_on_select);
         let prefs = ChatPrefs::from_lookup(&lookup(&[
             ("OSCAR_FOOTER", "off"),
             ("OSCAR_NOTIFY", "both"),
@@ -253,8 +265,10 @@ mod tests {
             ("OSCAR_STATUS_FIELDS", "Model, context  tokens"),
             ("OSCAR_TIMESTAMPS", "time"),
             ("OSCAR_EXIT_TRANSCRIPT", "off"),
+            ("OSCAR_COPY_ON_SELECT", "off"),
         ]));
         assert!(!prefs.footer);
+        assert!(!prefs.copy_on_select);
         assert_eq!(prefs.notify, NotifyMode::Both);
         assert_eq!(prefs.notify_after, Duration::from_secs(12));
         assert_eq!(prefs.status_fields, ["model", "context", "tokens"]);
@@ -264,7 +278,9 @@ mod tests {
             ("OSCAR_NOTIFY", "loudly"),
             ("OSCAR_STATUS_FIELDS", "model,weather"),
             ("OSCAR_EXIT_TRANSCRIPT", "3"),
+            ("OSCAR_COPY_ON_SELECT", "sometimes"),
         ]));
+        assert!(odd.copy_on_select);
         assert_eq!(odd.notify, NotifyMode::Off);
         assert!(odd.status_fields.is_empty());
         assert_eq!(odd.exit_transcript, 3);

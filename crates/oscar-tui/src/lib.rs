@@ -13,18 +13,20 @@ pub mod diff;
 pub mod editor;
 pub mod image_view;
 pub mod markdown;
+pub mod select;
 pub mod theme;
 pub mod view;
 
 pub use app::{
     Action, App, ApprovalView, BusyMode, ClarifyQuestion, ClarifyView, DOCK_LINGER_SECS, DiffLine,
-    EditorMode, Entry, HistorySearch, Masked, Monitor, PALETTE_PURPOSE, PASTE_CHARS, PASTE_LINES,
-    PastedText, PickerItem, PickerView, PromptEntry, SecretFieldView, SecretView, Status,
-    Timestamps, ToolBody, ToolDetail, ToolState, TranscriptView, VoiceState, WorkItem, WorkKind,
-    WorkState, sanitize,
+    Drawn, EditorMode, Entry, HistorySearch, Masked, Monitor, PALETTE_PURPOSE, PASTE_CHARS,
+    PASTE_LINES, PastedText, PickerItem, PickerView, PromptEntry, SecretFieldView, SecretView,
+    Status, Timestamps, ToolBody, ToolDetail, ToolState, TranscriptView, VoiceState, WorkItem,
+    WorkKind, WorkState, sanitize,
 };
 pub use complete::{ALIASES, COMMANDS, Completer, PathSource, Suggestion, closest, normalize};
 pub use ratatui;
+pub use select::{Point, RowInfo, Selection};
 pub use theme::{
     BRANDING_KEYS, Branding, Depth, Role, SKIN_KEYS, Theme, ThemeName, background_is_light,
     colorfgbg_is_light, register_skin, xterm256_of,

@@ -7,6 +7,23 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-11-25
+
+### Added
+- Select with the mouse, and it is on the clipboard: in the full-screen
+  chat, drag over the transcript and the text is highlighted as you go and
+  copied when you let go (`copied 123 characters` in the input box's
+  title); a double click copies a word, a triple click a row. Over SSH it
+  goes through the terminal (OSC 52), on a desktop through `wl-copy`,
+  `xclip`, `xsel` or `pbcopy`, as `/copy` does; a selection longer than
+  terminals take is cut at 74 KB, and the title says so. Wrapped paragraphs
+  come back as one line, without the label indent, tool card borders, code
+  block padding or trailing blanks. A key, Esc, a click, or new output
+  clears the highlight; the wheel still scrolls and Shift+drag is still the
+  terminal's own selection. `copy_on_select = "off"` (or
+  `OSCAR_COPY_ON_SELECT=off`) keeps the old behaviour. See
+  [chat-and-tui](docs/chat-and-tui.md#selecting-and-copying).
+
 ## [0.1.9] - 2026-11-25
 
 ### Added
@@ -437,7 +454,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.9...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.10...main
+[0.1.10]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.9...v0.1.10
 [0.1.9]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.8...v0.1.9
 [0.1.8]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.7...v0.1.8
 [0.1.7]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.6...v0.1.7

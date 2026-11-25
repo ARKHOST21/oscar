@@ -325,7 +325,7 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
                 ))
             }
         }
-        "mouse" => one_of(value, &["on", "off"]),
+        "mouse" | "copy_on_select" => one_of(value, &["on", "off"]),
         "footer" => one_of(value, &["on", "off"]),
         "notify" => one_of(value, &["off", "bell", "osc", "both"]),
         "notify_after" => number(value, 0, 86_400),

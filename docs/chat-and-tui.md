@@ -44,7 +44,10 @@ lines; the rest on request).
 | Ctrl+V, Alt+V | attach the image on the clipboard to your next message (as `/paste`) |
 | `!command`, `!!command` | run a shell command yourself; `!!` shares it with Oscar (see [shell mode](#shell-mode)) |
 | PgUp / PgDn, mouse wheel | scroll the transcript (never past its top; a note at the bottom says how far up you are) |
-| Shift + drag | select text while the mouse wheel is on (`/mouse off` gives the terminal the mouse back) |
+| Drag over the transcript | select text (highlighted as you drag); letting go copies it to the clipboard, also over SSH (see [selecting and copying](#selecting-and-copying)) |
+| Double / triple click | select and copy a word (or a path or address) / a whole row |
+| Shift + drag | the terminal's own selection, while the mouse is on (`/mouse off` gives the terminal the mouse back) |
+| `/copy [n]` | copy Oscar's last reply (or the nth from last) whole, as its Markdown |
 | Ctrl-O | pick a tool card (the newest); ↑/↓ move between cards, Enter or `o` shows its full output (and all of its diff), Esc puts it down |
 | Ctrl-T or F6 | open the work monitor: helpers and background processes, their logs, steer and stop (see [running work](#running-work-agents-the-dock-and-the-monitor)); Esc returns to the chat, draft intact |
 | Alt+R or F7 | fold the live dock to one line, or unfold it |
@@ -164,6 +167,52 @@ one. To send a message that starts with `!`, put a blank before it.
 
 Chat gateways are not affected: there `!` starts Oscar's own commands
 (`!help`).
+
+### Selecting and copying
+Press the left button in the transcript, drag, and let go: the text from
+the cell you pressed to the cell you let go (across rows, as a terminal
+selects) is highlighted while you drag and copied to the clipboard when you
+let go; the input box's title says `copied 123 characters` for a few
+seconds. A double click copies the word under the pointer (a path, an
+address or an option counts as one word), a triple click the whole row.
+Dragging below the transcript scrolls it down, and dragging up on its top
+row scrolls it up, a line for each move of the mouse.
+
+What is copied is the text as it is drawn, with what the layout added taken
+out again:
+
+- **Wrapped lines are joined.** A paragraph the screen wraps over several
+  rows comes back as the one line it is (Oscar draws the wrap itself and
+  knows which row breaks were its own); the breaks that are in the text
+  stay. A code line too long for the screen is cut into rows and joined
+  back exactly, blanks included.
+- **Layout is left out:** blanks at the end of rows, the indent under the
+  `you ›` / `oscar ›` labels, a tool card's margin and the `│` border of its
+  output, and a code block's padding. A label in your selection is copied
+  (it is on the screen), and so are a list's bullets, a quote's `│` and a
+  table's lines.
+- **Only what is drawn.** A secret the transcript shows masked is copied
+  masked; the note "↓ … more lines below" is never copied. Wide
+  characters (CJK, emoji) are copied once.
+
+The clipboard is reached the way `/copy` reaches it: `wl-copy`, `xclip`,
+`xsel` or `pbcopy` when there is a desktop, else the terminal itself with
+an OSC 52 sequence, which works over SSH where the terminal allows it
+(kitty, WezTerm, foot, Alacritty and Windows Terminal do; iTerm2 once
+allowed in its settings; GNOME Terminal and other VTE-based ones do not;
+inside tmux, `set -g set-clipboard on`). Terminals take at most about
+100 KB that way, so a longer selection is cut at 74 KB and the title says
+how much of it went.
+
+The selection goes away with the next key (Esc does nothing else then), a
+click without a drag, a paste, a resize, or new output in the transcript
+once you have let go. The mouse wheel scrolls as always, and Shift+drag is
+still the terminal's own selection in most terminals.
+`copy_on_select = "off"` in `config.toml` (or `OSCAR_COPY_ON_SELECT=off`)
+leaves the button alone (the wheel still scrolls); `/mouse off` gives the
+whole mouse back to the terminal. Selecting in the input box is the
+terminal's (Shift+drag); `/copy` copies a whole reply as the Markdown Oscar
+wrote.
 
 ### Suspending and leaving
 Ctrl+Z suspends Oscar to the shell like any terminal program (the screen,
@@ -601,7 +650,9 @@ changes are not in checkpoints.
 - **`/copy`** puts Oscar's last reply on the clipboard (`/copy 2`: the one
   before), with `wl-copy`, `xclip`, `xsel` or `pbcopy` when there is a
   desktop, else through the terminal (OSC 52; terminals that allow it put it
-  on the clipboard, also over SSH).
+  on the clipboard, also over SSH). In the full-screen chat, dragging over
+  the transcript copies just a part (see
+  [selecting and copying](#selecting-and-copying)).
 - **`/diff`** shows the workspace's git changes since this session started
   (against the last commit before it), and names new files not yet added;
   `/diff --stat` only the summary, `/diff src/` one path. Git runs with

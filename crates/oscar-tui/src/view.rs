@@ -3,6 +3,7 @@
 //! the transcript.
 
 use crate::app::{App, DiffLine, Entry, ToolBody, ToolState, WorkItem, WorkKind, WorkState};
+use crate::select::{RowInfo, Rows, Sink};
 use crate::theme::Theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -218,9 +219,9 @@ pub fn transcript_text(
     let Some(&from) = users.iter().rev().nth(turns - 1).or(users.first()) else {
         return String::new();
     };
-    let (lines, _) = entries_layout(app, theme, width.max(20), from);
+    let (rows, _) = entries_layout(app, theme, width.max(20), from);
     let mut out = String::new();
-    for line in lines {
+    for line in rows.lines {
         let mut text = String::new();
         for span in &line.spans {
             if color {
@@ -278,23 +279,19 @@ pub fn padded(area: Rect) -> Rect {
 /// Every transcript line at `width`, already wrapped. Public for tests and
 /// for the CLI's scroll bounds.
 pub fn transcript_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    transcript_layout(app, theme, width).0
+    transcript_layout(app, theme, width).0.lines
 }
 
-/// The transcript lines, and where each entry's lines start.
-fn transcript_layout(app: &App, theme: &Theme, width: usize) -> (Vec<Line<'static>>, Vec<usize>) {
+/// The transcript rows (with what each is, for copying), and where each
+/// entry's rows start.
+fn transcript_layout(app: &App, theme: &Theme, width: usize) -> (Rows, Vec<usize>) {
     entries_layout(app, theme, width, 0)
 }
 
 /// [`transcript_layout`] from entry `from` on.
-fn entries_layout(
-    app: &App,
-    theme: &Theme,
-    width: usize,
-    from: usize,
-) -> (Vec<Line<'static>>, Vec<usize>) {
+fn entries_layout(app: &App, theme: &Theme, width: usize, from: usize) -> (Rows, Vec<usize>) {
     use crate::app::ToolDetail;
-    let mut out: Vec<Line<'static>> = Vec::new();
+    let mut out = Rows::default();
     let mut starts = Vec::with_capacity(app.entries.len());
     // A label with the entry's time before it, when times are shown.
     let stamped = |index: usize, label: &str| match app.stamp(index) {
@@ -431,14 +428,10 @@ fn entries_layout(
 
 /// Under a finished card: the change a file tool made (a few lines, all
 /// when expanded) and, expanded, the call's output.
-fn tool_body(
-    out: &mut Vec<Line<'static>>,
-    theme: &Theme,
-    body: &ToolBody,
-    picked: bool,
-    width: usize,
-) {
+fn tool_body(out: &mut Rows, theme: &Theme, body: &ToolBody, picked: bool, width: usize) {
     let indent = 6;
+    // Copied without the card's margin (and the `│` of its output).
+    let margin = indent as u16;
     let shown = if body.expanded {
         body.diff.len()
     } else {
@@ -451,7 +444,7 @@ fn tool_body(
             DiffLine::Context(t) => ("  ", t, theme.muted()),
             DiffLine::Header(t) => ("", t, theme.muted()),
         };
-        push_wrapped(
+        wrap_rows(
             out,
             vec![
                 Span::raw(" ".repeat(indent)),
@@ -459,13 +452,14 @@ fn tool_body(
             ],
             width,
             indent + 2,
+            margin,
         );
     }
     let hidden_diff = body.diff.len() - shown;
     if body.expanded && !body.output.trim().is_empty() {
         let lines: Vec<&str> = body.output.lines().collect();
         for line in lines.iter().take(EXPANDED_LINES) {
-            push_wrapped(
+            wrap_rows(
                 out,
                 vec![
                     Span::raw(" ".repeat(indent)),
@@ -473,10 +467,11 @@ fn tool_body(
                 ],
                 width,
                 indent + 2,
+                margin + 2,
             );
         }
         if lines.len() > EXPANDED_LINES {
-            push_wrapped(
+            wrap_rows(
                 out,
                 vec![Span::styled(
                     format!(
@@ -488,6 +483,7 @@ fn tool_body(
                 )],
                 width,
                 indent,
+                margin,
             );
         }
     }
@@ -512,7 +508,7 @@ fn tool_body(
         None
     };
     if let Some(hint) = hint {
-        push_wrapped(
+        wrap_rows(
             out,
             vec![Span::styled(
                 format!("{}{hint}", " ".repeat(indent)),
@@ -520,11 +516,12 @@ fn tool_body(
             )],
             width,
             indent,
+            margin,
         );
     }
 }
 
-fn banner(app: &App, theme: &Theme, width: usize, out: &mut Vec<Line<'static>>) {
+fn banner(app: &App, theme: &Theme, width: usize, out: &mut Rows) {
     out.push(Line::default());
     if width >= LOGO_WIDTH + 2 {
         for row in LOGO {
@@ -619,7 +616,7 @@ fn banner(app: &App, theme: &Theme, width: usize, out: &mut Vec<Line<'static>>) 
 
 /// `label`, then `text` as Markdown drawn at the width beside it.
 fn markdown_labelled(
-    out: &mut Vec<Line<'static>>,
+    out: &mut Rows,
     theme: &Theme,
     label: &str,
     label_style: Style,
@@ -627,21 +624,30 @@ fn markdown_labelled(
     width: usize,
 ) {
     let indent = display_width(label).min(width / 2);
-    let body = crate::markdown::render(text, theme, width.saturating_sub(indent));
-    for (i, mut line) in body.into_iter().enumerate() {
-        let lead = if i == 0 {
-            Span::styled(label.to_string(), label_style)
+    let body = crate::markdown::render_rows(text, theme, width.saturating_sub(indent));
+    let column = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    for (i, (mut line, info)) in body.lines.into_iter().zip(body.info).enumerate() {
+        // Under the label, its indent is copied as nothing.
+        let (lead, lead_width, gutter) = if i == 0 {
+            let width = display_width(label);
+            (Span::styled(label.to_string(), label_style), width, 0)
         } else {
-            Span::raw(" ".repeat(indent))
+            let gutter = column(indent).saturating_add(info.gutter);
+            (Span::raw(" ".repeat(indent)), indent, gutter)
         };
         line.spans.insert(0, lead);
-        out.push(line);
+        let info = RowInfo {
+            gutter,
+            end: info.end.map(|end| end.saturating_add(column(lead_width))),
+            ..info
+        };
+        out.row(line, info);
     }
 }
 
 /// `label` then `text`; continuation lines indented under the text.
 fn labelled(
-    out: &mut Vec<Line<'static>>,
+    out: &mut Rows,
     label: &str,
     label_style: Style,
     text: &str,
@@ -650,16 +656,20 @@ fn labelled(
 ) {
     let indent = display_width(label);
     for (i, line) in text.split('\n').enumerate() {
-        let lead = if i == 0 {
-            Span::styled(label.to_string(), label_style)
+        let (lead, gutter) = if i == 0 {
+            (Span::styled(label.to_string(), label_style), 0)
         } else {
-            Span::raw(" ".repeat(indent))
+            (
+                Span::raw(" ".repeat(indent)),
+                u16::try_from(indent).unwrap_or(u16::MAX),
+            )
         };
-        push_wrapped(
+        wrap_rows(
             out,
             vec![lead, Span::styled(line.to_string(), style)],
             width,
             indent,
+            gutter,
         );
     }
 }
@@ -667,13 +677,25 @@ fn labelled(
 /// Wrap one logical line made of styled spans at `width` display columns,
 /// breaking at spaces where possible; continuation lines start with `indent`
 /// spaces.
-fn push_wrapped(
-    out: &mut Vec<Line<'static>>,
+fn push_wrapped(out: &mut impl Sink, spans: Vec<Span<'static>>, width: usize, indent: usize) {
+    wrap_rows(out, spans, width, indent, 0);
+}
+
+/// [`push_wrapped`], saying what each row is: the first row's first
+/// `gutter` columns are layout (copied as nothing), and so is the indent of
+/// the rows after it, which the wrap made (copied as the line they go on).
+fn wrap_rows(
+    out: &mut impl Sink,
     spans: Vec<Span<'static>>,
     width: usize,
     indent: usize,
+    gutter: u16,
 ) {
     let width = width.max(indent + 8);
+    let mut info = RowInfo {
+        gutter,
+        ..Default::default()
+    };
     let mut chars: Vec<(char, Style)> = Vec::new();
     for span in &spans {
         for c in span.content.chars() {
@@ -720,10 +742,19 @@ fn push_wrapped(
         if !run.is_empty() {
             line_spans.push(Span::styled(run, run_style));
         }
-        out.push(Line::from(line_spans));
+        out.row(Line::from(line_spans), info);
         first = false;
         if end == start {
             break;
+        }
+        // The next row goes on with this line: broken at a blank (which
+        // it skips), or inside a word.
+        if end < chars.len() {
+            info = RowInfo {
+                gutter: u16::try_from(indent).unwrap_or(u16::MAX),
+                wraps: Some(chars[end - 1].0 == ' ' || chars[end].0 == ' '),
+                ..Default::default()
+            };
         }
         start = end;
         while !first && start < chars.len() && chars[start].0 == ' ' {
@@ -737,7 +768,8 @@ fn display_width(s: &str) -> usize {
 }
 
 fn render_transcript(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    let (lines, starts) = transcript_layout(app, theme, area.width as usize);
+    let (rows, starts) = transcript_layout(app, theme, area.width as usize);
+    let lines = &rows.lines;
     let height = area.height as usize;
     let max_scroll = lines.len().saturating_sub(height);
     app.scroll_limit.set(max_scroll);
@@ -756,6 +788,7 @@ fn render_transcript(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let start = end.saturating_sub(height);
     let mut visible: Vec<Line> = lines[start..end].to_vec();
     // Scrolled up: the last row says so, and how to get back.
+    let mut note = None;
     if scroll > 0
         && height > 1
         && let Some(last) = visible.last_mut()
@@ -764,8 +797,39 @@ fn render_transcript(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             format!("  ↓ {scroll} more lines below · PgDn or the mouse wheel to follow"),
             theme.muted(),
         ));
+        note = Some(end - 1);
     }
     frame.render_widget(Paragraph::new(visible), area);
+    // The text marked with the mouse, reversed. A finished selection goes
+    // when new output (or another width) has moved the text it marked.
+    let mut selection = app.selection.get();
+    if let Some(sel) = selection
+        && (sel.width != area.width || (!sel.dragging && sel.lines != lines.len()))
+    {
+        app.selection.set(None);
+        selection = None;
+    }
+    if let Some(sel) = selection {
+        let buf = frame.buffer_mut();
+        for (row, line) in (start..end).enumerate() {
+            if note == Some(line) {
+                continue;
+            }
+            if let Some((from, to)) = sel.columns(line, area.width) {
+                for x in from..=to {
+                    buf[(area.x + x, area.y + row as u16)].set_style(theme.selection());
+                }
+            }
+        }
+    }
+    // What a selection made with the mouse copies: the rows as laid out.
+    *app.drawn.borrow_mut() = crate::app::Drawn {
+        area,
+        top: start,
+        note,
+        lines: rows.lines,
+        rows: rows.info,
+    };
 }
 
 fn render_palette(
@@ -909,10 +973,18 @@ fn render_input(
         (None, Some(voice), false) => Some(voice.as_str()),
         _ => title,
     };
+    // A short word on what just happened (`copied 120 characters`), for a
+    // few seconds, unless something waits for an answer.
+    let flash = app
+        .flash_text()
+        .filter(|_| !modal_open)
+        .map(|text| format!(" {text} "));
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.muted());
-    if let Some(title) = title {
+    if let Some(flash) = flash {
+        block = block.title(Span::styled(flash, theme.ok()));
+    } else if let Some(title) = title {
         block = block.title(Span::styled(title.to_string(), theme.ask()));
     }
     let inner = block.inner(area);

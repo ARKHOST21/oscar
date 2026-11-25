@@ -3,14 +3,38 @@
 
 use crate::complete::{Completer, Suggestion, command_without_args};
 use crate::editor::Editor;
+use crate::select::{Point, RowInfo, Selection};
+use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use ratatui::layout::Rect;
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Widget};
 
 /// Lines one Page Up / Page Down moves the transcript.
 const PAGE_LINES: usize = 10;
 /// Lines one notch of the mouse wheel moves the transcript.
 const WHEEL_LINES: usize = 3;
+/// How soon presses on the same cell make a double (and a triple) click.
+const MULTI_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long a flash (`copied 120 characters`) stays in the input box's
+/// title.
+const FLASH: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The transcript as last drawn (the view keeps it): where it is on the
+/// screen, which of its lines is at the top, and all of its rows, for
+/// what a selection made with the mouse covers and copies.
+#[derive(Debug, Default)]
+pub struct Drawn {
+    pub area: Rect,
+    /// The line at the area's top row.
+    pub top: usize,
+    /// The line the "more lines below" note covers, while scrolled up.
+    pub note: Option<usize>,
+    pub lines: Vec<Line<'static>>,
+    pub rows: Vec<RowInfo>,
+}
 
 /// What the CLI should do after an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +115,9 @@ pub enum Action {
     ForceQuit,
     /// Ctrl+V or Alt+V: attach the image on the clipboard.
     PasteImage,
+    /// Text selected with the mouse (`copy_on_select`): put it on the
+    /// clipboard, and say so with [`App::flash`].
+    Copy(String),
     /// A line starting with `!`: run `command` in a shell yourself (no
     /// model turn). `share` (`!!`): its output goes to Oscar with the next
     /// message too.
@@ -812,6 +839,18 @@ pub struct App {
     pub focus: bool,
     /// `/statusbar off`: the status line is hidden.
     pub status_hidden: bool,
+    /// Dragging the mouse over the transcript selects text, copied when the
+    /// button is let go (`copy_on_select`; off: the mouse only scrolls).
+    pub copy_on_select: bool,
+    /// The text marked with the mouse, while it shows.
+    pub selection: std::cell::Cell<Option<Selection>>,
+    /// The transcript as last drawn (the view sets it).
+    pub drawn: std::cell::RefCell<Drawn>,
+    /// The last press: when, where, and how many in a row (double and
+    /// triple clicks).
+    last_press: Option<(std::time::Instant, u16, u16, u8)>,
+    /// A short word in the input box's title, until the time given.
+    flash: Option<(String, std::time::Instant)>,
 }
 
 /// The picker purpose of the command palette (handled here, never handed
@@ -849,8 +888,26 @@ impl App {
             entries: vec![Entry::Banner],
             status,
             completer,
+            copy_on_select: true,
             ..Default::default()
         }
+    }
+
+    /// Say `text` in the input box's title for a few seconds (the CLI:
+    /// how a copy went).
+    pub fn flash(&mut self, text: &str) {
+        self.flash = Some((
+            sanitize(text).replace('\n', " "),
+            std::time::Instant::now() + FLASH,
+        ));
+    }
+
+    /// The flash still showing.
+    pub fn flash_text(&self) -> Option<&str> {
+        self.flash
+            .as_ref()
+            .filter(|(_, until)| std::time::Instant::now() < *until)
+            .map(|(text, _)| text.as_str())
     }
 
     // ---- fed by the CLI ----
@@ -1436,10 +1493,14 @@ impl App {
     }
 
     pub fn on_event(&mut self, event: Event) -> Action {
+        // A paste takes the mouse selection away, as a key does.
+        if matches!(event, Event::Paste(_)) {
+            self.selection.set(None);
+        }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
-            // The mouse wheel (or a touchpad) scrolls the transcript; other
-            // mouse events are ignored.
+            // The mouse wheel (or a touchpad) scrolls the transcript, and
+            // the left button selects text in it (see `on_mouse`).
             // In the work monitor it scrolls the open log instead.
             Event::Mouse(mouse) if self.monitor.is_some() => {
                 if let Some(monitor) = self.monitor.as_mut() {
@@ -1453,12 +1514,11 @@ impl App {
                 }
                 Action::None
             }
-            Event::Mouse(mouse) => {
-                match mouse.kind {
-                    MouseEventKind::ScrollUp => self.scroll_by(WHEEL_LINES as isize),
-                    MouseEventKind::ScrollDown => self.scroll_by(-(WHEEL_LINES as isize)),
-                    _ => {}
-                }
+            Event::Mouse(mouse) => self.on_mouse(mouse),
+            // Another width lays the transcript out again: what was marked
+            // is somewhere else.
+            Event::Resize(..) => {
+                self.selection.set(None);
                 Action::None
             }
             // Terminals that report focus: notifications go out only while
@@ -1525,9 +1585,263 @@ impl App {
         }
     }
 
+    // ---- the mouse ----
+
+    /// The wheel scrolls; the left button, pressed, dragged and let go over
+    /// the transcript, selects text and copies it (`copy_on_select`). A
+    /// click without a drag only takes an earlier selection away; a double
+    /// click picks a word, a triple click a line. A press with Shift is the
+    /// terminal's (most keep Shift+drag for their own selection and never
+    /// send it).
+    fn on_mouse(&mut self, mouse: MouseEvent) -> Action {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.scroll_by(WHEEL_LINES as isize),
+            MouseEventKind::ScrollDown => self.scroll_by(-(WHEEL_LINES as isize)),
+            MouseEventKind::Down(MouseButton::Left) => self.press(mouse),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag(mouse),
+            MouseEventKind::Up(MouseButton::Left) => return self.release(mouse),
+            _ => {}
+        }
+        Action::None
+    }
+
+    /// Something open that Esc closes or cancels.
+    fn esc_waits(&self) -> bool {
+        !self.selecting()
+            || self.search.is_some()
+            || self.selected_tool.is_some()
+            || self.voice != VoiceState::Idle
+    }
+
+    /// Selecting is on, and nothing is drawn over the transcript.
+    fn selecting(&self) -> bool {
+        self.copy_on_select
+            && self.approval.is_none()
+            && self.clarify.is_none()
+            && self.secret.is_none()
+            && self.picker.is_none()
+            && self.transcript.is_none()
+            && self.monitor.is_none()
+    }
+
+    /// The transcript point under screen cell (`col`, `row`) as last drawn,
+    /// the cell brought inside the transcript first; past the last line,
+    /// the end of it.
+    fn point_in(drawn: &Drawn, col: u16, row: u16) -> Point {
+        let area = drawn.area;
+        let col = col.saturating_sub(area.x).min(area.width.saturating_sub(1));
+        let row = row
+            .saturating_sub(area.y)
+            .min(area.height.saturating_sub(1));
+        let line = drawn.top + row as usize;
+        let last = drawn.lines.len().saturating_sub(1);
+        if line > last {
+            Point {
+                line: last,
+                col: area.width.saturating_sub(1),
+            }
+        } else {
+            Point { line, col }
+        }
+    }
+
+    /// Line `line` of the transcript as drawn, in `buf` (one row).
+    fn draw_line(drawn: &Drawn, line: usize, buf: &mut Buffer) {
+        buf.reset();
+        if let Some(text) = drawn.lines.get(line) {
+            Paragraph::new(text.clone()).render(buf.area, buf);
+        }
+    }
+
+    fn press(&mut self, mouse: MouseEvent) {
+        self.selection.set(None);
+        let drawn = self.drawn.borrow();
+        let area = drawn.area;
+        let inside = area.contains(ratatui::layout::Position {
+            x: mouse.column,
+            y: mouse.row,
+        });
+        if !self.selecting()
+            || !inside
+            || drawn.lines.is_empty()
+            || mouse.modifiers.contains(KeyModifiers::SHIFT)
+        {
+            drop(drawn);
+            self.last_press = None;
+            return;
+        }
+        let at = Self::point_in(&drawn, mouse.column, mouse.row);
+        let now = std::time::Instant::now();
+        let count = match self.last_press {
+            Some((when, col, row, n))
+                if col == mouse.column
+                    && row == mouse.row
+                    && now.duration_since(when) <= MULTI_CLICK =>
+            {
+                n % 3 + 1
+            }
+            _ => 1,
+        };
+        // Under the "more lines below" note there is nothing to pick.
+        let count = if drawn.note == Some(at.line) {
+            1
+        } else {
+            count
+        };
+        let (anchor, head) = match count {
+            2 => {
+                let mut buf = Buffer::empty(Rect::new(0, 0, area.width, 1));
+                Self::draw_line(&drawn, at.line, &mut buf);
+                let (from, to) = crate::select::word_at(&buf, 0, at.col);
+                (
+                    Point {
+                        line: at.line,
+                        col: from,
+                    },
+                    Point {
+                        line: at.line,
+                        col: to,
+                    },
+                )
+            }
+            3 => (
+                Point {
+                    line: at.line,
+                    col: 0,
+                },
+                Point {
+                    line: at.line,
+                    col: area.width.saturating_sub(1),
+                },
+            ),
+            _ => (at, at),
+        };
+        let selection = Selection {
+            anchor,
+            head,
+            dragging: true,
+            moved: count > 1,
+            lines: drawn.lines.len(),
+            width: area.width,
+        };
+        drop(drawn);
+        self.last_press = Some((now, mouse.column, mouse.row, count));
+        self.selection.set(Some(selection));
+    }
+
+    fn drag(&mut self, mouse: MouseEvent) {
+        let Some(mut selection) = self.selection.get().filter(|s| s.dragging) else {
+            return;
+        };
+        let (head, scroll, lines) = {
+            let drawn = self.drawn.borrow();
+            if drawn.lines.is_empty() {
+                return;
+            }
+            let area = drawn.area;
+            let last = drawn.lines.len() - 1;
+            let mut head = Self::point_in(&drawn, mouse.column, mouse.row);
+            // Below the transcript it scrolls down a line at a time; on its
+            // top row, dragging up, up a line.
+            let scroll = if mouse.row >= area.bottom() && self.scroll > 0 {
+                head.line = (drawn.top + area.height as usize).min(last);
+                -1
+            } else if mouse.row <= area.y && drawn.top > 0 && selection.anchor.line > drawn.top {
+                head.line = drawn.top - 1;
+                1
+            } else {
+                0
+            };
+            (head, scroll, drawn.lines.len())
+        };
+        if scroll != 0 {
+            self.scroll_by(scroll);
+        }
+        // A drag is no click: the next press starts counting again.
+        if head != selection.anchor {
+            self.last_press = None;
+        }
+        selection.head = head;
+        selection.moved |= head != selection.anchor;
+        selection.lines = lines;
+        self.selection.set(Some(selection));
+    }
+
+    fn release(&mut self, mouse: MouseEvent) -> Action {
+        let Some(mut selection) = self.selection.get().filter(|s| s.dragging) else {
+            return Action::None;
+        };
+        selection.dragging = false;
+        {
+            let drawn = self.drawn.borrow();
+            // Let go somewhere else than pressed: there is the end (a
+            // double or triple click keeps the word or line it picked).
+            let pressed = self.last_press.map(|(_, col, row, _)| (col, row));
+            if !drawn.lines.is_empty() && pressed != Some((mouse.column, mouse.row)) {
+                let head = Self::point_in(&drawn, mouse.column, mouse.row);
+                selection.moved |= head != selection.anchor;
+                selection.head = head;
+            }
+            selection.lines = drawn.lines.len();
+        }
+        if !selection.moved {
+            // A click: nothing is selected.
+            self.selection.set(None);
+            return Action::None;
+        }
+        self.selection.set(Some(selection));
+        match self.selection_text() {
+            Some(text) => Action::Copy(text),
+            None => {
+                self.selection.set(None);
+                Action::None
+            }
+        }
+    }
+
+    /// The text of the selection as drawn (see [`crate::select`]): the
+    /// layout's padding, borders and wrap breaks taken out; `None` when it
+    /// covers no text.
+    pub fn selection_text(&self) -> Option<String> {
+        let selection = self.selection.get()?;
+        let drawn = self.drawn.borrow();
+        let last = drawn.lines.len().checked_sub(1)?;
+        let (from, to) = selection.span();
+        if from.line > last {
+            return None;
+        }
+        let width = drawn.area.width.max(1);
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
+        let mut pieces = Vec::new();
+        let last_line = to.line.min(last);
+        for line in from.line..=last_line {
+            let mut info = drawn.rows.get(line).copied().unwrap_or_default();
+            // Ending on the "more lines below" note: the line under it is
+            // not on the screen. (A selection that goes on past it, made
+            // scrolling, takes it.)
+            info.chrome |= drawn.note == Some(line) && line == last_line;
+            let piece = match selection.columns(line, width) {
+                Some((first_col, last_col)) if !info.chrome => {
+                    Self::draw_line(&drawn, line, &mut buf);
+                    crate::select::row_piece(&buf, 0, &info, first_col, last_col + 1)
+                }
+                _ => None,
+            };
+            pieces.push((piece, info));
+        }
+        let text = crate::select::join(pieces);
+        (!text.is_empty()).then_some(text)
+    }
+
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+        // A key takes the mouse selection away. Esc does only that, unless
+        // something open waits for it.
+        if self.selection.take().is_some() && key.code == KeyCode::Esc && !self.esc_waits() {
+            return Action::None;
+        }
 
         // An open approval takes every key: o (or y) allows once, s for the
         // session, a always, d (or n, Esc) denies, and i denies with an

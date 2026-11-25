@@ -2,8 +2,9 @@
 //! terminal that answers like kitty: the extended keyboard is pushed and
 //! always popped, Shift+Enter makes a new line, Ctrl+G edits the draft in
 //! `$EDITOR`, `!command` runs a command, Ctrl+R searches the history,
-//! Ctrl+Z gives the terminal back and takes it again, and what was sent is
-//! in `$OSCAR_HOME/history` (0600).
+//! Ctrl+Z gives the terminal back and takes it again, what was sent is in
+//! `$OSCAR_HOME/history` (0600), and dragging the mouse over a reply copies
+//! it through the terminal (OSC 52).
 
 #![cfg(target_os = "linux")]
 
@@ -426,6 +427,150 @@ fn the_line_chat_edits_with_shared_history_completion_and_multi_line_input() {
     screen.wait_for("you ›", Duration::from_secs(20));
     screen.typed("/quit");
     screen.send(b"\r");
+    assert!(wait_exit(&mut child, &screen).success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The screen the output drew, as rows of characters: cursor moves (`CSI
+/// row;col H`), clears and printed characters are followed; colours and
+/// modes are skipped. Enough for the full screen's cell-by-cell drawing.
+fn grid(raw: &str, rows: usize, cols: usize) -> Vec<Vec<char>> {
+    let mut grid = vec![vec![' '; cols]; rows];
+    let (mut row, mut col) = (0usize, 0usize);
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    let mut params = String::new();
+                    let mut last = ' ';
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            last = c;
+                            break;
+                        }
+                        params.push(c);
+                    }
+                    let numbers: Vec<usize> =
+                        params.split(';').map(|n| n.parse().unwrap_or(1)).collect();
+                    match last {
+                        'H' | 'f' if !params.starts_with('?') => {
+                            row = numbers.first().copied().unwrap_or(1).max(1) - 1;
+                            col = numbers.get(1).copied().unwrap_or(1).max(1) - 1;
+                        }
+                        'J' if params == "2" => grid = vec![vec![' '; cols]; rows],
+                        'h' if params == "?1049" => grid = vec![vec![' '; cols]; rows],
+                        _ => {}
+                    }
+                }
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                Some('(') | Some(')') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\r' => col = 0,
+            '\n' => row += 1,
+            c if c.is_control() => {}
+            c => {
+                if row < rows && col < cols {
+                    grid[row][col] = c;
+                }
+                col += 1;
+            }
+        }
+    }
+    grid
+}
+
+/// Where `needle` starts in `grid` (column, row; 0-based).
+fn find_in(grid: &[Vec<char>], needle: &str) -> Option<(usize, usize)> {
+    grid.iter().enumerate().find_map(|(y, row)| {
+        let line: String = row.iter().collect();
+        line.find(needle).map(|at| (line[..at].chars().count(), y))
+    })
+}
+
+/// An SGR mouse report: `button` (0 left, +32 while moving) at a 0-based
+/// cell; `press` or release.
+fn sgr(button: u8, (x, y): (usize, usize), press: bool) -> Vec<u8> {
+    format!(
+        "\u{1b}[<{button};{};{}{}",
+        x + 1,
+        y + 1,
+        if press { 'M' } else { 'm' }
+    )
+    .into_bytes()
+}
+
+#[test]
+fn dragging_over_a_reply_copies_it_through_the_terminal() {
+    use base64::Engine;
+    let dir = fresh_dir("tui-select");
+    let model = model();
+    let (mut screen, mut child) = start(&dir, &model, &["chat"]);
+    screen.wait_for("Ask Oscar anything", Duration::from_secs(20));
+    // A reply longer than a row (140 columns): it wraps.
+    let words: Vec<String> = (1..=60).map(|i| format!("w{i:02}")).collect();
+    let message = words.join(" ");
+    // Typed in one go (each byte is a key).
+    screen.send(message.as_bytes());
+    screen.send(b"\r");
+    wait_sent(&message, Duration::from_secs(20));
+    screen.wait_for("echo: w01", Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(500));
+    let shown = grid(&screen.raw(), 40, 140);
+    let start = find_in(&shown, "oscar › echo:")
+        .map(|(x, y)| (x + "oscar › ".chars().count(), y))
+        .unwrap_or_else(|| panic!("no reply on the screen:\n{}", screen.text()));
+    // `w60` of the reply (below the start), its last character.
+    let end = shown
+        .iter()
+        .enumerate()
+        .skip(start.1 + 1)
+        .find_map(|(y, row)| {
+            let line: String = row.iter().collect();
+            line.find("w60")
+                .map(|at| (line[..at].chars().count() + 2, y))
+        })
+        .expect("the reply wraps onto a row of its own");
+    // Press on `echo:`, drag down, let go after `w60`.
+    screen.send(&sgr(0, start, true));
+    screen.send(&sgr(32, (start.0 + 5, start.1), true));
+    screen.send(&sgr(32, end, true));
+    screen.send(&sgr(0, end, false));
+    screen.wait_for("copied", Duration::from_secs(10));
+    // The wrapped reply comes back as the one line it was, through OSC 52
+    // (no desktop clipboard here).
+    let expected = format!("echo: {message}");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(expected.as_bytes());
+    let raw = screen.raw();
+    assert!(
+        raw.contains(&format!("\u{1b}]52;c;{encoded}\u{7}")),
+        "no OSC 52 with {expected:?}; sent: {:?}",
+        raw.split("\u{1b}]52;c;")
+            .nth(1)
+            .and_then(|rest| rest.split('\u{7}').next())
+            .map(|b64| base64::engine::general_purpose::STANDARD.decode(b64))
+    );
+    screen.wait_for(
+        &format!("copied {} characters", expected.chars().count()),
+        Duration::from_secs(5),
+    );
+    // A plain click copies nothing more.
+    let before = raw.matches("\u{1b}]52;").count();
+    std::thread::sleep(Duration::from_millis(600));
+    screen.send(&sgr(0, start, true));
+    screen.send(&sgr(0, start, false));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(screen.raw().matches("\u{1b}]52;").count(), before);
+    screen.send(b"\x04");
     assert!(wait_exit(&mut child, &screen).success());
     let _ = std::fs::remove_dir_all(&dir);
 }

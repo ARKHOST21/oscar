@@ -6,6 +6,7 @@
 //! put one on the screen. Partial Markdown (a reply still streaming, a code
 //! block not closed yet) renders as far as it goes.
 
+use crate::select::{RowInfo, Rows, Sink};
 use crate::theme::Theme;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
@@ -14,11 +15,17 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// `text` as lines at most `width` columns wide.
 pub fn render(text: &str, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    render_rows(text, theme, width).lines
+}
+
+/// [`render`], with what each row is (for copying a selection: where the
+/// wrap broke a line, a code block's padding).
+pub(crate) fn render_rows(text: &str, theme: &Theme, width: usize) -> Rows {
     let width = width.max(12);
     let mut r = Renderer {
         theme,
         width,
-        out: Vec::new(),
+        out: Rows::default(),
         spans: Vec::new(),
         styles: vec![Style::default()],
         quote: 0,
@@ -54,7 +61,7 @@ struct Table {
 struct Renderer<'t> {
     theme: &'t Theme,
     width: usize,
-    out: Vec<Line<'static>>,
+    out: Rows,
     /// The paragraph (or heading, or item text) being collected.
     spans: Vec<Span<'static>>,
     styles: Vec<Style>,
@@ -389,12 +396,23 @@ impl Renderer<'_> {
         self.out.push(Line::from(label));
         let style = self.theme.code_block();
         let body = code.strip_suffix('\n').unwrap_or(code);
+        // Copied without the padding, a line cut to fit joined back.
+        let gutter = u16::try_from(used + 1).unwrap_or(u16::MAX);
         for line in body.split('\n') {
-            for piece in cut(line, inner) {
+            for (i, piece) in cut(line, inner).into_iter().enumerate() {
                 let pad = inner.saturating_sub(piece.width());
+                let end = gutter.saturating_add(u16::try_from(piece.width()).unwrap_or(u16::MAX));
                 let mut spans = rest.clone();
                 spans.push(Span::styled(format!(" {piece}{} ", " ".repeat(pad)), style));
-                self.out.push(Line::from(spans));
+                self.out.row(
+                    Line::from(spans),
+                    RowInfo {
+                        gutter,
+                        end: Some(end),
+                        wraps: (i > 0).then_some(false),
+                        chrome: false,
+                    },
+                );
             }
         }
     }
@@ -495,9 +513,10 @@ fn fit(text: &str, width: usize) -> String {
 }
 
 /// Wrap styled spans at `width` columns, breaking at spaces where possible:
-/// the first line starts with `first`, the others with `rest`.
+/// the first line starts with `first`, the others with `rest` (copied
+/// without it, joined back to the line before).
 pub(crate) fn wrap(
-    out: &mut Vec<Line<'static>>,
+    out: &mut impl Sink,
     spans: Vec<Span<'static>>,
     width: usize,
     first: Vec<Span<'static>>,
@@ -513,6 +532,8 @@ pub(crate) fn wrap(
     }
     let mut start = 0;
     let mut is_first = true;
+    // How the row being made goes on from the one before.
+    let mut wraps = None;
     loop {
         let lead = if is_first { &first } else { &rest };
         let budget = width.saturating_sub(lead_width(lead)).max(4);
@@ -554,11 +575,25 @@ pub(crate) fn wrap(
         if !trimmed.is_empty() {
             line.push(Span::styled(trimmed, run_style));
         }
-        out.push(Line::from(line));
+        let gutter = if wraps.is_some() {
+            u16::try_from(lead_width(lead)).unwrap_or(u16::MAX)
+        } else {
+            0
+        };
+        out.row(
+            Line::from(line),
+            RowInfo {
+                gutter,
+                wraps,
+                ..Default::default()
+            },
+        );
         is_first = false;
         if end >= chars.len() || end == start {
             break;
         }
+        // Broken at a blank (the next row skips it), or inside a word.
+        wraps = Some(chars[end - 1].0 == ' ' || chars[end].0 == ' ');
         start = end;
         while start < chars.len() && chars[start].0 == ' ' {
             start += 1;

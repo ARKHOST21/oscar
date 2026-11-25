@@ -741,12 +741,62 @@ pub enum Copied {
     Osc52(String),
 }
 
-/// The longest text `/copy` sends through the terminal.
-const OSC52_MAX: usize = 74_000;
+/// The longest text `/copy` sends through the terminal (its OSC 52
+/// sequence stays under the ~100 KB some terminals take at most).
+pub const OSC52_MAX: usize = 74_000;
 
 /// Put `text` on the clipboard: `wl-copy`, `xclip`, `xsel` or `pbcopy`
 /// when one is there, else an OSC 52 sequence for the caller to write.
 pub fn copy_text(text: &str) -> Result<Copied, String> {
+    if let Some(tool) = copy_with_program(text) {
+        return Ok(Copied::Tool(tool));
+    }
+    if text.len() > OSC52_MAX {
+        return Err(format!(
+            "no clipboard program, and the reply is too long to send through the terminal \
+             ({} characters)",
+            text.chars().count()
+        ));
+    }
+    Ok(Copied::Osc52(osc52(text)))
+}
+
+/// Text selected with the mouse onto the clipboard, as [`copy_text`]; what
+/// goes through the terminal is cut at [`OSC52_MAX`] bytes (at a character)
+/// rather than refused. How it went, and how many characters went.
+pub fn copy_selection(text: &str) -> (Copied, usize) {
+    match copy_with_program(text) {
+        Some(tool) => (Copied::Tool(tool), text.chars().count()),
+        None => {
+            let sent = cut_at(text, OSC52_MAX);
+            (Copied::Osc52(osc52(sent)), sent.chars().count())
+        }
+    }
+}
+
+/// At most `max` bytes of `text`, ending at a character.
+fn cut_at(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The OSC 52 sequence that asks the terminal to put `text` on the
+/// clipboard (works over SSH, where the terminal allows it).
+fn osc52(text: &str) -> String {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    format!("\u{1b}]52;c;{encoded}\u{7}")
+}
+
+/// `text` to `wl-copy`, `xclip`, `xsel` or `pbcopy`, the first that takes
+/// it, on a desktop (Wayland, X11, macOS); `None` elsewhere (over SSH).
+fn copy_with_program(text: &str) -> Option<&'static str> {
     use std::io::Write;
     let tools: [(&'static str, &[&str]); 4] = [
         ("wl-copy", &[]),
@@ -757,37 +807,29 @@ pub fn copy_text(text: &str) -> Result<Copied, String> {
     let graphical = std::env::var_os("WAYLAND_DISPLAY").is_some()
         || std::env::var_os("DISPLAY").is_some()
         || cfg!(target_os = "macos");
-    if graphical {
-        for (tool, args) in tools {
-            let Ok(mut child) = std::process::Command::new(tool)
-                .args(args)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            else {
-                continue;
-            };
-            let wrote = child
-                .stdin
-                .take()
-                .map(|mut stdin| stdin.write_all(text.as_bytes()).is_ok())
-                .unwrap_or(false);
-            if wrote && child.wait().is_ok_and(|s| s.success()) {
-                return Ok(Copied::Tool(tool));
-            }
+    if !graphical {
+        return None;
+    }
+    for (tool, args) in tools {
+        let Ok(mut child) = std::process::Command::new(tool)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        let wrote = child
+            .stdin
+            .take()
+            .map(|mut stdin| stdin.write_all(text.as_bytes()).is_ok())
+            .unwrap_or(false);
+        if wrote && child.wait().is_ok_and(|s| s.success()) {
+            return Some(tool);
         }
     }
-    if text.len() > OSC52_MAX {
-        return Err(format!(
-            "no clipboard program, and the reply is too long to send through the terminal \
-             ({} characters)",
-            text.chars().count()
-        ));
-    }
-    use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    Ok(Copied::Osc52(format!("\u{1b}]52;c;{encoded}\u{7}")))
+    None
 }
 
 // ---- /diff ----
@@ -1351,5 +1393,25 @@ mod tests {
             Message::assistant("second", Vec::new()),
         ];
         assert_eq!(replies(&history), ["first", "second"]);
+    }
+
+    #[test]
+    fn osc52_carries_the_text_and_a_long_selection_is_cut_at_a_character() {
+        use base64::Engine;
+        assert_eq!(osc52("hi ✓"), "\u{1b}]52;c;aGkg4pyT\u{7}");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode("aGkg4pyT")
+            .unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), "hi ✓");
+        assert_eq!(cut_at("short", OSC52_MAX), "short");
+        // `é` is two bytes: the cut never splits it.
+        let long = "é".repeat(OSC52_MAX);
+        let cut = cut_at(&long, OSC52_MAX);
+        assert_eq!(cut.len(), OSC52_MAX);
+        assert_eq!(cut_at(&long, 7), "ééé");
+        assert_eq!(
+            cut_at(&format!("a{}", "é".repeat(10)), OSC52_MAX),
+            format!("a{}", "é".repeat(10))
+        );
     }
 }

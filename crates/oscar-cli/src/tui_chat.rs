@@ -1306,6 +1306,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         }
                     }
                     Action::PasteImage => paste_image(&mut chat, &mut app).await,
+                    Action::Copy(text) => copy_selection(&mut app, &text),
                     Action::Shell { command, share } => start_shell(&mut chat, &mut app, command, share),
                     Action::Approve(ok) => {
                         if let Some(reply) = pending.take() {
@@ -2870,10 +2871,17 @@ fn command(
             } else {
                 execute!(std::io::stdout(), DisableMouseCapture)
             };
-            app.notice(if on {
-                "mouse on: the wheel scrolls the transcript (Shift+drag selects text)"
-            } else {
-                "mouse off: the terminal selects text; PgUp/PgDn scroll the transcript"
+            app.notice(match (on, app.copy_on_select) {
+                (true, true) => {
+                    "mouse on: the wheel scrolls the transcript, dragging over it copies the \
+                     text (Shift+drag: the terminal's own selection)"
+                }
+                (true, false) => {
+                    "mouse on: the wheel scrolls the transcript (Shift+drag selects text)"
+                }
+                (false, _) => {
+                    "mouse off: the terminal selects text; PgUp/PgDn scroll the transcript"
+                }
             });
         }
         ("/refine", _) => {
@@ -3839,6 +3847,32 @@ pub(crate) fn unknown_command(
 fn apply_prefs(prefs: &crate::chat_prefs::ChatPrefs, app: &mut App) {
     app.status.fields = prefs.status_fields.clone();
     app.timestamps = prefs.timestamps;
+    app.copy_on_select = prefs.copy_on_select;
+}
+
+/// Text selected with the mouse goes to the clipboard: a clipboard program
+/// on a desktop, else the terminal (OSC 52, which works over SSH where the
+/// terminal allows it), cut to what terminals take; the input box's title
+/// says how many characters went.
+fn copy_selection(app: &mut App, text: &str) {
+    use crate::slash_cmds as sc;
+    let chars = text.chars().count();
+    let (how, sent) = sc::copy_selection(text);
+    if let sc::Copied::Osc52(sequence) = &how {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = out.write_all(sequence.as_bytes());
+        let _ = out.flush();
+    }
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    app.flash(&if sent < chars {
+        format!(
+            "copied the first {sent} of {chars} characters (the terminal takes about {} KB)",
+            sc::OSC52_MAX / 1000
+        )
+    } else {
+        format!("copied {chars} character{}", plural(chars))
+    });
 }
 
 /// What the terminal is told (`term_status`): a modal question waiting for

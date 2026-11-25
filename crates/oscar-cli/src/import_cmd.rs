@@ -126,6 +126,54 @@ impl Previous {
 }
 
 /// Whether text names the previous agent (it would speak as that agent).
+/// Whether `text` refers to a file of the previous agent: inside its home
+/// folder (`root`, written in full, as `~/<name>` or `$HOME/<name>`) or
+/// inside an install folder named after it (`…/<agent>-agent/…`, where a
+/// system-wide install puts its programs). Such a reference stops working
+/// once that agent is removed.
+pub(crate) fn uses_previous_files(text: &str, root: &Path) -> Option<String> {
+    let full = root.display().to_string();
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut needles = vec![full];
+    if !name.is_empty() {
+        needles.push(format!("~/{name}"));
+        needles.push(format!("$HOME/{name}"));
+        needles.push(format!("${{HOME}}/{name}"));
+    }
+    let stop = |c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ')' | ',');
+    for needle in &needles {
+        for (at, _) in text.match_indices(needle.as_str()) {
+            // The folder itself, not one whose name merely starts the same.
+            let next = text[at + needle.len()..].chars().next();
+            if next.is_some_and(|c| c != '/' && !stop(c)) {
+                continue;
+            }
+            let end = text[at..].find(stop).map_or(text.len(), |n| at + n);
+            return Some(text[at..end].trim_end_matches(['.', ':', ';']).to_string());
+        }
+    }
+    // An install folder named after the agent (`/usr/local/lib/<agent>-agent`).
+    let agent = name.trim_start_matches('.');
+    if !agent.is_empty() {
+        let folder = format!("/{agent}-agent/");
+        if let Some(at) = text.find(&folder) {
+            let start = text[..at]
+                .rfind(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | '='))
+                .map_or(0, |n| n + 1);
+            let end = text[at..].find(stop).map_or(text.len(), |n| at + n);
+            return Some(
+                text[start..end]
+                    .trim_end_matches(['.', ':', ';'])
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
 pub fn names_previous_agent(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     PREVIOUS_NAMES.iter().any(|name| {
@@ -236,6 +284,9 @@ struct SkillPlan {
     outcome: Result<hub::Prepared, String>,
     /// Names the previous agent: imported as is, flagged for review.
     review: bool,
+    /// A file of the previous agent it refers to (the first one found):
+    /// it stops working once that agent is removed.
+    old_files: Option<String>,
 }
 
 /// Directories holding a `SKILL.md` under `skills/`, relative to the
@@ -430,10 +481,18 @@ fn plan_skill(previous: &Previous, lib: &oscar_skills::Library, rel: &str) -> Sk
             .any(|f| names_previous_agent(&String::from_utf8_lossy(&f.bytes))),
         Err(_) => false,
     };
+    let old_files = match &outcome {
+        Ok(prepared) => prepared
+            .files
+            .iter()
+            .find_map(|f| uses_previous_files(&String::from_utf8_lossy(&f.bytes), &previous.root)),
+        Err(_) => None,
+    };
     SkillPlan {
         rel: rel.to_string(),
         outcome,
         review,
+        old_files,
     }
 }
 
@@ -911,6 +970,7 @@ fn plan_mcp(
     config: &Value,
     existing: &Map<String, Value>,
     keys: Option<&BTreeMap<String, String>>,
+    previous_root: &Path,
 ) -> Vec<McpPlan> {
     let Some(servers) = config["mcp_servers"].as_object() else {
         return Vec::new();
@@ -929,6 +989,32 @@ fn plan_mcp(
             }
             let mut server = Map::new();
             if let Some(command) = as_text(&entry["command"]) {
+                // A program, script or file of the previous agent's install:
+                // it stops working once that agent is removed.
+                let mut parts = vec![command.clone()];
+                parts.extend(
+                    entry["args"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(as_text),
+                );
+                parts.extend(
+                    entry["env"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(_, v)| as_text(v)),
+                );
+                if let Some(path) = parts
+                    .iter()
+                    .find_map(|p| uses_previous_files(p, previous_root))
+                {
+                    notes.push(format!(
+                        "it runs from your previous agent's folder ({path}): it stops working \
+                         once that agent is removed; move the program and its files first"
+                    ));
+                }
                 server.insert("command".into(), json!(command));
                 let args: Vec<String> = entry["args"]
                     .as_array()
@@ -1270,7 +1356,12 @@ fn build_plan(previous: &Previous, home: &Path, with_keys: bool) -> Result<Plan>
     };
     let existing = crate::mcp_cmd::read_raw(home)?;
     let existing = existing["servers"].as_object().cloned().unwrap_or_default();
-    let mcp = plan_mcp(&config, &existing, keys.as_ref().map(|k| &k.values));
+    let mcp = plan_mcp(
+        &config,
+        &existing,
+        keys.as_ref().map(|k| &k.values),
+        &previous.root,
+    );
     Ok(Plan {
         from: previous.root.clone(),
         config,
@@ -1398,6 +1489,12 @@ fn show(plan: &Plan, home: &Path, apply: bool) {
                             ""
                         }
                     );
+                    if let Some(path) = &skill.old_files {
+                        extra.push(format!(
+                            "uses files in your previous agent's folder ({path}): copy them out \
+                             before you remove that agent, and change the paths"
+                        ));
+                    }
                     for line in extra {
                         println!("      {}", visible_inline(&line));
                     }
@@ -1709,7 +1806,7 @@ pub fn run(home: &Path, from: Option<PathBuf>, apply: bool, keys: bool) -> Resul
         {
             println!("API keys: not copied.");
         }
-        plan.mcp = plan_mcp(&plan.config, &plan.existing_mcp, None);
+        plan.mcp = plan_mcp(&plan.config, &plan.existing_mcp, None, &plan.from);
         plan.keys = None;
     }
     println!();
@@ -1722,6 +1819,33 @@ pub fn run(home: &Path, from: Option<PathBuf>, apply: bool, keys: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn references_to_the_previous_agents_files_are_found() {
+        let root = Path::new("/root/.prev");
+        for (text, found) in [
+            (
+                "run /root/.prev/tools/caldav.py now",
+                Some("/root/.prev/tools/caldav.py"),
+            ),
+            (
+                "see `~/.prev/documents/guide.pdf`.",
+                Some("~/.prev/documents/guide.pdf"),
+            ),
+            (
+                "$HOME/.prev/node/bin/node",
+                Some("$HOME/.prev/node/bin/node"),
+            ),
+            (
+                "/usr/local/lib/prev-agent/venv/bin/python -m x",
+                Some("/usr/local/lib/prev-agent/venv/bin/python"),
+            ),
+            ("/root/.previous/other", None),
+            ("uvx mcp-server-time", None),
+        ] {
+            assert_eq!(uses_previous_files(text, root).as_deref(), found, "{text}");
+        }
+    }
 
     #[test]
     fn the_token_file_is_refused() {

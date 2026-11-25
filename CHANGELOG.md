@@ -7,6 +7,15 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-11-25
+
+### Added
+- `oscar import` names what still lives in your previous agent's folders:
+  an MCP server whose program (or a file it is given) is inside its home or
+  its install, and a skill that refers to a file in its home. Each keeps
+  working until that agent is removed, so the plan says to move the files
+  and change the paths first.
+
 ## [0.1.8] - 2026-11-25
 
 ### Fixed
@@ -428,7 +437,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.8...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.9...main
+[0.1.9]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.8...v0.1.9
 [0.1.8]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.7...v0.1.8
 [0.1.7]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.6...v0.1.7
 [0.1.6]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.5...v0.1.6

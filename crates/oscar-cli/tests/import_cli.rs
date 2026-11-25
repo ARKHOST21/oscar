@@ -610,3 +610,53 @@ fn apply_writes_the_side_models_and_keeps_comments_and_own_values() {
         "{doctor}"
     );
 }
+
+/// What still lives in the previous agent's folder (a server's program, a
+/// file a skill uses) is named in the plan: it stops working once that
+/// agent is removed.
+#[test]
+fn files_left_in_the_previous_agents_folder_are_named() {
+    let env = Env::new("old-files");
+    let p = env.prev.display().to_string();
+    write(
+        &env.prev.join("config.yaml"),
+        &format!(
+            "model:\n  default: z-ai/glm-5.3\n  provider: openrouter\nmcp_servers:\n  billing:\n    command: {p}/tools/venv/bin/python\n    args: [\"-m\", \"billing_mcp\"]\n  plain:\n    command: uvx\n    args: [\"mcp-server-time\"]\n  installed:\n    command: /usr/local/lib/previous-agent/venv/bin/python\n"
+        ),
+    );
+    write(
+        &env.prev.join("skills/calendar/SKILL.md"),
+        &format!(
+            "---\nname: calendar\ndescription: Read and add calendar events.\n---\n## When to Use\nCalendar questions.\n\n## How\nRun `python3 {p}/tools/caldav.py list`.\n"
+        ),
+    );
+    let out = env.import(&[]);
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        all.contains("runs from your previous agent's folder")
+            && all.contains(&format!("{p}/tools/venv/bin/python")),
+        "{all}"
+    );
+    // An install folder named after the agent counts too.
+    assert!(
+        all.contains("/usr/local/lib/previous-agent/venv/bin/python"),
+        "{all}"
+    );
+    assert!(
+        all.contains("uses files in your previous agent's folder")
+            && all.contains(&format!("{p}/tools/caldav.py")),
+        "{all}"
+    );
+    // A server that does not use them is not flagged.
+    let plain = all
+        .lines()
+        .skip_while(|l| !l.contains("plain"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!plain.contains("previous agent's folder"), "{plain}");
+}

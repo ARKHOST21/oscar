@@ -113,6 +113,11 @@ carry over: run `oscar auth login <provider>` for subscription providers. Oscar
 finds your previous agent's home folder in its usual place; use
 `--from <dir>` if it is elsewhere.
 
+The plan also names what still lives in your previous agent's folders: an
+MCP server whose program runs from its install, a skill that uses a file in
+its home (a script, a document). They keep working while that agent is
+installed; before you remove it, move those files and change the paths.
+
 ### From Claude Code, Codex or Cursor
 ```bash
 oscar import claude-code --dry-run   # what would come over (~/.claude, ~/.claude.json)

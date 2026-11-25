@@ -107,24 +107,46 @@ impl VisionAnalyze {
             aux.model.clone(),
             vec![Message::user(prompt).with_images(vec![image])],
         );
-        request.max_tokens = 2048;
+        // Room for a reasoning model's thinking before its answer: with a
+        // small budget the thinking used it all and the answer came empty.
+        request.max_tokens = 8192;
         request.temperature = 0.1;
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let completion = tokio::time::timeout(AUX_TIMEOUT, aux.provider.complete(request, tx))
-            .await
-            .map_err(|_| {
-                format!(
-                    "{} did not answer within {}s",
-                    aux.model,
-                    AUX_TIMEOUT.as_secs()
-                )
-            })?
-            .map_err(|e| e.to_string())?;
-        let text = completion.message.content.trim().to_string();
-        if text.is_empty() {
+        // An empty answer is asked once more; still empty, what the model
+        // reasoned is better than nothing.
+        let mut reasoning = String::new();
+        for _ in 0..2 {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let completion =
+                tokio::time::timeout(AUX_TIMEOUT, aux.provider.complete(request.clone(), tx))
+                    .await
+                    .map_err(|_| {
+                        format!(
+                            "{} did not answer within {}s",
+                            aux.model,
+                            AUX_TIMEOUT.as_secs()
+                        )
+                    })?
+                    .map_err(|e| e.to_string())?;
+            let text = completion.message.content.trim().to_string();
+            if !text.is_empty() {
+                return Ok(text);
+            }
+            let mut thought = String::new();
+            while let Ok(delta) = rx.try_recv() {
+                if let oscar_core::Delta::Reasoning(part) = delta {
+                    thought.push_str(&part);
+                }
+            }
+            if !thought.trim().is_empty() {
+                reasoning = thought.trim().to_string();
+            }
+        }
+        if reasoning.is_empty() {
             return Err(format!("{} returned an empty answer", aux.model));
         }
-        Ok(text)
+        Ok(format!(
+            "(the vision model gave no answer; this is what it reasoned while looking)\n{reasoning}"
+        ))
     }
 }
 

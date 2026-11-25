@@ -7,6 +7,15 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-11-25
+
+### Fixed
+- `vision_analyze` gives a reasoning vision model room to think before it
+  answers (it used to run out of room and answer nothing), asks once more
+  when the answer comes back empty, and then passes on what the model
+  reasoned instead of failing. A model that cannot see uses it to check the
+  images it made, and kept redoing them when it came back empty.
+
 ## [0.1.12] - 2026-11-25
 
 ### Added
@@ -530,7 +539,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.12...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.13...main
+[0.1.13]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.12...v0.1.13
 [0.1.12]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.11...v0.1.12
 [0.1.11]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.10...v0.1.11
 [0.1.10]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.9...v0.1.10

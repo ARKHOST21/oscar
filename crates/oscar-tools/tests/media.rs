@@ -234,6 +234,77 @@ async fn vision_analyze_asks_the_auxiliary_model_with_the_image() {
     assert_eq!(message.images.len(), 1);
 }
 
+/// A reasoning vision model whose thinking uses the budget: the first
+/// `empty` answers are empty (with reasoning streamed), then it answers.
+struct Thinker {
+    empty: usize,
+    calls: Arc<Mutex<Vec<u32>>>,
+}
+
+#[async_trait]
+impl Provider for Thinker {
+    fn name(&self) -> &str {
+        "thinker"
+    }
+
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+        sink: DeltaSink,
+    ) -> Result<Completion, ProviderError> {
+        let n = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(request.max_tokens);
+            calls.len()
+        };
+        let text = if n <= self.empty {
+            let _ = sink.send(oscar_core::Delta::Reasoning(
+                "A wide night street in pixel art, no person in it.".into(),
+            ));
+            String::new()
+        } else {
+            "A wide pixel-art banner of a night street.".into()
+        };
+        Ok(Completion {
+            message: Message::assistant(&text, Vec::new()),
+            usage: Usage::default(),
+            stop: StopReason::EndTurn,
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_empty_vision_answer_is_asked_again_then_its_reasoning_is_used() {
+    let ws = TempDir::new("aux-empty");
+    std::fs::write(ws.path().join("b.png"), test_png(40, 10)).unwrap();
+    let ctx = ToolContext::new(ws.path()).with_vision(Vision::No);
+    let ask = |empty: usize, calls: Arc<Mutex<Vec<u32>>>| {
+        VisionAnalyze::new(Some(AuxVision {
+            provider: Arc::new(Thinker { empty, calls }),
+            model: "thinker-1".into(),
+        }))
+    };
+    let args = json!({"image_url": "b.png", "question": "what is it?"});
+    // Empty once: the second answer is the answer.
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let out = ask(1, calls.clone()).run(args.clone(), &ctx).await.unwrap();
+    assert!(!out.is_error, "{}", out.content);
+    assert!(
+        out.content.contains("A wide pixel-art banner"),
+        "{}",
+        out.content
+    );
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert!(calls.lock().unwrap()[0] >= 8192, "room for the thinking");
+    // Empty both times: what it reasoned, said to be that.
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let out = ask(9, calls.clone()).run(args, &ctx).await.unwrap();
+    assert!(!out.is_error, "{}", out.content);
+    assert!(out.content.contains("gave no answer"), "{}", out.content);
+    assert!(out.content.contains("no person in it"), "{}", out.content);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn vision_analyze_shows_the_main_model_a_fetched_image() {
     let (url, _) = server(200, "image/png", test_png(12, 6));

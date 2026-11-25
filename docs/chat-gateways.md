@@ -120,7 +120,12 @@ written into the unit. Environment files hold `NAME=value` lines (no
 service too: see
 [keys from a password manager](providers-and-models.md#keys-from-a-password-manager).
 
-After changing settings: `oscar gateway restart`. Logs: `oscar logs gateway
+Model, provider and reasoning changes in config.toml (`oscar model set`,
+`oscar config set`, `!model … --global`) need no restart: the next message
+uses them. After changing a chat platform's settings (tokens, allowed users
+and rooms) or the environment files: `oscar gateway restart`. Asked by
+Oscar itself during a turn, it does not wait: the gateway restarts once that
+turn has ended. Logs: `oscar logs gateway
 -f` (journald for the service, secrets masked; also `logs/gateway.log` in
 `$OSCAR_HOME`), or `journalctl -u oscar-gateway -f` (add `--user` for a user
 unit). A user service stops when you log out unless you run `loginctl

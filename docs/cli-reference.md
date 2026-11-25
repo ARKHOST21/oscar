@@ -351,7 +351,8 @@ In the chats: `/sessions`, `/resume`, `/branch`, `/rewind`, `/title`,
   have worktrees, Lua tools, tool search, skill folders and their trust,
   optional components, hooks; `--probe` contacts the provider. It ends with
   a verdict and exits 1 when something keeps a configured Oscar from
-  working (a provider without its model, key or sign-in; a failed probe);
+  working (a provider without its model, key or sign-in; `sandbox =
+  workspace` where that sandbox cannot start; a failed probe);
   nothing set up yet is not a failure. `--fix` first fixes what can be fixed
   without losing anything: file modes (0600 for `credentials.env`, the other
   `*.env` files, `dashboard.token` and everything under `auth/`, `vault/`

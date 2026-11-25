@@ -143,6 +143,19 @@ impl Jail {
         }
     }
 
+    /// A sandbox known not to start, with `reason`: what [`Jail::detect`]
+    /// returns on such a machine (for callers that decide what that means,
+    /// and their tests).
+    pub fn unavailable(workspace: &Path, reason: impl Into<String>) -> Self {
+        Self {
+            backend: JailBackend::Unavailable,
+            reason: reason.into(),
+            workspace: workspace.to_path_buf(),
+            scratch: scratch_dir(),
+            env: None,
+        }
+    }
+
     /// Pass these variables into the sandbox.
     pub fn with_env(mut self, env: crate::env_pass::EnvPass) -> Self {
         self.env = Some(env);

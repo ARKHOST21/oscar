@@ -3276,6 +3276,19 @@ fn load_history_noted(
     ))
 }
 
+/// The verdict's view of the sandbox: chosen (`sandbox = workspace`) but
+/// unable to start here means `bash` refuses every command, so a health
+/// check must not read "ok".
+fn sandbox_problem(jail: &Jail, mode: SandboxMode) -> Option<String> {
+    (mode == SandboxMode::Workspace && !jail.available()).then(|| {
+        format!(
+            "sandbox = workspace, but the workspace sandbox cannot start here, so bash \
+             refuses every command: {} (or choose sandbox = host or docker)",
+            jail.unavailable_reason()
+        )
+    })
+}
+
 /// Doctor's `confinement` line: whether the workspace sandbox can start,
 /// and what that means for the mode in use (in host, docker and ssh mode
 /// commands do not need it).
@@ -3534,7 +3547,10 @@ async fn doctor(cfg: &Cfg, probe: bool, fix: bool) -> Result<()> {
     }
     // The verdict: exit 1 when something is broken, so a health check can
     // rely on `oscar doctor`.
-    let problems = doctor_fix::problems(cfg);
+    let mut problems = doctor_fix::problems(cfg);
+    if let Some(problem) = sandbox_problem(&jail, cfg.sandbox) {
+        problems.push(problem);
+    }
     if problems.is_empty() {
         println!("verdict     ok");
         return Ok(());
@@ -4172,5 +4188,26 @@ mod chat_command_tests {
         assert_eq!(preview("first\nsecond"), "first…");
         assert_eq!(preview(&"x".repeat(80)), format!("{}…", "x".repeat(60)));
         assert_eq!(preview("a\u{1b}[2Jb"), "a\\u{001b}[2Jb");
+    }
+}
+
+#[cfg(test)]
+mod doctor_verdict_tests {
+    use super::*;
+
+    /// `sandbox = workspace` where the sandbox cannot start: bash refuses
+    /// every command, so the verdict names a problem (exit 1) instead of
+    /// "ok". Other modes do not need the sandbox.
+    #[test]
+    fn an_unusable_workspace_sandbox_is_a_problem_only_when_chosen() {
+        let jail = Jail::unavailable(Path::new("/tmp"), "AppArmor keeps user namespaces off");
+        let problem = sandbox_problem(&jail, SandboxMode::Workspace).unwrap();
+        assert!(
+            problem.contains("sandbox = workspace") && problem.contains("AppArmor"),
+            "{problem}"
+        );
+        for mode in [SandboxMode::Host, SandboxMode::Docker, SandboxMode::Ssh] {
+            assert_eq!(sandbox_problem(&jail, mode), None, "{mode:?}");
+        }
     }
 }

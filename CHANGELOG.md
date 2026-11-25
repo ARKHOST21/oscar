@@ -7,6 +7,21 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-11-25
+
+### Fixed
+- `oscar gateway restart` (or `stop`) run by Oscar itself, from its own
+  shell during a turn, no longer hangs that turn for the drain timeout and
+  cuts it off: it asks systemd without waiting, the turn ends, and the
+  gateway restarts right after. It also says that model and setting changes
+  in config.toml need no restart.
+- A gateway service is only taken as this Oscar home's when its unit's
+  `OSCAR_HOME` names this home: a second home on the same machine (or a
+  test) no longer reports another home's service as its own.
+- `oscar doctor`'s verdict is a problem (exit 1) when `sandbox = workspace`
+  is chosen but the workspace sandbox cannot start here, since `bash` then
+  refuses every command; it used to say "ok", so health checks missed it.
+
 ## [0.1.7] - 2026-11-24
 
 ### Changed
@@ -413,7 +428,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.7...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.8...main
+[0.1.8]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.7...v0.1.8
 [0.1.7]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.6...v0.1.7
 [0.1.6]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.5...v0.1.6
 [0.1.5]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.4...v0.1.5

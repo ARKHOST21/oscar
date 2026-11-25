@@ -474,10 +474,59 @@ pub(crate) fn control(home: &Path, flags: ScopeFlags, verb: &str) -> Result<()> 
     if verb == "status" {
         args.push("--no-pager");
     }
+    // Asked from one of Oscar's own tool shells (a turn of the gateway
+    // itself): waiting for the stop would wait for that very turn, which
+    // waits for this command, until the drain gives up and cuts it off.
+    // Ask without waiting: the turn ends, the drain finishes, the gateway
+    // starts again.
+    let from_a_turn = in_tool_shell() && matches!(verb, "restart" | "stop");
+    if from_a_turn {
+        args.push("--no-block");
+    }
     match ctl.run(&args, false)? {
-        0 => Ok(()),
+        0 => {
+            if from_a_turn {
+                println!(
+                    "{verb} requested: the gateway {} once its running turns end (this one \
+                     included), so this reply still goes out. Model and setting changes in \
+                     config.toml need no restart: the next message uses them.",
+                    if verb == "restart" {
+                        "restarts"
+                    } else {
+                        "stops"
+                    }
+                );
+            }
+            Ok(())
+        }
         // `status` says "inactive" with 3, and so on: pass it on.
         code => crate::exit(code),
+    }
+}
+
+/// Whether this runs in one of Oscar's tool shells (its `bash` tool).
+fn in_tool_shell() -> bool {
+    std::env::var(oscar_approval::oscar_self::TOOL_SHELL_VAR).is_ok_and(|v| v == "1")
+}
+
+/// Whether the unit at `path` runs Oscar for `home`: its
+/// `Environment="OSCAR_HOME=…"` names the same folder. A unit without that
+/// line (written by hand) is taken as this home's.
+fn serves_home(path: &Path, home: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let named = text.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("Environment=")?;
+        let value = value.trim_matches('"');
+        value.strip_prefix("OSCAR_HOME=").map(str::to_string)
+    });
+    match named {
+        None => true,
+        Some(named) => {
+            let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            canonical(Path::new(&named)) == canonical(home)
+        }
     }
 }
 
@@ -488,7 +537,9 @@ pub(crate) fn installed(home: &Path) -> Option<(PathBuf, Scope)> {
     for scope in [Scope::User, Scope::System] {
         if let Ok(dir) = unit_dir(scope) {
             let path = dir.join(&name);
-            if path.is_file() {
+            // A unit of the same name for another Oscar home (another
+            // user's, a second home on this machine) is not this one's.
+            if path.is_file() && serves_home(&path, home) {
                 // With a unit directory of its own, the scope is the one this
                 // user would install into.
                 let scope =
@@ -566,6 +617,32 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A unit of the right name but for another Oscar home is not this
+    /// home's service; one for this home, or written without the line, is.
+    #[test]
+    fn a_unit_serves_the_home_its_oscar_home_names() {
+        let dir = oscar_testkit::TempDir::new("svc-owner");
+        let mine = dir.join("mine");
+        let theirs = dir.join("theirs");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        let unit = dir.join("oscar-gateway.service");
+        let write = |home: &Path| {
+            std::fs::write(
+                &unit,
+                format!("[Service]\nEnvironment=\"OSCAR_HOME={}\"\n", home.display()),
+            )
+            .unwrap();
+        };
+        write(&theirs);
+        assert!(!serves_home(&unit, &mine));
+        assert!(serves_home(&unit, &theirs));
+        write(&mine);
+        assert!(serves_home(&unit, &mine));
+        std::fs::write(&unit, "[Service]\nExecStart=oscar gateway serve\n").unwrap();
+        assert!(serves_home(&unit, &mine), "a hand-written unit");
+    }
 
     fn spec(workspace: &str) -> UnitSpec {
         UnitSpec {

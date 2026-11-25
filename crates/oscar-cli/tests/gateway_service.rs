@@ -235,3 +235,39 @@ fn a_unit_directory_without_a_systemctl_runs_nothing() {
     let (ok, _, err) = run(&dir, &env, &["gateway", "install", "--user", "--system"]);
     assert!(!ok && err.contains("cannot be used with"), "{err}");
 }
+
+/// `oscar gateway restart` from one of Oscar's own tool shells (a turn of
+/// the gateway asking to restart it) does not wait: waiting would wait for
+/// that very turn until the drain cuts it off. From a person's terminal it
+/// waits as before.
+#[test]
+fn a_restart_asked_from_a_turn_does_not_wait_for_it() {
+    let dir = fresh_dir("svc-self-restart");
+    home_with_secrets(&dir);
+    let units = dir.join("units");
+    let (systemctl, log) = fake_systemctl(&dir);
+    let base = [
+        (
+            "OSCAR_SYSTEMD_UNIT_DIR",
+            units.to_string_lossy().to_string(),
+        ),
+        ("OSCAR_SYSTEMCTL", systemctl.to_string_lossy().to_string()),
+    ];
+    let mut from_turn = base.to_vec();
+    from_turn.push(("OSCAR_TOOL_SHELL", "1".to_string()));
+    let (ok, out, err) = run(&dir, &from_turn, &["gateway", "restart", "--user"]);
+    assert!(ok, "{out}\n{err}");
+    assert!(out.contains("restarts once its running turns end"), "{out}");
+    let (ok, out, err) = run(&dir, &base, &["gateway", "restart", "--user"]);
+    assert!(ok, "{out}\n{err}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert!(
+        lines[0].contains("restart") && lines[0].contains("--no-block"),
+        "{calls}"
+    );
+    assert!(
+        lines[1].contains("restart") && !lines[1].contains("--no-block"),
+        "{calls}"
+    );
+}

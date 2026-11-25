@@ -624,7 +624,9 @@ holds across restarts. `oscar status`, `oscar doctor` and `!status` show it.
 
 `oscar doctor` ends with a verdict and exits 1 when something keeps a
 configured Oscar from working (a provider without its model, key or
-sign-in; with `--probe`, a provider that does not answer), so a health check
+sign-in; `sandbox = workspace` where the workspace sandbox cannot start, so
+`bash` would refuse every command; with `--probe`, a provider that does not
+answer), so a health check
 can rely on it. Nothing set up yet is not a failure: doctor says to run
 `oscar setup`. `oscar doctor --fix` first repairs what it safely can: file
 modes (0600 for `credentials.env`, the other `*.env` files,

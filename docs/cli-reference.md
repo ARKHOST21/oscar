@@ -655,6 +655,10 @@ See [dashboard.md](dashboard.md).
   `sampling`) go in `mcp.json`; see [connectors](connectors.md#mcp-servers).
 - `oscar mcp enable <name>` / `oscar mcp disable <name>` — switch a server
   on or off (`enabled` in `mcp.json`); its trust stays as it is.
+- `oscar mcp trust <name>` / `oscar mcp untrust <name>` — vouch for a server
+  (its tools ask by your approval mode, as any other tool) or mark it
+  untrusted (its tools that do not say they only read ask a person every
+  time); running chats take it after `/reload-mcp`.
 - `oscar mcp serve` — Oscar's sessions for other MCP clients over stdio:
   `sessions_list`, `sessions_search`, `session_messages`, `session_send`
   (a turn under the unattended policy, `unattended_approve`, as for

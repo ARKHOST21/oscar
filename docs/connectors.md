@@ -743,7 +743,9 @@ starts for real when its first tool is called.
 
 **Trust.** A server you add is `trusted`: its tools ask as any other tool
 does — in `auto` mode they run (with an audit line), in `ask` mode they ask.
-Mark a server `"trust": "untrusted"` (or `oscar mcp add … --trust untrusted`)
+Mark a server `"trust": "untrusted"` (or `oscar mcp add … --trust untrusted`,
+or `oscar mcp untrust <name>` later; `oscar mcp trust <name>` vouches for one,
+such as a server `oscar import` brought in untrusted)
 and every one of its tools that does not declare itself read-only
 (`readOnlyHint: true`) **always asks a person**, even in `auto` mode, is never
 covered by an allow rule or a session grant, and is refused where nobody can

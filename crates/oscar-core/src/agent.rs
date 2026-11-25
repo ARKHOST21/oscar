@@ -1243,6 +1243,10 @@ where
                 );
             }
             let batch = message.tool_calls.clone();
+            // Tools are about to run, and a tool boundary follows them: what
+            // the user sends from now on (a steer) joins this turn there,
+            // the first batch's wait included.
+            control.set_tool_loop();
             // Whether any call of this reply ran (the stall guard), and
             // whether the user cut the batch short.
             let mut ran = false;

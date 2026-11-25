@@ -326,6 +326,16 @@ impl MemoryStore {
                 Op::Replace { target, text, .. } => {
                     let entry = validate(text).map_err(|e| fail(e.to_string()))?;
                     let i = find(entries, target).map_err(fail)?;
+                    // The same text again: nothing to write, and the model
+                    // is told so plainly (a weak one otherwise repeats it).
+                    if entries[i] == entry {
+                        applied.indexes.push(i);
+                        applied.notes.push(format!(
+                            "entry {i} of {} already reads exactly this: nothing changed",
+                            scope.file_name()
+                        ));
+                        continue;
+                    }
                     entries[i] = entry;
                     applied.indexes.push(i);
                     applied
@@ -365,6 +375,25 @@ impl MemoryStore {
             }
         }
         Ok(applied)
+    }
+
+    /// How full each file is now, for a reply after a write or a list: the
+    /// prompt shows memory as it was when the session started, so a model
+    /// that consolidated would otherwise still see the old figure there.
+    pub fn usage_now(&self) -> String {
+        let parts: Vec<String> = [Scope::Memory, Scope::User]
+            .into_iter()
+            .filter(|s| self.limits.on(*s))
+            .map(|s| {
+                let used = used_chars(&self.load(s).unwrap_or_default());
+                format!("{} {used}/{}", s.file_name(), self.limits.chars(s))
+            })
+            .collect();
+        format!(
+            "Now: {} characters (the memory in your prompt is as it was when this session \
+             started).",
+            parts.join(", ")
+        )
     }
 
     /// The entries of both files, numbered, for a reply after an error.

@@ -170,7 +170,7 @@ shows them in its `/` menu):
 | `skills pending`, `skills diff <id>`, `skills approve <id>` / `all`, `skills reject <id>` / `all`, `skills approval [on\|off]` | the skill proposals, as `proposals`, `accept` and `reject` do; changing `approval` is for admins |
 | `reload-skills` | this conversation sees new, changed and removed skills from its next reply on, without `new`; Telegram's `/` menu and Discord's slash commands are published again when their commands changed |
 | `queue`, `queue <text>`, `queue clear` (or `q`) | the messages waiting for the current turn to end; add one; drop them |
-| `steer <text>` (or `s <text>`) | add to what Oscar is doing, after its next step |
+| `steer <text>` (or `s <text>`) | add to what Oscar is doing, after its next step (also before its first tool call; a turn that ends without one takes it as the next message) |
 | `busy [interrupt\|queue\|steer]` | what a message typed while Oscar works does in this conversation (alone: how it is now; `status` shows it too) |
 | `btw <question>` | ask aside: answered from the conversation so far, while the turn goes on |
 | `bg <prompt>`, `bg`, `bg stop <n>` | run a prompt as a background session (its result is posted here); list; stop one |
@@ -237,9 +237,11 @@ at once, even while a turn runs:
   interrupted; finished tool work stays; a long shell command moves to the
   background instead of holding your message up. With `"queue"` the message
   waits and runs as the next turn; with `"steer"` it joins the running turn
-  after its next tool result (or waits, when no tool has run yet).
+  after its next tool result (or waits, when no tool has started yet).
   Pictures, voice notes and skill commands always wait for a turn of their
-  own. The queue is kept in the gateway's delivery ledger, so it survives a
+  own; a turn at work is told that one arrived and comes next, so it does
+  not go looking for it (a text and its picture arrive as two messages).
+  The queue is kept in the gateway's delivery ledger, so it survives a
   restart; `queue` lists it and `queue clear` empties it. Several short
   messages sent in a row (within a second and a half of each other) are
   folded into one turn. A redirect refuses an approval that was still

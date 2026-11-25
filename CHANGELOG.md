@@ -7,6 +7,37 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-11-25
+
+### Added
+- `oscar mcp trust <name>` and `oscar mcp untrust <name>`: vouch for a
+  server `oscar import` brought in untrusted (its tools then ask by your
+  approval mode, like any other tool) or mark one untrusted, without
+  editing `mcp.json`. Running chats and the gateway take it after
+  `/reload-mcp`.
+
+### Changed
+- A picture, voice message or file that arrives while a turn is at work in
+  a chat gateway still waits for a turn of its own, but the running turn is
+  told it arrived and comes next. A text and its picture come as two
+  messages; the model used to go looking for a picture it did not have.
+- `steer <text>` in the chat gateways joins the running turn even before
+  its first tool call (after the first batch of tool results); a turn that
+  ends without a tool call takes it as the next message, as before.
+- A message steered while the turn's first tools run joins the turn after
+  them; it used to wait for the next turn until a first batch had finished.
+- The memory tool says when a write is done ("Saved. This update is
+  complete: do not repeat it"), and replacing an entry with the text it
+  already has is reported as changing nothing; after a write and in a
+  `list` it shows how full each file is now (the prompt shows memory as it
+  was when the session started, so a model that had consolidated still saw
+  "99%" there). Models used to replace the same entry over and over until
+  the repeat guard stopped them.
+- When the repeat or stall guard stops a turn in a chat gateway, the reply
+  says so ("I stopped: I made the same memory call 6 times in a row…", with
+  `retry`) instead of "please resend the message", which only went round
+  again; a standing goal pauses there.
+
 ## [0.1.11] - 2026-11-25
 
 ### Added
@@ -499,7 +530,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.11...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.12...main
+[0.1.12]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.11...v0.1.12
 [0.1.11]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.10...v0.1.11
 [0.1.10]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.9...v0.1.10
 [0.1.9]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.8...v0.1.9

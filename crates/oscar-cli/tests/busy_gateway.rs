@@ -391,7 +391,7 @@ fn btw_answers_aside_while_the_turn_runs() {
 }
 
 #[test]
-fn steer_before_any_tool_waits_for_the_next_turn() {
+fn steer_before_any_tool_is_taken_and_follows_a_turn_that_ran_none() {
     let api = FakeBotApi::start(TOKEN);
     let dir = fresh_dir("busy-steer");
     let gw = start(&api, &dir, &model(), &[("TELEGRAM_STREAMING", "off")]);
@@ -399,8 +399,9 @@ fn steer_before_any_tool_waits_for_the_next_turn() {
     let before = replies(&api).len();
     api.push_text(YURI, YURI, "a slow question");
     std::thread::sleep(Duration::from_millis(1200));
+    // Taken by the running turn (no "queued" reply); the turn runs no
+    // tool, so it hands the steer back and it runs right after.
     api.push_text(YURI, YURI, "/steer use tabs");
-    wait_for_text(&api, &gw, "waits for the next turn");
     wait_for(&api, &gw, before, "the slow reply", |s| {
         s.text == slow_text()
     });
@@ -621,4 +622,78 @@ fn run_and_chat_load_skills_at_launch() {
     let (ok, _, err) = run(&dir, &env, &["run", "-s", "no-such-skill", "hi"]);
     assert!(!ok, "an unknown skill is an error");
     assert!(err.contains("no-such-skill"), "{err}");
+}
+
+/// Asked to draw with "image follows", it runs `sleep 6` first; a request
+/// carrying the "just arrived" note gets "saw the note", one after the tool
+/// without it "no note"; the picture's own turn says "picture turn".
+fn picture_model() -> String {
+    chat_support::scripted(|body| {
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        let text_of = |m: &Value| match &m["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => String::new(),
+        };
+        let last = messages
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .map(text_of)
+            .unwrap_or_default();
+        let ran = messages.iter().any(|m| m["role"] == "tool");
+        if last.contains("The user sent a picture") {
+            json!({"content": "picture turn"})
+        } else if last.contains("just arrived") {
+            json!({"content": "saw the note"})
+        } else if last.contains("image follows") && !ran {
+            json!({"tool_calls": [{"index": 0, "id": "s1", "function": {
+                "name": "bash", "arguments": "{\"command\":\"sleep 6\"}"}}]})
+        } else if ran {
+            let result = messages
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "tool")
+                .map(text_of)
+                .unwrap_or_default();
+            json!({"content": format!("no note ({})", result.chars().take(200).collect::<String>())})
+        } else {
+            json!({"content": format!("echo: {last}")})
+        }
+    })
+}
+
+#[test]
+fn a_picture_that_arrives_mid_turn_is_announced_to_it_and_comes_next() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("busy-picture");
+    let gw = start(
+        &api,
+        &dir,
+        &picture_model(),
+        &[("TELEGRAM_STREAMING", "off"), ("OSCAR_APPROVE", "auto")],
+    );
+    warm_up(&api, &gw);
+    let before = replies(&api).len();
+    // A text and its picture: two messages, the picture while the turn works.
+    api.push_text(YURI, YURI, "draw a banner, image follows");
+    std::thread::sleep(Duration::from_millis(1500));
+    let png = oscar_tools::image_prep::test_png(24, 16);
+    api.add_file("pic-1", "photos/p1.png", &png);
+    api.push_message(
+        YURI,
+        YURI,
+        json!({"photo": [{"file_id": "pic-1", "file_size": png.len()}]}),
+    );
+    let told = wait_for(&api, &gw, before, "the turn's reply", |s| {
+        s.text == "saw the note" || s.text.starts_with("no note")
+    });
+    assert_eq!(told.text, "saw the note", "the running turn was told");
+    wait_for(&api, &gw, before, "the picture's own turn", |s| {
+        s.text == "picture turn"
+    });
 }

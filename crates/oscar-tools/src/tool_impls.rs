@@ -194,7 +194,10 @@ impl Tool for MemoryTool {
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
-                return Ok(ToolOutput::ok(body));
+                return Ok(ToolOutput::ok(format!(
+                    "{body}\n\n{}",
+                    self.store.usage_now()
+                )));
             }
             "batch" => {
                 let list = args
@@ -218,7 +221,13 @@ impl Tool for MemoryTool {
             });
         }
         Ok(match self.store.apply(&ops) {
-            Ok(done) => ToolOutput::ok(done.notes.join("\n")),
+            // As the reference memory tool does: a write that went through
+            // says the update is complete, so the model moves on.
+            Ok(done) => ToolOutput::ok(format!(
+                "{}\nSaved. This update is complete: do not repeat it; go on with the task. {}",
+                done.notes.join("\n"),
+                self.store.usage_now()
+            )),
             Err(e) => self.failed(e),
         })
     }

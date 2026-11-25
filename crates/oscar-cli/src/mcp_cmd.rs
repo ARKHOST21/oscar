@@ -72,6 +72,13 @@ pub enum McpCmd {
     Enable { name: String },
     /// Turn a server off without removing it.
     Disable { name: String },
+    /// Vouch for a server (e.g. one `oscar import` brought in untrusted):
+    /// its tools then ask as any other tool, by your approval mode, and
+    /// its `${NAME}` references may read any variable.
+    Trust { name: String },
+    /// Mark a server untrusted: its tools that do not say they only read
+    /// ask a person every time, and it reads only `MCP_<SERVER>_*`.
+    Untrust { name: String },
     /// Configured servers and their state.
     List,
     /// Sign in to a server that uses OAuth.
@@ -389,6 +396,8 @@ pub async fn run(home: &Path, cmd: McpCmd) -> Result<()> {
         McpCmd::Remove { name } => remove(home, &name),
         McpCmd::Enable { name } => switch(home, &name, true),
         McpCmd::Disable { name } => switch(home, &name, false),
+        McpCmd::Trust { name } => set_trust(home, &name, true),
+        McpCmd::Untrust { name } => set_trust(home, &name, false),
         McpCmd::List => list(home),
         McpCmd::Login {
             name,
@@ -406,6 +415,31 @@ pub async fn run(home: &Path, cmd: McpCmd) -> Result<()> {
         McpCmd::Refresh { name } => refresh(home, name.as_deref()).await,
         McpCmd::Serve => bail!("`oscar mcp serve` runs with the full configuration"),
     }
+}
+
+/// `oscar mcp trust|untrust <name>`: `trust` in mcp.json, nothing else.
+/// A command a person types; the model has no tool that changes it.
+fn set_trust(home: &Path, name: &str, trusted: bool) -> Result<()> {
+    let mut raw = read_raw(home)?;
+    let Some(entry) = raw["servers"].get_mut(name).and_then(Value::as_object_mut) else {
+        bail!("'{name}' is not in mcp.json (see `oscar mcp list`)");
+    };
+    if trusted {
+        // `trusted` is the default: the key goes.
+        entry.remove("trust");
+    } else {
+        entry.insert("trust".into(), Value::String("untrusted".into()));
+    }
+    write_raw(home, &raw)?;
+    println!(
+        "{name} is {}; running chats and the gateway take it after `/reload-mcp` (or a restart)",
+        if trusted {
+            "trusted: its tools ask by your approval mode, as any other tool"
+        } else {
+            "untrusted: its tools that do not say they only read ask a person every time"
+        }
+    );
+    Ok(())
 }
 
 /// `oscar mcp enable|disable <name>`: `enabled` in mcp.json, nothing else.

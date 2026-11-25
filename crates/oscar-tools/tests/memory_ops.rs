@@ -197,3 +197,60 @@ async fn with_approval_writes_wait_until_approved() {
     store.remove(Scope::User, 0).unwrap();
     assert!(store.approve(&id).is_err());
 }
+
+#[tokio::test]
+async fn the_same_text_again_changes_nothing_and_a_write_says_it_is_done() {
+    let dir = root("same");
+    let tool = MemoryTool::new(MemoryStore::new(&dir));
+    let ctx = ToolContext::new(&dir);
+    let out = tool
+        .run(
+            json!({"action": "add", "scope": "user", "text": "banner: no figure"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(out.content.contains("added to USER.md"), "{}", out.content);
+    assert!(out.content.contains("do not repeat it"), "{}", out.content);
+    let replace = json!({"action": "replace", "scope": "user", "index": 0,
+                         "text": "banner: no figure, night street"});
+    let out = tool.run(replace.clone(), &ctx).await.unwrap();
+    assert!(out.content.contains("replaced entry 0"), "{}", out.content);
+    // Again, word for word: nothing to write, and it says so.
+    let out = tool.run(replace, &ctx).await.unwrap();
+    assert!(!out.is_error, "{}", out.content);
+    assert!(
+        out.content
+            .contains("entry 0 of USER.md already reads exactly this"),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("This update is complete"),
+        "{}",
+        out.content
+    );
+    // The live figures, which the prompt's snapshot does not show.
+    assert!(out.content.contains("Now: MEMORY.md 0/"), "{}", out.content);
+    assert!(out.content.contains("USER.md 31/"), "{}", out.content);
+    let listed = tool
+        .run(json!({"action": "list", "scope": "user"}), &ctx)
+        .await
+        .unwrap();
+    assert!(
+        listed
+            .content
+            .starts_with("0. banner: no figure, night street"),
+        "{}",
+        listed.content
+    );
+    assert!(
+        listed
+            .content
+            .contains("as it was when this session started"),
+        "{}",
+        listed.content
+    );
+    let entries = MemoryStore::new(&dir).load(Scope::User).unwrap();
+    assert_eq!(entries, vec!["banner: no figure, night street".to_string()]);
+}

@@ -90,4 +90,36 @@ mcp_servers:
     // Already its own: kept as written.
     assert_eq!(headers["X-Team"], "${MCP_LINEAR_TEAM}");
     assert!(!mcp.to_string().contains("${OPENAI_API_KEY}"), "{mcp}");
+
+    // Vouching for one later: `oscar mcp trust`, and back with `untrust`.
+    let mcp_cmd = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_oscar"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", root.join("user"))
+            .env("OSCAR_HOME", root.join("oscar-home"))
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .arg("mcp")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("oscar-home/mcp.json")).unwrap())
+            .unwrap()
+    };
+    let out = mcp_cmd(&["trust", "linear"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("linear is trusted"), "{}", text(&out));
+    let after = read();
+    assert!(after["servers"]["linear"].get("trust").is_none(), "{after}");
+    assert_eq!(after["servers"]["time"]["trust"], "untrusted", "{after}");
+    assert_eq!(after["servers"]["linear"]["headers"], *headers);
+    let out = mcp_cmd(&["untrust", "linear"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(read()["servers"]["linear"]["trust"], "untrusted");
+    let out = mcp_cmd(&["trust", "nothing-here"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("not in mcp.json"), "{}", text(&out));
 }

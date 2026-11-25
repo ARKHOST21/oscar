@@ -1503,7 +1503,23 @@ impl ChatHandler {
             .ok()
             .and_then(|map| map.get(&lane.key).cloned())?;
         // Pictures, voice and skill commands wait for a turn of their own.
-        if inbound.media.is_some() || self.skill_command(&inbound.text).is_some() {
+        // A turn at work is told one is on its way (a text and its picture
+        // come as two messages): it should not go looking for it.
+        if let Some(media) = &inbound.media {
+            let what = match media.kind {
+                oscar_gateway::MediaKind::Image => "a picture",
+                oscar_gateway::MediaKind::Audio => "a voice message",
+                oscar_gateway::MediaKind::Video => "a video",
+                oscar_gateway::MediaKind::File => "a file",
+            };
+            let note = format!(
+                "[{what} from the user just arrived: you get it in a turn of its own right \
+                 after this one. Do not look for it now; finish or pause what you are doing.]"
+            );
+            let _ = control.steer(self.tagged(inbound, &note));
+            return None;
+        }
+        if self.skill_command(&inbound.text).is_some() {
             return None;
         }
         let busy = self.busy_mode(inbound);
@@ -1893,11 +1909,14 @@ impl ChatHandler {
                 };
                 Now::Reply(format!("Dropped {n} queued message(s)."))
             }
+            // Before the first tool call too: it joins after the first batch
+            // of tool results, and a turn that ends without one hands it
+            // back as the next turn.
             RoomCommand::Steer(text) => match running() {
-                Some(control) if control.steer(text.clone()) == Taken::Yes => Now::Absorbed,
+                Some(control) if control.steer_soon(text.clone()) == Taken::Yes => Now::Absorbed,
                 _ => Now::Queue(
                     text,
-                    Some("Nothing has run a tool yet, so this waits for the next turn.".into()),
+                    Some("Nothing is running here, so this goes as your next message.".into()),
                 ),
             },
             RoomCommand::Btw(question) => {
@@ -3412,6 +3431,27 @@ impl ChatHandler {
                     // What was streamed stays as it was; "Stopped." follows.
                     progress.stream_reset(false).await;
                     return Ok(oscar_gateway::STOPPED_REPLY.into());
+                }
+                // The guards stopped a turn going in circles: say so (a
+                // resend would only go round again), and hold the goal.
+                Some(Err(
+                    e @ (oscar_core::AgentError::LoopGuard { .. }
+                    | oscar_core::AgentError::Stalled { .. }),
+                )) => {
+                    self.pause_goal(&session);
+                    progress.stream_reset(false).await;
+                    let p = self.notifier.command_prefix();
+                    let what = match e {
+                        oscar_core::AgentError::LoopGuard { tool, count } => format!(
+                            "I made the same {tool} call {count} times in a row with the same \
+                             result"
+                        ),
+                        _ => "several steps in a row ran nothing".to_string(),
+                    };
+                    return Ok(format!(
+                        "I stopped: {what}, so I was going in circles. Tell me how to go on, \
+                         or {p}retry to try again."
+                    ));
                 }
                 Some(Err(e)) => return Err(GatewayError::Transport(e.to_string())),
                 Some(Ok(outcome)) => outcome,

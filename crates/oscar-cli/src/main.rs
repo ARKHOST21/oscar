@@ -292,8 +292,8 @@ struct Cli {
     #[arg(long, short = 'w')]
     worktree: bool,
 
-    /// Reasoning effort for this run or chat: none, low, medium, high or
-    /// xhigh (over `reasoning_effort`).
+    /// Reasoning effort for this run or chat: none, minimal, low, medium,
+    /// high, xhigh or max (over `reasoning_effort`).
     #[arg(long, global = true, value_name = "LEVEL")]
     reasoning: Option<String>,
 
@@ -2301,7 +2301,7 @@ fn apply_switches(cli: &Cli) -> Result<()> {
             Some(effort) => overrides::set_reasoning(effort),
             None if level.trim().eq_ignore_ascii_case("default") => {}
             None => anyhow::bail!(
-                "--reasoning takes none, low, medium, high or xhigh (got `{}`)",
+                "--reasoning takes none, minimal, low, medium, high, xhigh or max (got `{}`)",
                 visible_inline(level)
             ),
         }

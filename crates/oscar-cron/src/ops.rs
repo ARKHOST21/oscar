@@ -16,7 +16,8 @@ pub const MAX_COMMAND_CHARS: usize = 4_000;
 /// Skills a job may load.
 const MAX_SKILLS: usize = 10;
 /// Reasoning efforts a job may ask for.
-pub const REASONING: [&str; 5] = ["none", "low", "medium", "high", "xhigh"];
+/// The levels a job takes (the same as `--reasoning` and `reasoning_effort`).
+pub const REASONING: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// What only the host can check about a job's settings: the folder is
 /// there and within reach, the skills exist, the model's provider is
@@ -164,14 +165,16 @@ pub fn check_settings(
         settings.model = Some(model);
     }
     if let Some(level) = settings.reasoning.take().filter(|r| !r.trim().is_empty()) {
-        let level = level.trim().to_ascii_lowercase();
-        if !REASONING.contains(&level.as_str()) {
+        // The parser every other surface uses: the same levels, stored by
+        // their usual name.
+        let Some(effort) = oscar_core::ReasoningEffort::parse(&level) else {
             return Err(format!(
-                "reasoning `{level}` is not one of {}",
+                "reasoning `{}` is not one of {}",
+                level.trim(),
                 REASONING.join(", ")
             ));
-        }
-        settings.reasoning = Some(level);
+        };
+        settings.reasoning = Some(effort.as_str().to_string());
     }
     if let Some(dir) = settings.workdir.take().filter(|d| !d.trim().is_empty()) {
         let dir = plain("the working folder", &dir, 4096)?;
@@ -851,6 +854,30 @@ mod tests {
             schedule: schedule.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn every_reasoning_level_is_taken_and_stored_by_its_usual_name() {
+        let store = Store::in_memory().unwrap();
+        for (given, stored) in [
+            ("max", "max"),
+            ("minimal", "minimal"),
+            (" XHigh ", "xhigh"),
+            ("none", "none"),
+        ] {
+            let mut settings = JobSettings {
+                reasoning: Some(given.into()),
+                ..Default::default()
+            };
+            check_settings(&store, &mut settings, None, None).unwrap();
+            assert_eq!(settings.reasoning.as_deref(), Some(stored), "{given}");
+        }
+        let mut bad = JobSettings {
+            reasoning: Some("bogus".into()),
+            ..Default::default()
+        };
+        let err = check_settings(&store, &mut bad, None, None).unwrap_err();
+        assert!(err.contains("minimal") && err.contains("max"), "{err}");
     }
 
     #[test]

@@ -56,7 +56,8 @@ pub(crate) struct JobFlags {
     /// cron_model, else the main model).
     #[arg(long)]
     model: Option<String>,
-    /// Reasoning effort for its runs: none, low, medium, high or xhigh.
+    /// Reasoning effort for its runs: none, minimal, low, medium, high, xhigh
+    /// or max.
     #[arg(long)]
     reasoning: Option<String>,
     /// The folder its runs work in (relative to the workspace, inside it).

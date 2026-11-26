@@ -455,7 +455,7 @@ impl Tool for CronTool {
                     "catch_up": {"type": "boolean"},
                     "skills": {"type": ["array", "string", "null"], "items": {"type": "string"}, "description": "Skills loaded in full for each run"},
                     "model": {"type": ["string", "null"], "description": "model or provider:model for the runs (default: cron_model, else the main model)"},
-                    "reasoning": {"type": ["string", "null"], "enum": ["none", "low", "medium", "high", "xhigh", null]},
+                    "reasoning": {"type": ["string", "null"], "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", null]},
                     "workdir": {"type": ["string", "null"], "description": "The folder runs work in (relative to the workspace)"},
                     "timezone": {"type": ["string", "null"], "description": "IANA zone for the schedule's local times"},
                     "grace_minutes": {"type": ["integer", "null"], "description": "With catch_up false: how late a missed run may still start"},

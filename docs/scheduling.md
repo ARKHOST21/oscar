@@ -119,7 +119,7 @@ unset, follows the global setting:
 |---|---|
 | `skills` / `--skills a,b` | skills loaded in full into each run's prompt (they must exist) |
 | `model` / `--model` | the model the runs use: `model`, or `provider:model` for another provider (default: `cron_model`, else the main model) |
-| `reasoning` / `--reasoning` | `none`, `low`, `medium`, `high` or `xhigh` |
+| `reasoning` / `--reasoning` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |
 | `workdir` / `--workdir` | the folder the runs work in: inside the workspace (in `host` sandbox mode anywhere but Oscar's own data); the jail and file tools see only that folder |
 | `timezone` / `--timezone` | the zone the schedule is read in |
 | `grace_minutes` / `--grace` | with catch-up off: how late a missed run may still start (0-1440) |

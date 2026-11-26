@@ -7,6 +7,15 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-11-26
+
+### Fixed
+- Scheduled jobs take every reasoning level: `oscar cron add|edit
+  --reasoning` and the `cronjob` tool refused `minimal` and `max`, which
+  the rest of Oscar accepts. `--reasoning`, `oscar cron` and
+  `OSCAR_REASONING_EFFORT` now list all seven levels in their help and
+  errors; they named five.
+
 ## [0.1.19] - 2026-11-26
 
 ### Changed
@@ -595,7 +604,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.19...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.20...main
+[0.1.20]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.19...v0.1.20
 [0.1.19]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.18...v0.1.19
 [0.1.18]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.17...v0.1.18
 [0.1.17]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.16...v0.1.17

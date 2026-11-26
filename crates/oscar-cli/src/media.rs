@@ -799,9 +799,43 @@ pub async fn deliver_attachments(
     files: &[Attachment],
 ) -> Vec<String> {
     let mut notes = Vec::new();
+    // A long turn queues previews it replaces as it goes: a file queued
+    // twice goes once (at its last place), and one no longer there (the
+    // model removed it) is left out, all of them named in one line.
+    let mut kept: Vec<Attachment> = Vec::new();
+    for file in files.iter().rev() {
+        if !kept.iter().any(|k| k.path == file.path) {
+            kept.push(file.clone());
+        }
+    }
+    kept.reverse();
+    let (files, gone): (Vec<Attachment>, Vec<Attachment>) =
+        kept.into_iter().partition(|f| f.path.exists());
+    if !gone.is_empty() {
+        let names: Vec<String> = gone
+            .iter()
+            .map(|f| {
+                f.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "file".into())
+            })
+            .collect();
+        let shown = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        let more = if names.len() > 5 {
+            format!(" and {} more", names.len() - 5)
+        } else {
+            String::new()
+        };
+        notes.push(format!(
+            "({} file(s) queued during the turn were gone by its end and were not sent: \
+             {shown}{more}.)",
+            names.len()
+        ));
+    }
     // Two to ten pictures and videos go as one album where the platform
     // has albums; the rest one by one.
-    let (album, files) = album_split(files);
+    let (album, files) = album_split(&files);
     if !album.is_empty() {
         let mut items = Vec::new();
         for file in &album {

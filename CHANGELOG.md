@@ -7,6 +7,15 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-11-26
+
+### Fixed
+- Files queued with `send_file` during a long turn: one queued twice goes
+  once, and ones the model removed before the end are left out with a
+  single line naming them, instead of an error line each ("No such file or
+  directory", two dozen of them after a turn that kept replacing its
+  previews).
+
 ## [0.1.13] - 2026-11-25
 
 ### Fixed
@@ -539,7 +548,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.13...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.14...main
+[0.1.14]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.13...v0.1.14
 [0.1.13]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.12...v0.1.13
 [0.1.12]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.11...v0.1.12
 [0.1.11]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.10...v0.1.11

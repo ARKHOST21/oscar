@@ -57,6 +57,19 @@ fn model() -> String {
         if last.contains("shh") {
             return json!({"content": "[SILENT]"});
         }
+        if last.contains("queue files") {
+            let call = |id: &str, name: &str, args: Value| {
+                json!({"tool_calls": [{"index": 0, "id": id, "function": {
+                    "name": name, "arguments": args.to_string()}}]})
+            };
+            return match tools.len() {
+                0 => call("q1", "send_file", json!({"path": "a.txt"})),
+                1 => call("q2", "send_file", json!({"path": "a.txt"})),
+                2 => call("q3", "send_file", json!({"path": "b.txt"})),
+                3 => call("q4", "bash", json!({"command": "rm b.txt"})),
+                _ => json!({"content": "queued and tidied"}),
+            };
+        }
         if last.contains("secret media") {
             return json!({"content": "Here.\nMEDIA: .env"});
         }
@@ -647,4 +660,35 @@ fn a_turn_cut_off_by_a_restart_can_be_discarded_instead() {
     wait_reply(&api, &gw, YURI, "nothing to discard", |t| {
         t.starts_with("Nothing a restart cut off")
     });
+}
+
+#[test]
+fn a_file_queued_twice_goes_once_and_one_removed_meanwhile_is_named_once() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("conc-queue");
+    let gw = start(&api, &dir, &model(), &[("OSCAR_APPROVE", "auto")]);
+    warm_up(&api, &gw);
+    std::fs::write(dir.join("ws/a.txt"), "first file").unwrap();
+    std::fs::write(dir.join("ws/b.txt"), "second file").unwrap();
+    let before = api.files_sent().len();
+    api.push_text(YURI, YURI, "queue files please");
+    let reply = wait_reply(&api, &gw, YURI, "the reply", |t| {
+        t.contains("queued and tidied")
+    });
+    let sent: Vec<_> = api.files_sent().into_iter().skip(before).collect();
+    assert_eq!(
+        sent.iter().filter(|f| f.bytes == b"first file").count(),
+        1,
+        "{sent:?}"
+    );
+    assert!(!sent.iter().any(|f| f.bytes == b"second file"), "{sent:?}");
+    assert!(
+        reply
+            .text
+            .contains("1 file(s) queued during the turn were gone by its end"),
+        "{}",
+        reply.text
+    );
+    assert!(reply.text.contains("b.txt"), "{}", reply.text);
+    assert!(!reply.text.contains("No such file"), "{}", reply.text);
 }

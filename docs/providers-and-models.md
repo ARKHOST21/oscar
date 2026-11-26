@@ -611,7 +611,9 @@ idleness, or after 10 pings in the session.
 `max` — sets how hard the model thinks, where the provider has such a
 setting. Unset, nothing is sent and the provider's default applies. A
 level a model does not have is sent as the nearest it has, and `oscar
-doctor` says so ("this model has no `max`; sent as high").
+doctor` says so ("this model has no `max`; sent as high"); `oscar config set
+reasoning_effort <level>` says it too, and says when the configured model
+has no reasoning setting at all and ignores it.
 
 | Provider and model | What Oscar sends |
 |---|---|

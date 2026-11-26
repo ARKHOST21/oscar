@@ -821,7 +821,39 @@ pub(crate) fn set_key(home: &Path, key: &str, value: &str) -> Result<String> {
             "\nnote: {var} is set in the environment and still overrides it"
         ));
     }
+    // Whether the configured model takes it (as `oscar doctor` says): a
+    // model with no reasoning setting ignores it, and the reply should say
+    // so rather than promise a level.
+    if canon == "reasoning_effort"
+        && let Some(note) = reasoning_note(file.as_ref(), &value)
+    {
+        out.push_str(&format!("\nnote: {note}"));
+    }
     Ok(out)
+}
+
+/// What `reasoning_effort = value` does for the model config.toml names:
+/// ignored (no reasoning setting known), or sent as a nearer level.
+fn reasoning_note(file: Option<&FileConfig>, value: &str) -> Option<String> {
+    let effort = oscar_core::ReasoningEffort::parse(value)?;
+    let file = file?;
+    let model = file.model.as_deref()?.trim();
+    let (provider, model) = match (file.provider.as_deref(), model.split_once(':')) {
+        (Some(p), _) => (p.trim().to_string(), model.to_string()),
+        (None, Some((p, m))) => (p.to_string(), m.to_string()),
+        (None, None) => return None,
+    };
+    let id = oscar_providers::ProviderId::parse(&provider)?;
+    let target = oscar_providers::Target::new(id, &model, file.base_url.as_deref());
+    match oscar_providers::reasoning_support(&target) {
+        None => Some(format!(
+            "{provider}:{model} has no reasoning setting Oscar knows of, so it ignores this \
+             (it applies to models that have one; `oscar doctor` shows it)"
+        )),
+        Some(_) => oscar_providers::effort_sent(&target, effort)
+            .filter(|sent| sent != effort.as_str())
+            .map(|sent| format!("{provider}:{model} has no `{effort}`; it is sent as {sent}")),
+    }
 }
 
 /// Remove one setting from config.toml; the line to show.

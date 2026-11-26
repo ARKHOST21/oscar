@@ -6,7 +6,7 @@ Discord, in one process or as a system service), with tools that
 run in a sandbox behind an approval gate, durable sessions, long-term memory,
 and skills that grow from the work you do.
 
-**Status: `0.1.18`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
+**Status: `0.1.19`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
 
 Documentation: [`docs/`](docs/README.md) — start with
 [getting started](docs/getting-started.md).

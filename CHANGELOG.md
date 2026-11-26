@@ -7,6 +7,15 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-11-26
+
+### Changed
+- `oscar config set reasoning_effort <level>` says what the configured
+  model does with it: ignored when Oscar knows no reasoning setting for it
+  (GLM on OpenCode Go, for one), or sent as the nearest level it has
+  (`max` as `xhigh`). Oscar used to report "max reasoning" set when the
+  model ignored it.
+
 ## [0.1.18] - 2026-11-26
 
 ### Added
@@ -586,7 +595,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.18...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.19...main
+[0.1.19]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.18...v0.1.19
 [0.1.18]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.17...v0.1.18
 [0.1.17]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.16...v0.1.17
 [0.1.16]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.15...v0.1.16

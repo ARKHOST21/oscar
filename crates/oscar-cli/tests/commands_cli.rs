@@ -674,3 +674,29 @@ fn setup_parts_for_the_sandbox_and_tools_and_reset() {
     assert!(config.contains("direct-model"), "{config}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn setting_reasoning_says_when_the_model_ignores_it_or_takes_another_level() {
+    let dir = fresh_dir("cmd-reasoning");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let set_for = |provider: &str, model: &str| {
+        std::fs::write(
+            dir.join("home/config.toml"),
+            format!("provider = \"{provider}\"\nmodel = \"{model}\"\n"),
+        )
+        .unwrap();
+        ok(oscar(&dir, "http://127.0.0.1:9")
+            .args(["config", "set", "reasoning_effort", "max"])
+            .output()
+            .unwrap())
+    };
+    let out = set_for("opencode-go", "glm-5.3-flash");
+    assert!(
+        out.contains("reasoning_effort = \"max\"") && out.contains("ignores this"),
+        "{out}"
+    );
+    let out = set_for("opencode-go", "gpt-5.6-luna");
+    assert!(out.contains("has no `max`; it is sent as xhigh"), "{out}");
+    let out = set_for("anthropic", "claude-opus-5-5");
+    assert!(!out.contains("note:"), "taken as it is: {out}");
+}

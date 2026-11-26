@@ -408,6 +408,11 @@ enum ProposalsCmd {
     Accept {
         #[arg(required = true)]
         ids: Vec<String>,
+        /// With one id: the skill's description to use instead (one
+        /// sentence of at most 60 characters ending with '.'), e.g. when the
+        /// proposed one does not pass the lint.
+        #[arg(long)]
+        description: Option<String>,
     },
     /// One or more ids, or `all`.
     Reject {
@@ -3962,16 +3967,44 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
             );
             println!("scores: {:?}\n\n{}", p.scores, p.diff);
         }
-        ProposalsCmd::Accept { ids } => {
-            for id in learning::proposal_ids(&store, &ids.join(" ")).map_err(|e| anyhow!(e))? {
-                let path = store.accept(&id, &lib).map_err(|e| anyhow!(e))?;
-                println!("applied {}", path.display());
+        ProposalsCmd::Accept { ids, description } => {
+            let ids = learning::proposal_ids(&store, &ids.join(" ")).map_err(|e| anyhow!(e))?;
+            if let Some(text) = &description {
+                if ids.len() != 1 {
+                    anyhow::bail!("--description goes with one proposal id");
+                }
+                store
+                    .set_description(&ids[0], text)
+                    .map_err(|e| anyhow!(e))?;
+            }
+            // Each is tried; one that fails does not stop the others.
+            let mut failed = 0;
+            for id in ids {
+                match store.accept(&id, &lib) {
+                    Ok(path) => println!("applied {}", path.display()),
+                    Err(e) => {
+                        eprintln!("could not accept {id}: {e}");
+                        failed += 1;
+                    }
+                }
+            }
+            if failed > 0 {
+                anyhow::bail!("{failed} proposal(s) not accepted");
             }
         }
         ProposalsCmd::Reject { ids } => {
+            let mut failed = 0;
             for id in learning::proposal_ids(&store, &ids.join(" ")).map_err(|e| anyhow!(e))? {
-                store.reject(&id).map_err(|e| anyhow!(e))?;
-                println!("rejected {id}");
+                match store.reject(&id) {
+                    Ok(()) => println!("rejected {id}"),
+                    Err(e) => {
+                        eprintln!("could not reject {id}: {e}");
+                        failed += 1;
+                    }
+                }
+            }
+            if failed > 0 {
+                anyhow::bail!("{failed} proposal(s) not rejected");
             }
         }
     }

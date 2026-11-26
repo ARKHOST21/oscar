@@ -383,8 +383,10 @@ never slows a turn down:
   waiting (`/accept all`, `oscar proposals accept all`), and the chats
   also take `skills pending`, `skills diff <id>`, `skills approve <id>` or
   `all`, `skills reject <id>` or `all`, and `skills approval on|off` (which
-  sets this). `direct` (the default) brings the writes back; a value that
-  is neither proposes. Accepting is always yours: Oscar can't accept its
+  sets this). A proposal that does not pass the lint says why when you
+  accept it; `oscar proposals accept <id> --description "<text>"` accepts it
+  with a description you choose. `direct` (the default) brings the writes
+  back; a value that is neither proposes. Accepting is always yours: Oscar can't accept its
   own proposals.
 - `oscar run` on a terminal gets the same skill review when its steps
   reach the interval (it waits for it and prints the notice); from a

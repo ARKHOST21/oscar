@@ -602,3 +602,80 @@ fn a_chat_gateway_learns_loads_bundles_and_keeps_the_curator_for_admins() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn accepting_several_goes_on_past_one_that_fails_and_a_description_can_be_given() {
+    let dir = root("accept-many");
+    let queue = dir.join("home/skills/.proposals");
+    std::fs::create_dir_all(&queue).unwrap();
+    let proposal = |id: &str, name: &str, description: &str| {
+        let body = format!(
+            "# {name}\n\n## When to Use\n\n- before any {name}\n\n## Procedure\n\n1. Check it.\n"
+        );
+        let p = json!({
+            "id": id, "kind": "Create", "name": name, "description": description,
+            "body": body, "diff": "+ (new skill)\n",
+            "scores": {"reusability": 4, "generality": 4, "verifiability": 4, "novelty": 4},
+            "rationale": "comes back", "created_at": "2026-11-26T05:00:00Z",
+            "files": [], "source": "review"
+        });
+        std::fs::write(queue.join(format!("{id}.json")), p.to_string()).unwrap();
+    };
+    // 69 characters: more than the index shows, so the lint refuses it.
+    proposal(
+        "p-long",
+        "stale-sessions",
+        "Flush stale PHP session files when gc is off and save_path is custom.",
+    );
+    proposal(
+        "p-fine",
+        "night-banners",
+        "Crop and scale pixel art for banners.",
+    );
+    let url = "http://127.0.0.1:9";
+    let (ok, out, err) = oscar(&dir, url, &["proposals", "accept", "p-long", "p-fine"]);
+    assert!(!ok, "one failed: {out}{err}");
+    assert!(
+        out.contains("applied") && out.contains("night-banners"),
+        "{out}"
+    );
+    assert!(
+        err.contains("could not accept p-long")
+            && err.contains("description is 69 chars; the index shows 60"),
+        "{err}"
+    );
+    assert!(dir.join("home/skills/night-banners/SKILL.md").is_file());
+    assert!(!dir.join("home/skills/stale-sessions").exists());
+    // Only with one id.
+    let (ok, _, err) = oscar(
+        &dir,
+        url,
+        &[
+            "proposals",
+            "accept",
+            "p-long",
+            "p-fine",
+            "--description",
+            "X.",
+        ],
+    );
+    assert!(!ok && err.contains("one proposal id"), "{err}");
+    // A shorter description, chosen when accepting.
+    let (ok, out, err) = oscar(
+        &dir,
+        url,
+        &[
+            "proposals",
+            "accept",
+            "p-long",
+            "--description",
+            "Flush stale PHP session files when gc is off.",
+        ],
+    );
+    assert!(ok, "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("home/skills/stale-sessions/SKILL.md")).unwrap();
+    assert!(
+        text.contains("Flush stale PHP session files when gc is off."),
+        "{text}"
+    );
+}

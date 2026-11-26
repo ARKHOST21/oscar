@@ -126,6 +126,14 @@ impl ProposalStore {
         serde_json::from_str(&text).map_err(|e| e.to_string())
     }
 
+    /// The description a proposal's skill gets, chosen by the person
+    /// accepting it (one the review wrote may not pass the lint).
+    pub fn set_description(&self, id: &str, text: &str) -> Result<()> {
+        let mut proposal = self.load(id)?;
+        proposal.description = text.trim().to_string();
+        self.save(&proposal).map(|_| ())
+    }
+
     /// Rejections are the tuning signal for the rubric; keep them.
     pub fn log_rejection(&self, scores: Scores, rationale: &str) -> Result<()> {
         std::fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
@@ -248,12 +256,15 @@ fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
                 body: proposal.body.clone(),
                 path: PathBuf::new(),
             };
-            let fails = oscar_skills::lint(&skill)
+            // What fails, by name, so the person accepting can fix it
+            // (`--description` on the command line).
+            let fails: Vec<String> = oscar_skills::lint(&skill)
                 .into_iter()
                 .filter(|l| l.severity == Severity::Fail)
-                .count();
-            if fails > 0 {
-                return Err("proposal does not pass lint; fix the description or body".into());
+                .map(|l| l.message)
+                .collect();
+            if !fails.is_empty() {
+                return Err(format!("proposal does not pass lint: {}", fails.join("; ")));
             }
             library.create(&skill).map_err(|e| e.to_string())
         }

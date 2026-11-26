@@ -7,6 +7,17 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-11-26
+
+### Fixed
+- `oscar proposals accept a b c` (and `reject`) goes on past one that fails,
+  says which, and exits 1 at the end; it used to stop at the first.
+- A proposal that does not pass the skill lint says why when you accept it
+  ("description is 69 chars; the index shows 60"), and `oscar proposals
+  accept <id> --description "<text>"` accepts it with another description.
+  A review that wrote a too-long description left a proposal nobody could
+  accept.
+
 ## [0.1.15] - 2026-11-26
 
 ### Changed
@@ -557,7 +568,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.15...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.16...main
+[0.1.16]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.15...v0.1.16
 [0.1.15]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.14...v0.1.15
 [0.1.14]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.13...v0.1.14
 [0.1.13]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.12...v0.1.13

@@ -1510,6 +1510,10 @@ pub fn proposals_command(
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_else(|| path.display().to_string())
                     ),
+                    Err(e) if e.contains("does not pass lint") => format!(
+                        "could not accept `{id}`: {e} (`oscar proposals accept {id} --description \
+                         \"…\"` accepts it with another description)"
+                    ),
                     Err(e) => format!("could not accept `{id}`: {e}"),
                 })
                 .collect::<Vec<_>>()

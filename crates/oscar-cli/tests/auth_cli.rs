@@ -300,7 +300,7 @@ fn key_providers_and_claude_subscription_sign_in_are_refused() {
         .unwrap();
     assert!(!out.status.success());
     assert!(text(&out).contains("takes an API key"), "{}", text(&out));
-    for alias in ["claude-oauth", "claude-code"] {
+    for alias in ["claude-oauth", "claude-max", "claude-pro"] {
         let out = env.oscar().args(["auth", "login", alias]).output().unwrap();
         assert!(text(&out).contains("unknown provider"), "{}", text(&out));
         let out = env
@@ -310,6 +310,19 @@ fn key_providers_and_claude_subscription_sign_in_are_refused() {
             .unwrap();
         assert!(text(&out).contains("unknown provider"), "{}", text(&out));
     }
+    // Claude Code is used through the user's own program: Oscar never
+    // signs in to Claude itself.
+    let out = env
+        .oscar()
+        .args(["auth", "login", "claude-code"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = text(&out);
+    assert!(
+        said.contains("Claude Code's own sign-in") && said.contains("/login"),
+        "{said}"
+    );
     let out = env
         .oscar()
         .args([

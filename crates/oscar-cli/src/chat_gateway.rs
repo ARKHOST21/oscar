@@ -1123,6 +1123,18 @@ impl ChatHandler {
     }
 }
 
+/// Whether a turn may reach Claude Code: the turn's model, or a fallback
+/// behind the main one.
+fn claude_code_in_play(provider: &dyn Provider, main: &crate::config::Settings) -> bool {
+    provider.name() == oscar_providers::claude_code::ID
+        || main.fallbacks.iter().any(|f| {
+            f.resolved.as_ref().is_ok_and(|s| {
+                s.provider_id()
+                    .is_some_and(|p| p.id() == oscar_providers::claude_code::ID)
+            })
+        })
+}
+
 /// What a command handled as it arrives became.
 enum Now {
     /// Say this in the chat.
@@ -3399,6 +3411,29 @@ impl ChatHandler {
             None => (provider, model, None),
         };
 
+        // Claude Code runs on one person's subscription: it answers only them
+        // (Anthropic's plans are for individual use).
+        if claude_code_in_play(provider.as_ref(), &shared.main_settings()) {
+            use crate::authz::Ownership;
+            match self.roles.subscription_owner(&self.access, &inbound.sender) {
+                Ownership::Owner => {}
+                Ownership::NotOwner => {
+                    return Ok(
+                        "This chat's model runs on its owner's own Claude subscription \
+                               (Claude Code), so it answers only them."
+                            .into(),
+                    );
+                }
+                Ownership::Unknown => {
+                    return Ok(format!(
+                        "This model runs on one person's own Claude subscription (Claude Code), \
+                         and I can't tell whose: set {}_ADMINS to your own user id.",
+                        inbound.platform.to_ascii_uppercase()
+                    ));
+                }
+            }
+        }
+
         let control = TurnControl::new();
         let mut agent = self
             .agent_for(
@@ -3499,7 +3534,16 @@ impl ChatHandler {
                          or {p}retry to try again."
                     ));
                 }
-                Some(Err(e)) => return Err(GatewayError::Transport(e.to_string())),
+                // Any other failure: what happened and what to do. The full
+                // error goes to the log; a resend of a refused request or of a
+                // conversation too long for the model would fail the same way.
+                Some(Err(e)) => {
+                    eprintln!("{}: turn failed in {session}: {e}", inbound.platform);
+                    self.pause_goal(&session);
+                    progress.stream_reset(false).await;
+                    let p = self.notifier.command_prefix();
+                    return Ok(crate::turn_failure::chat_reply(&e, &model, p));
+                }
                 Some(Ok(outcome)) => outcome,
             };
             let cost = crate::record_turn(&shared.store, &session, &model, outcome.usage);

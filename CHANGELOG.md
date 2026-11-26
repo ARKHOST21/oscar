@@ -7,6 +7,51 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-11-26
+
+### Added
+- **Claude Code as the model** (`claude-code`): your own Claude Code,
+  signed in with your own Claude subscription, thinks; Oscar's tools,
+  approvals, sandbox, memory, skills, steering, stop, pictures, helpers,
+  scheduled jobs, compaction and the chat gateways work as with any model.
+  `oscar model set claude-code:sonnet` (or `opus`, `haiku`, `fable`), and
+  `/model` / `!model` switch to it and away like any provider. Oscar runs
+  the real, unmodified `claude` (print mode, its own tools off, no
+  settings, hooks or saved sessions) and offers it Oscar's tools over a
+  private MCP socket; it never sees, stores or forwards the sign-in. One
+  process per conversation keeps Claude's context; the system prompt is
+  deleted from disk as soon as Claude Code has read it; none of your keys
+  reach it. For your own use, as Anthropic's plans are: the chat gateways
+  answer only the owner with it, and `oscar api serve` refuses it. A
+  reached plan limit is not retried and hands over to a fallback model.
+  Delegating to Claude Code with `claude -p` (the `claude-code` skill) is
+  unchanged. Tested end to end with Claude Code 2.1 in the full-screen and
+  line chats, `oscar run`, Telegram, Matrix and scheduled jobs.
+
+### Fixed
+- A chat gateway conversation that grew too long for the model no longer
+  answers every later message with "I couldn't finish that; please resend
+  the message". Oscar knows more of the ways providers say "too long"
+  ("context size", "token limit", "exceeds the limit", "payload too
+  large", any HTTP 413), and takes a plain HTTP 400 on a conversation of
+  more than 50 messages for one too, so it compacts the conversation and
+  sends it again instead of failing. A rate limit worded like an overflow
+  ("token limit per minute") is still a rate limit.
+- The window learned from a "too long" answer is kept for that provider,
+  endpoint and model (30 days, `cache/context-windows.json`), so every
+  later message compacts in time instead of assuming the catalogue's
+  window again: a gateway builds a new agent for each message, and a free
+  model can have a much smaller window than the paid one of the same name
+  (200,000 tokens against 1,000,000). `oscar doctor` says when the window
+  was learned.
+- A turn that fails in Telegram, Discord or Matrix says what happened and
+  what to do instead of asking for a resend that would fail the same way:
+  a conversation too long for the model (`!new`, `!compress`, a bigger
+  model), a request the provider rejected (its words quoted, secrets
+  masked), a provider that did not answer (`!retry`), a refused key,
+  used-up credit or an unknown model. The full error still goes to the
+  log.
+
 ## [0.1.22] - 2026-11-26
 
 ### Fixed
@@ -653,7 +698,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.22...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.23...main
+[0.1.23]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.22...v0.1.23
 [0.1.22]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.21...v0.1.22
 [0.1.21]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.20...v0.1.21
 [0.1.20]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.19...v0.1.20

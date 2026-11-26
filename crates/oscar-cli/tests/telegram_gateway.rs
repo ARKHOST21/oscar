@@ -270,6 +270,51 @@ fn reloading_skills_republishes_the_menu_only_when_it_changed() {
     assert_eq!(menus(&api).len(), 2);
 }
 
+/// A model endpoint that refuses every request with HTTP 400 and its words.
+fn refusing_model() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = [0u8; 65536];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"error":{"message":"Invalid request: this conversation is malformed"}}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    url
+}
+
+#[test]
+fn a_refused_request_is_explained_instead_of_asking_for_a_resend() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("tg-refused");
+    let gw = start(&api, &dir, &refusing_model());
+    let reply = ask(&api, &gw, YURI, YURI, "hello");
+    assert!(reply.contains("rejected this request"), "{reply}");
+    assert!(
+        reply.contains("this conversation is malformed"),
+        "the provider's words: {reply}"
+    );
+    assert!(reply.contains("/new"), "the way out: {reply}");
+    let all: Vec<String> = api.sent_to(YURI).into_iter().map(|s| s.text).collect();
+    assert!(
+        !all.iter().any(|t| t.contains("please resend")),
+        "no generic notice: {all:?}"
+    );
+    // The full error is in the log.
+    let log = std::fs::read_to_string(dir.join("serve.log")).unwrap_or_default();
+    assert!(log.contains("turn failed"), "{log}");
+}
+
 #[test]
 fn stop_cuts_a_running_turn_short() {
     let api = FakeBotApi::start(TOKEN);

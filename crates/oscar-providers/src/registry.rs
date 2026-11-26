@@ -87,6 +87,9 @@ pub enum ApiMode {
     /// AWS Bedrock `POST {base}/model/{id}/converse`, SigV4 or a Bedrock
     /// API key.
     BedrockConverse,
+    /// The user's own signed-in Claude Code program (`{base}` is the
+    /// program), driven over stream-json; see [`crate::claude_code`].
+    ClaudeCode,
 }
 
 impl ApiMode {
@@ -96,6 +99,7 @@ impl ApiMode {
             Self::AnthropicMessages => "anthropic-messages",
             Self::Responses => "responses",
             Self::BedrockConverse => "bedrock-converse",
+            Self::ClaudeCode => "claude-code",
         }
     }
 
@@ -107,7 +111,8 @@ impl ApiMode {
             Self::ChatCompletions
             | Self::AnthropicMessages
             | Self::Responses
-            | Self::BedrockConverse => true,
+            | Self::BedrockConverse
+            | Self::ClaudeCode => true,
         }
     }
 }
@@ -578,6 +583,10 @@ pub fn build(target: &Target, key: &str) -> Result<Box<dyn Provider>, ProviderEr
             &label,
             crate::bedrock::BedrockAuth::Bearer(oscar_core::Secret::new(key)),
         ))),
+        ApiMode::ClaudeCode => Ok(Box::new(
+            crate::claude_code::ClaudeCode::new(crate::claude_code::Launch::of(&base))
+                .with_label(label),
+        )),
     }
 }
 
@@ -641,6 +650,7 @@ pub fn reasoning_support(target: &Target) -> Option<&'static str> {
                 _ => None,
             }
         }
+        ApiMode::ClaudeCode => Some("Claude Code's effort level (--effort)"),
         ApiMode::ChatCompletions => match chat_reasoning_wire(target) {
             ReasoningWire::OpenRouter => Some("OpenRouter's reasoning parameter"),
             ReasoningWire::Effort => Some("reasoning_effort"),
@@ -672,6 +682,7 @@ pub fn effort_sent(target: &Target, effort: oscar_core::ReasoningEffort) -> Opti
                 },
             }
         }
+        ApiMode::ClaudeCode => crate::claude_code::effort_level(effort).to_string(),
         ApiMode::ChatCompletions => {
             let value = crate::openai::chat_effort(chat_reasoning_wire(target), effort)?;
             value

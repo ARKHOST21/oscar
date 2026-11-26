@@ -20,6 +20,15 @@ use oscar_gateway::Access;
 use oscar_gateway::commands::RoomCommand;
 use std::collections::BTreeSet;
 
+/// Whose subscription a model runs on, as far as the gateway can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    Owner,
+    NotOwner,
+    /// Several allowed users and no admins: set `<PLATFORM>_ADMINS`.
+    Unknown,
+}
+
 /// The admins and approvers of one platform, as configured.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Roles {
@@ -76,6 +85,24 @@ impl Roles {
             && self
                 .admin_set(access)
                 .is_none_or(|admins| admins.contains(sender))
+    }
+
+    /// Whether `sender` owns the subscription a model like Claude Code runs
+    /// on: the configured admins, else the only allowed user. With several
+    /// allowed users and no admins (or everyone allowed), nobody can tell.
+    pub fn subscription_owner(&self, access: &Access, sender: &str) -> Ownership {
+        match &self.admins {
+            Some(admins) if admins.contains(sender) && access.allows(sender) => Ownership::Owner,
+            Some(_) => Ownership::NotOwner,
+            None if !access.allow_all_users && access.allowed_users.len() == 1 => {
+                if access.allowed_users.contains(sender) {
+                    Ownership::Owner
+                } else {
+                    Ownership::NotOwner
+                }
+            }
+            None => Ownership::Unknown,
+        }
     }
 
     /// Who may answer approval prompts, for [`Access::approvers`].

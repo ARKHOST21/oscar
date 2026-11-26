@@ -2965,10 +2965,11 @@ impl Settings {
     }
 
     /// Whether this provider may be used without any credential (local
-    /// servers).
+    /// servers; Claude Code, whose own program holds its sign-in).
     pub fn keyless(&self, provider: ProviderId) -> bool {
         let spec = provider.spec();
         spec.auth == Auth::OptionalKey
+            || spec.auth == Auth::Program
             || (spec.id == "actual"
                 && self
                     .base

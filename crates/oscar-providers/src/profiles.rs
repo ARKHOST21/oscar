@@ -69,6 +69,9 @@ pub enum Auth {
     Aws,
     /// A Google service account or application-default credentials.
     Google,
+    /// The provider's own program holds the sign-in (Claude Code's
+    /// `claude`); Oscar has no key and never sees one.
+    Program,
 }
 
 impl Auth {
@@ -79,6 +82,7 @@ impl Auth {
             Self::OAuth(_) => "sign-in",
             Self::Aws => "aws credentials",
             Self::Google => "google credentials",
+            Self::Program => "its own sign-in",
         }
     }
 
@@ -375,6 +379,25 @@ pub const PROFILES: &[ProviderSpec] = &[
         anthropic_bearer: true,
         aux_model: "MiniMax-M2.7",
         fallback_models: &["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
+        detect_url: false,
+        ..BASE
+    },
+    ProviderSpec {
+        id: "claude-code",
+        aliases: &["claude_code", "claude-subscription"],
+        display: "Claude Code (your Claude subscription)",
+        description: "Your own signed-in Claude Code (`claude`) thinks; Oscar's tools, approvals \
+                      and memory stay Oscar's. For your own use only",
+        signup_url: "https://claude.com/claude-code",
+        group: Group::Subscription,
+        // The program, not a URL: `claude` on PATH, or a path.
+        default_base: "claude",
+        base_env: "OSCAR_CLAUDE_CODE",
+        mode: ApiMode::ClaudeCode,
+        auth: Auth::Program,
+        listing: Listing::Static,
+        aux_model: "haiku",
+        fallback_models: &["sonnet", "opus", "haiku", "fable"],
         detect_url: false,
         ..BASE
     },

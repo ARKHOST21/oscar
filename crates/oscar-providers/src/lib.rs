@@ -7,6 +7,7 @@
 pub mod affinity;
 mod anthropic;
 pub mod bedrock;
+pub mod claude_code;
 pub mod credential;
 pub mod failover;
 pub mod http;

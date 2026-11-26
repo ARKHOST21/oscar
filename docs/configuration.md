@@ -500,6 +500,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_LOG_MAX_BYTES` | size at which a log file under `logs/` is rotated (default 10 MB; three old files are kept) |
 | `OSCAR_JOURNALCTL` | the program `oscar logs gateway` runs instead of `journalctl` (testing, other machines) |
 | `OSCAR_PROVIDER`, `OSCAR_MODEL` | provider and model |
+| `OSCAR_CLAUDE_CODE` | the Claude Code program for the `claude-code` provider, when it is not `claude` on `PATH` |
 | `OSCAR_APPROVE` | approval mode: `auto` (default), `ask`, `smart` or `never` |
 | `OSCAR_APPROVAL_MODEL`, `OSCAR_APPROVAL_TIMEOUT`, `OSCAR_UNATTENDED_APPROVE` | the reviewer model for smart approvals, how long chats and the terminal wait for an answer (seconds), what runs with nobody to ask (config `approval_model`, `approval_timeout`, `unattended_approve`; see [approvals and sandbox](approvals-and-sandbox.md#smart-approvals)) |
 | `OSCAR_HELPER_PROVIDER`, `OSCAR_HELPER_MODEL`, `OSCAR_HELPER_MODEL_MAP`, `OSCAR_HELPER_MODELS` | where helpers (`task`) run: another provider, a default model, models by kind or main model, the models a call may name (config `helper_*`; see [tools](tools.md#working-on-bigger-tasks)) |
@@ -813,7 +814,12 @@ shows each value and where it came from.
   its result. The window comes from `context_window`, the model list, what
   Oscar knows of the family, or 128,000 (32,768 for local servers), and is
   corrected when a provider answers "too long" (the conversation is then
-  compressed and sent again). If the summary cannot be written, long tool
+  compressed and sent again). A plain HTTP 400 on a conversation of more
+  than 50 messages counts as "too long" too, since providers word it in
+  their own ways. The corrected window is kept for that provider, endpoint
+  and model for 30 days (`cache/context-windows.json`), so later runs and
+  every message in a chat gateway compact in time: a free variant with a
+  smaller window than the paid model of the same name is learned once. If the summary cannot be written, long tool
   outputs are shortened instead. `/compress [focus]` (chats) and
   `!compress [focus]` (gateways) do it on demand. The session keeps every
   message as it was said, plus a record of each compaction, so a resumed

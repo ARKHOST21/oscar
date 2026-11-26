@@ -283,7 +283,28 @@ pub const CONTEXT_PHRASES: &[&str] = &[
     "reduce the length",
     "exceeds the model's maximum",
     "input length",
+    "context size",
+    "token limit",
+    "exceeds the limit",
+    "request entity too large",
+    "payload too large",
 ];
+
+/// A rate limit's words ("token limit per minute"), which share phrases
+/// with an overflow's.
+pub fn speaks_of_rate(lower: &str) -> bool {
+    [
+        "rate limit",
+        "rate_limit",
+        "per minute",
+        "per hour",
+        "per day",
+        "tpm",
+        "rpm",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
 
 impl ProviderError {
     /// An HTTP error without a `Retry-After`.
@@ -391,8 +412,12 @@ impl ProviderError {
     }
 
     /// HTTP 400/413/422 (or a reported error) saying the request does not fit
-    /// the model's context window.
+    /// the model's context window. HTTP 413 (payload too large) says so
+    /// whatever its words.
     pub fn is_context_overflow(&self) -> bool {
+        if matches!(self, Self::Http { status: 413, .. }) {
+            return true;
+        }
         let fits = match self {
             Self::Http { status, .. } => matches!(status, 400 | 413 | 422),
             Self::Api { .. } => true,
@@ -400,8 +425,15 @@ impl ProviderError {
         };
         fits && self.said().is_some_and(|text| {
             let text = text.to_ascii_lowercase();
-            CONTEXT_PHRASES.iter().any(|p| text.contains(p))
+            CONTEXT_PHRASES.iter().any(|p| text.contains(p)) && !speaks_of_rate(&text)
         })
+    }
+
+    /// A plain HTTP 400. On a long conversation it is taken for an overflow
+    /// worded in a way Oscar does not know: compacting is tried before the
+    /// turn fails.
+    pub fn is_bad_request(&self) -> bool {
+        matches!(self, Self::Http { status: 400, .. })
     }
 
     /// A refused request (HTTP 400/422) whose words mention one of `words`.

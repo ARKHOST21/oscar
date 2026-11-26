@@ -58,6 +58,7 @@ mod journey_cmd;
 mod kanban_cmd;
 mod keep_warm;
 mod learn_cmd;
+mod learned_windows;
 mod learning;
 mod line_chat;
 mod line_edit;
@@ -131,6 +132,7 @@ mod topics;
 mod tui_chat;
 mod tui_images;
 mod tuning;
+mod turn_failure;
 mod turn_footer;
 mod uninstall_cmd;
 mod untrusted;
@@ -814,6 +816,10 @@ enum Command {
     /// Internal: append messages then wait to be killed (crash test).
     #[command(hide = true)]
     CrashTest { db: PathBuf },
+    /// Internal: the MCP server Claude Code starts for the `claude-code`
+    /// provider; joins its standard input and output to Oscar's socket.
+    #[command(hide = true, name = "__claude-code-mcp")]
+    ClaudeCodeMcp { socket: PathBuf },
     /// Transcribe an audio file with the configured speech-to-text backend.
     Transcribe { file: PathBuf },
     /// Voice: what speech-to-text, text-to-speech, the recorder and the
@@ -2343,6 +2349,7 @@ pub(crate) fn exit(code: i32) -> ! {
     // A terminal told what Oscar was doing shows a plain program again.
     term_status::clear_for_exit();
     oscar_tools::jail::remove_scratch();
+    oscar_providers::claude_code::shutdown();
     std::process::exit(code)
 }
 
@@ -2410,11 +2417,22 @@ async fn main() -> Result<()> {
         return oscar_tools::documents::extract_stream(kind, &mut input, &mut output)
             .map_err(|e| anyhow!(e));
     }
+    // The bridge Claude Code starts as Oscar's MCP server (see
+    // `oscar_providers::claude_code`): no home, no configuration, standard
+    // input and output joined to the session's socket.
+    if let Some(Command::ClaudeCodeMcp { socket }) = &cli.command {
+        return oscar_providers::claude_code::bridge(socket)
+            .await
+            .map_err(|e| anyhow!(e));
+    }
     oscar_tools::documents::set_default_extractor(document_reader());
     // The jail's scratch folder (`oscar-jail-<pid>` in TMPDIR) goes when
     // the process ends (here, or in `exit`); folders that killed processes
     // left behind are swept (only stale ones of processes that are gone).
     let _jail_scratch = oscar_tools::jail::ScratchGuard::new();
+    // Claude Code conversations (the `claude-code` provider) end with Oscar:
+    // their processes stop and their private folders go.
+    let _claude_code = oscar_providers::claude_code::ExitGuard;
     oscar_tools::jail::sweep_stale(&std::env::temp_dir(), std::time::SystemTime::now());
     let home = resolve_home(&cli)?;
     // Skins of your own (`$OSCAR_HOME/skins`) are themes like the others.
@@ -2757,6 +2775,7 @@ async fn main() -> Result<()> {
             }
         }
         Command::ExtractDocument { .. } => unreachable!("handled before the configuration"),
+        Command::ClaudeCodeMcp { .. } => unreachable!("handled before the configuration"),
         Command::Api { cmd } => api_cmd::run(&cfg, cmd).await,
         Command::Batch(args) => batch_cmd::run(&cfg, args).await,
         Command::Acp => acp_cmd::run(&cfg).await,

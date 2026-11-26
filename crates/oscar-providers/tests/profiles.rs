@@ -41,7 +41,10 @@ fn every_profile_is_complete_and_ids_and_aliases_are_unique() {
             "{} has no base URL variable",
             spec.id
         );
-        if spec.base_required {
+        if spec.auth == Auth::Program {
+            // Claude Code: the base is the program, not a URL.
+            assert!(!spec.default_base.contains("://"), "{}", spec.id);
+        } else if spec.base_required {
             assert!(spec.default_base.is_empty(), "{}", spec.id);
         } else {
             let url = reqwest::Url::parse(spec.default_base)
@@ -55,6 +58,7 @@ fn every_profile_is_complete_and_ids_and_aliases_are_unique() {
         }
         match spec.auth {
             Auth::Key => assert!(!spec.key_env.is_empty(), "{} needs a key variable", spec.id),
+            Auth::Program => assert!(spec.key_env.is_empty(), "{} holds no key", spec.id),
             Auth::OptionalKey | Auth::OAuth(_) | Auth::Aws | Auth::Google => {}
         }
         assert!(spec.mode.supported(), "{}", spec.id);
@@ -131,13 +135,17 @@ fn the_reference_providers_are_all_here() {
     }
 }
 
-/// Claude subscription sign-in is deliberately not offered: Anthropic stays
-/// API-key only.
+/// Oscar never signs in to Claude itself: Anthropic stays API-key only,
+/// and a Claude subscription is used only through the user's own Claude
+/// Code (`claude-code`, whose program holds the sign-in; no key, no token).
 #[test]
 fn anthropic_is_api_key_only() {
-    for alias in ["claude-oauth", "claude-code", "claude-max", "claude-pro"] {
+    for alias in ["claude-oauth", "claude-max", "claude-pro"] {
         assert_eq!(ProviderId::parse(alias), None, "{alias}");
     }
+    let cc = ProviderId::parse("claude-code").expect("claude-code");
+    assert_eq!(cc.spec().auth, Auth::Program);
+    assert!(cc.spec().key_envs().next().is_none(), "no key, no token");
     let spec = ProviderId::Anthropic.spec();
     assert_eq!(spec.auth, Auth::Key);
     assert!(spec.key_envs().all(|k| k == "ANTHROPIC_API_KEY"));

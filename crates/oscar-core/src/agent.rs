@@ -42,6 +42,10 @@ pub const INTERRUPTED_RESULT: &str =
 /// The result a call gets when the user stopped the turn.
 pub const STOPPED_RESULT: &str = "Stopped by the user before this finished.";
 
+/// Messages after which a plain HTTP 400 is taken for an overflow the
+/// provider worded in its own way.
+const LONG_CONVERSATION: usize = 50;
+
 /// `max_turns` that sets no limit: the turn runs until the model answers,
 /// the user stops it, or a guard (repeats, stalls) ends it.
 pub const NO_TURN_LIMIT: usize = 0;
@@ -460,6 +464,9 @@ pub struct Agent<P, B, A> {
     recorder: Option<Box<dyn Recorder>>,
     compression: Option<CompressionPolicy>,
     conversation: Option<String>,
+    /// Told the context window learned from a provider's "too long" answer,
+    /// so it can be kept for later agents (a gateway builds one per message).
+    window_learned: Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>,
     memory: Option<std::sync::Arc<dyn crate::memory_provider::MemoryProvider>>,
     /// The provider's name as the user knows it (e.g. `opencode-go`), told to
     /// the model with the model id.
@@ -542,6 +549,7 @@ where
             recorder: None,
             compression: None,
             conversation: None,
+            window_learned: None,
             memory: None,
             provider_label: None,
             memory_saves: Vec::new(),
@@ -711,6 +719,15 @@ where
         provider: std::sync::Arc<dyn crate::memory_provider::MemoryProvider>,
     ) -> Self {
         self.memory = Some(provider);
+        self
+    }
+
+    /// Called with the window learned from a provider's "too long" answer.
+    pub fn with_window_learned(
+        mut self,
+        learned: std::sync::Arc<dyn Fn(u64) + Send + Sync>,
+    ) -> Self {
+        self.window_learned = Some(learned);
         self
     }
 
@@ -2132,7 +2149,13 @@ where
                 );
                 continue;
             }
-            if !overflow && error.is_context_overflow() && self.compression.is_some() {
+            // An overflow, or a plain 400 on a long conversation (an overflow
+            // worded in a way Oscar does not know): compact and try again.
+            let long = self.history.len() > LONG_CONVERSATION;
+            if !overflow
+                && (error.is_context_overflow() || (long && error.is_bad_request()))
+                && self.compression.is_some()
+            {
                 overflow = true;
                 self.learn_window(&error);
                 if self
@@ -2227,6 +2250,9 @@ where
         if policy.context_window.is_none_or(|w| learned < w) {
             tracing::info!("context window learned from the provider: {learned} tokens");
             policy.context_window = Some(learned);
+            if let Some(tell) = &self.window_learned {
+                tell(learned);
+            }
         }
     }
 

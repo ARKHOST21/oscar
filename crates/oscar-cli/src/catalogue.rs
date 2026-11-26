@@ -214,6 +214,12 @@ fn age(catalogue: &Catalogue) -> String {
 
 /// One price line: per million tokens, and where it came from.
 pub fn price_line(home: &Path, settings: &Settings, model: &str) -> String {
+    if settings
+        .provider_id()
+        .is_some_and(|p| p.id() == oscar_providers::claude_code::ID)
+    {
+        return "none per token: included in your Claude plan, whose usage limits apply".into();
+    }
     let from_catalogue = lookup(home, settings, model)
         .and_then(|(from, entry)| entry.price.map(|p| (format!("models.dev: {from}"), p)));
     let found = from_catalogue

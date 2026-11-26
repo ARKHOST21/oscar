@@ -572,6 +572,40 @@ async fn a_conversation_too_long_for_the_window_is_compressed_and_sent_again() {
 }
 
 #[tokio::test]
+async fn a_plain_refusal_on_a_long_conversation_is_taken_for_an_overflow() {
+    // A provider that words its overflow in a way Oscar does not know: on a
+    // long conversation the 400 is compacted away, not repeated on every
+    // later message.
+    let (script, seen) = Script::new(vec![
+        refuse(
+            400,
+            r#"{"error":{"message":"Invalid request: input rejected"}}"#,
+        ),
+        say("- summary of it all"),
+        say("answered"),
+    ]);
+    let (built, _) = agent(script);
+    let mut long = built
+        .with_max_output_tokens(500)
+        .with_compression(CompressionPolicy::for_window(1_000_000));
+    long.set_history(long_history(30));
+    let out = long.run("q", None).await.unwrap();
+    assert_eq!(out.text, "answered");
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[2].messages.len() < requests[0].messages.len());
+
+    // On a short conversation the same 400 is the provider's answer.
+    let (script, _) = Script::new(vec![refuse(
+        400,
+        r#"{"error":{"message":"Invalid request: input rejected"}}"#,
+    )]);
+    let (built, _) = agent(script);
+    let mut short = built.with_compression(CompressionPolicy::for_window(1_000_000));
+    short.set_history(long_history(3));
+    assert!(short.run("q", None).await.is_err());
+}
+
+#[tokio::test]
 async fn compress_now_works_on_demand_with_a_focus() {
     let summarise: Step = Box::new(|r| {
         assert!(r.messages[1].content.contains("the database migration"));

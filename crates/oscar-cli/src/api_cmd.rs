@@ -127,6 +127,12 @@ fn server_key(cfg: &Cfg, addr: &SocketAddr, no_key: bool) -> Result<Option<Strin
     Ok(Some(key))
 }
 
+/// Claude Code runs on one person's own subscription; the API server can
+/// serve other programs and people.
+const CLAUDE_CODE_REFUSED: &str = "claude-code is for your own chats: Claude Code runs on your own \
+     Claude subscription, and the API server can serve other programs and people. Serve another \
+     model here (oscar api serve --provider … --model …).";
+
 async fn serve(
     cfg: &Cfg,
     listen: &str,
@@ -153,6 +159,9 @@ async fn serve(
         oscar_core::register_secret(key);
     }
     let (provider, model) = cfg.provider()?;
+    if provider.name() == oscar_providers::claude_code::ID {
+        anyhow::bail!("{CLAUDE_CODE_REFUSED}");
+    }
     let store = Arc::new(Mutex::new(Store::open(&cfg.db)?));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -327,6 +336,9 @@ impl OscarBackend {
             Some(spec) => {
                 let (provider, model) =
                     crate::model_switch::room_settings(&self.cfg, spec).and_then(|s| s.build())?;
+                if provider.name() == oscar_providers::claude_code::ID {
+                    return Err(CLAUDE_CODE_REFUSED.to_string());
+                }
                 Ok((Arc::from(provider), model))
             }
         }

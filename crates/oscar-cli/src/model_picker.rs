@@ -184,6 +184,14 @@ pub(crate) fn status(home: &Path, provider: ProviderId, credentials: &Credential
             Ok(_) => "Google credentials".into(),
             Err(_) => "needs Google credentials".into(),
         },
+        Auth::Program => {
+            let program =
+                setup::env_lookup(spec.base_env).unwrap_or_else(|| spec.default_base.into());
+            match oscar_providers::claude_code::find_program(&program) {
+                Some(_) => "your own sign-in (claude)".into(),
+                None => "needs Claude Code installed".into(),
+            }
+        }
     }
 }
 

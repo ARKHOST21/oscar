@@ -513,6 +513,23 @@ pub(crate) async fn obtain(
         )
     };
     match spec.auth {
+        Auth::Program => {
+            let program = env_lookup(spec.base_env).unwrap_or_else(|| spec.default_base.into());
+            if oscar_providers::claude_code::find_program(&program).is_none() {
+                bail!(
+                    "{} needs Claude Code: install it from {} and sign in once by running `claude` \
+                     (Anthropic's own sign-in; Oscar never sees it)",
+                    spec.display,
+                    spec.signup_url
+                );
+            }
+            eprintln!(
+                "Oscar uses your own Claude Code. If you have not yet, sign in once by running \
+                 `claude` (Anthropic's own sign-in; Oscar never sees it). It is for your own use: \
+                 in chat gateways it answers only you."
+            );
+            Ok(Obtained::Other(Credential::None))
+        }
         Auth::Key | Auth::OptionalKey => {
             let optional = spec.auth == Auth::OptionalKey;
             if let Some((key, source, var)) = existing_key(spec, credentials, interactive)? {
@@ -909,12 +926,24 @@ pub fn describe(settings: &Settings) -> Vec<(&'static str, String)> {
         None => lines.push(("model", "not set — run `oscar model set <id>`".to_string())),
     }
     if let Some((base, source)) = &settings.base {
-        let shown = if base.is_empty() {
-            format!("not set — {} or --base-url", provider.spec().base_env)
+        if provider.spec().auth == Auth::Program {
+            // Claude Code: the program, not a URL.
+            let shown = match oscar_providers::claude_code::find_program(base) {
+                Some(path) => format!("{base} → {} ({source})", path.display()),
+                None => format!(
+                    "{base} not found ({source}) — install Claude Code from {}",
+                    provider.spec().signup_url
+                ),
+            };
+            lines.push(("program", shown));
         } else {
-            format!("{base} ({source})")
-        };
-        lines.push(("base url", shown));
+            let shown = if base.is_empty() {
+                format!("not set — {} or --base-url", provider.spec().base_env)
+            } else {
+                format!("{base} ({source})")
+            };
+            lines.push(("base url", shown));
+        }
     }
     if let Some(model) = settings.model_id() {
         let target = Target::new(
@@ -971,6 +1000,11 @@ pub fn describe(settings: &Settings) -> Vec<(&'static str, String)> {
         (None, Some(Err(why))) => lines.push((
             if spec.is_oauth() { "sign-in" } else { "key" },
             format!("missing — {why}"),
+        )),
+        (None, None) if spec.auth == Auth::Program => lines.push((
+            "sign-in",
+            "your own, inside Claude Code (run `claude` once to sign in); Oscar never sees it"
+                .to_string(),
         )),
         (None, None) if settings.keyless(*provider) => {
             lines.push(("key", "none needed (local server)".to_string()))

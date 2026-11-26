@@ -119,6 +119,12 @@ impl Default for LoginChoice {
 pub fn parse_oauth_provider(value: &str) -> Result<ProviderId> {
     let provider = ProviderId::parse(value)
         .ok_or_else(|| anyhow!("unknown provider `{value}`; known: {}", ProviderId::ids()))?;
+    if provider.spec().auth == oscar_providers::Auth::Program {
+        bail!(
+            "{provider} signs in with Claude Code's own sign-in, never Oscar's: run `claude` once \
+             and sign in with /login, then `oscar model set {provider}:sonnet`"
+        );
+    }
     if !provider.spec().is_oauth() {
         bail!(
             "{provider} does not use a sign-in; it takes an API key ({}). Run `oscar setup --provider {provider}`",

@@ -428,6 +428,23 @@ at once, even while a turn runs:
   which wins), or (Telegram) an allowed user's private chat. Oscar
   remembers which chats those are as messages from allowed users arrive.
 
+### When a turn fails
+A turn that cannot finish says what happened and what to do, never a bare
+"please resend":
+
+- **The conversation is too long for the model** and compacting it did not
+  help: start fresh with `!new` (the conversation stays saved), try
+  `!compress`, or pick a model with a bigger context window (`!model`).
+- **The provider rejected the request** (its words are quoted, secrets
+  masked): sending it again would fail the same way, so `!new` or another
+  model.
+- **The provider did not answer** (rate limited, overloaded, timed out):
+  wait a minute and `!retry`, or switch models.
+- **A refused key or sign-in, used-up credit, an unknown model**: what to
+  check (`oscar doctor` on the machine Oscar runs on), or `!model`.
+
+The full error goes to the gateway log (`oscar logs errors`).
+
 ### Tool activity
 While a turn runs, Oscar keeps an activity message (a notice on Matrix, a
 silent message on Telegram and Discord) up to date with the tools it calls,
@@ -547,6 +564,13 @@ pairing can chat but are neither, unless a list names them. `whoami` says
 what you are. Anyone allowed can use `kanban` in a chat (see and change the
 board, watch it); the
 [board worker](kanban.md#the-board-worker) is switched in `config.toml`.
+
+**Claude Code as the model** (`claude-code`, your own Claude subscription)
+answers only its owner: the admins (`<platform>_admins`), or the only
+allowed user when there is one. Anyone else is told the model runs on its
+owner's subscription; with several allowed users and no admins, Oscar asks
+you to set `<platform>_admins` to your own id. See
+[providers-and-models.md](providers-and-models.md#claude-code-your-claude-subscription).
 
 ## Pairing
 With `pairing = "on"` (or `<platform>_pairing`; off by default), someone who

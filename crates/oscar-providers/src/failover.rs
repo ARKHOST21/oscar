@@ -91,20 +91,7 @@ impl Failure {
     }
 }
 
-const CONTEXT_PHRASES: &[&str] = &[
-    "context length",
-    "context_length",
-    "context window",
-    "context_window",
-    "maximum context",
-    "prompt is too long",
-    "input is too long",
-    "too many tokens",
-    "too many input tokens",
-    "reduce the length",
-    "exceeds the model's maximum",
-    "input length",
-];
+use oscar_core::provider::CONTEXT_PHRASES;
 
 const QUOTA_PHRASES: &[&str] = &[
     "insufficient_quota",
@@ -148,7 +135,13 @@ pub fn classify(error: &ProviderError) -> Failure {
             402 => Failure::Quota,
             401 | 403 => Failure::Refused,
             408 | 425 => Failure::Transient,
-            400 | 413 | 422 if has_any(body, CONTEXT_PHRASES) => Failure::ContextTooLong,
+            413 => Failure::ContextTooLong,
+            400 | 422
+                if has_any(body, CONTEXT_PHRASES)
+                    && !oscar_core::provider::speaks_of_rate(&body.to_ascii_lowercase()) =>
+            {
+                Failure::ContextTooLong
+            }
             404 => Failure::ModelNotFound,
             400 | 422 if says_model_not_found(body) => Failure::ModelNotFound,
             500..=599 => Failure::Transient,
@@ -157,7 +150,7 @@ pub fn classify(error: &ProviderError) -> Failure {
         ProviderError::Transport { .. } => Failure::Transient,
         ProviderError::Api { message, .. } => {
             let text = message.to_ascii_lowercase();
-            if has_any(&text, CONTEXT_PHRASES) {
+            if has_any(&text, CONTEXT_PHRASES) && !oscar_core::provider::speaks_of_rate(&text) {
                 Failure::ContextTooLong
             } else if says_model_not_found(&text) {
                 Failure::ModelNotFound

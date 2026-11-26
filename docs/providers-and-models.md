@@ -65,6 +65,7 @@ the protocol for each model (see [Routing](#routing)).
 | `openai-codex` | ChatGPT / Codex subscription | `oscar auth login openai-codex` | `https://chatgpt.com/backend-api/codex` (`OPENAI_CODEX_BASE_URL`) | responses |
 | `qwen-oauth` | Qwen (Qwen Code sign-in) | `oscar auth login qwen-oauth`, or `QWEN_API_KEY` | `https://portal.qwen.ai/v1` (`QWEN_BASE_URL`) | chat |
 | `minimax-oauth` | MiniMax (sign-in) | `oscar auth login minimax-oauth` | `https://api.minimax.io/anthropic` (`MINIMAX_OAUTH_BASE_URL`) | anthropic |
+| `claude-code` | Claude Code (your Claude subscription) | your own sign-in inside Claude Code (`claude`) | the program `claude` (`OSCAR_CLAUDE_CODE`) | [Claude Code](#claude-code-your-claude-subscription) |
 
 ### Model APIs
 
@@ -136,7 +137,9 @@ endpoint, `https://api.kimi.com/coding`.
 | `custom` | Ollama, vLLM, llama.cpp or any OpenAI-compatible server | `CUSTOM_API_KEY` (optional) | none: set yours (`CUSTOM_BASE_URL`) | chat |
 
 ## Signing in instead of a key
-Three providers use your account rather than an API key:
+Three providers use your account rather than an API key (and
+[Claude Code](#claude-code-your-claude-subscription) uses your own Claude
+Code's sign-in):
 
 ```bash
 oscar auth login openai-codex          # device code (default)
@@ -155,9 +158,60 @@ they expire; a request the provider refuses with HTTP 401 renews the token
 once and is sent again. `oscar setup` offers the same sign-in. `qwen-oauth`
 also takes a plain key in `QWEN_API_KEY`.
 
-Anthropic is API-key only, on purpose: Oscar uses `ANTHROPIC_API_KEY` and
-does not sign in with a Claude subscription (Free, Pro or Max) or use
-subscription tokens such as `CLAUDE_CODE_OAUTH_TOKEN`.
+The `anthropic` provider is API-key only, on purpose: it uses
+`ANTHROPIC_API_KEY`, never signs in with a Claude subscription and never
+reads subscription tokens such as `CLAUDE_CODE_OAUTH_TOKEN`. A Claude
+subscription is used through your own Claude Code instead (next section).
+
+## Claude Code (your Claude subscription)
+With `claude-code`, the model is your own Claude Code: the `claude` program,
+signed in with your own Claude subscription (Pro, Max) through Anthropic's
+own sign-in. Oscar never sees, stores or forwards that sign-in, and does not
+present itself as Claude Code: it runs the real, unmodified program, the
+way Anthropic allows an end user to use their own subscription.
+
+```bash
+claude                                # once: sign in with /login (Anthropic's sign-in)
+oscar model set claude-code:sonnet    # or opus, haiku, fable; /model and !model switch
+oscar doctor                          # program, sign-in, window
+```
+
+How it works: Oscar starts `claude` in print mode (stream-json in and out)
+with Claude Code's own tools switched off, no settings, hooks, plugins or
+slash commands, no saved Claude Code sessions, and one MCP server: Oscar
+itself, over a Unix socket in a private folder. When Claude calls a tool,
+the call is held and goes to Oscar's loop like any model's: **Oscar's
+approval gate, sandbox, workspace guard and redaction apply as with every
+other provider**, and the result goes back to Claude. Memory, skills,
+steering (`/steer`, a message mid-turn), `/stop`, redirects, pictures,
+helpers (`task`), scheduled jobs, compaction and the chat gateways work as
+with any model.
+
+- **One process per conversation**, which keeps Claude's context between
+  turns; it ends after 15 minutes without a message (a helper's after
+  two), and when Oscar exits. A model switch, a compaction or a resumed
+  session starts a new one with the conversation so far as a transcript.
+- **Private:** the system prompt is passed in a file (mode 0600, in a 0700
+  folder) and deleted as soon as Claude Code has read it, so it never shows
+  in the process list or stays on disk; the environment is cleared, so
+  none of your keys reach `claude` (an `ANTHROPIC_API_KEY` cannot turn the
+  run into a billed API run).
+- **For your own use only.** Anthropic's plans are for individual use: in
+  the chat gateways it answers only you (the platform's admins,
+  `<PLATFORM>_ADMINS`, or the only allowed user when there is one); anyone
+  else is told it runs on its owner's subscription. With several allowed
+  users and no admins it asks you to set `<PLATFORM>_ADMINS`. `oscar api
+  serve`, which can serve other programs and people, refuses it.
+- **Plan limits, not prices.** Costs show no per-token price; your plan's
+  usage limits apply. A reached limit is not retried (it resets in hours):
+  with a [fallback](#fallback-providers) set, the next model takes over.
+- **Models:** `sonnet`, `opus`, `haiku`, `fable` (Claude Code's aliases for
+  the current models) or a full id; `reasoning_effort` becomes Claude
+  Code's `--effort`. `OSCAR_CLAUDE_CODE` names the program when it is not
+  `claude` on `PATH`.
+- **Delegating to Claude Code is separate.** Chatting with another model
+  and handing coding work to Claude Code with `claude -p` (the
+  `claude-code` skill) works as before and is not affected.
 
 **An OpenRouter key from your browser.** `oscar auth login openrouter` (or
 `oscar auth keys add openrouter --oauth`) uses OpenRouter's documented PKCE
@@ -293,9 +347,10 @@ first-party providers by the bare id (so a custom OpenAI-compatible endpoint
 serving `gpt-5` finds OpenAI's entry).
 
 **Windows and output limits.** The context window and output cap come from,
-in order: your setting (`context_window`, `max_output_tokens`), the
-provider's own model list (`oscar model list`), the catalogue, what Oscar
-knows of the model family, then a default. `oscar doctor` says which one
+in order: your setting (`context_window`, `max_output_tokens`), a window
+the provider taught by answering "too long" (kept 30 days per provider,
+endpoint and model), the provider's own model list (`oscar model list`),
+the catalogue, what Oscar knows of the model family, then a default. `oscar doctor` says which one
 each came from ("200000 tokens (models.dev: anthropic)").
 
 **Prices and costs.** Each turn's cost is computed from the catalogue's

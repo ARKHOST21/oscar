@@ -364,7 +364,23 @@ pub fn other_provider_choices(
         .flatten();
     let cache = home.join("cache");
     let mut out = Vec::new();
-    for provider in crate::config::usable_providers(home, env, credentials) {
+    let mut providers = crate::config::usable_providers(home, env, credentials);
+    // Claude Code holds no key: listed when its program is installed (never
+    // chosen on its own, so it is not among the usable providers).
+    if let Some(cc) = oscar_providers::ProviderId::parse(oscar_providers::claude_code::ID) {
+        let program = env(cc.spec().base_env).unwrap_or_else(|| cc.spec().default_base.into());
+        let path = env("PATH");
+        if !providers.contains(&cc)
+            && oscar_providers::claude_code::find_program_in(
+                &program,
+                path.as_deref().map(std::ffi::OsStr::new),
+            )
+            .is_some()
+        {
+            providers.push(cc);
+        }
+    }
+    for provider in providers {
         if Some(provider) == skip {
             continue;
         }

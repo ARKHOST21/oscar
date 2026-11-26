@@ -80,6 +80,8 @@ pub struct Tuning {
     pub timeouts: oscar_providers::http::Timeouts,
     /// `None` when compression is off.
     pub compression: Option<CompressionPolicy>,
+    /// Provider, endpoint and model a learned window is kept under.
+    pub window_key: Option<(String, String, String)>,
     pub context_window: u64,
     pub context_from: String,
     /// The model that writes the summaries (`compression_model`, else
@@ -267,13 +269,28 @@ impl Tuning {
                 .find(&t.model)
                 .cloned()
         });
-        let known = oscar_providers::limits::known(model);
+        // Claude Code's aliases (`sonnet`) stand for today's Claude models.
+        let limits_model = match cfg.settings.provider_id() {
+            Some(p) if p.id() == oscar_providers::claude_code::ID => {
+                oscar_providers::claude_code::canonical(model)
+            }
+            _ => model.to_string(),
+        };
+        let known = oscar_providers::limits::known(&limits_model);
         // The models.dev catalogue, when it is on and has been fetched.
-        let dev = crate::catalogue::lookup(&cfg.home, &cfg.settings, model);
+        let dev = crate::catalogue::lookup(&cfg.home, &cfg.settings, &limits_model);
 
         let configured_window =
             number("OSCAR_CONTEXT_WINDOW", "context_window", 1_000, 100_000_000);
         let custom_window = custom.as_ref().and_then(|c| c.context_length);
+        // A window this provider's "too long" answer taught (kept 30 days):
+        // after your settings, before any catalogue.
+        let window_key = target
+            .as_ref()
+            .map(|t| (t.provider.id().to_string(), t.base.clone(), t.model.clone()));
+        let learned_window = window_key
+            .as_ref()
+            .and_then(|(p, b, m)| crate::learned_windows::get(&cfg.home, p, b, m));
         let (context_window, context_from) = match own_number("context_window")
             .or(configured_window)
             .or(custom_window)
@@ -286,6 +303,10 @@ impl Tuning {
                     "[providers.{}] context_length",
                     custom.as_ref().map(|c| c.name.as_str()).unwrap_or_default()
                 ),
+            ),
+            None if learned_window.is_some() => (
+                learned_window.unwrap_or_default(),
+                "learned from the provider's \"too long\" answer".to_string(),
             ),
             None => match (
                 catalogue.as_ref().and_then(|e| e.context),
@@ -478,6 +499,7 @@ impl Tuning {
             policy,
             timeouts,
             compression,
+            window_key,
             context_window,
             context_from,
             compression_model,
@@ -555,6 +577,12 @@ pub fn apply_for<P: Provider, B: Toolbox, A: Approver>(
         .with_ephemeral_system(tuning.ephemeral_system.as_deref().unwrap_or(""));
     if let Some(policy) = tuning.compression.clone() {
         agent = agent.with_compression(policy);
+        if let Some((provider, base, model)) = tuning.window_key.clone() {
+            let home = cfg.home.clone();
+            agent = agent.with_window_learned(std::sync::Arc::new(move |tokens| {
+                crate::learned_windows::save(&home, &provider, &base, &model, tokens)
+            }));
+        }
         if let Some((provider, model)) = tuning.summarizer(cfg) {
             agent = agent.with_summarizer(provider, model);
         }

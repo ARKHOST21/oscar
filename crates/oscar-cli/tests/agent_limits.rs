@@ -370,3 +370,36 @@ fn a_failure_that_may_pass_is_retried_automatically_with_a_notice() {
         "{stderr}"
     );
 }
+
+fn too_long(n: usize) -> Option<String> {
+    if n == 1 {
+        let body = r#"{"error":{"message":"This model's maximum context length is 5000 tokens. However, you requested more."}}"#;
+        return Some(format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+    }
+    Some(sse("ok"))
+}
+
+#[test]
+fn a_window_learned_from_a_too_long_answer_is_kept_for_the_next_run() {
+    let model = raw_server(too_long);
+    let dir = fresh_dir("learned-window");
+    let env = [("OPENAI_BASE_URL", model.clone())];
+    let _ = run(&dir, &env, &["run", "hello", "--json"]);
+    let kept = std::fs::read_to_string(dir.join("home/cache/context-windows.json"))
+        .expect("the learned window is kept");
+    assert!(kept.contains("5000") && kept.contains("fake"), "{kept}");
+    // The next agent (a gateway builds one per message) starts from it.
+    let (ok, stdout, stderr) = run(&dir, &env, &["doctor"]);
+    assert!(ok, "stderr: {stderr}");
+    let window = stdout
+        .lines()
+        .find(|l| l.starts_with("window"))
+        .unwrap_or_default();
+    assert!(
+        window.contains("5000 tokens") && window.contains("learned from the provider"),
+        "{window}"
+    );
+}

@@ -7,6 +7,17 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.17] - 2026-11-26
+
+### Fixed
+- The built-in `oscar-agent` skill, how Oscar knows itself, said every new
+  skill becomes a proposal. That has not been so since 0.1.1: your own
+  skills change at once through `skill_manage` (approved like a file write,
+  linted, scanned, kept in the skill history), and the background review
+  proposes only after untrusted content or with `skill_review_apply =
+  propose`. It also names `oscar mcp trust|untrust` now. An installed copy
+  you have not edited is replaced on the next start after updating.
+
 ## [0.1.16] - 2026-11-26
 
 ### Fixed
@@ -568,7 +579,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.16...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.17...main
+[0.1.17]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.16...v0.1.17
 [0.1.16]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.15...v0.1.16
 [0.1.15]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.14...v0.1.15
 [0.1.14]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.13...v0.1.14

@@ -102,7 +102,7 @@ oscar update                 # verified update, only when run; --rollback undoes
 | Writing a Lua tool | `references/lua-tools.md` |
 | What a tool does, which tools ask, search_files, patch, automatic checkpoints, background-process reports (notify_on_complete, watch, heartbeat_seconds), x_search (posts on X with an xAI key), diagnostics after edits, the stale-file guard, saved large outputs, toolsets, tool_search, web_fetch documents, task/helpers (cheaper models, tool subsets, structured answers, worktrees, background helpers and the `helpers` tool, `helper_timeout`, `helper_stall_seconds`, images, `/review`), execute_code, session_search, todo_list, clarify, image_generate, cronjob, send_message, kanban | `references/tools.md` |
 | Web search backends, the browser (named sessions, the idle timeout, a private copy of the user's own Chrome profile, screenshots the model sees, batching browser steps with execute_code), memory providers (Hindsight, Mnemosyne, Honcho, Mem0, Supermemory, RetainDB, ByteRover, Cognee), image generation backends; anything optional that is on or off | `references/connectors.md` |
-| MCP servers (`oscar mcp enable\|disable`), Oscar as an MCP server (`oscar mcp serve`), data sources, the harness protocol | `references/integrations.md` |
+| MCP servers (`oscar mcp enable\|disable\|trust\|untrust`, untrusted servers' tools asking every time), Oscar as an MCP server (`oscar mcp serve`), data sources, the harness protocol | `references/integrations.md` |
 | The OpenAI-compatible API server (`oscar api serve`): runs with their events, approvals answered over the API, sessions over REST, per-request models; editors over ACP (`oscar acp`, Zed): mode and model pickers, the editor's MCP servers; their keys and security | `references/api-and-editors.md` |
 | Hooks: commands on session, turn, model-request, tool, approval, chat-message, gateway, job, helper (subagent_start/stop), compaction, chat-command (pre_command) and clarify events; blocking tool calls or model requests; context a pre_llm_call hook adds (marked as hook output); before_tool rewriting arguments (checked by the approval gate again); rewriting tool results and replies (transform_llm_output); consent (`oscar hooks allow`); event webhooks; the gateway's boot prompt | `references/hooks.md` |
 | Plugins: installing (`oscar plugins install/enable/update`), catalogs (`search`, `browse`, `outdated`), their permissions and naming rules, exec commands and dashboard pages, writing one, why one is stopped or not loaded | `references/plugins.md` |
@@ -146,6 +146,11 @@ oscar update                 # verified update, only when run; --rollback undoes
   deletes, `git reset --hard`, force pushes…) always need a human, even in
   auto or smart mode and whatever the allow rules; some commands are refused
   in every mode. Never suggest a way around the approval gate or the sandbox.
-- Bundled skills are not changed by you or the curator. New skills you write
-  become proposals a human accepts.
+- Bundled skills are not changed by you or the curator. Your own skills you
+  change with `skill_manage`: each change is approved like a file write,
+  linted, scanned and kept in the skill history (it can be rolled back).
+  The background review writes the same way, except after untrusted
+  content (web pages, email, untrusted MCP servers, other people's
+  messages) or with `skill_review_apply = propose`: then it writes a
+  proposal, which only a human accepts. Never accept one yourself.
 - Never print API keys or tokens; Oscar redacts them and so should you.

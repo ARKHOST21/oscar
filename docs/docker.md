@@ -92,7 +92,7 @@ docker compose stop                       # drains running turns first
 it, one `NAME=value` per line (`chmod 600 oscar.env`); git and the image
 build ignore that file. Or let `setup` write them to `credentials.env` in
 the home volume. A key that is a [secret-manager reference](vault.md#api-keys-from-your-password-manager)
-(`op://`, `bw://`, `bws://`, `cmd:`) needs its program in the image, which
+(`op://`, `bw://`, `bws://`, `kp://`, `cmd:`) needs its program in the image, which
 the stock image does not have.
 
 **What runs how.**

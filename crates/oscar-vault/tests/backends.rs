@@ -379,7 +379,7 @@ async fn bitwarden_secrets_manager_supplies_linked_passwords_and_references() {
     let reference = oscar_vault::Reference::parse("bws://be8e0ad8-d545-4017-a55a-b02f014d4158")
         .unwrap()
         .unwrap();
-    assert_eq!(reference.kind(), BackendKind::BitwardenSecrets);
+    assert_eq!(reference.name(), "Bitwarden Secrets Manager");
     let programs = oscar_vault::Programs::from_lookup(&get);
     assert_eq!(
         oscar_vault::resolve_reference(&reference, &programs)

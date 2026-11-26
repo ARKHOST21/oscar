@@ -7,6 +7,32 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-11-26
+
+### Fixed
+- A key written as a password-manager reference (`bw://`, `op://`, `bws://`,
+  `cmd:`) that cannot be read now says why, for the common cases, in Oscar's
+  words with the way out (the vault is locked: `bw unlock`; not logged in or
+  signed in; no such item; a refused access token), once instead of three
+  times, and the error says the key is a reference that could not be read
+  instead of claiming it is not set. The program's own output is still
+  never shown: it can name the reference.
+
+### Added
+- KeePass: an API key can be `kp://<entry>/<field>` in `credentials.env`,
+  read from a KeePass database with KeePassXC's own `keepassxc-cli`
+  (nothing to install if you do not use it). `vault_keepass_db` names the
+  database; it opens with a key file (`vault_keepass_key_file`), a password
+  (`OSCAR_KEEPASS_PASSWORD`, given on the CLI's input, never its command
+  line) or both. Fields: password, username, url, notes, title, totp or a
+  custom attribute; the entry's path may have groups. A key file suits the
+  gateway service. Tested end to end with KeePassXC 2.7.
+- The manual shows Vaultwarden (a self-hosted Bitwarden server) with
+  `bw://` references and the browser vault: point the Bitwarden CLI at it
+  (`bw config server https://…`), log in and unlock. Tested end to end
+  against Vaultwarden 2026.6 with the Bitwarden CLI 2026.11; the CLI needs
+  HTTPS.
+
 ## [0.1.21] - 2026-11-26
 
 ### Fixed
@@ -627,7 +653,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.21...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.22...main
+[0.1.22]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.21...v0.1.22
 [0.1.21]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.20...v0.1.21
 [0.1.20]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.19...v0.1.20
 [0.1.19]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.18...v0.1.19

@@ -46,7 +46,7 @@ fn record(name: &str, kind: &'static str, failure: Option<String>) {
 
 fn kind_of(reference: &Result<Reference, String>) -> &'static str {
     match reference {
-        Ok(r) => r.kind().display(),
+        Ok(r) => r.name(),
         Err(_) => "a secret manager",
     }
 }
@@ -116,7 +116,22 @@ pub fn resolve_all(
                 out.insert(name.clone(), secret.expose().to_string());
             }
             Err(why) => {
-                tracing::warn!("{name} could not be read from {kind}: {why}");
+                // Once per variable and reason, however often it is asked.
+                static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                let key = format!("{name}\u{0}{why}");
+                let first = WARNED
+                    .lock()
+                    .map(|mut w| {
+                        let new = !w.contains(&key);
+                        if new {
+                            w.push(key);
+                        }
+                        new
+                    })
+                    .unwrap_or(true);
+                if first {
+                    tracing::warn!("{name} could not be read from {kind}: {why}");
+                }
                 record(name, kind, Some(why));
             }
         }
@@ -161,6 +176,14 @@ pub fn env_var(home: &std::path::Path, name: &str) -> Option<String> {
         return Some(value);
     }
     resolve_one(name, &value, &programs(home, &BTreeMap::new()))
+}
+
+/// Why the reference variable `name` holds could not be read, with the
+/// kind of secret manager; `None` when it was read or is no reference.
+pub fn failure(name: &str) -> Option<(&'static str, String)> {
+    let map = outcomes().lock().ok()?;
+    let (kind, failure) = map.get(name)?;
+    failure.clone().map(|why| (*kind, why))
 }
 
 /// What `oscar doctor` says: variables read from secret managers, and

@@ -223,6 +223,11 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("vault_bw", "OSCAR_VAULT_BW"),
     ("vault_bws", "OSCAR_VAULT_BWS"),
     ("vault_command", "OSCAR_VAULT_COMMAND"),
+    // KeePass for `kp://` references: the CLI, the database and its key
+    // file (its password is a secret: OSCAR_KEEPASS_PASSWORD).
+    ("vault_keepassxc", "OSCAR_VAULT_KEEPASSXC"),
+    ("vault_keepass_db", "OSCAR_VAULT_KEEPASS_DB"),
+    ("vault_keepass_key_file", "OSCAR_VAULT_KEEPASS_KEY_FILE"),
     // Staying up when the provider fails: fallback providers tried in order
     // (`provider:model, provider:model`), retries after a rate limit or
     // server error before falling back (0-5, default 3), automatic recovery
@@ -2939,6 +2944,14 @@ impl Settings {
         let spec = provider.spec();
         if let Some(Err(why)) = &self.special {
             return why.clone();
+        }
+        // Set, as a reference that could not be read: say that, not "unset".
+        if let Some((kind, why)) = crate::secret_refs::failure(spec.key_env) {
+            return format!(
+                "{} in {} refers to {kind}, and it could not be read: {why}",
+                spec.key_env,
+                Credentials::path(&self.home).display()
+            );
         }
         match spec.auth {
             Auth::OAuth(_) => not_signed_in(provider),

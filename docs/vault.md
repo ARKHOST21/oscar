@@ -198,8 +198,9 @@ history; filling saved logins still works there. Without anyone to ask, the
 model tells you to run `oscar vault add <origin>`.
 
 ## Password managers
-1Password, Bitwarden and Bitwarden Secrets Manager can supply logins
-without copying them into Oscar.
+1Password, Bitwarden (also a self-hosted Vaultwarden, through the same
+`bw`) and Bitwarden Secrets Manager can supply logins without copying them
+into Oscar. KeePass supplies API keys (`kp://`), not logins to fill.
 Oscar only reads them and never writes to them. Turn them on in
 `config.toml` (or the matching variables):
 
@@ -254,7 +255,9 @@ site binding and username in Oscar and fetches only the password.
 ### API keys from your password manager
 The same managers can hold Oscar's own API keys: write
 `OPENROUTER_API_KEY=op://Private/OpenRouter/credential` (or `bw://item/field`,
-`bws://<secret id>`, or `cmd:<command>`) in `credentials.env` and the key is read when Oscar starts
+which also reaches a Vaultwarden server, `bws://<secret id>`,
+`kp://<entry>/<field>` from a KeePass database, or `cmd:<command>`) in
+`credentials.env` and the key is read when Oscar starts
 and kept in memory only. See
 [providers-and-models.md](providers-and-models.md#keys-from-a-password-manager).
 

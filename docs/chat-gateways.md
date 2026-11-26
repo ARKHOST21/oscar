@@ -115,9 +115,9 @@ its keys out of the processes Oscar starts. Stopping the service drains it
 (`KillMode=mixed`) and waits `drain_timeout` plus 30 seconds
 (`TimeoutStopSec`) before anything is killed. The secrets themselves are never
 written into the unit. Environment files hold `NAME=value` lines (no
-`export`). Keys kept in 1Password or Bitwarden (`op://…`, `bw://…`,
-`bws://…` in `credentials.env`) need the manager's session or token in the
-service too: see
+`export`). Keys kept in 1Password, Bitwarden, Vaultwarden or KeePass
+(`op://…`, `bw://…`, `bws://…`, `kp://…` in `credentials.env`) need the
+manager's session, token or key file in the service too: see
 [keys from a password manager](providers-and-models.md#keys-from-a-password-manager).
 
 Model, provider and reasoning changes in config.toml (`oscar model set`,

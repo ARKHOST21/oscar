@@ -363,8 +363,16 @@ fn api_keys_come_from_secret_managers_and_stay_in_memory() {
     creds("op://Private/Secret-Name/credential");
     let (ok, _, err) = env.oscar(&base, &["run", "hi"]);
     assert!(!ok);
-    assert!(err.contains("OPENAI_API_KEY is not set"), "{err}");
-    assert!(!err.contains("Secret-Name"), "{err}");
+    // The error names the variable, the manager and the reason in Oscar's
+    // words ("no such item"), never the reference or the program's output.
+    assert!(
+        err.contains("OPENAI_API_KEY in") && err.contains("refers to 1Password"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("Secret-Name") && !err.contains("op://"),
+        "{err}"
+    );
     let (_, out, _) = env.oscar(&base, &["doctor"]);
     assert!(
         out.contains(

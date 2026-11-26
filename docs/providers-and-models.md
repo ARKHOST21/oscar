@@ -778,6 +778,7 @@ ANTHROPIC_API_KEY=bw://anthropic/password                # Bitwarden CLI: bw get
 TAVILY_API_KEY=bw://tavily/api key                       # a custom field of the item
 EXA_API_KEY=bws://be8e0ad8-d545-4017-a55a-b02f014d4158     # Bitwarden Secrets Manager: bws secret get
 GITHUB_TOKEN=cmd:pass show api/github                    # any command; its output is the key
+MISTRAL_API_KEY=kp://API/Mistral/password                # KeePass (KeePassXC CLI): keepassxc-cli show
 ```
 
 - `op://vault/item/field` is read with `op read` (with `--account` when
@@ -786,7 +787,9 @@ GITHUB_TOKEN=cmd:pass show api/github                    # any command; its outp
   custom fields for any other name; `bws://<secret id>` with `bws secret get
   <id> --output json` (the secret's value); `cmd:<command>` runs the command without
   a shell (quotes group words, `$VAR` stays literal) and takes its output,
-  without the trailing newline.
+  without the trailing newline; `kp://<entry path>/<field>` with
+  `keepassxc-cli show` from the KeePass database `vault_keepass_db` (see
+  KeePass below).
 - The programs are the vault's: `vault_op`, `vault_bw` and `vault_bws` may
   name a path, otherwise `op`, `bw` and `bws` on the `PATH` (see
   [vault](vault.md)). Their sessions are yours: `op` needs to be signed in
@@ -797,12 +800,38 @@ GITHUB_TOKEN=cmd:pass show api/github                    # any command; its outp
   kept in memory only: `credentials.env` keeps the reference, nothing is
   written back, and the value is never logged (tool output and logs are
   redacted of it). A run gets no input and never sees
-  `OSCAR_VAULT_PASSPHRASE`; what it prints on error is discarded.
-- A reference that cannot be read leaves the variable unset, as if it were
-  missing. `oscar doctor` lists the variables read from secret managers and
-  the ones that failed, by name and kind of failure only ("OPENROUTER_API_KEY:
-  1Password: the program failed (exit status 1)"), never the reference or a
-  value.
+  `OSCAR_VAULT_PASSPHRASE`. What it prints is never shown (it can name the
+  reference); when it fails, a common reason is named in Oscar's words with
+  the way out: the vault is locked (`bw unlock`), not logged in or signed
+  in, no such item, an access token refused.
+- A reference that cannot be read leaves the variable unset, and the error
+  says so: which variable, which manager and why ("ANTHROPIC_API_KEY in
+  credentials.env refers to Bitwarden, and it could not be read: … the
+  vault is locked (unlock it with `bw unlock` …)"). `oscar doctor` lists the variables read from secret managers
+  and the ones that failed, by name and failure only, never the reference
+  or a value.
+- **Vaultwarden** (a self-hosted Bitwarden server) works through `bw://`:
+  the Bitwarden CLI talks to it once you point it there. `bw config server
+  https://vault.example.com`, then `bw login` and `bw unlock` (export the
+  `BW_SESSION` it prints). The CLI only connects over HTTPS; for a
+  certificate from your own CA, give it `NODE_EXTRA_CA_CERTS=/path/ca.pem`.
+  The browser vault (`vault_bw`) lists and fills Vaultwarden logins the same
+  way. Tested with Vaultwarden 2026.6 and the Bitwarden CLI 2026.11.
+- **KeePass** (KeePassXC, or any `.kdbx` database) works through `kp://`
+  with KeePassXC's own CLI, `keepassxc-cli` (in the `keepassxc` package;
+  nothing to install if you do not use it). Name the database with
+  `vault_keepass_db` (`oscar config set vault_keepass_db
+  ~/Passwords.kdbx`), then open it with a key file (`vault_keepass_key_file`),
+  a password (`OSCAR_KEEPASS_PASSWORD` in `credentials.env`, handed to the
+  CLI on its input, never its command line), or both. In `kp://API/OpenAI/password`
+  the last part is the field: `password`, `username`, `url`, `notes`,
+  `title`, `totp` (the current code), or a custom attribute by its name;
+  the rest is the entry's path, groups included. `vault_keepassxc` names the
+  CLI when it is not on the `PATH`. For the gateway service and scheduled
+  jobs, which run with nobody to type a password, a key file (on its own or
+  with the password) is the clean way. Failures are named without the entry:
+  the password or key file was not accepted, no such entry, no such field,
+  the database could not be opened. Tested with KeePassXC 2.7.
 - **The gateway service** (`oscar gateway install`) runs without your login
   session, so a manager that needs one cannot answer there. Give the service
   what it needs: the unit loads every `*.env` file in `$OSCAR_HOME` (and

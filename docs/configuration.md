@@ -700,10 +700,14 @@ system prompt) or `replace` (text used instead of it; `""` removes it); see
 (`OSCAR_VAULT_OP`; `on` uses 1Password's `op`, or its path),
 `vault_op_account` (`OSCAR_VAULT_OP_ACCOUNT`; with several 1Password
 accounts), `vault_bw` (`OSCAR_VAULT_BW`; Bitwarden's `bw`), `vault_bws`
-(`OSCAR_VAULT_BWS`; Bitwarden Secrets Manager's `bws`) and `vault_command`
-(`OSCAR_VAULT_COMMAND`; a command that prints a password). The vault's
-passphrase is a secret: `OSCAR_VAULT_PASSPHRASE` in the environment or
-`credentials.env` only.
+(`OSCAR_VAULT_BWS`; Bitwarden Secrets Manager's `bws`), `vault_command`
+(`OSCAR_VAULT_COMMAND`; a command that prints a password), and for `kp://`
+references `vault_keepass_db` (`OSCAR_VAULT_KEEPASS_DB`; the KeePass
+database), `vault_keepass_key_file` (`OSCAR_VAULT_KEEPASS_KEY_FILE`; its key
+file) and `vault_keepassxc` (`OSCAR_VAULT_KEEPASSXC`; KeePassXC's
+`keepassxc-cli`, or its path). The vault's passphrase and the KeePass
+database's password are secrets: `OSCAR_VAULT_PASSPHRASE` and
+`OSCAR_KEEPASS_PASSWORD` in the environment or `credentials.env` only.
 
 **Toolsets per surface** ([tools](tools.md#toolsets)): `tools` holds for
 every surface; `tools_cli`, `tools_tui`, `tools_matrix`, `tools_telegram`,

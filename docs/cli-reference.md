@@ -147,6 +147,26 @@ oscar -r "weekly report" run "add this week's numbers"
 oscar run --new-session-id nightly-42 "summarise today's logs"
 oscar chat -q "Look at the failing test in src/parser.rs"
 ```
+
+### A conversation from a script
+
+Start a session, keep its id, send it more messages, and read its last
+reply:
+
+```bash
+sid=$(oscar run --json "Look at the failing test in src/parser.rs" | jq -r .session)
+oscar run --session "$sid" --json "Now fix it" | jq -r .text     # the reply
+oscar sessions export "$sid" --format json \
+  | jq -r '[.messages[] | select(.role=="assistant" and (.content|length)>0)] | last | .content'
+```
+
+`ok` and `exit_code` in the envelope say whether the turn worked (see the
+exit codes above). `oscar sessions list --json` finds sessions (`--workspace`,
+`--origin`, `--since`), `oscar sessions show <session>` shows the last
+messages to a person, and `oscar -r "$sid"` opens the session in the
+full-screen chat. For a program rather than a script: `oscar api serve`
+(sessions over REST, see [API and editors](api-and-editors.md)) or `oscar
+serve --jsonl` (see [harness](harness.md)).
 - `oscar batch <prompts.jsonl> --out <dir> [--workers N] [--approve
   never|auto] [--toolsets LIST] [--no-tools LIST] [--keep-workspaces]
   [--retry-failed]` — many prompts unattended, each in its own session and

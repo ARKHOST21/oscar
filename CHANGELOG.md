@@ -7,6 +7,13 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-11-26
+
+### Added
+- The CLI reference shows a conversation driven from a script: start a
+  session with `oscar run --json`, keep its id, send more with `--session`,
+  and read the last reply from `oscar sessions export --format json`.
+
 ## [0.1.17] - 2026-11-26
 
 ### Fixed
@@ -579,7 +586,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.17...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.18...main
+[0.1.18]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.17...v0.1.18
 [0.1.17]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.16...v0.1.17
 [0.1.16]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.15...v0.1.16
 [0.1.15]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.14...v0.1.15

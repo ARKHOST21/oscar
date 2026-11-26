@@ -22,6 +22,7 @@ use std::path::Path;
 pub(crate) enum ConfigCmd {
     /// Every setting in config.toml, what the environment overrides, and
     /// which keys are saved (values of secrets are never shown).
+    #[command(visible_alias = "list")]
     Show,
     /// One setting's value in config.toml (the key or its variable name).
     Get { key: String },

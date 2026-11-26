@@ -7,6 +7,29 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.21] - 2026-11-26
+
+### Fixed
+- `model <id>` in the chat gateways said "this conversation only" but stayed
+  after `new` and `reset`: every new conversation in that chat kept the old
+  choice, and changing the default model seemed to do nothing. A new
+  conversation now starts on the default model and says so; `status` says
+  when the model is the chat's own choice and how to go back (`model
+  reset`, `new`). In a room where each person has a conversation of their
+  own, the choice is the room's and stays.
+- Two `new` in the same second in a chat gateway no longer fail (the second
+  conversation got the same id as the first).
+- A command or file tool that names Oscar's own folder is refused as
+  before, and the refusal now says how to read settings (`oscar config show`,
+  `oscar config get <key>`).
+- `oscar config list` is another name for `oscar config show` (models and
+  people guessed it and got an error).
+- The built-in `oscar-agent` skill tells Oscar to read and change settings
+  through its own commands (`oscar config show|get|set`, `oscar model set`,
+  `oscar logs`) instead of asking you, that settings changes need no
+  restart of the gateway, and how a chat's `model` choice ends. An
+  installed copy you have not edited is replaced on the next start.
+
 ## [0.1.20] - 2026-11-26
 
 ### Fixed
@@ -604,7 +627,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.20...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.21...main
+[0.1.21]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.20...v0.1.21
 [0.1.20]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.19...v0.1.20
 [0.1.19]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.18...v0.1.19
 [0.1.18]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.17...v0.1.18

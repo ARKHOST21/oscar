@@ -246,6 +246,24 @@ fn chat_commands_footer_once_and_named_files() {
         "a target is needed"
     );
 
+    // `model <id>` is this conversation's choice: `status` says so and the
+    // way back; `new` starts on the default model again, and says so.
+    let switched = ask(&api, &gw, "/model other-model");
+    assert!(switched.contains("other-model"), "{switched}");
+    assert!(ask(&api, &gw, "with the choice").starts_with("echo(other-model)"));
+    let status = ask(&api, &gw, "/status");
+    assert!(
+        status.contains("this chat's choice") && status.contains("goes back to the default, fake"),
+        "{status}"
+    );
+    let fresh = ask(&api, &gw, "/new");
+    assert!(
+        fresh.contains("on the default model again, fake"),
+        "{fresh}"
+    );
+    assert!(ask(&api, &gw, "after new").starts_with("echo(fake)"));
+    assert!(!ask(&api, &gw, "/status").contains("this chat's choice"));
+
     // `new <title>`, `sessions search|all`, `insights <days>`.
     let fresh = ask(&api, &gw, "/new Lisbon trip");
     assert!(fresh.contains("“Lisbon trip”"), "{fresh}");
@@ -257,7 +275,7 @@ fn chat_commands_footer_once_and_named_files() {
     );
     assert!(ask(&api, &gw, "/sessions search zanzibar").contains("No conversation"));
     let all = ask(&api, &gw, "/sessions all");
-    assert!(all.contains("All 2 conversation(s)"), "{all}");
+    assert!(all.contains("All 3 conversation(s)"), "{all}");
     let insights = ask(&api, &gw, "/insights 7");
     assert!(insights.contains("Last 7 day(s)"), "{insights}");
 

@@ -2469,17 +2469,41 @@ impl ChatHandler {
             RoomCommand::New(title) => {
                 // In a group room with a conversation per person, only
                 // yours starts over.
-                let fresh = format!(
+                let stem = format!(
                     "{}-{}",
                     session_for(&inbound.platform, &lane.key),
                     chrono::Utc::now().format("%Y%m%d%H%M%S")
                 );
                 let store = store()?;
+                // Two `new` in the same second must not share an id.
+                let fresh = std::iter::once(stem.clone())
+                    .chain((2..).map(|n| format!("{stem}-{n}")))
+                    .find(|id| !store.session_exists(id).unwrap_or(false))
+                    .unwrap_or(stem);
+                // A `model <id>` choice belongs to the conversation, as its
+                // reply says: the new one starts on the default model. In a
+                // room where each person has a conversation of their own,
+                // the choice is the room's, shared, and stays.
+                let mut ended_choice = None;
+                if lane.user.is_none()
+                    && let Ok((_, Some(chosen))) =
+                        store.room_settings(&inbound.platform, &inbound.room)
+                {
+                    store
+                        .clear_room_model(&inbound.platform, &inbound.room)
+                        .map_err(db_err)?;
+                    ended_choice = Some(chosen);
+                }
+                let default_model = ended_choice.as_ref().map(|_| self.shared.main().1);
                 store
                     .set_room_session(&inbound.platform, &lane.key, &fresh)
                     .map_err(db_err)?;
                 store
-                    .create_session_with_id(&fresh, model, &cfg.workspace.display().to_string())
+                    .create_session_with_id(
+                        &fresh,
+                        default_model.as_deref().unwrap_or(model),
+                        &cfg.workspace.display().to_string(),
+                    )
                     .map_err(db_err)?;
                 // `new <title>`: the new conversation keeps that title.
                 let titled = title
@@ -2506,8 +2530,16 @@ impl ChatHandler {
                          ({session}); the others here keep theirs."
                     )
                 } else {
+                    let back = match (&ended_choice, &default_model) {
+                        (Some(chosen), Some(default)) => format!(
+                            " It is on the default model again, {default} ({chosen} was that \
+                             conversation's choice)."
+                        ),
+                        _ => String::new(),
+                    };
                     format!(
-                        "Started a new conversation{named}. The previous one is kept ({session})."
+                        "Started a new conversation{named}. The previous one is kept \
+                         ({session}).{back}"
                     )
                 }
             }
@@ -2545,6 +2577,20 @@ impl ChatHandler {
                 }
                 if self.footer_on(inbound) {
                     extra.push(format!("Footer: on ({p}footer off)."));
+                }
+                // The model above is this chat's own choice: say so, and the
+                // way back (the default otherwise looks ignored).
+                if let Ok((_, Some(_))) = store()?.room_settings(&inbound.platform, &inbound.room) {
+                    let default = self.shared.main().1;
+                    let back = if self.lane_of(inbound).user.is_none() {
+                        format!("{p}model reset or {p}new")
+                    } else {
+                        format!("{p}model reset")
+                    };
+                    extra.push(format!(
+                        "That model is this chat's choice; {back} goes back to the default, \
+                         {default}."
+                    ));
                 }
                 let extra = if extra.is_empty() {
                     String::new()

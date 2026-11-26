@@ -103,7 +103,8 @@ impl HostShell {
     pub fn spawn_pty(&self, command: &str) -> Result<crate::process::Spawned, String> {
         if let Some(p) = self.names_protected(command) {
             let why = format!(
-                "refusing to run: the command names {}, Oscar's own data (keys, audit log)",
+                "refusing to run: the command names {}, Oscar's own data (keys, audit log); \
+                 settings are read with `oscar config show` or `oscar config get <key>`",
                 p.display()
             );
             self.record(command, &Err(why.clone()), std::time::Duration::ZERO);
@@ -248,7 +249,8 @@ impl HostShell {
     ) -> Result<(String, i32), String> {
         if let Some(p) = self.names_protected(command) {
             return Err(format!(
-                "refusing to run: the command names {}, Oscar's own data (keys, audit log)",
+                "refusing to run: the command names {}, Oscar's own data (keys, audit log); \
+                 settings are read with `oscar config show` or `oscar config get <key>`",
                 p.display()
             ));
         }
@@ -363,7 +365,8 @@ impl HostShell {
     fn spawn(&self, command: &str, script: &str) -> Result<tokio::process::Child, String> {
         if let Some(p) = self.names_protected(command) {
             return Err(format!(
-                "refusing to run: the command names {}, Oscar's own data (keys, audit log)",
+                "refusing to run: the command names {}, Oscar's own data (keys, audit log); \
+                 settings are read with `oscar config show` or `oscar config get <key>`",
                 p.display()
             ));
         }

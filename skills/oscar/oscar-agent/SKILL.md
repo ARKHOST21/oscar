@@ -33,9 +33,19 @@ what you remember:
 - `oscar model` shows the provider, model, base URL and where each setting
   came from; `oscar status` the version, profile, gateway state and recent
   errors; `oscar config show` the settings (secrets masked).
-- You cannot read `$OSCAR_HOME` (keys, logs, config) in any mode, apart from
-  skill folders in host mode. Ask the
-  user to run a command and paste the output when you need it.
+- You cannot read `$OSCAR_HOME` (keys, logs, config) directly in any mode:
+  a command or file tool that names it is refused (skill folders in host
+  mode are the exception). Use Oscar's own commands instead: `oscar config
+  show` or `oscar config get <key>` to read settings, `oscar config set
+  <key> <value>` or `oscar model set <provider:model>` to change them,
+  `oscar logs` for the logs. Where those cannot run (workspace mode), ask
+  the user to run them and paste the output.
+- Settings changes need no restart: a running chat gateway takes the new
+  model, provider or reasoning from `config.toml` on its next message. A
+  chat's own `model <id>` choice holds for that conversation only; `model
+  reset` or `new` goes back to the default, and `status` says which one is
+  in use. `oscar config set reasoning_effort` says when the model ignores
+  it (some models have no reasoning setting).
 
 ## Quick start
 ```bash

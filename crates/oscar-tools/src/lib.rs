@@ -258,7 +258,8 @@ pub fn resolve_on_host(
         let p = p.canonicalize().unwrap_or_else(|_| p.clone());
         if real.starts_with(&p) {
             return Err(ToolError::Failed(format!(
-                "{} is Oscar's own data (keys, audit log); it is out of reach for tools",
+                "{} is Oscar's own data (keys, audit log); it is out of reach for tools \
+                 (settings: `oscar config show` or `oscar config get <key>`)",
                 p.display()
             )));
         }
@@ -430,7 +431,8 @@ fn resolve_new_dirs(
                 let p = p.canonicalize().unwrap_or_else(|_| p.clone());
                 if real.starts_with(&p) {
                     return Err(ToolError::Failed(format!(
-                        "{} is Oscar's own data (keys, audit log); it is out of reach for tools",
+                        "{} is Oscar's own data (keys, audit log); it is out of reach for tools \
+                 (settings: `oscar config show` or `oscar config get <key>`)",
                         p.display()
                     )));
                 }

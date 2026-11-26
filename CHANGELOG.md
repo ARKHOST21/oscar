@@ -7,6 +7,15 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-11-26
+
+### Changed
+- An approval in the chat gateways that offers no session grant says "I ask
+  for this one every time" instead of "Dangerous: I ask every time": it
+  was also shown for harmless tools of an untrusted MCP server (generating
+  an image). The line above it still says why it asks (the danger, or the
+  untrusted server).
+
 ## [0.1.14] - 2026-11-26
 
 ### Fixed
@@ -548,7 +557,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.14...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.15...main
+[0.1.15]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.14...v0.1.15
 [0.1.14]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.13...v0.1.14
 [0.1.13]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.12...v0.1.13
 [0.1.12]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.11...v0.1.12

@@ -2180,8 +2180,10 @@ impl Approvals {
                 "✅ allow once\n🔁 allow {scope}\n❌ deny\n\
                  Or type {p}approve, {p}approve session or {p}deny."
             ),
+            // No session grant here (a dangerous command, or a tool of an
+            // untrusted server: the line above says which).
             (false, false) => format!(
-                "⚠️ Dangerous: I ask every time.\n✅ allow\n❌ deny\n\
+                "⚠️ I ask for this one every time.\n✅ allow\n❌ deny\n\
                  Or type {p}approve or {p}deny."
             ),
             (true, true) if scope == SESSION_SCOPE => {
@@ -2192,7 +2194,7 @@ impl Approvals {
                  Press a button, or type {p}approve, {p}approve session or {p}deny."
             ),
             (true, false) => format!(
-                "⚠️ Dangerous: I ask every time.\nPress a button, or type {p}approve or {p}deny."
+                "⚠️ I ask for this one every time.\nPress a button, or type {p}approve or {p}deny."
             ),
         };
         // "Always" names the exact rule it saves before anyone presses it.

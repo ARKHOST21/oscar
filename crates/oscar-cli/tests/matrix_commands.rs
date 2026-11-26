@@ -841,7 +841,11 @@ fn auto_mode_runs_what_is_not_dangerous_and_asks_for_the_rest() {
         body.starts_with("Approval needed for bash") && body.contains("git reset --hard"),
         "only the dangerous command asks: {body}"
     );
-    assert!(body.contains("I ask every time"), "{body}");
+    assert!(body.contains("I ask for this one every time"), "{body}");
+    assert!(
+        body.contains("discards uncommitted work"),
+        "the reason: {body}"
+    );
     assert_eq!(std::fs::read_to_string(gw.1.join("ws/a.txt")).unwrap(), "a");
     assert_eq!(std::fs::read_to_string(gw.1.join("ws/b.txt")).unwrap(), "b");
 

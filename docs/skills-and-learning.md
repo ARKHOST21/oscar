@@ -550,8 +550,14 @@ several changes at once, applied together or not at all (free space, then
 add). `oscar memory list|add|remove` does the same from the shell. They are a
 curated snapshot, not an archive: when a file is full, a new entry is refused
 and the agent is told to consolidate (merge related entries, drop stale
-ones); a refused change answers with the entries as they are. The prompt
-shows how full each file is. A file you grew past its budget by hand still
+ones); a refused change answers with the entries as they are, and a
+replace that would overflow names the entry it targets and its current
+length (a stale index is plain to see). After each write the reply says how
+full each file is now, with every entry's length. Blank lines inside an
+entry become single line breaks when it is saved (entries are separated by
+a blank line in their file, so one would otherwise split in two on the next
+load and shift the numbers after it). The prompt shows how full each file
+is. A file you grew past its budget by hand still
 loads whole and can always shrink. Memory refuses anything that looks like a
 credential, tells the model to ignore its instructions or hide things from
 you, sends data to a URL or a capture service, or hides text in invisible

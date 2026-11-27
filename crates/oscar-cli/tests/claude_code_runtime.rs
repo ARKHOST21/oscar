@@ -502,7 +502,7 @@ fn a_replaced_oscar_binary_still_gives_new_conversations_their_tools() {
     std::fs::write(dir.join("ws").join("a.txt"), "hello from the workspace\n").unwrap();
     let claude = fake_claude(&dir);
     let copy = dir.join("bin").join("oscar");
-    std::fs::copy(env!("CARGO_BIN_EXE_oscar"), &copy).unwrap();
+    oscar_testkit::write_executable(&copy, std::fs::read(env!("CARGO_BIN_EXE_oscar")).unwrap());
     let mut command = std::process::Command::new(&copy);
     command
         .env_clear()

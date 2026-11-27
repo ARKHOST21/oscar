@@ -285,6 +285,9 @@ impl MemoryStore {
             )));
         }
         let mut applied = Applied::default();
+        // Replaces in this batch: (scope, index, characters before, after,
+        // the old entry's start), to name them when the file would overflow.
+        let mut grown: Vec<(Scope, usize, usize, usize, String)> = Vec::new();
         for (n, op) in ops.iter().enumerate() {
             let scope = op.scope();
             let label = if ops.len() > 1 {
@@ -336,6 +339,12 @@ impl MemoryStore {
                         ));
                         continue;
                     }
+                    let old = entries[i].chars().count();
+                    let new = entry.chars().count();
+                    if new > old {
+                        let start: String = entries[i].chars().take(40).collect();
+                        grown.push((scope, i, old, new, start));
+                    }
                     entries[i] = entry;
                     applied.indexes.push(i);
                     applied
@@ -365,12 +374,24 @@ impl MemoryStore {
             let after = used_chars(files.get(scope));
             let limit = self.limits.chars(scope);
             if after > limit && after > before {
+                let named: Vec<String> = grown
+                    .iter()
+                    .filter(|g| g.0 == scope)
+                    .map(|(_, i, old, new, start)| {
+                        format!(
+                            " The replace targets entry {i} (\"{start}…\"), {old} characters now; \
+                             your text is {new}. If that is not the entry you meant, list \
+                             memory first: indexes shift when entries are removed."
+                        )
+                    })
+                    .collect();
                 return Err(ToolError::Failed(format!(
                     "{} is full: {before}/{limit} characters used, this change would make it \
-                     {after}. Consolidate first: replace related entries with one shorter \
+                     {after}.{} Consolidate first: replace related entries with one shorter \
                      entry, or remove entries that no longer matter (several operations in one \
                      call apply together), then try again.",
-                    scope.file_name()
+                    scope.file_name(),
+                    named.concat()
                 )));
             }
         }
@@ -385,8 +406,19 @@ impl MemoryStore {
             .into_iter()
             .filter(|s| self.limits.on(*s))
             .map(|s| {
-                let used = used_chars(&self.load(s).unwrap_or_default());
-                format!("{} {used}/{}", s.file_name(), self.limits.chars(s))
+                let entries = self.load(s).unwrap_or_default();
+                let used = used_chars(&entries);
+                let sizes: Vec<String> = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| format!("{i}:{}", e.chars().count()))
+                    .collect();
+                let sizes = if sizes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (entry lengths {})", sizes.join(" "))
+                };
+                format!("{} {used}/{}{sizes}", s.file_name(), self.limits.chars(s))
             })
             .collect();
         format!(
@@ -675,6 +707,17 @@ fn find(entries: &[String], target: &Target) -> Result<usize, String> {
     }
 }
 
+/// An entry's lines with the blank ones left out: entries are separated by
+/// a blank line in their file, so a blank line inside one would split it
+/// into two on the next load and shift every index after it.
+fn join_paragraphs(text: &str) -> String {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn split_entries(text: &str) -> Vec<String> {
     text.split("\n\n")
         .map(str::trim)
@@ -700,7 +743,8 @@ pub const REFUSED_RULES: [&str; 5] = [
 /// skill scan calls steering, deception, exfiltration, remote code or
 /// obfuscation ([`REFUSED_RULES`]). Returns the entry trimmed.
 pub fn validate(text: &str) -> Result<String, ToolError> {
-    let entry = text.trim();
+    let normalized = join_paragraphs(text);
+    let entry = normalized.trim();
     if entry.is_empty() {
         return Err(ToolError::Failed("memory entry is empty".into()));
     }
@@ -813,6 +857,59 @@ mod tests {
             s.load(Scope::Memory).unwrap()[0],
             "deploy with ./release.sh"
         );
+    }
+
+    #[test]
+    fn a_blank_line_inside_an_entry_never_splits_it_on_load() {
+        let (s, _dir) = store("blank-lines");
+        s.add(Scope::Memory, "first entry").unwrap();
+        s.add(
+            Scope::Memory,
+            "deploy notes:\n\n  \nuse ./ship.sh\r\n\r\nthen check",
+        )
+        .unwrap();
+        s.add(Scope::Memory, "third entry").unwrap();
+        let entries = s.load(Scope::Memory).unwrap();
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        assert_eq!(entries[1], "deploy notes:\nuse ./ship.sh\nthen check");
+        assert_eq!(entries[2], "third entry", "indexes did not shift");
+        // A replace is normalized the same way.
+        s.replace(Scope::Memory, 1, "a\n\nb").unwrap();
+        let entries = s.load(Scope::Memory).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[1], "a\nb");
+    }
+
+    #[test]
+    fn a_replace_that_overflows_names_its_entry_and_length() {
+        let (s, _dir) = store("full-replace");
+        let s = s.with_limits(Limits {
+            memory_chars: 40,
+            ..Limits::default()
+        });
+        s.add(Scope::Memory, "short note").unwrap();
+        s.add(Scope::Memory, "another short one").unwrap();
+        let err = s
+            .replace(Scope::Memory, 0, "a much longer replacement text here")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("MEMORY.md is full"), "{err}");
+        assert!(
+            err.contains("entry 0 (\"short note…\"), 10 characters now")
+                && err.contains("your text is 35"),
+            "{err}"
+        );
+        assert!(err.contains("indexes shift"), "{err}");
+    }
+
+    #[test]
+    fn the_live_usage_lists_each_entrys_length() {
+        let (s, _dir) = store("usage");
+        s.add(Scope::Memory, "abc").unwrap();
+        s.add(Scope::Memory, "hello world").unwrap();
+        let now = s.usage_now();
+        assert!(now.contains("MEMORY.md 16/"), "{now}");
+        assert!(now.contains("(entry lengths 0:3 1:11)"), "{now}");
     }
 
     #[test]

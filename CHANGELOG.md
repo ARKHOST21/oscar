@@ -7,6 +7,21 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.24] - 2026-11-27
+
+### Fixed
+- A memory entry written with a blank line inside is saved with single line
+  breaks instead: entries are separated by a blank line in `MEMORY.md` and
+  `USER.md`, so it used to come back as two entries on the next load and
+  shift every number after it, making a later replace or remove by number
+  hit the wrong entry.
+- A memory replace that would make the file too full names the entry it
+  targets, a piece of its text and its current length next to the new
+  text's, so a stale entry number is plain to see.
+- After each memory write the reply lists every entry's current length with
+  each file's total, so the agent works from the file as it is, not from
+  the snapshot in its prompt.
+
 ## [0.1.23] - 2026-11-26
 
 ### Added
@@ -698,7 +713,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.23...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.24...main
+[0.1.24]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.23...v0.1.24
 [0.1.23]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.22...v0.1.23
 [0.1.22]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.21...v0.1.22
 [0.1.21]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.20...v0.1.21

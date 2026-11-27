@@ -556,7 +556,9 @@ fn uninstall_removes_a_copy_of_the_binary_and_only_its_own_service() {
     std::fs::write(dir.join("home/config.toml"), "").unwrap();
     // A copy: the binary the tests use is never the one removed.
     let copy = dir.join("bin/oscar");
-    std::fs::copy(env!("CARGO_BIN_EXE_oscar"), &copy).unwrap();
+    // Written through the test kit: run right after a plain copy, the file
+    // can still be open in another test's fork ("Text file busy").
+    oscar_testkit::write_executable(&copy, std::fs::read(env!("CARGO_BIN_EXE_oscar")).unwrap());
     std::fs::write(dir.join("bin/.oscar.previous"), "old").unwrap();
     let unit = dir.join("units/oscar-gateway.service");
     std::fs::write(

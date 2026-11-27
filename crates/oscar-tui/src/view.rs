@@ -1257,56 +1257,65 @@ fn render_status(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     frame.render_widget(Paragraph::new(fit(spans, width)), area);
 }
 
+/// Fewest rows of command the approval box keeps on a short screen before
+/// anything else gives way: first the lines that explain the choices, then
+/// the blank rows, then the reason. The choices themselves always show.
+const APPROVAL_COMMAND_ROWS: usize = 3;
+
 fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let Some(approval) = &app.approval else {
         return;
     };
     let width = area.width.saturating_sub(4).clamp(20, 100);
     let inner_width = width.saturating_sub(2) as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut reason: Vec<Line<'static>> = Vec::new();
     push_wrapped(
-        &mut lines,
+        &mut reason,
         vec![Span::styled(approval.reason.clone(), theme.muted())],
         inner_width,
         0,
     );
-    lines.push(Line::default());
+    let mut command: Vec<Line<'static>> = Vec::new();
     for detail in approval.detail.lines() {
         // The command is what the human approves: full weight, never muted.
         push_wrapped(
-            &mut lines,
+            &mut command,
             vec![Span::raw(detail.to_string())],
             inner_width,
             2,
         );
     }
-    lines.push(Line::default());
+    // The choices, in order, each saying whether it only explains (and may
+    // give way on a short screen).
+    let mut choices: Vec<(Vec<Line<'static>>, bool)> = Vec::new();
+    let mut choice = |spans: Vec<Span<'static>>, indent: usize, explains: bool| {
+        let mut rows = Vec::new();
+        push_wrapped(&mut rows, spans, inner_width, indent);
+        choices.push((rows, explains));
+    };
     if let Some(note) = &app.approval_note {
         // Denying, with an instruction for Oscar instead.
-        push_wrapped(
-            &mut lines,
+        choice(
             vec![
                 Span::styled("instead › ", theme.ask()),
                 Span::raw(note.clone()),
                 Span::styled("▏", theme.ask()),
             ],
-            inner_width,
             10,
+            false,
         );
-        push_wrapped(
-            &mut lines,
+        choice(
             vec![Span::styled(
                 "Enter denies this and sends Oscar what you typed (it joins the turn) · Esc goes back to the choices",
                 theme.muted(),
             )],
-            inner_width,
             0,
+            true,
         );
     } else {
         match &approval.session_scope {
             Some(scope) => {
-                push_wrapped(
-                    &mut lines,
+                choice(
                     vec![
                         Span::styled("[o] allow once", theme.ask()),
                         Span::raw("    "),
@@ -1314,32 +1323,29 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         Span::raw("    "),
                         Span::styled("[d] deny", theme.ask()),
                     ],
-                    inner_width,
                     0,
+                    false,
                 );
-                push_wrapped(
-                    &mut lines,
+                choice(
                     vec![Span::styled(format!("s allows {scope}."), theme.muted())],
-                    inner_width,
                     0,
+                    true,
                 );
             }
-            None => push_wrapped(
-                &mut lines,
+            None => choice(
                 vec![
                     Span::styled("[o] allow once", theme.ask()),
                     Span::raw("    "),
                     Span::styled("[d] deny", theme.ask()),
                     Span::styled("    dangerous: asks every time", theme.muted()),
                 ],
-                inner_width,
                 0,
+                false,
             ),
         }
         // "Allow always": the exact rule it saves, before the choice.
         if let Some(rule) = &approval.always {
-            push_wrapped(
-                &mut lines,
+            choice(
                 vec![
                     Span::styled("[a] always allow", theme.ask()),
                     Span::styled(
@@ -1347,30 +1353,101 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         theme.muted(),
                     ),
                 ],
-                inner_width,
                 0,
+                false,
             );
         }
-        push_wrapped(
-            &mut lines,
+        choice(
             vec![Span::styled(
                 "[i] deny and tell Oscar what to do instead",
                 theme.ask(),
             )],
-            inner_width,
             0,
+            false,
         );
-        push_wrapped(
-            &mut lines,
+        choice(
             vec![Span::styled(
                 "[y] allow and [n] deny work too · Esc denies",
                 theme.muted(),
             )],
-            inner_width,
             0,
+            true,
         );
     }
     let max_height = area.height.saturating_sub(2).max(5);
+    // Rows inside the border.
+    let rows = max_height.saturating_sub(2) as usize;
+    let choice_rows = |explaining: bool| -> usize {
+        choices
+            .iter()
+            .filter(|(_, explains)| explaining || !explains)
+            .map(|(lines, _)| lines.len())
+            .sum()
+    };
+    // What shows besides the command: (the reason, the blank rows, the
+    // explaining lines), and the rows left for the command.
+    let all = reason.len() + 2 + command.len() + choice_rows(true);
+    let ((with_reason, blanks, explaining), room) = if all <= rows {
+        ((true, true, true), command.len())
+    } else {
+        // Taller than the box: the command scrolls, one row saying where.
+        let room = |(with_reason, blanks, explaining): (bool, bool, bool)| {
+            rows.saturating_sub(
+                if with_reason { reason.len() } else { 0 }
+                    + if blanks { 2 } else { 0 }
+                    + choice_rows(explaining)
+                    + 1,
+            )
+        };
+        let layouts = [
+            (true, true, true),
+            (true, true, false),
+            (true, false, false),
+            (false, false, false),
+        ];
+        let layout = layouts
+            .into_iter()
+            .find(|&l| room(l) >= APPROVAL_COMMAND_ROWS)
+            .unwrap_or((false, false, false));
+        (layout, room(layout).max(1))
+    };
+    let limit = command.len().saturating_sub(room);
+    let offset = app.approval_scroll.min(limit);
+    app.approval_scroll_limit.set(limit);
+    app.approval_rows.set(room);
+    let end = (offset + room).min(command.len());
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if with_reason {
+        lines.extend(reason);
+    }
+    if blanks {
+        lines.push(Line::default());
+    }
+    let below = command.len() - end;
+    lines.extend(command.drain(offset..end));
+    if limit > 0 {
+        let (note, style) = if below > 0 {
+            (
+                format!("  ↓ {below} more lines below · ↑↓ PgUp PgDn End or the wheel"),
+                theme.ask(),
+            )
+        } else {
+            (
+                "  the command ends here · ↑ PgUp Home or the wheel go back".to_string(),
+                theme.muted(),
+            )
+        };
+        lines.push(fit(vec![Span::styled(note, style)], inner_width));
+    }
+    if blanks {
+        lines.push(Line::default());
+    }
+    for (rows, explains) in choices {
+        if explaining || !explains {
+            lines.extend(rows);
+        }
+    }
     let height = (lines.len() as u16 + 2).min(max_height);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,

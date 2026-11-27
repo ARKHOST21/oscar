@@ -819,6 +819,14 @@ pub struct App {
     /// The approval box takes an instruction instead of a choice (`i`):
     /// what is typed so far.
     pub approval_note: Option<String>,
+    /// Rows the approval box's command is scrolled down from its top, when
+    /// it is taller than the box. [`App::ask`] opens each at the top.
+    pub approval_scroll: usize,
+    /// How far the approval box's command can scroll (0: it fits), as last
+    /// drawn (the view sets it).
+    pub approval_scroll_limit: std::cell::Cell<usize>,
+    /// How many rows of the command the approval box shows, as last drawn.
+    pub approval_rows: std::cell::Cell<usize>,
     /// The transcript browser, when open (Esc Esc on an empty prompt).
     pub transcript: Option<TranscriptView>,
     /// The earlier message being edited from the transcript browser (its
@@ -1492,6 +1500,43 @@ impl App {
         };
     }
 
+    /// Open the approval box for `view`, at the top of its command.
+    pub fn ask(&mut self, view: ApprovalView) {
+        self.approval = Some(view);
+        self.approval_note = None;
+        self.approval_scroll = 0;
+        self.approval_scroll_limit.set(0);
+    }
+
+    /// Scroll the approval box's command down (positive) or up (negative)
+    /// by `rows`, within the command as last drawn.
+    fn scroll_approval(&mut self, rows: isize) {
+        let limit = self.approval_scroll_limit.get();
+        let now = self.approval_scroll.min(limit);
+        self.approval_scroll = if rows >= 0 {
+            (now + rows as usize).min(limit)
+        } else {
+            now.saturating_sub(rows.unsigned_abs())
+        };
+    }
+
+    /// The keys that scroll a command taller than the approval box: ↑↓,
+    /// PgUp/PgDn (the rows the box shows, less one, so a row stays in view),
+    /// Home and End. Whether `code` was one.
+    fn approval_scroll_key(&mut self, code: KeyCode) -> bool {
+        let page = self.approval_rows.get().saturating_sub(1).max(1) as isize;
+        match code {
+            KeyCode::Up => self.scroll_approval(-1),
+            KeyCode::Down => self.scroll_approval(1),
+            KeyCode::PageUp => self.scroll_approval(-page),
+            KeyCode::PageDown => self.scroll_approval(page),
+            KeyCode::Home => self.approval_scroll = 0,
+            KeyCode::End => self.approval_scroll = self.approval_scroll_limit.get(),
+            _ => return false,
+        }
+        true
+    }
+
     pub fn on_event(&mut self, event: Event) -> Action {
         // A paste takes the mouse selection away, as a key does.
         if matches!(event, Event::Paste(_)) {
@@ -1499,6 +1544,18 @@ impl App {
         }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
+            // Over an approval whose command is taller than its box, the
+            // wheel scrolls the command (else the transcript, as below).
+            Event::Mouse(mouse)
+                if self.approval.is_some() && self.approval_scroll_limit.get() > 0 =>
+            {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => self.scroll_approval(-(WHEEL_LINES as isize)),
+                    MouseEventKind::ScrollDown => self.scroll_approval(WHEEL_LINES as isize),
+                    _ => {}
+                }
+                Action::None
+            }
             // The mouse wheel (or a touchpad) scrolls the transcript, and
             // the left button selects text in it (see `on_mouse`).
             // In the work monitor it scrolls the open log instead.
@@ -1846,8 +1903,12 @@ impl App {
         // An open approval takes every key: o (or y) allows once, s for the
         // session, a always, d (or n, Esc) denies, and i denies with an
         // instruction typed for Oscar. Nothing else can happen until it is
-        // answered.
+        // answered. ↑↓, PgUp/PgDn, Home and End scroll a command taller
+        // than the box, while choosing or typing.
         if self.approval.is_some() {
+            if self.approval_scroll_key(key.code) {
+                return Action::None;
+            }
             if let Some(note) = self.approval_note.as_mut() {
                 return match key.code {
                     // Back to the choices; the box stays open.

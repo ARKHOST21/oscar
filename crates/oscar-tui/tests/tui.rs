@@ -439,6 +439,117 @@ fn the_approval_box_shows_the_full_command() {
     assert!(shown.contains("[y] allow"));
 }
 
+/// A command taller than the screen scrolls inside the box (keys and the
+/// mouse wheel), the choices always show, and each approval opens at the
+/// top of its command.
+#[test]
+fn a_long_command_scrolls_in_the_approval_box_and_the_choices_stay() {
+    use oscar_tui::ratatui::crossterm::event::{Event, MouseEvent, MouseEventKind};
+    let long = || ApprovalView {
+        tool: "bash".into(),
+        reason: "shell command requires approval".into(),
+        detail: (1..=80).map(|i| format!("echo step-{i:02}\n")).collect(),
+        session_scope: Some("this exact command for the rest of the session".into()),
+        always: Some("echo".into()),
+    };
+    let mut a = app();
+    a.ask(long());
+    let shown = screen(&a, 100, 30);
+    for choice in ["[o] allow once", "[s] allow for this session", "[d] deny"] {
+        assert!(shown.contains(choice), "{choice}:\n{shown}");
+    }
+    assert!(shown.contains("[a] always allow") && shown.contains("Esc denies"));
+    assert!(shown.contains("echo step-01"), "{shown}");
+    assert!(!shown.contains("echo step-80"), "{shown}");
+    assert!(shown.contains("more lines below"), "{shown}");
+
+    // End shows the end; the start scrolls out of the box.
+    assert_eq!(key(&mut a, KeyCode::End), Action::None);
+    let shown = screen(&a, 100, 30);
+    assert!(shown.contains("echo step-80"), "{shown}");
+    assert!(!shown.contains("echo step-01"), "{shown}");
+    assert!(shown.contains("the command ends here"), "{shown}");
+    assert!(shown.contains("[o] allow once"), "{shown}");
+    // Down at the end stays at the end.
+    key(&mut a, KeyCode::Down);
+    assert!(screen(&a, 100, 30).contains("echo step-80"));
+
+    // Home, then a line and a page down.
+    key(&mut a, KeyCode::Home);
+    assert!(screen(&a, 100, 30).contains("echo step-01"));
+    key(&mut a, KeyCode::Down);
+    let shown = screen(&a, 100, 30);
+    assert!(!shown.contains("echo step-01") && shown.contains("echo step-02"));
+    key(&mut a, KeyCode::PageDown);
+    let shown = screen(&a, 100, 30);
+    assert!(!shown.contains("echo step-02"), "{shown}");
+    key(&mut a, KeyCode::PageUp);
+    key(&mut a, KeyCode::Up);
+    assert!(screen(&a, 100, 30).contains("echo step-01"));
+
+    // The mouse wheel scrolls the command, not the transcript behind it.
+    let wheel = |kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: 50,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    a.on_event(wheel(MouseEventKind::ScrollDown));
+    let shown = screen(&a, 100, 30);
+    assert!(!shown.contains("echo step-01"), "{shown}");
+    assert_eq!(a.scroll, 0);
+    a.on_event(wheel(MouseEventKind::ScrollUp));
+    assert!(screen(&a, 100, 30).contains("echo step-01"));
+
+    // Scrolling while typing an instruction (i) too; the text stays.
+    key(&mut a, KeyCode::Char('i'));
+    typed(&mut a, "use a loop");
+    key(&mut a, KeyCode::End);
+    let shown = screen(&a, 100, 30);
+    assert!(
+        shown.contains("echo step-80") && shown.contains("use a loop"),
+        "{shown}"
+    );
+    key(&mut a, KeyCode::Esc);
+
+    // Scrolled keys still answer; the next approval opens at its top.
+    key(&mut a, KeyCode::End);
+    assert_eq!(key(&mut a, KeyCode::Char('o')), Action::Approve(true));
+    a.ask(long());
+    assert!(screen(&a, 100, 30).contains("echo step-01"));
+
+    // A small terminal: the choices still show, with a few rows of command
+    // (the lines that only explain them give way).
+    let shown = screen(&a, 70, 16);
+    for choice in [
+        "[o] allow once",
+        "[d] deny",
+        "[a] always allow",
+        "[i] deny and tell",
+    ] {
+        assert!(shown.contains(choice), "{choice}:\n{shown}");
+    }
+    assert!(
+        shown.contains("echo step-01") && shown.contains("echo step-03"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("↓ 77 more lines below · ↑↓ PgUp PgDn End or the wheel"),
+        "{shown}"
+    );
+
+    // A command that fits has no scrolling note.
+    a.ask(ApprovalView {
+        detail: "git push --force origin main".into(),
+        ..long()
+    });
+    let shown = screen(&a, 100, 30);
+    assert!(shown.contains("git push --force origin main"));
+    assert!(!shown.contains("more lines below") && !shown.contains("ends here"));
+}
+
 #[test]
 fn model_text_cannot_put_control_characters_on_screen() {
     let mut a = app();

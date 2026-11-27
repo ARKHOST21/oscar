@@ -7,6 +7,16 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-11-27
+
+### Fixed
+- In the full-screen chat, a command too long for the approval box was cut
+  off at the bottom of the screen, along with the choices under it, and
+  could not be scrolled, so the end of what you approved could stay out of
+  sight. The command now scrolls inside the box (↑↓, PgUp/PgDn, Home/End or
+  the mouse wheel), a line says how many lines are still below, and the
+  choices always show. Reported by RockyRoad226.
+
 ## [0.1.27] - 2026-11-27
 
 ### Added
@@ -838,7 +848,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.27...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.28...main
+[0.1.28]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.27...v0.1.28
 [0.1.27]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.26...v0.1.27
 [0.1.26]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.25...v0.1.26
 [0.1.25]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.24...v0.1.25

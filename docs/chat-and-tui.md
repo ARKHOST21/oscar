@@ -379,7 +379,11 @@ shows the exact allow rule it saves in `config.toml`; never for dangerous
 commands), `d` deny, and `i` deny and tell Oscar what to do instead: type it
 in the box and press Enter, and the call is refused while what you typed
 joins the running turn as your message (Esc goes back to the choices). `y`
-allows and `n` or Esc denies too. The line chat answers `y` (or `o`) / `s`
+allows and `n` or Esc denies too. A command taller than the box scrolls
+inside it, so you can read all of it before you choose: ↑↓, PgUp/PgDn,
+Home/End or the mouse wheel. A line under it says how many lines are still
+below, and the choices always stay on screen. On a short screen, the lines
+that only explain the choices give way first. The line chat answers `y` (or `o`) / `s`
 / `a` / `n` (anything else denies) the same way, and asks once more before
 saving the rule. With
 `approval_timeout` set, an unanswered question counts as denied after that

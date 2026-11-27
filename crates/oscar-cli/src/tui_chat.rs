@@ -1689,7 +1689,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                     if app.approval.is_some() || app.clarify.is_some() || app.secret.is_some() {
                         waiting.asks.push_back((view, reply));
                     } else {
-                        app.approval = Some(view);
+                        app.ask(view);
                         pending = Some(reply);
                     }
                 }
@@ -2144,7 +2144,7 @@ fn next_modal(
         return;
     }
     if let Some((view, reply)) = waiting.asks.pop_front() {
-        app.approval = Some(view);
+        app.ask(view);
         *pending = Some(reply);
     } else if let Some((questions, reply)) = waiting.clarify.pop_front() {
         app.clarify = Some(oscar_tui::ClarifyView::new(questions));

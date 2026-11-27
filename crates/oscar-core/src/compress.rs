@@ -142,7 +142,9 @@ pub fn estimate_message_tokens(m: &Message) -> u64 {
         .iter()
         .map(|c| c.name.len() + c.arguments.to_string().len())
         .sum();
-    let chars = m.content.len() + args;
+    // The model's reasoning that goes back with its reply (chat completions).
+    let reasoning = m.provider_items.as_ref().map_or(0, |p| p.reasoning_chars());
+    let chars = m.content.len() + args + reasoning;
     (chars as u64).div_ceil(4) + IMAGE_TOKENS * m.images.len() as u64 + 8
 }
 

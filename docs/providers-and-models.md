@@ -677,6 +677,7 @@ has no reasoning setting at all and ignores it.
 | Claude 3.7 to 4.5 | extended thinking with a token budget: 1,024 / 2,048 / 8,000 / 16,000 / 32,000 / 64,000 tokens for minimal to max, always below the output cap |
 | OpenRouter | its `reasoning` parameter (`minimal` … `high`; `xhigh` and `max` go as `high`) |
 | OpenAI chat completions at api.openai.com, Gemini, Vertex | `reasoning_effort` (`minimal` … `high`; `xhigh` and `max` go as `high`) |
+| Z.ai (GLM) | its `thinking` switch: on, keeping earlier turns' thinking (`clear_thinking: false`), for any level; `none` turns it off |
 | anything else | nothing: `oscar doctor` says the setting is ignored |
 
 `/reasoning <level>` changes it for the conversation; `/reasoning <level>
@@ -696,6 +697,18 @@ and they are left out once the conversation before them has changed (after a
 compression, or when a stored session is loaded, since the stored messages
 are what you typed rather than the context the model got with them). The
 Responses API's encrypted reasoning is carried the same way.
+
+Chat-completions models that think aloud (GLM, DeepSeek, Kimi, Qwen,
+MiniMax … streaming `reasoning_content`, and OpenRouter's `reasoning`) get
+each reply's reasoning back with it, in the field it came in, for the whole
+conversation; it is stored with the session, so a continued session keeps
+it. Without it a model loses its plan between tool calls and repeats what it
+just did. DeepSeek, Kimi and MiMo get the field on every assistant message
+(a space where none is stored), as their APIs require. An endpoint that
+refuses it gets the request again without it, and none after; Mistral, Groq,
+Cerebras and SambaNova never get it; `OSCAR_REASONING_REPLAY=off` stops it
+everywhere. Gemini's thought signatures, which Gemini 3 requires back on
+each tool call, always go back to the endpoint and model that made them.
 
 **Seeing it.** What the model shares of its reasoning appears dimmed in the
 full-screen chat by default, apart from the reply (`show_reasoning = "off"`

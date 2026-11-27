@@ -1521,6 +1521,24 @@ fn from_source(dir: Option<PathBuf>, binary: &Path, yes: bool) -> Result<bool> {
 
 pub(crate) async fn run(home: &Path, args: UpdateArgs) -> Result<()> {
     let binary = binary_of(&args)?;
+    // A package manager's binary is that manager's to update (or roll
+    // back): writing over it would fight the package (a binary given with
+    // --binary is the user's own choice).
+    if args.binary.is_none()
+        && let Some(owner) = crate::packaged::owner(&binary)
+    {
+        let note = format!(
+            "Oscar here ({}) was installed as {}, so that package manager updates it: {}.",
+            binary.display(),
+            owner.describe(),
+            owner.update_hint()
+        );
+        if args.check {
+            println!("{note}");
+            return Ok(());
+        }
+        bail!("{note} `oscar update` would overwrite a file the package owns.");
+    }
     if args.rollback {
         let previous = previous_of(&binary);
         if !previous.is_file() {

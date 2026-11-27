@@ -100,6 +100,38 @@ pub struct Message {
     pub images: Vec<ImagePart>,
 }
 
+/// `ProviderItems::api` of what a chat-completions reply keeps to send
+/// back: the model's reasoning (`reasoning_content` or `reasoning`) and
+/// what the provider attached to its tool calls. Written by the
+/// OpenAI-compatible adapter; counted here in the context estimate.
+pub const CHAT_REASONING_API: &str = "chat-reasoning";
+
+impl ProviderItems {
+    /// The reasoning text these items send back with their message
+    /// (chat-completions reasoning), in characters; 0 for other items.
+    pub fn reasoning_chars(&self) -> usize {
+        if self.api != CHAT_REASONING_API {
+            return 0;
+        }
+        let text: usize = self
+            .items
+            .iter()
+            .flat_map(|item| ["reasoning_content", "reasoning"].map(|k| item.get(k)))
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .map(str::len)
+            .sum();
+        // OpenRouter's structured reasoning goes back instead of the text.
+        let details: usize = self
+            .items
+            .iter()
+            .filter_map(|item| item.get("reasoning_details"))
+            .map(|d| d.to_string().len())
+            .sum();
+        if details > 0 { details } else { text }
+    }
+}
+
 /// `ProviderItems::api` values whose items are bound to the exact
 /// conversation before them (Anthropic's signed thinking, directly or through
 /// Bedrock): once earlier messages change they are no longer valid, and are

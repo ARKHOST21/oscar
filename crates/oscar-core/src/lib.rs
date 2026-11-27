@@ -63,8 +63,8 @@ pub use identity::{
 };
 pub use memory_provider::{MemoryProvider, Recall};
 pub use message::{
-    Attachment, ImagePart, Message, PREFIX_BOUND_APIS, ProviderItems, Role, StopReason, ToolCall,
-    Usage,
+    Attachment, CHAT_REASONING_API, ImagePart, Message, PREFIX_BOUND_APIS, ProviderItems, Role,
+    StopReason, ToolCall, Usage,
 };
 pub use observe::{Observer, TurnEnd};
 pub use oscar_approval::{Gate, PathGuard, Prompt as ApprovalPrompt, Reason as DenyReason};

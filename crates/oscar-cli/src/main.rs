@@ -80,6 +80,7 @@ mod model_switch;
 mod net_trust;
 mod ops;
 mod overrides;
+mod packaged;
 mod pairing;
 mod pause;
 mod personality;

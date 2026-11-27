@@ -7,6 +7,44 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-11-27
+
+### Added
+- An Oscar installed by a system package manager (an Arch package, as
+  Omarchy ships its agents; a .deb, an .rpm, Nix) is left to it: `oscar
+  update` (and `/update`, `!update`) says to update through the manager
+  (`sudo pacman -Syu`, on Omarchy `omarchy update`) instead of overwriting
+  a file the package owns, and `oscar uninstall` keeps the binary and says
+  how to remove the package, while still removing the service and the data
+  you ask it to. Oscar's own installs (in your home, in `/usr/local`) work
+  as before.
+
+### Fixed
+- Thinking models no longer lose their plan between tool calls. The
+  reasoning a chat-completions model streams (`reasoning_content`: GLM
+  through OpenCode Go or Z.ai, DeepSeek, Kimi, Qwen, MiniMax …, or
+  OpenRouter's `reasoning`) was dropped, so on the next step the model had
+  forgotten what it had just done and did it again: GLM 5.3 Flash ran the
+  same command until the loop guard stopped the turn ("I stopped: I made
+  the same bash call 6 times in a row …"). Each reply's reasoning is now
+  kept with it, stored with the session, and sent back with it for the
+  whole conversation, in the field it came in, as these providers ask (the
+  model's template uses what it needs, and a request only grows at its
+  end, so the provider's prompt cache keeps working). DeepSeek, Kimi and
+  MiMo get the field on every assistant message (a space where none is
+  stored), as their APIs require; Z.ai keeps earlier turns' thinking
+  (`clear_thinking: false`) when thinking is on. An endpoint that refuses
+  it (HTTP 400, 422 or 500) gets the request again without it, and none
+  after once the refusal named it or it happened twice; Mistral, Groq,
+  Cerebras and SambaNova never get it. It counts in the context estimate.
+  `OSCAR_REASONING_REPLAY=off` turns it off.
+- Gemini 3 and later (Google AI Studio, Vertex) with tools: the thought
+  signature Gemini attaches to a tool call now goes back on that call, so
+  a task's second step is no longer refused ("Function call is missing a
+  thought_signature", HTTP 400). Parallel calls, which Gemini sends without
+  an `index`, stay separate instead of being merged into one call with
+  broken arguments.
+
 ## [0.1.26] - 2026-11-27
 
 ### Added
@@ -800,7 +838,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.26...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.27...main
+[0.1.27]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.26...v0.1.27
 [0.1.26]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.25...v0.1.26
 [0.1.25]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.24...v0.1.25
 [0.1.24]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.23...v0.1.24

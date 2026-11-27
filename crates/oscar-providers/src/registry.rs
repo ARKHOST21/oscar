@@ -626,6 +626,7 @@ pub fn chat_reasoning_wire(target: &Target) -> ReasoningWire {
     match target.provider.id() {
         "openrouter" => ReasoningWire::OpenRouter,
         "gemini" | "vertex" => ReasoningWire::Effort,
+        "zai" => ReasoningWire::Zai,
         "openai-compatible" if host == "api.openai.com" => ReasoningWire::Effort,
         _ => ReasoningWire::None,
     }
@@ -654,6 +655,7 @@ pub fn reasoning_support(target: &Target) -> Option<&'static str> {
         ApiMode::ChatCompletions => match chat_reasoning_wire(target) {
             ReasoningWire::OpenRouter => Some("OpenRouter's reasoning parameter"),
             ReasoningWire::Effort => Some("reasoning_effort"),
+            ReasoningWire::Zai => Some("Z.ai's thinking switch (earlier turns' thinking kept)"),
             ReasoningWire::None => None,
         },
     }
@@ -685,12 +687,17 @@ pub fn effort_sent(target: &Target, effort: oscar_core::ReasoningEffort) -> Opti
         ApiMode::ClaudeCode => crate::claude_code::effort_level(effort).to_string(),
         ApiMode::ChatCompletions => {
             let value = crate::openai::chat_effort(chat_reasoning_wire(target), effort)?;
-            value
-                .get("effort")
-                .unwrap_or(&value)
-                .as_str()
-                .unwrap_or_default()
-                .to_string()
+            match value.get("type").and_then(|t| t.as_str()) {
+                // Z.ai's switch: no levels, thinking on or off.
+                Some("disabled") => "none (thinking off)".to_string(),
+                Some(_) => "thinking on".to_string(),
+                None => value
+                    .get("effort")
+                    .unwrap_or(&value)
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            }
         }
     })
 }

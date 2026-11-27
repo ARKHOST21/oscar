@@ -72,11 +72,23 @@ pub(crate) fn run(home: &Path, args: UninstallArgs) -> Result<()> {
     let previous = binary.with_file_name(format!(".{name}.previous"));
     let service = our_service(home);
     let home_exists = home.exists();
+    // A package manager's binary is that manager's to remove.
+    let packaged = crate::packaged::owner(&binary);
 
     println!("This removes:");
-    println!("  the binary       {}", binary.display());
-    if previous.exists() {
-        println!("  its old version  {}", previous.display());
+    match &packaged {
+        Some(owner) => println!(
+            "  (the binary {} stays: it belongs to {}; remove it with {})",
+            binary.display(),
+            owner.describe(),
+            owner.remove_hint()
+        ),
+        None => {
+            println!("  the binary       {}", binary.display());
+            if previous.exists() {
+                println!("  its old version  {}", previous.display());
+            }
+        }
     }
     match &service {
         Some((path, _)) => println!(
@@ -119,12 +131,14 @@ pub(crate) fn run(home: &Path, args: UninstallArgs) -> Result<()> {
         };
         service::uninstall(home, flags, false)?;
     }
-    if previous.exists() {
-        std::fs::remove_file(&previous).map_err(|e| anyhow!("{}: {e}", previous.display()))?;
-        println!("removed {}", previous.display());
+    if packaged.is_none() {
+        if previous.exists() {
+            std::fs::remove_file(&previous).map_err(|e| anyhow!("{}: {e}", previous.display()))?;
+            println!("removed {}", previous.display());
+        }
+        std::fs::remove_file(&binary).map_err(|e| anyhow!("{}: {e}", binary.display()))?;
+        println!("removed {}", binary.display());
     }
-    std::fs::remove_file(&binary).map_err(|e| anyhow!("{}: {e}", binary.display()))?;
-    println!("removed {}", binary.display());
 
     if !home_exists || args.keep_data {
         if home_exists {

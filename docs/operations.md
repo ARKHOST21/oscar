@@ -15,6 +15,15 @@ oscar update --rollback       # put the previous binary back (run again to undo)
 Oscar never updates by itself: only `oscar update` installs anything, and on a
 terminal it asks first (without a terminal it needs `--yes`).
 
+An Oscar installed by a system package manager (an Arch package, as
+Omarchy ships its agents; a .deb, an .rpm, Nix) is that manager's to update:
+`oscar update` (and `/update`, `!update`) says so, with the manager's command
+(`sudo pacman -Syu`, on Omarchy `omarchy update`), instead of overwriting a
+file the package owns; `oscar update --check` says the same and succeeds.
+Oscar asks pacman, dpkg and rpm whether they own the binary, except for its
+own installs (in your home, in `/usr/local`); `--binary <path>` updates the
+binary you name, whoever installed it.
+
 What `oscar update` does (the default source, the release manifest; see
 [Release channel](#release-channel)):
 1. Downloads `latest.json` and `latest.json.minisig` from Oscar's website and
@@ -674,6 +683,9 @@ asks (the default is no), and `--delete-data` deletes it without asking. For
 the default profile that includes every other profile in `~/.oscar`;
 `oscar backup` first if you may want it back. With `-p NAME` the service
 and the data are that profile's (the binary is the same for every profile).
+A binary a package manager installed stays: `oscar uninstall` names the
+package and how to remove it (`sudo pacman -R oscar`), and still removes the
+service and, when you say so, the data.
 
 `oscar dump [--out FILE] [--lines N]` — a report for bug reports: versions
 and system, the profile, `oscar config show` and `config check`, `oscar

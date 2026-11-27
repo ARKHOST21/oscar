@@ -368,6 +368,114 @@ fn chat_q_sends_the_first_message_as_typed() {
 }
 
 #[test]
+fn chat_prompt_is_the_launchers_spelling_and_takes_any_text() {
+    // As a launcher starts it (Omarchy's `omarchy agent`): unattended, with a
+    // first message that may start with a dash or span several lines.
+    let dir = fresh_dir("surface-chat-prompt");
+    let model = echo_model();
+    for prompt in [
+        "-v starts with a dash",
+        "--help is a message too",
+        "two lines\nwith \"quotes\" and 'more'",
+        "Բարև 😀 unicode",
+    ] {
+        let out = oscar(&dir, &model)
+            .args(["chat", "--approve", "auto", "--prompt", prompt])
+            .output()
+            .unwrap();
+        let (stdout, stderr) = text(&out);
+        assert!(out.status.success(), "{prompt:?}: {stderr}");
+        let first_line = prompt.lines().last().unwrap_or(prompt);
+        assert!(
+            stdout.contains("echo: ") && stdout.contains(first_line),
+            "{prompt:?} sent as typed: {stdout}\n{stderr}"
+        );
+    }
+    // `-q` and `--query` are the same option; `--prompt=` works too.
+    for args in [
+        vec!["chat", "-q", "short"],
+        vec!["chat", "--query", "short"],
+        vec!["chat", "--prompt=short"],
+    ] {
+        let out = oscar(&dir, &model).args(&args).output().unwrap();
+        assert!(
+            text(&out).0.contains("echo: short"),
+            "{args:?}: {}",
+            text(&out).1
+        );
+    }
+    // An empty prompt (a launcher with nothing typed) is no first message.
+    let out = oscar(&dir, &model)
+        .args(["chat", "--approve", "auto", "--prompt", ""])
+        .output()
+        .unwrap();
+    let (stdout, stderr) = text(&out);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stdout.contains("echo:"), "nothing was sent: {stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_prompt_continues_the_session_it_is_given() {
+    let dir = fresh_dir("surface-chat-prompt-session");
+    let model = scripted(|body| {
+        let users = body["messages"]
+            .as_array()
+            .map(|m| m.iter().filter(|x| x["role"] == "user").count())
+            .unwrap_or(0);
+        json!({"content": format!("users: {users}")})
+    });
+    let first = oscar(&dir, &model)
+        .args(["chat", "--new-session-id", "omarchy-1", "--prompt", "first"])
+        .output()
+        .unwrap();
+    assert!(text(&first).0.contains("users: 1"), "{}", text(&first).1);
+    let second = oscar(&dir, &model)
+        .args([
+            "chat",
+            "--session",
+            "omarchy-1",
+            "--approve",
+            "auto",
+            "--prompt",
+            "second",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        text(&second).0.contains("users: 2"),
+        "the prompt joins that conversation: {}\n{}",
+        text(&second).0,
+        text(&second).1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_chat_with_no_provider_and_no_terminal_says_what_to_do() {
+    // A fresh install without a terminal to set one up on: the message, as
+    // before (on a terminal, setup is offered).
+    let dir = fresh_dir("surface-chat-fresh");
+    let out = Command::new(env!("CARGO_BIN_EXE_oscar"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &dir)
+        .env("OSCAR_HOME", dir.join("home"))
+        .env("OSCAR_WORKSPACE", dir.join("ws"))
+        .args(["chat", "--approve", "auto", "--prompt", "hello"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).1.contains("no provider configured"),
+        "{}",
+        text(&out).1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn provider_and_model_in_one_flag() {
     let dir = fresh_dir("surface-model");
     let model = echo_model();

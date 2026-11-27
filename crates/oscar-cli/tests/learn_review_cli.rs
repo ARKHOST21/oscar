@@ -621,11 +621,18 @@ fn accepting_several_goes_on_past_one_that_fails_and_a_description_can_be_given(
         });
         std::fs::write(queue.join(format!("{id}.json")), p.to_string()).unwrap();
     };
-    // 69 characters: more than the index shows, so the lint refuses it.
+    // 69 characters: more than the index shows. Only its form is off, so it
+    // is fitted when accepted (and says so).
     proposal(
         "p-long",
         "stale-sessions",
-        "Flush stale PHP session files when gc is off and save_path is custom.",
+        "Flush stale PHP session files when gc is off and the save_path is custom.",
+    );
+    // A marketing word: what the words say is a person's to change.
+    proposal(
+        "p-market",
+        "php-sessions",
+        "A powerful way to clean PHP session files.",
     );
     proposal(
         "p-fine",
@@ -633,19 +640,31 @@ fn accepting_several_goes_on_past_one_that_fails_and_a_description_can_be_given(
         "Crop and scale pixel art for banners.",
     );
     let url = "http://127.0.0.1:9";
-    let (ok, out, err) = oscar(&dir, url, &["proposals", "accept", "p-long", "p-fine"]);
+    let (ok, out, err) = oscar(
+        &dir,
+        url,
+        &["proposals", "accept", "p-long", "p-market", "p-fine"],
+    );
     assert!(!ok, "one failed: {out}{err}");
     assert!(
-        out.contains("applied") && out.contains("night-banners"),
+        out.contains("applied") && out.contains("night-banners") && out.contains("stale-sessions"),
         "{out}"
     );
     assert!(
-        err.contains("could not accept p-long")
-            && err.contains("description is 69 chars; the index shows 60"),
+        out.contains("p-long: description fitted to the skill index: \"Flush stale PHP session files when gc is off.\""),
+        "{out}"
+    );
+    let text = std::fs::read_to_string(dir.join("home/skills/stale-sessions/SKILL.md")).unwrap();
+    assert!(
+        text.contains("description: Flush stale PHP session files when gc is off."),
+        "{text}"
+    );
+    assert!(
+        err.contains("could not accept p-market") && err.contains("marketing word 'powerful'"),
         "{err}"
     );
     assert!(dir.join("home/skills/night-banners/SKILL.md").is_file());
-    assert!(!dir.join("home/skills/stale-sessions").exists());
+    assert!(!dir.join("home/skills/php-sessions").exists());
     // Only with one id.
     let (ok, _, err) = oscar(
         &dir,
@@ -653,29 +672,29 @@ fn accepting_several_goes_on_past_one_that_fails_and_a_description_can_be_given(
         &[
             "proposals",
             "accept",
-            "p-long",
+            "p-market",
             "p-fine",
             "--description",
             "X.",
         ],
     );
     assert!(!ok && err.contains("one proposal id"), "{err}");
-    // A shorter description, chosen when accepting.
+    // A description of the person's own, chosen when accepting.
     let (ok, out, err) = oscar(
         &dir,
         url,
         &[
             "proposals",
             "accept",
-            "p-long",
+            "p-market",
             "--description",
-            "Flush stale PHP session files when gc is off.",
+            "Clean PHP session files when gc is off.",
         ],
     );
     assert!(ok, "{out}{err}");
-    let text = std::fs::read_to_string(dir.join("home/skills/stale-sessions/SKILL.md")).unwrap();
+    let text = std::fs::read_to_string(dir.join("home/skills/php-sessions/SKILL.md")).unwrap();
     assert!(
-        text.contains("Flush stale PHP session files when gc is off."),
+        text.contains("Clean PHP session files when gc is off."),
         "{text}"
     );
 }

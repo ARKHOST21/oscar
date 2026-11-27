@@ -106,8 +106,8 @@ fn one_status_message_is_kept_current_and_comes_before_the_reply() {
         last_edit.contains("📖 read_file: \"notes.txt\" ✓"),
         "{last_edit}"
     );
-    assert!(last_edit.contains("💻 bash\n```\ncurl"), "{last_edit}");
-    assert!(last_edit.contains("```\n✗ failed"), "{last_edit}");
+    assert!(last_edit.contains("💻 bash\n`curl"), "{last_edit}");
+    assert!(last_edit.contains("` ✗ failed"), "{last_edit}");
     assert!(last_edit.contains("✏️ write_file × refused"), "{last_edit}");
     let reply = log
         .iter()
@@ -127,7 +127,7 @@ fn all_mode_shows_a_short_preview_and_verbose_mode_all_of_it_redacted() {
     assert!(all.contains("📖 read_file: \"notes.txt\""), "{all}");
     // The command's first 40 characters, cut after redaction.
     assert!(
-        all.contains("```\ncurl -H 'Authorization: Bearer <redac...\n```"),
+        all.contains("`curl -H 'Authorization: Bearer <redac...` "),
         "{all}"
     );
     assert!(

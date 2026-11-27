@@ -42,7 +42,8 @@ run it (see [operations.md](operations.md#updating)).
 cd ~/projects/my-app     # the folder you want Oscar to work in
 oscar
 ```
-With nothing configured, Oscar offers setup:
+With nothing configured, Oscar offers setup (`oscar chat` does too, and then
+opens the chat it was started for, with its first message and options):
 1. **Provider** — one of more than forty: model APIs (Anthropic, OpenAI,
    DeepSeek, Gemini, …), aggregators (OpenRouter, OpenCode Go, …), clouds
    (Azure, Bedrock, Vertex), local servers, or a subscription you sign in

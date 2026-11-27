@@ -1887,8 +1887,8 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         // `/compress` made no turn to review.
                         let notify: crate::learning::Notify = {
                             let ui = chat.ui.clone();
-                            Arc::new(move |text: String| {
-                                let _ = ui.send(UiRequest::Notice(text));
+                            Arc::new(move |note: crate::learning::Note| {
+                                let _ = ui.send(UiRequest::Notice(note.with_typed_choice("/")));
                             })
                         };
                         if out.turns > 0 {

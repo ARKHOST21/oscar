@@ -109,7 +109,7 @@ impl Tool for MemoryTool {
             ));
         }
         let approval = if self.approval {
-            " Changes wait for the user's approval (they see them with /memory pending)."
+            " Changes wait for the user's approval (they see them with `memory pending` in their chat)."
         } else {
             ""
         };
@@ -214,7 +214,9 @@ impl Tool for MemoryTool {
             return Ok(match self.store.propose(ops.clone()) {
                 Ok(id) => ToolOutput::ok(format!(
                     "Saved for the user's approval as {id} (memory writes need their yes \
-                     here):\n{}\nIt applies when they approve it (/memory approve {id}).",
+                     here):\n{}\nIt applies when they approve it: `memory approve {id}` with \
+                     their chat's command prefix (`/` in the terminal and Telegram, `!` in \
+                     Matrix and Discord), or ✅ on the notice Oscar posts in a chat.",
                     ops.iter().map(Op::describe).collect::<Vec<_>>().join("\n")
                 )),
                 Err(e) => self.failed(e),

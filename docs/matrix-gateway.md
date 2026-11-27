@@ -52,8 +52,11 @@ proposed from your work), `!accept <id>`, `!reject <id>` (several ids, or `all`)
 (the files Oscar changed per turn; `!rollback <n>` puts a turn's files back,
 asking in the room first), `!verbose`, `!mention`, `!sethome`, `!help` (the
 full list is in [chat-gateways.md](chat-gateways.md#in-a-chat)). Unknown
-`!words` are ordinary chat. When a background review saves to memory or
-proposes a skill, Oscar posts a short notice in the room. Admins also have
+`!words` are ordinary chat. When a background review saves to memory,
+Oscar posts a short notice in the room; when it proposes a skill or leaves
+a memory change waiting for your yes, the notice has ✅ (add or save it),
+❌ (drop it) and 📄 (show it first) under it: react, or type `!accept <id>`
+([deciding in the chat](chat-gateways.md#deciding-in-the-chat)). Admins also have
 `!pair`, `!voice`, `!platform`, `!restart` and `!update` (see
 [chat-gateways.md](chat-gateways.md#in-a-chat)).
 

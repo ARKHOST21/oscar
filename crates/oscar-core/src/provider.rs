@@ -429,11 +429,37 @@ impl ProviderError {
         })
     }
 
-    /// A plain HTTP 400. On a long conversation it is taken for an overflow
-    /// worded in a way Oscar does not know: compacting is tried before the
-    /// turn fails.
-    pub fn is_bad_request(&self) -> bool {
-        matches!(self, Self::Http { status: 400, .. })
+    /// An HTTP 400 that may be an overflow worded in a way Oscar does not
+    /// know: its words speak of size (tokens, length, a limit, the context)
+    /// or say nothing. On a long conversation compacting is tried before the
+    /// turn fails. One that names another cause (a privacy setting, a key,
+    /// an unknown model, a content policy) is not: compacting would rewrite
+    /// the conversation for nothing.
+    pub fn may_be_overflow(&self) -> bool {
+        let Self::Http {
+            status: 400, body, ..
+        } = self
+        else {
+            return false;
+        };
+        let lower = body.to_ascii_lowercase();
+        if speaks_of_rate(&lower) {
+            return false;
+        }
+        let said = lower.trim().trim_matches(|c| c == '{' || c == '}').trim();
+        said.is_empty()
+            || [
+                "token",
+                "length",
+                "too long",
+                "too large",
+                "size",
+                "limit",
+                "exceed",
+                "context",
+            ]
+            .iter()
+            .any(|w| lower.contains(w))
     }
 
     /// A refused request (HTTP 400/422) whose words mention one of `words`.
@@ -671,6 +697,22 @@ mod tests {
         let old = r#"{"model":"m","messages":[],"tools":[],"max_tokens":10,"temperature":0.0}"#;
         let request: CompletionRequest = serde_json::from_str(old).unwrap();
         assert!(request.cache && !request.no_tools && request.reasoning.is_none());
+    }
+
+    #[test]
+    fn a_400_may_be_an_overflow_only_when_it_speaks_of_size_or_says_nothing() {
+        assert!(http(400, "").may_be_overflow());
+        assert!(http(400, "{}").may_be_overflow());
+        assert!(http(400, "input exceeds what this model takes").may_be_overflow());
+        assert!(http(400, "Request too large for this endpoint").may_be_overflow());
+        assert!(!http(400, "This model trains on request data. Turn it on.").may_be_overflow());
+        assert!(!http(400, "Invalid API key").may_be_overflow());
+        assert!(!http(400, "token limit per minute reached").may_be_overflow());
+        assert!(
+            !http(413, "").may_be_overflow(),
+            "413 is an overflow anyway"
+        );
+        assert!(!http(422, "too long").may_be_overflow());
     }
 
     #[test]

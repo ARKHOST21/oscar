@@ -41,9 +41,13 @@ works in a new git worktree, see below).
   [--skill <name>]… [--tools <list>] [--no-tools <list>]` — chat. `--session`
   continues a session found by id, id prefix or title (like `-r`);
   `--new-session-id` starts a session with an id of your choosing (an id in
-  use is an error). `-q` / `--query` sends a first message exactly as typed
-  (never read as a `/command`) and leaves the chat open. `--skill` (`-s`,
-  repeatable or comma-separated) loads skills for the whole session. `-w` /
+  use is an error). `-q` / `--query` / `--prompt` sends a first message
+  exactly as typed (never read as a `/command`; it may start with a dash) and
+  leaves the chat open; an empty one sends nothing. With no provider set up
+  yet, `oscar chat` on a terminal offers the setup first, then opens the chat
+  it was asked for ([from a launcher](#from-a-launcher-or-a-keybinding)).
+  `--skill` (`-s`, repeatable or comma-separated) loads skills for the whole
+  session. `-w` /
   `--worktree` works in a new git worktree on a new `oscar/…` branch, like
   `oscar run --worktree`; when the chat ends an unchanged one is removed,
   one with changes kept ([chat](chat-and-tui.md#worktrees-worktree)).
@@ -167,6 +171,25 @@ messages to a person, and `oscar -r "$sid"` opens the session in the
 full-screen chat. For a program rather than a script: `oscar api serve`
 (sessions over REST, see [API and editors](api-and-editors.md)) or `oscar
 serve --jsonl` (see [harness](harness.md)).
+
+### From a launcher or a keybinding
+
+A launcher that opens a coding agent in a terminal window (Omarchy's agent
+picker, say) starts Oscar as:
+
+```bash
+oscar chat --approve auto                     # no first message
+oscar chat --approve auto --prompt "$prompt"  # with one
+```
+
+`--prompt` (also `-q` / `--query`) is the first message, sent exactly as
+typed — a dash or a `/` at its start is text, not an option or a command —
+and the chat stays open. `--approve auto` (or `--yolo`) runs commands, writes
+and web calls without stopping, each with a line in `audit/approvals.jsonl`;
+destructive commands (recursive deletes, force pushes, hard resets) still
+stop for you, and refused ones stay refused
+([approvals](approvals-and-sandbox.md)). On a fresh install the window first
+offers the setup, then opens the chat with the prompt sent.
 - `oscar batch <prompts.jsonl> --out <dir> [--workers N] [--approve
   never|auto] [--toolsets LIST] [--no-tools LIST] [--keep-workspaces]
   [--retry-failed]` — many prompts unattended, each in its own session and

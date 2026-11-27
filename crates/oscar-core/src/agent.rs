@@ -2156,7 +2156,7 @@ where
             // worded in a way Oscar does not know): compact and try again.
             let long = self.history.len() > LONG_CONVERSATION;
             if !overflow
-                && (error.is_context_overflow() || (long && error.is_bad_request()))
+                && (error.is_context_overflow() || (long && error.may_be_overflow()))
                 && self.compression.is_some()
             {
                 overflow = true;

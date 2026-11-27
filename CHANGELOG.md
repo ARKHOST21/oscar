@@ -7,6 +7,68 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-11-27
+
+### Added
+- Decide in the chat what the learning loop left waiting. When the
+  background review proposes a skill, or leaves memory changes waiting for
+  your yes, its notice in Matrix, Telegram or Discord says what it would add
+  and carries the choices: ✅ adds (or saves) it, ❌ drops it, 📄 shows it
+  first, as reaction pills on Matrix and buttons on Telegram and Discord. A
+  press is the presser's own `accept` / `reject` / `memory approve|reject`,
+  with the same rules (deciding is for admins), and a notice keeps
+  answering after a gateway restart while what it names still waits. The
+  notice no longer reads as if a terminal were needed ("/accept in a
+  terminal chat"), each chat says how to decide in its own words, and the
+  memory tool no longer has the model tell you `/memory approve` (Matrix
+  takes `/` for its own commands; Oscar's are `!` there).
+  `!proposals` posts each waiting proposal (up to five) with its choices,
+  so one proposed before this release is decided with a press too.
+- `!accept <id> --description "…"` (and `/accept` in the terminal chats)
+  accepts a proposal with a description of yours, as `oscar proposals
+  accept --description` does; `!memory approve|reject` take several ids.
+- `oscar chat --prompt "<text>"`, another name for `-q` / `--query`: the
+  chat opens with that first message sent, as launchers such as Omarchy's
+  agent picker start an agent (`oscar chat --approve auto --prompt "…"`).
+  The message is taken exactly as typed even when it starts with a dash
+  (`--prompt "-v is broken"`, `--prompt "--help"` are messages, not
+  options), and an empty one opens the chat with nothing sent.
+- `oscar chat` on a fresh install offers the setup, like bare `oscar`, and
+  then opens the chat it was started for, with its first message, approvals
+  and other options, instead of stopping with an error in a window that
+  closes at once. Without a terminal it still says what to run.
+
+### Changed
+- The chat gateways' activity message shows each command as one line of
+  inline code with its status (`` `ssh kener ...` ✓ 0.2s ``) under a
+  shared `💻 bash` header, instead of a code block per command: a task that
+  runs sixty commands is sixty short lines, not sixty boxes (Element numbers
+  every code block). `verbose` still shows each whole command in a block.
+
+### Fixed
+- Accepting a proposed skill no longer fails because its description is
+  too long for the skill index or lacks a full stop, which sent you to
+  `oscar proposals accept --description` on a terminal. A new skill's
+  description is fitted when it is proposed (one sentence ending with a
+  full stop, at most 60 characters, cut after a whole word) and again when
+  it is accepted, in the chats, the CLI and the dashboard, and the answer
+  says when it was cut.
+- A memory entry written with its own number in front (`6. …`, copied
+  from the numbered list Oscar shows the model) is saved without it, so it
+  no longer shows as "6. 6. …" or keeps a number that stops matching its
+  place. Only the entry's own number is removed; other text is kept.
+- On a long conversation, an HTTP 400 is taken for an overflow (and the
+  conversation compacted before the turn fails) only when its words speak
+  of size (tokens, length, a limit, the context) or say nothing. One that
+  names another cause, such as a provider's privacy setting ("this model
+  trains on request data"), a key or a content policy, is shown at once
+  and no longer rewrites the conversation for nothing.
+- The setup wizard's approvals choice said `sudo` still asks in `auto`
+  mode. Like other commands that need approval it runs with an audit line,
+  unless what it runs is itself destructive (`sudo rm -r …` still asks).
+  The wizard now names what does still ask: recursive deletes, force
+  pushes, hard resets.
+
 ## [0.1.25] - 2026-11-27
 
 ### Fixed
@@ -738,7 +800,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.25...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.26...main
+[0.1.26]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.25...v0.1.26
 [0.1.25]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.24...v0.1.25
 [0.1.24]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.23...v0.1.24
 [0.1.23]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.22...v0.1.23

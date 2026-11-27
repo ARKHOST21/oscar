@@ -164,7 +164,11 @@ async fn with_approval_writes_wait_until_approved() {
     let dir = root("approval");
     let tool = MemoryTool::new(MemoryStore::new(&dir)).with_approval(true);
     let ctx = ToolContext::new(&dir);
-    assert!(tool.spec().description.contains("/memory pending"));
+    assert!(
+        tool.spec()
+            .description
+            .contains("`memory pending` in their chat")
+    );
     let out = tool
         .run(
             json!({"action": "add", "scope": "user", "text": "lives in Lisbon"}),

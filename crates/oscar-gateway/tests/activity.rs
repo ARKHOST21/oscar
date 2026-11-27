@@ -221,7 +221,7 @@ async fn tool_lines_after_the_models_text_go_into_a_new_activity_message_under_i
     // The two commands in a row share the first message and one header.
     assert_eq!(
         timeless(&first.1),
-        "💻 bash\n```\nnginx -t\n```\n✓ #s\n```\ncat /etc/nginx/sites-enabled/default\n```\n✓ #s",
+        "💻 bash\n`nginx -t` ✓ #s\n`cat /etc/nginx/sites-enabled/default` ✓ #s",
         "{:#?}",
         chat.log()
     );
@@ -306,7 +306,15 @@ async fn a_burst_of_calls_with_nothing_between_is_one_message() {
     assert!(edits <= 1, "{log:#?}");
     let (_, text) = &chat.activity()[0];
     assert_eq!(text.matches("💻 bash").count(), 1, "one header: {text}");
-    assert_eq!(text.matches("```").count(), 12, "six blocks: {text}");
+    assert_eq!(
+        text.lines().count(),
+        7,
+        "a header, one line per command: {text}"
+    );
+    assert!(
+        !text.contains("```"),
+        "previews are inline, not blocks: {text}"
+    );
 }
 
 #[tokio::test]
@@ -352,7 +360,7 @@ async fn still_working_before_any_call_is_the_message_the_calls_go_into() {
     .await;
     let activity = chat.activity();
     assert_eq!(activity.len(), 1, "{:#?}", chat.log());
-    assert!(activity[0].1.starts_with("💻 bash\n```\nmake\n```"));
+    assert!(activity[0].1.starts_with("💻 bash\n`make`"));
     assert!(
         !chat.log().iter().any(|o| matches!(o, Out::Deleted(_))),
         "{:#?}",
@@ -380,7 +388,7 @@ async fn a_still_working_message_with_a_notice_under_it_moves_below_the_notice()
     let notice = chat.position(|o| *o == Out::Notice("📎 build log attached".into()));
     let next = chat.position(|o| matches!(o, Out::Status(id, _) if *id == activity[1].0));
     assert!(notice < next, "{:#?}", chat.log());
-    assert!(activity[1].1.starts_with("💻 bash\n```\nmake\n```"));
+    assert!(activity[1].1.starts_with("💻 bash\n`make`"));
 }
 
 #[tokio::test]

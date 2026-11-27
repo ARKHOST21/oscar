@@ -471,7 +471,8 @@ async fn progress_modes_show_more_or_less_of_the_activity() {
     };
     let all = run(ProgressMode::All).await.unwrap();
     // Every call: three commands, the two in a row under one header.
-    assert_eq!(all.matches("```\nx\n```").count(), 3, "{all}");
+    assert_eq!(all.matches("`x` ").count(), 3, "{all}");
+    assert!(!all.contains("```"), "previews are inline: {all}");
     assert_eq!(all.matches("💻 bash").count(), 2, "{all}");
     assert!(all.contains("📖 read_file: \"x\""), "{all}");
     let new = run(ProgressMode::New).await.unwrap();

@@ -477,11 +477,35 @@ fn skill_proposals_are_listed_accepted_and_rejected_from_the_room() {
         });
         std::fs::write(dir.join(format!("{id}.json")), proposal.to_string()).unwrap();
     }
-    let list = ask(&hs, &gw, "!proposals");
-    assert!(
-        list.contains("p-one") && list.contains("deploy-web") && list.contains("p-two"),
-        "{list}"
-    );
+    // A few waiting: each comes with its choices, then a line about them.
+    let first = ask(&hs, &gw, "!proposals");
+    assert!(first.starts_with("📚 new skill waiting: "), "{first}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let bodies = || -> Vec<String> {
+        hs.timeline(ROOM)
+            .iter()
+            .filter(|e| e["sender"] == OSCAR && e["type"] == "m.room.message")
+            .filter_map(|e| e["content"]["body"].as_str().map(str::to_string))
+            .collect()
+    };
+    while !bodies()
+        .iter()
+        .any(|b| b.starts_with("2 skill proposal(s) waiting"))
+    {
+        assert!(Instant::now() < deadline, "{:?}", bodies());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for (id, name) in [("p-one", "deploy-web"), ("p-two", "rotate-logs")] {
+        assert!(
+            bodies()
+                .iter()
+                .any(|b| b.starts_with(&format!(
+                    "📚 new skill waiting: {name} ({id}): Deploy the web app"
+                )) && b.ends_with(&format!("(or type !accept {id} / !reject {id})"))),
+            "{:?}",
+            bodies()
+        );
+    }
 
     let accepted = ask(&hs, &gw, "!accept p-one");
     assert!(accepted.starts_with("Accepted `p-one`"), "{accepted}");
@@ -978,8 +1002,7 @@ fn text_before_a_call_is_followed_by_the_calls_it_introduces() {
     assert_eq!(bodies.len(), 5, "{bodies:#?}");
     assert_eq!(bodies[0], "Let me look at the workspace:");
     assert!(
-        bodies[1].starts_with("💻 bash\n```\necho hello\n```\n✓ ")
-            && bodies[1].contains("\n```\nls ...\n```\n✓ "),
+        bodies[1].starts_with("💻 bash\n`echo hello` ✓ ") && bodies[1].contains("\n`ls ...` ✓ "),
         "both commands under the text, one header: {bodies:#?}"
     );
     assert_eq!(bodies[2], "And the notes:");
@@ -989,7 +1012,7 @@ fn text_before_a_call_is_followed_by_the_calls_it_introduces() {
     );
     assert_eq!(bodies[4], "done");
     let html = shown[1].1["formatted_body"].as_str().unwrap_or("");
-    assert!(html.contains("<pre><code>echo hello"), "{html}");
+    assert!(html.contains("<code>echo hello</code>"), "{html}");
 
     // Cleaned up after the reply: both activity messages, not the text.
     let deadline = Instant::now() + Duration::from_secs(30);

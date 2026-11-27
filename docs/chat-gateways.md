@@ -153,8 +153,8 @@ shows them in its `/` menu):
 | `learn <url\|path\|text> [what you want]` | turn a source into a skill, written at once (so for admins), or a proposal anyone allowed may ask for with `skill_review_apply = "propose"`; a large one gets reference files; paths only inside the workspace ([learning from a source](skills-and-learning.md#learning-from-a-source-learn)) |
 | `review [focus]` | an independent reviewer (read-only, a background helper) checks the recent work and the changes since this conversation started; its findings come back here |
 | `bundle [name] [prompt]` | load a bundle of skills for this message, like typing them as commands; alone, the bundles ([bundles](skills-and-learning.md#bundles)) |
-| `proposals`, `accept <id>`, `reject <id>` | skills Oscar proposed from your work; several ids or `all` at once (`accept all`) |
-| `memory [user]`, `memory pending`, `memory approve\|reject <id\|all>` | what Oscar remembers, and memory changes waiting for a yes when `memory_write_approval = "ask"` (deciding is for admins) ([memory](skills-and-learning.md#memory)) |
+| `proposals`, `accept <id>`, `reject <id>` | skills Oscar proposed from your work (up to five waiting: each is posted with its choices); several ids or `all` at once (`accept all`); `accept <id> --description "…"` accepts one with a description of yours (see [deciding in the chat](#deciding-in-the-chat)) |
+| `memory [user]`, `memory pending`, `memory approve\|reject <id\|all>` | what Oscar remembers, and memory changes waiting for a yes when `memory_write_approval = "ask"` or after untrusted content (deciding is for admins; several ids at once) ([memory](skills-and-learning.md#memory)) |
 | `rollback [n]` | list the files Oscar changed per turn, or put a turn's files back (asks first) |
 | `cron`, `cron status`, `cron run\|pause\|resume\|cancel\|remove <id>` | this chat's [scheduled jobs](scheduling.md#managing-jobs); `status` and `cancel` act at once, even during a turn |
 | `blueprint [name [key=value…] \| confirm \| cancel]` | a ready-made [scheduled job](scheduling.md#blueprints) (daily digest, price watch, …): answer its questions, see the job, then `blueprint confirm` creates it, reporting to this chat |
@@ -445,6 +445,36 @@ A turn that cannot finish says what happened and what to do, never a bare
 
 The full error goes to the gateway log (`oscar logs errors`).
 
+### Deciding in the chat
+When the background review proposes a skill, or leaves memory changes
+waiting for your yes (after the conversation read web pages or other
+untrusted content, with `skill_review_apply = "propose"`, or with
+`memory_write_approval = "ask"`), its notice says what it would add and
+carries the decision:
+
+```text
+📚 new skill proposed: systemd-sandbox-debugging (p-20261127-141125-165): Debug
+systemd-sandboxed services failing on read-only /tmp. — this conversation read
+web/untrusted content (web_fetch), so the change waits for your yes.
+✅ adds it · ❌ drops it · 📄 shows it first (or type !accept p-20261127-141125-165 / !reject p-20261127-141125-165)
+```
+
+On Matrix the three are reaction pills under the notice; on Telegram and
+Discord they are buttons ("✅ Add the skill" or "✅ Save it", "❌ Drop it",
+"📄 Show it first"). A press is the same as typing the command, with its
+rules: adding and dropping are for admins, showing is anyone's. The notice
+keeps answering after a gateway restart, as long as what it names still
+waits (30 days at most); once it was decided, by a press or typed, it
+answers nothing. `!proposals` posts each waiting proposal with its choices
+(up to five; more are listed), so one proposed before a notice had choices
+is decided the same way; `!memory pending` lists the memory changes.
+
+A new skill's description is fitted to the skill index when it is proposed
+(one sentence ending with a full stop, at most 60 characters, cut after a
+whole word), so accepting it does not fail on that; one that names a
+marketing word or the skill's own name is refused when accepted, with the
+reason, and `!accept <id> --description "…"` accepts it with yours.
+
 ### Tool activity
 While a turn runs, Oscar keeps an activity message (a notice on Matrix, a
 silent message on Telegram and Discord) up to date with the tools it calls,
@@ -460,10 +490,11 @@ each with its status: `…` while it runs, then `✓ 0.3s`, `✗ failed 1.2s` or
 | `verbose` | every call in full: the whole command and every argument (`detailed` is the older name) |
 
 The preview of a command (`bash`, and any tool that takes a `command`; the
-code of `execute_code`) is its first line in a code block under a
-`💻 bash` header, cut at `tool_preview_length` characters (default 40) with
-`...` when it is cut or when more lines follow; commands in a row share
-the header. Any other call is one line with its main argument — the path,
+code of `execute_code`) is its first line as inline code with its status,
+one line per command under a `💻 bash` header, cut at
+`tool_preview_length` characters (default 40) with `...` when it is cut or
+when more lines follow; commands in a row share the header, so even many
+commands stay one short line each (a backtick in a preview shows as `ˋ`). Any other call is one line with its main argument — the path,
 URL, query, pattern, skill name or memory action (never the entry's text):
 `🔍 web_search: "nginx 502 bad gateway"`, or `💾 checkpoint…` when there is
 nothing to show. `verbose` shows the whole command, every line of it, and
@@ -481,14 +512,8 @@ the chat shows, for example:
 Let me check the nginx config:
 
 💻 bash
-```
-nginx -t
-```
-✓ 0.3s
-```
-cat /etc/nginx/sites-enabled/default
-```
-✓ 0.1s
+`nginx -t` ✓ 0.3s
+`cat /etc/nginx/sites-enabled/default` ✓ 0.1s
 
 And the main file:
 

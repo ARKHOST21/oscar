@@ -557,6 +557,23 @@ pub struct Ledger {
     conn: Mutex<rusqlite::Connection>,
 }
 
+/// A notice whose options decide on something that waits for a person: a
+/// skill proposal or memory changes ([`Ledger::remember_decision`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    /// Where the notice was posted.
+    pub room: String,
+    /// Carried by its buttons; a press with another never counts.
+    pub token: String,
+    /// What waits (`skill`, `memory`): the caller's word for it.
+    pub kind: String,
+    /// The ids of what waits (no spaces in them).
+    pub items: Vec<String>,
+}
+
+/// How long a decision notice answers presses.
+pub const DECISIONS_KEPT_DAYS: i64 = 30;
+
 impl Ledger {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, GatewayError> {
         if let Some(parent) = path.as_ref().parent() {
@@ -616,6 +633,16 @@ impl Ledger {
                 text TEXT NOT NULL,
                 at TEXT NOT NULL,
                 PRIMARY KEY (platform, room)
+             );
+             CREATE TABLE IF NOT EXISTS decisions (
+                platform TEXT NOT NULL,
+                message TEXT NOT NULL,
+                room TEXT NOT NULL,
+                token TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                items TEXT NOT NULL,
+                at TEXT NOT NULL,
+                PRIMARY KEY (platform, message)
              );",
         )
         .map_err(|e| GatewayError::Db(e.to_string()))?;
@@ -1206,6 +1233,76 @@ impl Ledger {
         })
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
+    }
+
+    // ---- Notices a press decides on -----------------------------------------
+
+    /// Keep what a press on `message` decides (a skill proposal, memory
+    /// changes): kept across restarts, so a notice answers its buttons and
+    /// pills as long as what it names waits. Older than
+    /// [`DECISIONS_KEPT_DAYS`] days are dropped.
+    pub fn remember_decision(
+        &self,
+        platform: &str,
+        message: &str,
+        decision: &Decision,
+    ) -> Result<(), GatewayError> {
+        let db = self.db();
+        let cutoff =
+            (chrono::Utc::now() - chrono::Duration::days(DECISIONS_KEPT_DAYS)).to_rfc3339();
+        let _ = db.execute(
+            "DELETE FROM decisions WHERE at < ?1",
+            rusqlite::params![cutoff],
+        );
+        db.execute(
+            "INSERT INTO decisions (platform, message, room, token, kind, items, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(platform, message) DO UPDATE SET
+                room = excluded.room, token = excluded.token, kind = excluded.kind,
+                items = excluded.items, at = excluded.at",
+            rusqlite::params![
+                platform,
+                message,
+                decision.room,
+                decision.token,
+                decision.kind,
+                decision.items.join(" "),
+                chrono::Utc::now().to_rfc3339()
+            ],
+        )
+        .map(|_| ())
+        .map_err(|e| GatewayError::Db(e.to_string()))
+    }
+
+    /// What a press on `message` decides, when it is such a notice.
+    pub fn decision(&self, platform: &str, message: &str) -> Option<Decision> {
+        self.db()
+            .query_row(
+                "SELECT room, token, kind, items FROM decisions
+                 WHERE platform = ?1 AND message = ?2",
+                rusqlite::params![platform, message],
+                |row| {
+                    Ok(Decision {
+                        room: row.get(0)?,
+                        token: row.get(1)?,
+                        kind: row.get(2)?,
+                        items: row
+                            .get::<_, String>(3)?
+                            .split_whitespace()
+                            .map(str::to_string)
+                            .collect(),
+                    })
+                },
+            )
+            .ok()
+    }
+
+    /// The notice decides nothing any more (what it named is gone).
+    pub fn forget_decision(&self, platform: &str, message: &str) {
+        let _ = self.db().execute(
+            "DELETE FROM decisions WHERE platform = ?1 AND message = ?2",
+            rusqlite::params![platform, message],
+        );
     }
 
     // ---- Replies sent again later -------------------------------------------

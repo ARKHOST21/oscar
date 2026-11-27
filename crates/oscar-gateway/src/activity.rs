@@ -321,6 +321,13 @@ pub(crate) fn code_block(text: &str) -> String {
     format!("```\n{body}\n```")
 }
 
+/// A one-line preview as inline code. A backtick in it would end the code
+/// early (and differently on each platform), so it shows as a look-alike
+/// grave accent; `verbose` shows the command exactly, in a block.
+pub(crate) fn inline_code(text: &str) -> String {
+    format!("`{}`", text.replace('`', "\u{02cb}"))
+}
+
 /// `text` with Markdown's inline markers escaped, so a path or a query
 /// shows as written (no italics from `*.rs`, no bold from `__init__`).
 pub(crate) fn escape_inline(text: &str) -> String {
@@ -351,8 +358,10 @@ fn status_of(outcome: &StepOutcome) -> String {
 
 /// The activity message for `steps`: previews, or everything (`verbose`).
 ///
-/// A command is a header (`💻 bash`), the command in a code block and its
-/// status under it; commands of the same tool in a row share the header.
+/// A command is a header (`💻 bash`) and one line per command under it:
+/// its preview as inline code and its status (`verbose`: the whole command
+/// in a code block, the status under it). Commands of the same tool in a
+/// row share the header, so many commands stay one line each.
 /// Any other call is one line: `📖 read_file: "src/main.rs" ✓ 0.1s`, or
 /// in `verbose` the line and all its arguments in a code block.
 pub(crate) fn render_steps(steps: &[Step], verbose: bool) -> String {
@@ -379,8 +388,12 @@ pub(crate) fn render_steps(steps: &[Step], verbose: bool) -> String {
                 if block_of != Some(name) || step.count > 1 {
                     out.push(format!("{icon} {name}{times}"));
                 }
-                out.push(code_block(if verbose { full } else { short }));
-                out.push(status);
+                if verbose {
+                    out.push(code_block(full));
+                    out.push(status);
+                } else {
+                    out.push(format!("{} {status}", inline_code(short)));
+                }
                 block_of = Some(name);
             }
             Shown::Line { short, full } => {
@@ -427,14 +440,11 @@ mod tests {
     }
 
     #[test]
-    fn a_command_is_a_header_and_a_code_block_with_its_status() {
+    fn a_command_is_a_header_and_one_line_with_its_status() {
         let text = render_steps(&[done("bash", bash("nginx -t"))], false);
-        assert_eq!(text, "💻 bash\n```\nnginx -t\n```\n✓ 0.3s");
+        assert_eq!(text, "💻 bash\n`nginx -t` ✓ 0.3s");
         let running = Step::new("bash", bash("nginx -t"), StepOutcome::Running);
-        assert_eq!(
-            render_steps(&[running], false),
-            "💻 bash\n```\nnginx -t\n```\n…"
-        );
+        assert_eq!(render_steps(&[running], false), "💻 bash\n`nginx -t` …");
     }
 
     #[test]
@@ -486,9 +496,9 @@ mod tests {
         let text = render_steps(&steps, false);
         assert_eq!(
             text,
-            "💻 bash\n```\nnginx -t\n```\n✓ 0.3s\n```\nsystemctl reload nginx\n```\n✓ 0.3s\n\
+            "💻 bash\n`nginx -t` ✓ 0.3s\n`systemctl reload nginx` ✓ 0.3s\n\
              📖 read_file: \"/etc/nginx/nginx.conf\" ✓ 0.3s\n\
-             💻 bash\n```\ncurl -sI localhost\n```\n✓ 0.3s"
+             💻 bash\n`curl -sI localhost` ✓ 0.3s"
         );
     }
 
@@ -607,6 +617,13 @@ mod tests {
         assert!(body.contains("`x`"), "single backticks kept: {body}");
         assert!(body.contains("``y``"), "pairs kept: {body}");
         assert_eq!(text.matches("```").count(), 2, "{text}");
+        // A preview's backticks never end its inline code early.
+        let preview = render_steps(&[done("bash", bash("echo `date` ``x``"))], false);
+        assert_eq!(
+            preview,
+            "💻 bash\n`echo \u{02cb}date\u{02cb} \u{02cb}\u{02cb}x\u{02cb}\u{02cb}` ✓ 0.3s"
+        );
+        assert_eq!(preview.matches('`').count(), 2, "{preview}");
         // A one-line preview turns into no formatting either.
         let line = render_steps(
             &[done(

@@ -95,6 +95,45 @@ impl Transport for Mock {
     }
 }
 
+#[test]
+fn a_decision_notice_is_kept_across_restarts_until_forgotten() {
+    use oscar_gateway::Decision;
+    let dir = oscar_testkit::TempDir::new("ledger-decisions");
+    let db = dir.join("gateway.db");
+    let decision = Decision {
+        room: "!room:test".into(),
+        token: "dabc123".into(),
+        kind: "skill".into(),
+        items: vec!["p-20261127-141125-165".into()],
+    };
+    {
+        let ledger = Ledger::open(&db).unwrap();
+        assert_eq!(ledger.decision("matrix", "$notice"), None);
+        ledger
+            .remember_decision("matrix", "$notice", &decision)
+            .unwrap();
+        let memory = Decision {
+            kind: "memory".into(),
+            items: vec!["mem-1".into(), "mem-2".into()],
+            ..decision.clone()
+        };
+        ledger
+            .remember_decision("matrix", "$memory", &memory)
+            .unwrap();
+    }
+    // After a restart: the same, per platform and message.
+    let ledger = Ledger::open(&db).unwrap();
+    assert_eq!(ledger.decision("matrix", "$notice"), Some(decision.clone()));
+    assert_eq!(
+        ledger.decision("matrix", "$memory").unwrap().items,
+        vec!["mem-1", "mem-2"]
+    );
+    assert_eq!(ledger.decision("telegram", "$notice"), None);
+    ledger.forget_decision("matrix", "$notice");
+    assert_eq!(ledger.decision("matrix", "$notice"), None);
+    assert!(ledger.decision("matrix", "$memory").is_some());
+}
+
 #[tokio::test]
 async fn delivery_is_idempotent_across_restarts() {
     let dir = oscar_testkit::TempDir::new("ledger");

@@ -579,7 +579,7 @@ async fn a_plain_refusal_on_a_long_conversation_is_taken_for_an_overflow() {
     let (script, seen) = Script::new(vec![
         refuse(
             400,
-            r#"{"error":{"message":"Invalid request: input rejected"}}"#,
+            r#"{"error":{"message":"Invalid request: input over the size this endpoint takes"}}"#,
         ),
         say("- summary of it all"),
         say("answered"),
@@ -597,12 +597,25 @@ async fn a_plain_refusal_on_a_long_conversation_is_taken_for_an_overflow() {
     // On a short conversation the same 400 is the provider's answer.
     let (script, _) = Script::new(vec![refuse(
         400,
-        r#"{"error":{"message":"Invalid request: input rejected"}}"#,
+        r#"{"error":{"message":"Invalid request: input over the size this endpoint takes"}}"#,
     )]);
     let (built, _) = agent(script);
     let mut short = built.with_compression(CompressionPolicy::for_window(1_000_000));
     short.set_history(long_history(3));
     assert!(short.run("q", None).await.is_err());
+
+    // A 400 that names another cause (here a provider's privacy setting) is
+    // the provider's answer even on a long conversation: nothing is
+    // compacted, the history stays as it was.
+    let (script, seen) = Script::new(vec![refuse(
+        400,
+        r#"{"error":{"type":"invalid_request_error","message":"This model trains on request data. Turn on the setting to use it."}}"#,
+    )]);
+    let (built, _) = agent(script);
+    let mut policy = built.with_compression(CompressionPolicy::for_window(1_000_000));
+    policy.set_history(long_history(30));
+    assert!(policy.run("q", None).await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1, "no summary was asked for");
 }
 
 #[tokio::test]

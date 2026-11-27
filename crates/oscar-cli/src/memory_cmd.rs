@@ -113,7 +113,14 @@ pub fn command(home: &Path, arg: &str, prefix: &str) -> String {
     let store = store(home);
     let mut words = arg.split_whitespace();
     let first = words.next().unwrap_or("");
-    let id = words.next().unwrap_or("");
+    // One id, several (spaces or commas: a review can leave more than one
+    // change waiting), or `all`.
+    let named: Vec<String> = words
+        .flat_map(|w| w.split(','))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let id = named.first().map(String::as_str).unwrap_or("");
     match first {
         "" | "user" | "notes" => {
             let scope = if first == "user" {
@@ -181,7 +188,7 @@ pub fn command(home: &Path, arg: &str, prefix: &str) -> String {
             let ids: Vec<String> = if id == "all" {
                 store.pending().into_iter().map(|p| p.id).collect()
             } else {
-                vec![id.to_string()]
+                named.clone()
             };
             if ids.is_empty() {
                 return "no memory changes are waiting for approval".into();
@@ -306,5 +313,28 @@ mod tests {
         assert!(command(&dir, "reject all", "/").contains(&format!("{other}: rejected")));
         assert!(command(&dir, "pending", "/").contains("no memory changes"));
         assert!(command(&dir, "approve", "/").starts_with("usage"));
+        // Several at once (what one review left waiting), the others kept.
+        let propose = |text: &str| {
+            store
+                .propose(vec![oscar_tools::memory::Op::Add {
+                    scope: Scope::Memory,
+                    text: text.into(),
+                }])
+                .unwrap()
+        };
+        let (a, b, kept) = (propose("alpha fact"), propose("beta fact"), propose("kept"));
+        let done = command(&dir, &format!("approve {a} {b}"), "!");
+        assert!(
+            done.contains(&format!("{a}: approved")) && done.contains(&format!("{b}: approved")),
+            "{done}"
+        );
+        let waiting = command(&dir, "pending", "!");
+        assert!(
+            waiting.contains(&kept) && !waiting.contains(&a),
+            "{waiting}"
+        );
+        assert!(
+            command(&dir, &format!("reject {kept},"), "!").contains(&format!("{kept}: rejected"))
+        );
     }
 }

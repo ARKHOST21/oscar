@@ -117,8 +117,8 @@ async fn the_models_text_is_followed_by_the_commands_it_introduces() {
     assert_eq!(bodies.len(), 5, "{bodies:#?}");
     assert_eq!(bodies[0], "Let me check the nginx config:");
     assert!(
-        bodies[1].starts_with("💻 bash\n```\nnginx -t\n```\n✓ ")
-            && bodies[1].contains("\n```\ncat /etc/nginx/sites-enabled/default\n```\n✓ "),
+        bodies[1].starts_with("💻 bash\n`nginx -t` ✓ ")
+            && bodies[1].contains("\n`cat /etc/nginx/sites-enabled/default` ✓ "),
         "the commands under it, one header: {bodies:#?}"
     );
     assert_eq!(bodies[2], "And the main file:");
@@ -132,11 +132,12 @@ async fn the_models_text_is_followed_by_the_commands_it_introduces() {
     let activity = &shown[1].1;
     assert_eq!(activity["msgtype"], "m.notice");
     let html = activity["formatted_body"].as_str().unwrap_or("");
-    assert!(html.contains("<pre><code>nginx -t"), "{html}");
+    assert!(html.contains("<code>nginx -t</code>"), "{html}");
     assert!(
-        html.contains("<pre><code>cat /etc/nginx/sites-enabled/default"),
+        html.contains("<code>cat /etc/nginx/sites-enabled/default</code>"),
         "{html}"
     );
+    assert!(!html.contains("<pre>"), "previews are inline code: {html}");
     assert_eq!(shown[3].1["msgtype"], "m.notice");
     assert!(hs.redacted(ROOM).is_empty());
 }

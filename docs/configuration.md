@@ -814,9 +814,11 @@ shows each value and where it came from.
   its result. The window comes from `context_window`, the model list, what
   Oscar knows of the family, or 128,000 (32,768 for local servers), and is
   corrected when a provider answers "too long" (the conversation is then
-  compressed and sent again). A plain HTTP 400 on a conversation of more
-  than 50 messages counts as "too long" too, since providers word it in
-  their own ways. The corrected window is kept for that provider, endpoint
+  compressed and sent again). An HTTP 400 on a conversation of more
+  than 50 messages counts as "too long" too when its words speak of size
+  (tokens, length, a limit, the context) or say nothing, since providers
+  word it in their own ways; one that names another cause (a privacy
+  setting, a key) is shown as it is. The corrected window is kept for that provider, endpoint
   and model for 30 days (`cache/context-windows.json`), so later runs and
   every message in a chat gateway compact in time: a free variant with a
   smaller window than the paid model of the same name is learned once. If the summary cannot be written, long tool

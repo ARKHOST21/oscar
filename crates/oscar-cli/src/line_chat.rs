@@ -1442,8 +1442,8 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                         );
                     }
                 }
-                let notify: learning::Notify = Arc::new(move |text: String| {
-                    eprintln!("{}", style.dim(&text));
+                let notify: learning::Notify = Arc::new(move |note: learning::Note| {
+                    eprintln!("{}", style.dim(&note.with_typed_choice("/")));
                 });
                 reviewer(cfg, chat.provider.clone(), &chat.model).after_turn(
                     &chat.session,

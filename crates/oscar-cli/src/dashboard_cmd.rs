@@ -1218,8 +1218,17 @@ impl oscar_dashboard::Backend for DashBackend {
     fn decide_proposal(&self, id: &str, accept: bool) -> ApiResult {
         let store = proposals_store(&self.cfg);
         if accept {
+            // A description only off in form is fitted, as in the chats.
+            let fitted = crate::learning::fit_for_accept(&store, id);
             let path = store.accept(id, &library(&self.cfg)).map_err(bad)?;
-            Ok(json!({"ok": true, "message": format!("applied {}", path.display())}))
+            let message = match fitted {
+                Some(text) => format!(
+                    "applied {} (description fitted to the skill index: \"{text}\")",
+                    path.display()
+                ),
+                None => format!("applied {}", path.display()),
+            };
+            Ok(json!({"ok": true, "message": message}))
         } else {
             store.reject(id).map_err(bad)?;
             Ok(json!({"ok": true, "message": format!("rejected {id}")}))

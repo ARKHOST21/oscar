@@ -33,6 +33,7 @@ mod curator_cmd;
 mod dashboard_cmd;
 mod dashboard_pages;
 mod db_repair;
+mod decisions;
 #[cfg(test)]
 mod docs_check;
 mod doctor_fix;
@@ -536,8 +537,15 @@ enum Command {
         #[arg(long, value_name = "LIST")]
         no_tools: Option<String>,
         /// Start with this message, sent as typed (never read as a command);
-        /// the chat stays open.
-        #[arg(long, short = 'q', value_name = "TEXT")]
+        /// the chat stays open. `--prompt` is another name (launchers such
+        /// as Omarchy's use it); a message may start with a dash.
+        #[arg(
+            long,
+            short = 'q',
+            visible_alias = "prompt",
+            value_name = "TEXT",
+            allow_hyphen_values = true
+        )]
         query: Option<String>,
         /// Work in a new git worktree on a new branch (in the workspace's
         /// .oscar/worktrees), never in the checkout; an unchanged one is
@@ -2516,6 +2524,22 @@ async fn main() -> Result<()> {
             }
             Some(setup(&cli, &home, file.as_ref(), false, false).await?)
         }
+        // `oscar chat` on a fresh install (a launcher's keybinding, say): the
+        // same offer, then the chat it asked for, with its own options (its
+        // first message, approvals, model), instead of an error in a window
+        // that closes at once.
+        Some(Command::Chat { .. }) if settings.provider.is_none() => {
+            if !terminal() {
+                anyhow::bail!(settings.missing_provider_message());
+            }
+            eprintln!("Oscar has no provider configured yet.");
+            if !confirm("Set one up now?", true)? {
+                anyhow::bail!(settings.missing_provider_message());
+            }
+            setup::setup_provider(&cli, &home, file.as_ref(), false, false, false).await?;
+            (file, settings) = load_settings(&cli, &home)?;
+            None
+        }
         _ => None,
     };
     if let Some(start_chat) = after_setup {
@@ -4004,6 +4028,12 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
             // Each is tried; one that fails does not stop the others.
             let mut failed = 0;
             for id in ids {
+                // A description only off in form is fitted (and said).
+                if description.is_none()
+                    && let Some(fitted) = learning::fit_for_accept(&store, &id)
+                {
+                    println!("{id}: description fitted to the skill index: \"{fitted}\"");
+                }
                 match store.accept(&id, &lib) {
                     Ok(path) => println!("applied {}", path.display()),
                     Err(e) => {

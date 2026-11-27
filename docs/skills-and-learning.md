@@ -343,11 +343,14 @@ never slows a turn down:
   instructions in your later sessions, so by default (`review_untrusted =
   "propose"`) the review's change becomes a **proposal** instead of a
   write, with a notice that says why: "📚 new skill proposed: … — this
-  conversation read web/untrusted content (web_fetch), so the skill change
-  waits for your !accept". The memory review does the same with memory:
+  conversation read web/untrusted content (web_fetch), so the change waits
+  for your yes", and how to decide: in a chat gateway ✅ / ❌ / 📄 on the
+  notice itself ([deciding in the chat](chat-gateways.md#deciding-in-the-chat)),
+  in the terminal chats `/accept <id>`. The memory review does the same with memory:
   its changes go to the approval queue (`/memory pending`, `!memory
-  pending`; approve or reject them there) instead of `MEMORY.md` and
-  `USER.md`. What counts as untrusted content:
+  pending`; approve or reject them there, or with ✅ / ❌ on the notice in
+  a chat gateway) instead of `MEMORY.md` and `USER.md`. What counts as
+  untrusted content:
   - `web_fetch`, `web_search`, `x_search`, `browser` and `browser_vault`;
   - `vision_analyze` or `video_analyze` on a remote address;
   - any tool of an MCP server with `trust = untrusted` (its read-only tools
@@ -378,14 +381,20 @@ never slows a turn down:
   **proposal**, which never applies itself. Decide with `oscar proposals
   list`, `show <id>`, `accept <id>`, `reject <id>`; in the chat with
   `/proposals`, `/accept <id>`, `/reject <id>`; in chat gateways with
-  `!proposals`, `!accept <id>`, `!reject <id>`. Each takes several ids at
+  `!proposals`, `!accept <id>`, `!reject <id>`, or a press on the
+  proposal's notice (✅ adds it, ❌ drops it, 📄 shows it first). Each takes several ids at
   once (`accept p-1 p-2`, or with commas) or `all` for every proposal
   waiting (`/accept all`, `oscar proposals accept all`), and the chats
   also take `skills pending`, `skills diff <id>`, `skills approve <id>` or
   `all`, `skills reject <id>` or `all`, and `skills approval on|off` (which
-  sets this). A proposal that does not pass the lint says why when you
-  accept it; `oscar proposals accept <id> --description "<text>"` accepts it
-  with a description you choose. `direct` (the default) brings the writes
+  sets this). A new skill's description is fitted to the index when it is
+  proposed and again when it is accepted (one sentence ending with a full
+  stop, at most 60 characters, cut after a whole word; the answer says when
+  it was cut). A proposal that still does not pass the lint (a marketing
+  word, the skill's own name in its description) says why when you accept
+  it; `accept <id> --description "<text>"` (in the chats too, and `oscar
+  proposals accept <id> --description "<text>"`) accepts it with a
+  description you choose. `direct` (the default) brings the writes
   back; a value that is neither proposes. Accepting is always yours: Oscar can't accept its
   own proposals.
 - `oscar run` on a terminal gets the same skill review when its steps
@@ -573,7 +582,9 @@ change wait for you — the model's and the background review's: the tool
 answers "saved for the user's approval as mem-…", and `/memory pending` (the
 terminal chats), `!memory pending` (chat gateways) or `oscar memory pending`
 lists what waits, with `approve <id|all>` and `reject <id|all>` to decide
-(in a shared chat, only admins decide). An approved change is checked again
+(the chats take several ids at once; in a shared chat, only admins decide). In a chat
+gateway the background review's notice carries ✅ / ❌ for the changes it
+left waiting. An approved change is checked again
 against memory as it is then. The default, `off`, saves at once.
 
 For long-term memory beyond this, add an external memory provider

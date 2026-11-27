@@ -58,6 +58,58 @@ fn description_limit_is_enforced_at_60_chars() {
 }
 
 #[test]
+fn a_description_only_off_in_form_is_fitted_to_pass_the_lint() {
+    use oscar_skills::{DESCRIPTION_MAX, fit_description};
+    // Already right: unchanged.
+    assert_eq!(
+        fit_description("Search arXiv papers by keyword."),
+        "Search arXiv papers by keyword."
+    );
+    // No full stop, other punctuation, lines and runs of spaces.
+    assert_eq!(
+        fit_description("Search arXiv papers"),
+        "Search arXiv papers."
+    );
+    assert_eq!(fit_description("Why is it slow?"), "Why is it slow.");
+    assert_eq!(
+        fit_description("  Two\nlines,   here; "),
+        "Two lines, here."
+    );
+    // Too long: cut after a whole word, never on "and", with the stop.
+    let long = "Search arXiv for academic papers using keywords, authors and categories.";
+    let fitted = fit_description(long);
+    assert_eq!(
+        fitted,
+        "Search arXiv for academic papers using keywords, authors."
+    );
+    assert!(fitted.chars().count() <= DESCRIPTION_MAX);
+    assert!(!fails(&sample(&fitted)), "{fitted}");
+    let dangling = "Flush stale PHP session files when gc is off and the save_path is custom.";
+    assert_eq!(
+        fit_description(dangling),
+        "Flush stale PHP session files when gc is off."
+    );
+    // A word that ends right at the limit is kept whole.
+    let exact = format!("{} tail words here.", "x".repeat(DESCRIPTION_MAX - 1));
+    assert_eq!(
+        fit_description(&exact),
+        format!("{}.", "x".repeat(DESCRIPTION_MAX - 1))
+    );
+    // One word longer than the room is cut, still with its stop.
+    let word = "y".repeat(90);
+    let cut = fit_description(&word);
+    assert_eq!(cut.chars().count(), DESCRIPTION_MAX);
+    assert!(cut.ends_with('.'));
+    // Multi-byte text is cut on characters.
+    let armenian = "Բարև ".repeat(20);
+    let fitted = fit_description(&armenian);
+    assert!(fitted.chars().count() <= DESCRIPTION_MAX && fitted.ends_with("Բարև."));
+    // Nothing to fit stays nothing (the lint says it is required).
+    assert_eq!(fit_description("  . "), "");
+    assert_eq!(fit_description(""), "");
+}
+
+#[test]
 fn lint_rejects_marketing_names_and_bad_authors() {
     let marketing = sample("A powerful way to find papers.");
     assert!(fails(&marketing));

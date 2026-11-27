@@ -306,6 +306,7 @@ impl MemoryStore {
             match op {
                 Op::Add { text, .. } => {
                     let entry = validate(text).map_err(|e| fail(e.to_string()))?;
+                    let entry = without_own_number(entry, entries.len());
                     if let Some(i) = entries.iter().position(|e| e.eq_ignore_ascii_case(&entry)) {
                         applied.indexes.push(i);
                         applied
@@ -330,6 +331,7 @@ impl MemoryStore {
                 Op::Replace { target, text, .. } => {
                     let entry = validate(text).map_err(|e| fail(e.to_string()))?;
                     let i = find(entries, target).map_err(fail)?;
+                    let entry = without_own_number(entry, i);
                     // The same text again: nothing to write, and the model
                     // is told so plainly (a weak one otherwise repeats it).
                     if entries[i] == entry {
@@ -710,6 +712,16 @@ fn find(entries: &[String], target: &Target) -> Result<usize, String> {
     }
 }
 
+/// An entry's text without the number the prompt shows before it (`6. `),
+/// when the model copied its own entry number in: stored, it would show as
+/// "6. 6. …" and outlive the entry's place in the list.
+fn without_own_number(entry: String, index: usize) -> String {
+    match entry.strip_prefix(&format!("{index}. ")) {
+        Some(rest) if !rest.trim().is_empty() => rest.trim().to_string(),
+        _ => entry,
+    }
+}
+
 /// Said when an entry had blank lines inside, so the model does not tell
 /// the user they were kept.
 fn joined_note(text: &str) -> &'static str {
@@ -902,6 +914,21 @@ mod tests {
             "{:?}",
             said.notes
         );
+    }
+
+    #[test]
+    fn an_entry_number_copied_from_the_prompt_is_not_stored() {
+        let (s, _dir) = store("own-number");
+        s.add(Scope::Memory, "first").unwrap();
+        s.add(Scope::Memory, "1. second, numbered as the prompt shows it")
+            .unwrap();
+        s.replace(Scope::Memory, 0, "0. first, replaced").unwrap();
+        // Another number is the entry's own text.
+        s.add(Scope::Memory, "7. rules of thumb").unwrap();
+        let entries = s.load(Scope::Memory).unwrap();
+        assert_eq!(entries[0], "first, replaced");
+        assert_eq!(entries[1], "second, numbered as the prompt shows it");
+        assert_eq!(entries[2], "7. rules of thumb");
     }
 
     #[test]

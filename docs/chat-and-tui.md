@@ -21,9 +21,11 @@ to the last message saved, and a turn that was running stops where it was
 through a dropped connection, start it inside `tmux` or `screen` on the
 server; `ServerAliveInterval 30` in your SSH config keeps idle connections
 from being dropped by routers in between. `oscar chat -q
-"<text>"` opens the chat with that first message already sent (exactly as
-typed, never read as a `/command`), and `--image <path>` attaches a picture
-to the first message. `oscar -w` (or `oscar chat -w` / `--worktree`) works in
+"<text>"` (or `--prompt "<text>"`) opens the chat with that first message
+already sent (exactly as typed, never read as a `/command`, even when it
+starts with a dash), and `--image <path>` attaches a picture to the first
+message; a launcher opens Oscar with `oscar chat --approve auto --prompt
+"<text>"` (see [from a launcher](cli-reference.md#from-a-launcher-or-a-keybinding)). `oscar -w` (or `oscar chat -w` / `--worktree`) works in
 a new git worktree on a new `oscar/…` branch, never in your checkout: when
 the chat ends an unchanged worktree is removed, one with changes is kept
 and reported (see [worktrees](#worktrees-worktree) below). `--yolo` is

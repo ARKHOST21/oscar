@@ -277,8 +277,9 @@ every later session. What Oscar keeps is screened on the way in:
 - **The background reviews after untrusted content**: when a conversation
   read web pages, search results, browser pages, an untrusted MCP server,
   mail or other people's messages since its last review, what the reviews
-  would change waits for you — the skill as a proposal (`!accept`,
-  `/accept`), memory in `memory pending` — with a notice saying why
+  would change waits for you — the skill as a proposal, memory in `memory
+  pending` — with a notice saying why and how to decide (✅ / ❌ on it in a
+  chat gateway, `!accept` / `/accept` typed)
   (`review_untrusted = "propose"`, the default; see [skills and
   learning](skills-and-learning.md#learning) for the full list and how to
   change it).

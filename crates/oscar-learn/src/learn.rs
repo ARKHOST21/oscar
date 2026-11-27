@@ -445,11 +445,17 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
             file.content.chars().count()
         ));
     }
+    // A new skill's description in the form the lint takes, so accepting
+    // it never fails on that.
+    let description = match kind {
+        Kind::Create => oscar_skills::fit_description(&learned.description),
+        Kind::Patch { .. } => learned.description.clone(),
+    };
     Proposal {
         id: new_id(),
         kind,
         name,
-        description: learned.description.clone(),
+        description,
         body,
         diff: diff_text,
         scores: Scores::default(),

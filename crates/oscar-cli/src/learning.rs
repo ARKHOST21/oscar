@@ -555,6 +555,8 @@ pub struct MemoryOutcome {
     pub error: Option<String>,
     /// Changes it left waiting for the user's approval (`memory pending`).
     pub pending: usize,
+    /// Their ids, for the chat to decide on.
+    pub pending_ids: Vec<String>,
     /// What the conversation read from outside, when that is why its
     /// changes wait (`review_untrusted = propose`); empty otherwise.
     pub untrusted: Vec<String>,
@@ -789,7 +791,56 @@ fn recent(messages: &[Message], user_turns: usize) -> Vec<Message> {
 }
 
 /// What a background review did, for the surface to show (or not).
-pub type Notify = Arc<dyn Fn(String) + Send + Sync>;
+pub type Notify = Arc<dyn Fn(Note) + Send + Sync>;
+
+/// What a review left for a person to decide: a skill proposal (its id),
+/// or memory changes (their ids in `memory pending`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waits {
+    Skill(String),
+    Memory(Vec<String>),
+}
+
+/// What a background review tells the chat, and what it left waiting
+/// (`None`: nothing to decide). Each surface says how to decide in its own
+/// words: buttons or pills in a chat gateway, typed commands elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    pub waits: Option<Waits>,
+}
+
+impl Note {
+    fn told(text: String) -> Self {
+        Self { text, waits: None }
+    }
+
+    /// The note with how to decide by typing, where commands start with
+    /// `prefix` (`/` in the terminal chats, `!` in Matrix).
+    pub fn with_typed_choice(&self, prefix: &str) -> String {
+        match &self.waits {
+            Some(waits) => format!("{}\n{}", self.text, typed_choice(waits, prefix)),
+            None => self.text.clone(),
+        }
+    }
+}
+
+/// How to decide on what waits by typing a chat command.
+pub fn typed_choice(waits: &Waits, prefix: &str) -> String {
+    match waits {
+        Waits::Skill(id) => format!(
+            "{prefix}accept {id} adds it, {prefix}reject {id} drops it, {prefix}skills diff {id} \
+             shows it first."
+        ),
+        Waits::Memory(ids) => {
+            let ids = ids.join(" ");
+            format!(
+                "{prefix}memory approve {ids} saves it, {prefix}memory reject {ids} drops it, \
+                 {prefix}memory pending shows it first."
+            )
+        }
+    }
+}
 
 /// Reviews still running, so a process about to exit can let them finish.
 fn pending() -> &'static std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>> {
@@ -873,14 +924,14 @@ impl Reviewer {
                 let note = self
                     .memory_review_noting(&messages, &due.memory_reads)
                     .await;
-                if let (Some(n), Some(text)) = (&notify, note) {
-                    n(text);
+                if let (Some(n), Some(note)) = (&notify, note) {
+                    n(note);
                 }
             }
             if due.skills {
                 let note = self.skill_review_noting(&messages, &due.skills_reads).await;
-                if let (Some(n), Some(text)) = (&notify, note) {
-                    n(text);
+                if let (Some(n), Some(note)) = (&notify, note) {
+                    n(note);
                 }
             }
         });
@@ -935,11 +986,21 @@ impl Reviewer {
         self.skill_review_noting(messages, &due.skills_reads)
             .await
             .filter(|_| self.settings.notice != Notice::Off)
+            .map(|note| match &note.waits {
+                // On a shell the decision is Oscar's own command line.
+                Some(Waits::Skill(id)) => format!(
+                    "{}
+`oscar proposals accept {id}` adds it, `oscar proposals reject {id}` \
+                     drops it, `oscar proposals show {id}` shows it first.",
+                    note.text
+                ),
+                _ => note.text,
+            })
     }
 
     /// Run the memory review now; returns a note when something was saved.
     #[cfg(test)]
-    pub async fn memory_review(&self, messages: &[Message]) -> Option<String> {
+    pub async fn memory_review(&self, messages: &[Message]) -> Option<Note> {
         self.memory_review_noting(messages, &BTreeSet::new()).await
     }
 
@@ -950,15 +1011,20 @@ impl Reviewer {
         &self,
         messages: &[Message],
         noted: &BTreeSet<String>,
-    ) -> Option<String> {
+    ) -> Option<Note> {
         let outcome = self.memory_review_outcome_noting(messages, noted).await?;
+        let waits =
+            (!outcome.pending_ids.is_empty()).then(|| Waits::Memory(outcome.pending_ids.clone()));
         if !outcome.untrusted.is_empty() && outcome.pending > 0 {
-            return Some(format!(
-                "🧠 a memory change from this conversation waits for your approval: this \
-                 conversation read web/untrusted content ({}), so it is not saved until you \
-                 approve it (!memory pending or /memory pending)",
-                outcome.untrusted.join(", ")
-            ));
+            return Some(Note {
+                text: format!(
+                    "🧠 a memory change from this conversation waits for your approval: this \
+                     conversation read web/untrusted content ({}), so it is not saved until \
+                     you approve it.",
+                    outcome.untrusted.join(", ")
+                ),
+                waits,
+            });
         }
         if !outcome.added.is_empty() || !outcome.removed.is_empty() {
             if self.settings.notice == Notice::Verbose {
@@ -969,15 +1035,16 @@ impl Reviewer {
                 for (scope, entry) in &outcome.removed {
                     lines.push(format!("- {}: {}", file_of(scope), clip_line(entry, 160)));
                 }
-                return Some(lines.join("\n"));
+                return Some(Note::told(lines.join("\n")));
             }
-            return Some("🧠 memory updated from this conversation".to_string());
+            return Some(Note::told(
+                "🧠 memory updated from this conversation".to_string(),
+            ));
         }
         // With write approval on, what the review would save waits.
-        (outcome.pending > 0).then(|| {
-            "🧠 a memory change from this conversation waits for your approval \
-             (memory pending)"
-                .to_string()
+        (outcome.pending > 0).then(|| Note {
+            text: "🧠 a memory change from this conversation waits for your approval.".into(),
+            waits,
         })
     }
 
@@ -1025,7 +1092,7 @@ impl Reviewer {
             tool.with_approval(true)
         };
         let store = crate::memory_cmd::store(&self.home);
-        let waiting = store.pending().len();
+        let waiting: BTreeSet<String> = store.pending().into_iter().map(|p| p.id).collect();
         let entries = |store: &oscar_tools::MemoryStore| -> Vec<(&'static str, String)> {
             [
                 ("memory", oscar_tools::memory::Scope::Memory),
@@ -1065,7 +1132,14 @@ impl Reviewer {
         let task = format!("The conversation to review:\n\n{transcript}");
         let error = agent.run(&task, None).await.err().map(|e| e.to_string());
         let after_entries = entries(&store);
-        let pending = store.pending().len().saturating_sub(waiting);
+        // What this review left waiting (not what waited before it).
+        let pending_ids: Vec<String> = store
+            .pending()
+            .into_iter()
+            .map(|p| p.id)
+            .filter(|id| !waiting.contains(id))
+            .collect();
+        let pending = pending_ids.len();
         Some(MemoryOutcome {
             added: after_entries
                 .iter()
@@ -1079,13 +1153,14 @@ impl Reviewer {
                 .collect(),
             error,
             pending,
+            pending_ids,
             untrusted,
         })
     }
 
     /// Run the skill review now; returns a note when a proposal was written.
     #[cfg(test)]
-    pub async fn skill_review(&self, messages: &[Message]) -> Option<String> {
+    pub async fn skill_review(&self, messages: &[Message]) -> Option<Note> {
         self.skill_review_noting(messages, &BTreeSet::new()).await
     }
 
@@ -1096,13 +1171,22 @@ impl Reviewer {
         &self,
         messages: &[Message],
         noted: &BTreeSet<String>,
-    ) -> Option<String> {
+    ) -> Option<Note> {
         let verbose = self.settings.notice == Notice::Verbose;
         let about = |description: &str| {
             if verbose && !description.trim().is_empty() {
                 format!(": {}", clip_line(description, 160))
             } else {
                 String::new()
+            }
+        };
+        // What a proposal would add is said whatever the notice level: it
+        // is what the person decides on.
+        let what = |description: &str| {
+            if description.trim().is_empty() {
+                String::new()
+            } else {
+                format!(": {}", clip_line(description, 160))
             }
         };
         match self.skill_review_outcome_noting(messages, noted).await? {
@@ -1112,30 +1196,35 @@ impl Reviewer {
                 update,
                 description,
                 untrusted,
-            } if !untrusted.is_empty() => Some(format!(
-                "📚 {} proposed: {name} ({id}){} — this conversation read web/untrusted content \
-                 ({}), so the skill change waits for your !accept (/accept in a terminal \
-                 chat); review with !proposals or /proposals",
-                if update { "skill update" } else { "new skill" },
-                about(&description),
-                untrusted.join(", ")
-            )),
+            } if !untrusted.is_empty() => Some(Note {
+                text: format!(
+                    "📚 {} proposed: {name} ({id}){} — this conversation read web/untrusted \
+                     content ({}), so the change waits for your yes.",
+                    if update { "skill update" } else { "new skill" },
+                    what(&description),
+                    untrusted.join(", ")
+                ),
+                waits: Some(Waits::Skill(id)),
+            }),
             SkillOutcome::Proposed {
                 id,
                 name,
                 update,
                 description,
                 ..
-            } => Some(format!(
-                "📚 {} proposed: {name} ({id}){} — review with !proposals or /proposals",
-                if update { "skill update" } else { "new skill" },
-                about(&description)
-            )),
+            } => Some(Note {
+                text: format!(
+                    "📚 {} proposed: {name} ({id}){} — it waits for your yes.",
+                    if update { "skill update" } else { "new skill" },
+                    what(&description)
+                ),
+                waits: Some(Waits::Skill(id)),
+            }),
             SkillOutcome::Applied {
                 name,
                 update,
                 description,
-            } => Some(format!(
+            } => Some(Note::told(format!(
                 "📚 {} {name} from this conversation{} (`oscar skills rollback {name}` undoes \
                  it)",
                 if update {
@@ -1144,12 +1233,12 @@ impl Reviewer {
                     "created the skill"
                 },
                 about(&description)
-            )),
+            ))),
             SkillOutcome::Nothing { rationale } if verbose && !rationale.trim().is_empty() => {
-                Some(format!(
+                Some(Note::told(format!(
                     "📚 no skill from this conversation: {}",
                     clip_line(&rationale, 160)
-                ))
+                )))
             }
             _ => None,
         }
@@ -1498,27 +1587,20 @@ pub fn proposals_command(
             }
             Err(e) => format!("could not list proposals: {e}"),
         },
-        ProposalAction::Accept(arg) => match proposal_ids(proposals, arg) {
-            Err(why) => why,
-            Ok(ids) => ids
-                .iter()
-                .map(|id| match proposals.accept(id, library) {
-                    Ok(path) => format!(
-                        "Accepted `{id}`: {} is in your skills now.",
-                        path.parent()
-                            .and_then(|p| p.file_name())
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| path.display().to_string())
-                    ),
-                    Err(e) if e.contains("does not pass lint") => format!(
-                        "could not accept `{id}`: {e} (`oscar proposals accept {id} --description \
-                         \"…\"` accepts it with another description)"
-                    ),
-                    Err(e) => format!("could not accept `{id}`: {e}"),
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        },
+        ProposalAction::Accept(arg) => {
+            let (arg, description) = split_description(arg);
+            match proposal_ids(proposals, arg) {
+                Err(why) => why,
+                Ok(ids) if description.is_some() && ids.len() != 1 => {
+                    "--description goes with one proposal id.".to_string()
+                }
+                Ok(ids) => ids
+                    .iter()
+                    .map(|id| accept_one(proposals, library, id, description.as_deref()))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            }
+        }
         ProposalAction::Show(id) => {
             let id = id.trim();
             match proposals.load(id) {
@@ -1566,6 +1648,103 @@ pub fn proposals_command(
                 .collect::<Vec<_>>()
                 .join("\n"),
         },
+    }
+}
+
+/// A proposal that waits, as a note to decide on (`proposals` in a chat
+/// gateway posts each with its choices).
+pub fn waiting_note(p: &oscar_learn::Proposal) -> Note {
+    let kind = match p.kind {
+        oscar_learn::Kind::Create => "new skill",
+        oscar_learn::Kind::Patch { .. } => "skill update",
+    };
+    Note {
+        text: format!(
+            "📚 {kind} waiting: {} ({}): {}",
+            p.name,
+            p.id,
+            clip_line(&p.description, 160)
+        ),
+        waits: Some(Waits::Skill(p.id.clone())),
+    }
+}
+
+/// How many waiting proposals `proposals` posts one by one with their
+/// choices; more are listed.
+pub const PROPOSALS_WITH_CHOICES: usize = 5;
+
+/// `<ids> --description <text>`: the ids, and the description given
+/// (quotes around it dropped). Without the flag, all of it is ids.
+pub fn split_description(arg: &str) -> (&str, Option<String>) {
+    let at = arg
+        .match_indices("--description")
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || arg[..i].ends_with(char::is_whitespace));
+    let Some(at) = at else {
+        return (arg, None);
+    };
+    let rest = arg[at + "--description".len()..]
+        .trim_start_matches('=')
+        .trim();
+    let unquoted = ['"', '\'', '“', '”'].iter().fold(rest, |text, quote| {
+        text.strip_prefix(*quote).unwrap_or(text)
+    });
+    let unquoted = ['"', '\'', '”', '“'].iter().fold(unquoted, |text, quote| {
+        text.strip_suffix(*quote).unwrap_or(text)
+    });
+    (arg[..at].trim_end(), Some(unquoted.trim().to_string()))
+}
+
+/// Before accepting a new skill: its description in the form the lint
+/// takes when only that is off (saved in the proposal); the new text when
+/// it changed.
+pub fn fit_for_accept(proposals: &oscar_learn::ProposalStore, id: &str) -> Option<String> {
+    let p = proposals.load(id).ok()?;
+    if !matches!(p.kind, oscar_learn::Kind::Create) {
+        return None;
+    }
+    let fit = oscar_skills::fit_description(&p.description);
+    (!fit.is_empty() && fit != p.description && proposals.set_description(id, &fit).is_ok())
+        .then_some(fit)
+}
+
+/// Accept one proposal: with the description a person gave, or with the
+/// proposal's own fitted to the form the lint takes (a full stop, the
+/// index's length) when only that is off, so it never fails on that.
+fn accept_one(
+    proposals: &oscar_learn::ProposalStore,
+    library: &oscar_skills::Library,
+    id: &str,
+    description: Option<&str>,
+) -> String {
+    let mut fitted = None;
+    match description {
+        Some("") => {
+            return "--description needs the text of the description.".to_string();
+        }
+        Some(text) => {
+            if let Err(e) = proposals.set_description(id, text) {
+                return format!("could not accept `{id}`: {e}");
+            }
+        }
+        None => fitted = fit_for_accept(proposals, id),
+    }
+    match proposals.accept(id, library) {
+        Ok(path) => format!(
+            "Accepted `{id}`: {} is in your skills now.{}",
+            path.parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string()),
+            fitted
+                .map(|f| format!(" Its description was fitted to the skill index: \"{f}\""))
+                .unwrap_or_default()
+        ),
+        Err(e) if e.contains("does not pass lint") => format!(
+            "could not accept `{id}`: {e}. `accept {id} --description \"…\"` accepts it with a \
+             description of yours."
+        ),
+        Err(e) => format!("could not accept `{id}`: {e}"),
     }
 }
 
@@ -1867,10 +2046,14 @@ mod tests {
 
     type Told = Arc<std::sync::Mutex<Vec<String>>>;
 
+    /// What a chat with `!` commands would show of each note (typed).
     fn listener() -> (Told, Notify) {
         let told = Told::default();
         let seen = told.clone();
-        (told, Arc::new(move |text| seen.lock().unwrap().push(text)))
+        (
+            told,
+            Arc::new(move |note: Note| seen.lock().unwrap().push(note.with_typed_choice("!"))),
+        )
     }
 
     #[tokio::test]
@@ -1929,9 +2112,11 @@ mod tests {
         reviewer.settings.notice = Notice::Verbose;
         let note = reviewer.skill_review(&conversation()).await.unwrap();
         assert!(
-            note.contains("friday-freeze from this conversation: Check the deploy calendar"),
-            "verbose says what the skill is for: {note}"
+            note.text
+                .contains("friday-freeze from this conversation: Check the deploy calendar"),
+            "verbose says what the skill is for: {note:?}"
         );
+        assert_eq!(note.waits, None, "written: nothing to decide");
         // Off: the review runs and writes, the chat hears nothing.
         let home = oscar_testkit::TempDir::new("review-off");
         let mut reviewer = reviewer_at(&home, FREEZE);
@@ -1959,14 +2144,30 @@ mod tests {
         let reviewer = reviewer_at(&home, FREEZE);
         let note = reviewer.skill_review(&conversation()).await.unwrap();
         assert!(
-            note.starts_with("📚 new skill proposed: friday-freeze (p-"),
-            "{note}"
+            note.text
+                .starts_with("📚 new skill proposed: friday-freeze (p-"),
+            "{note:?}"
         );
-        assert!(note.contains("!proposals"), "{note}");
+        // What it would add is said, whatever the notice level.
+        assert!(
+            note.text.contains("): Check the deploy calendar")
+                && note.text.ends_with("it waits for your yes."),
+            "{note:?}"
+        );
         assert!(!home.join("skills/friday-freeze").exists());
         let waiting = reviewer.proposals.list().unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].name, "friday-freeze");
+        assert_eq!(note.waits, Some(Waits::Skill(waiting[0].id.clone())));
+        // Typed, in each chat's words; never "in a terminal".
+        let id = &waiting[0].id;
+        assert!(
+            note.with_typed_choice("/").ends_with(&format!(
+                "/accept {id} adds it, /reject {id} drops it, /skills diff {id} shows it first."
+            )),
+            "{note:?}"
+        );
+        assert!(!note.with_typed_choice("!").contains("terminal"));
         let ledger = oscar_skills::ledger::Ledger::of(&reviewer.library);
         assert!(ledger.history(Some("friday-freeze")).is_empty());
         // Accepting it writes the skill.
@@ -2441,9 +2642,9 @@ mod tests {
         );
         assert!(
             notice.contains(
-                "this conversation read web/untrusted content (web_fetch), so the skill change \
-                 waits for your !accept"
-            ),
+                "this conversation read web/untrusted content (web_fetch), so the change waits \
+                 for your yes."
+            ) && notice.contains("\n!accept p-"),
             "{notice}"
         );
         // Nothing written, nothing in the ledger; the proposal says why.
@@ -2646,13 +2847,21 @@ mod tests {
         reviewer.settings.memory_every = 1;
         let web = conversation_with("browser", serde_json::json!({"action": "open"}));
         let note = reviewer.memory_review(&web).await.unwrap();
+        let typed = note.with_typed_choice("!");
         assert!(
-            note.contains("waits for your approval")
-                && note.contains("web/untrusted content (browser)")
-                && note.contains("memory pending"),
-            "{note}"
+            typed.contains("waits for your approval")
+                && typed.contains("web/untrusted content (browser)")
+                && typed.contains("!memory pending shows it first"),
+            "{typed}"
         );
         let store = crate::memory_cmd::store(&home);
+        assert_eq!(
+            note.waits,
+            Some(Waits::Memory(
+                store.pending().into_iter().map(|p| p.id).collect()
+            )),
+            "the note names what it left waiting"
+        );
         assert!(
             store
                 .load(oscar_tools::memory::Scope::User)

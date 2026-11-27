@@ -2775,11 +2775,34 @@ impl ChatHandler {
                 let paired = self.pairing.is_approved(&inbound.platform, &inbound.sender);
                 self.roles.describe(&self.access, &inbound.sender, paired)
             }
-            RoomCommand::Proposals => learning::proposals_command(
-                &proposals_store(cfg),
-                &library(cfg),
-                learning::ProposalAction::List,
-            ),
+            // A few waiting: each as a notice with its choices, so a press
+            // decides (older notices may have none). More: the list.
+            RoomCommand::Proposals => {
+                let store = proposals_store(cfg);
+                let waiting = store.list().unwrap_or_default();
+                if (1..=learning::PROPOSALS_WITH_CHOICES).contains(&waiting.len()) {
+                    for proposal in &waiting {
+                        crate::decisions::post(
+                            self.notifier.as_ref(),
+                            &self.ledger,
+                            &inbound.platform,
+                            &inbound.room,
+                            learning::waiting_note(proposal),
+                        )
+                        .await;
+                    }
+                    format!(
+                        "{} skill proposal(s) waiting: the choices are under each one above.",
+                        waiting.len()
+                    )
+                } else {
+                    learning::proposals_command(
+                        &store,
+                        &library(cfg),
+                        learning::ProposalAction::List,
+                    )
+                }
+            }
             // An accepted skill joins the skill commands and the menus.
             RoomCommand::Accept(id) => {
                 let mut text = learning::proposals_command(
@@ -3561,15 +3584,20 @@ impl ChatHandler {
                 }
             }
             // The learning loop: reviews run in the background when due and
-            // post a notice when they produced something.
+            // post a notice when they produced something. What waits for a
+            // person (a skill proposal, memory changes) comes with its
+            // choices (see `decisions`).
             let notify: learning::Notify = {
                 let notifier = self.notifier.clone();
+                let ledger = self.ledger.clone();
+                let platform = inbound.platform.clone();
                 let room = inbound.room.clone();
-                Arc::new(move |text: String| {
-                    let notifier = notifier.clone();
-                    let room = room.clone();
+                Arc::new(move |note: learning::Note| {
+                    let (notifier, ledger) = (notifier.clone(), ledger.clone());
+                    let (platform, room) = (platform.clone(), room.clone());
                     tokio::spawn(async move {
-                        let _ = notifier.notice(&room, &text).await;
+                        crate::decisions::post(notifier.as_ref(), &ledger, &platform, &room, note)
+                            .await;
                     });
                 })
             };
@@ -3680,6 +3708,7 @@ fn deny_only(access: &Access) -> Access {
 const NOT_ALLOWED: &str = "You are not on this bot's list of allowed users.";
 const NOT_WAITING: &str = "This is no longer waiting for an answer.";
 const NOT_APPROVER: &str = "Only approvers can answer this.";
+const NOT_DECIDER: &str = "Only an admin decides on this.";
 
 /// The room a press on `message` counts in: a platform may report a
 /// reaction on a prompt in a thread from the thread's room.
@@ -4054,6 +4083,63 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                         },
                     });
                     continue;
+                }
+                // A skill proposal or memory changes waiting on a notice:
+                // the press runs as the presser's own command (its admin
+                // rule included), like a typed `accept`.
+                match crate::decisions::press(&ledger, name, press, &shared.cfg.home) {
+                    crate::decisions::Pressed::NotOurs => {}
+                    _ if !access.allows_as(&press.sender, &press.roles) => {
+                        platform.ack(press, &Ack::Refused(NOT_ALLOWED.into())).await;
+                        continue;
+                    }
+                    crate::decisions::Pressed::Run { command, decides } => {
+                        if decides && !roles.is_admin(&access, &press.sender) {
+                            tracing::info!(
+                                "{name}: {} pressed on a decision notice but is not an admin",
+                                press.sender
+                            );
+                            platform.ack(press, &Ack::Refused(NOT_DECIDER.into())).await;
+                            continue;
+                        }
+                        let note = crate::decisions::ack_note(&command).to_string();
+                        // Showing keeps the choices; deciding removes them.
+                        let ack = if decides {
+                            Ack::Applied(note)
+                        } else {
+                            Ack::Refused(note)
+                        };
+                        platform.ack(press, &ack).await;
+                        let p = gw.transport().command_prefix();
+                        picked.push(Inbound {
+                            platform: name.to_string(),
+                            room: ledger
+                                .decision(name, &press.message)
+                                .map(|d| d.room)
+                                .unwrap_or_else(|| press.room.clone()),
+                            sender: press.sender.clone(),
+                            text: format!("{p}{command}"),
+                            thread: None,
+                            mentioned: true,
+                            event_id: Some(format!(
+                                "decision-{}-{}",
+                                press.message,
+                                chrono::Utc::now().timestamp_millis()
+                            )),
+                            media: None,
+                            meta: oscar_gateway::Meta {
+                                group: !room_state.is_direct(name, &press.room),
+                                roles: press.roles.clone(),
+                                ..Default::default()
+                            },
+                        });
+                        continue;
+                    }
+                    crate::decisions::Pressed::Gone => {
+                        platform.ack(press, &Ack::Refused(NOT_WAITING.into())).await;
+                        continue;
+                    }
+                    crate::decisions::Pressed::Ignored => continue,
                 }
                 let ack = resolve_press(press, &access, &approvals, &questions);
                 if let Ack::Refused(why) = &ack {

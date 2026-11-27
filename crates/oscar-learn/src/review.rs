@@ -300,6 +300,13 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
             String::from("+ (new skill)\n"),
         ),
     };
+    // A new skill's description in the form the lint takes (a full stop,
+    // the index's length), so accepting it never fails on that: what the
+    // proposal shows is what is written.
+    let description = match kind {
+        Kind::Create => oscar_skills::fit_description(&description),
+        Kind::Patch { .. } => description,
+    };
     let mut diff_text = diff_text;
     if let Some(file) = &file {
         diff_text.push_str(&format!(

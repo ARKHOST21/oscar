@@ -98,6 +98,35 @@ fn near_duplicate_becomes_a_patch_not_a_new_skill() {
 }
 
 #[test]
+fn a_new_skills_description_is_fitted_so_accepting_never_fails_on_its_form() {
+    let dir = tmp("fitted");
+    let lib = Library::new(dir.join("skills"));
+    let store = ProposalStore::new(dir.join("proposals"));
+    // Over the index's 60 characters, and no full stop: the lint refuses
+    // both as written.
+    let review = parse(&review_json(
+        (5, 5, 5, 5),
+        "systemd-sandbox-debugging",
+        "Debug services under systemd sandboxing that fail on a read-only tmp directory",
+        "## When to Use\n- an agent reports nothing\n",
+    ))
+    .unwrap();
+    let proposal = to_proposal(&review, &lib).unwrap();
+    assert_eq!(
+        proposal.description, "Debug services under systemd sandboxing that fail.",
+        "cut after a whole word, not on a dangling one"
+    );
+    assert!(proposal.description.chars().count() <= oscar_skills::DESCRIPTION_MAX);
+    store.save(&proposal).unwrap();
+    store.accept(&proposal.id, &lib).unwrap();
+    assert_eq!(
+        lib.get("systemd-sandbox-debugging").unwrap().description,
+        proposal.description,
+        "what the proposal showed is what was written"
+    );
+}
+
+#[test]
 fn create_applies_only_through_accept_and_lands_in_the_queue() {
     let dir = tmp("create");
     let lib = Library::new(dir.join("skills"));

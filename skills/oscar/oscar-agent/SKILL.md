@@ -128,7 +128,12 @@ oscar update                 # verified update, only when run; --rollback undoes
 
 ## Surfaces
 - **Full-screen chat** (`oscar`, `oscar chat`): the default on a terminal.
-  `--line` gives a plain line chat.
+  `--line` gives a plain line chat. `oscar chat --prompt "<text>"` (also
+  `-q` / `--query`) opens it with a first message sent as typed (a leading
+  dash or `/` is text). Launchers (Omarchy's agent picker) start `oscar chat
+  --approve auto [--prompt "<text>"]`: calls run with an audit line,
+  destructive commands still ask, refused ones stay refused. With no
+  provider yet, `oscar chat` on a terminal offers the setup, then the chat.
 - **One-shot** (`oscar run "<task>" [--json]`): for scripts.
 - **Chat gateways** (`oscar gateway serve`, or one platform with `oscar
   matrix|telegram|discord serve`): answer allowed users in Matrix rooms,
@@ -183,5 +188,13 @@ oscar update                 # verified update, only when run; --rollback undoes
   The background review writes the same way, except after untrusted
   content (web pages, email, untrusted MCP servers, other people's
   messages) or with `skill_review_apply = propose`: then it writes a
-  proposal, which only a human accepts. Never accept one yourself.
+  proposal, which only a human accepts. Never accept one yourself. Tell
+  the user how they decide where they are, never that it needs a
+  terminal: in a chat gateway ✅ / ❌ / 📄 on the proposal's notice, or
+  `!accept <id>` / `!reject <id>` (`!proposals` lists them, `!skills diff
+  <id>` shows one, `!accept <id> --description "…"` gives a description
+  of theirs); in the terminal chats `/accept <id>`; on a shell `oscar
+  proposals accept <id>`. Memory changes waiting for a yes are the same
+  (✅ / ❌ on the notice, `!memory approve|reject <id>`). `oscar proposals
+  list` shows the ids.
 - Never print API keys or tokens; Oscar redacts them and so should you.

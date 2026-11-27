@@ -277,7 +277,8 @@ fn choose_approve(existing: Option<&FileConfig>, interactive: bool) -> Result<St
     eprintln!(
         "\nHow should Oscar handle commands, writes and web or MCP calls that need approval?\n  \
          auto   run them and write each to the audit log (recommended). Dangerous commands\n         \
-         (deleting, force-pushing, sudo …) still ask you, and refused ones stay refused.\n  \
+         (recursive deletes, force pushes, hard resets …) still ask you; refused ones\n         \
+         stay refused.\n  \
          ask    ask you before each one.\n  \
          smart  a cheap model approves routine ones and refuses clearly harmful ones; the\n         \
          rest ask you.\n  \

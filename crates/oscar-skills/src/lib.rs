@@ -554,6 +554,53 @@ pub fn lint_installed(skill: &Skill) -> Vec<Lint> {
         .collect()
 }
 
+/// Words a shortened description must not end on ("… when the cache is
+/// cold and.").
+const DANGLING: [&str; 24] = [
+    "a", "an", "the", "and", "or", "but", "of", "to", "for", "with", "without", "in", "on", "at",
+    "by", "from", "via", "as", "when", "if", "that", "into", "its", "their",
+];
+
+/// `text` as a description the lint takes when only its form is off: one
+/// line, ending with '.', at most [`DESCRIPTION_MAX`] characters (cut after
+/// a whole word, never inside one or on a word like "and"). What the words
+/// say (a marketing word, the skill's own name) is left for a person, and
+/// an empty text stays empty.
+pub fn fit_description(text: &str) -> String {
+    let trim_end = |s: &str| {
+        s.trim_end_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '-' | '–' | '—')
+        })
+        .to_string()
+    };
+    let mut body = trim_end(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+    if body.is_empty() {
+        return body;
+    }
+    // Room for the words, with the full stop after them.
+    let room = DESCRIPTION_MAX - 1;
+    let chars: Vec<char> = body.chars().collect();
+    if chars.len() > room {
+        let kept: String = if chars[room] == ' ' {
+            chars[..room].iter().collect()
+        } else {
+            match chars[..room].iter().rposition(|c| *c == ' ') {
+                Some(space) => chars[..space].iter().collect(),
+                // One word longer than the room: cut it there.
+                None => chars[..room].iter().collect(),
+            }
+        };
+        body = trim_end(&kept);
+        while let Some((rest, last)) = body.rsplit_once(' ') {
+            if !DANGLING.contains(&last.to_ascii_lowercase().as_str()) {
+                break;
+            }
+            body = trim_end(rest);
+        }
+    }
+    format!("{body}.")
+}
+
 pub fn fails(skills: &[Skill]) -> bool {
     skills
         .iter()

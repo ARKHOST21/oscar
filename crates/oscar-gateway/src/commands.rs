@@ -278,7 +278,7 @@ const TOPICS: &[(&str, &[&str], &[&str])] = &[
         &[
             "!memory [user|pending] — what I remember; !memory approve|reject <id> decides on memory changes waiting for a yes",
             "!refine [focus] — review our conversation now for memories and skills, and say what I kept",
-            "!proposals — skills I proposed from our work; !accept <id> / !reject <id> to decide",
+            "!proposals — skills I proposed from our work; ✅/❌ on a proposal's notice, or !accept <id> / !reject <id>, decides (!accept <id> --description \"…\" with a description of yours)",
             "!learn <url|path|text> — turn a source into a skill, written at once or proposed (a large one gets reference files)",
             "!skills [list|search <words>|show <name>] — my skills (read only); !reload-skills makes this conversation see new or changed ones",
             "!bundle [name] [prompt] — load a bundle of skills for this message; alone, the bundles",
@@ -565,6 +565,24 @@ fn proposal_ids(tail: Option<&str>) -> bool {
     words.len() == 1 || (words.len() > 1 && words.iter().all(|w| w.starts_with("p-")))
 }
 
+/// `accept`'s words: ids as for `reject`, or one proposal id followed by
+/// `--description <text>` (a description of the person's own for it).
+fn accept_args(tail: Option<&str>) -> bool {
+    let text = tail.unwrap_or("");
+    match text.find("--description") {
+        Some(at) if at > 0 && text[..at].ends_with(char::is_whitespace) => {
+            let ids: Vec<&str> = text[..at]
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|w| !w.is_empty())
+                .collect();
+            // Several ids are still the command (its answer says the
+            // description goes with one).
+            !ids.is_empty() && ids.iter().all(|w| w.starts_with("p-"))
+        }
+        _ => proposal_ids(tail),
+    }
+}
+
 fn model_options(tail: &str) -> bool {
     let mut words = tail.split_whitespace();
     let mut targets = 0;
@@ -653,7 +671,7 @@ pub fn parse(text: &str) -> Option<RoomCommand> {
         "whoami" => RoomCommand::Whoami,
         "proposals" | "proposal" if arg.is_none() => RoomCommand::Proposals,
         // One id, several, or `all`; other words make it chat.
-        "accept" if proposal_ids(tail.as_deref()) => RoomCommand::Accept(tail?),
+        "accept" if accept_args(tail.as_deref()) => RoomCommand::Accept(tail?),
         "reject" if proposal_ids(tail.as_deref()) => RoomCommand::Reject(tail?),
         "rollback" if !extra => RoomCommand::Rollback(arg),
         "kanban" | "board" => {
@@ -909,6 +927,19 @@ mod tests {
             Some(RoomCommand::Reject("p-1,p-2".into()))
         );
         assert_eq!(parse("!accept p-1 and the rest"), None);
+        // One id with a description of the person's own.
+        assert_eq!(
+            parse("!accept p-1 --description \"Clean PHP sessions.\""),
+            Some(RoomCommand::Accept(
+                "p-1 --description \"Clean PHP sessions.\"".into()
+            ))
+        );
+        assert_eq!(
+            parse("!accept p-1 p-2 --description Clean."),
+            Some(RoomCommand::Accept("p-1 p-2 --description Clean.".into())),
+            "the answer says a description goes with one id"
+        );
+        assert_eq!(parse("!accept the --description of it"), None);
         // The skill-approval words.
         assert_eq!(parse("!skills pending"), Some(RoomCommand::Proposals));
         assert_eq!(

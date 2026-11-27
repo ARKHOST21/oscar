@@ -598,6 +598,8 @@ struct Session {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     events: mpsc::UnboundedReceiver<Event>,
+    /// Events read early (while waiting for an echo), handed out first.
+    backlog: std::collections::VecDeque<Event>,
     tools: Arc<std::sync::Mutex<Vec<Value>>>,
     notices: Option<mpsc::UnboundedSender<Value>>,
     stderr: Arc<std::sync::Mutex<String>>,
@@ -642,6 +644,9 @@ impl Session {
             .args(["--input-format", "stream-json"])
             .args(["--output-format", "stream-json"])
             .args(["--verbose", "--include-partial-messages"])
+            // Each user message is echoed once read: a steer is known to be
+            // in before the tool result it must join is released.
+            .arg("--replay-user-messages")
             .args(["--tools", ""])
             .args(["--setting-sources", ""])
             .arg("--disable-slash-commands")
@@ -731,6 +736,7 @@ impl Session {
             child,
             stdin,
             events: rx,
+            backlog: std::collections::VecDeque::new(),
             tools: tool_table,
             notices,
             stderr,
@@ -815,6 +821,16 @@ impl Session {
         sink: &DeltaSink,
     ) -> Result<Completion, ProviderError> {
         let state = std::mem::replace(&mut self.state, State::Idle);
+        tracing::debug!(
+            "claude-code step: {} new message(s) ({}), state {}",
+            new.len(),
+            new.iter().map(|m| key(m)).collect::<Vec<_>>().join(" "),
+            match &state {
+                State::Idle => "idle",
+                State::Running => "running",
+                State::Waiting(_) => "waiting",
+            }
+        );
         let (results, after): (Vec<&Message>, Vec<&Message>) = {
             let n = new.iter().take_while(|m| m.role == Role::Tool).count();
             (new[..n].to_vec(), new[n..].to_vec())
@@ -828,21 +844,12 @@ impl Session {
                             .any(|c| Some(c.id.as_str()) == r.tool_call_id.as_deref())
                     }) =>
             {
-                // The held calls get Oscar's results; a steer rides on the
-                // last one.
+                // The held calls get Oscar's results.
                 let mut answers: HashMap<String, Value> = HashMap::new();
-                let last = results.len() - 1;
-                for (i, r) in results.iter().enumerate() {
-                    let mut text = r.content.clone();
-                    if i == last {
-                        for m in &after {
-                            text.push_str("\n\n");
-                            text.push_str(&m.content);
-                        }
-                    }
+                for r in &results {
                     answers.insert(
                         r.tool_call_id.clone().unwrap_or_default(),
-                        tool_reply(&text, &r.images, false),
+                        tool_reply(&r.content, &r.images, false),
                     );
                 }
                 for c in &calls {
@@ -850,11 +857,32 @@ impl Session {
                         .entry(c.id.clone())
                         .or_insert_with(|| tool_reply("This call did not run.", &[], true));
                 }
-                self.known.extend(new.iter().map(|m| key(m)));
-                self.state = State::Running;
-                let out = self.read_step(label, sink, Some((answers, calls))).await;
-                self.after_step(&out);
-                out
+                if after
+                    .iter()
+                    .all(|m| oscar_core::control::joins_running_turn(&m.content))
+                {
+                    // A steer or a redirect joins the running turn as the
+                    // user's own message (never inside a tool result, which
+                    // Claude rightly distrusts): Claude Code reads it with
+                    // the results.
+                    for m in &after {
+                        tracing::debug!("claude-code: a steer joins the running turn");
+                        self.send(label, &user_turn(&m.content, &m.images)).await?;
+                        self.wait_for_echo(&m.content).await;
+                    }
+                    self.known.extend(new.iter().map(|m| key(m)));
+                    self.state = State::Running;
+                    let out = self.read_step(label, sink, Some((answers, calls))).await;
+                    self.after_step(&out);
+                    out
+                } else {
+                    // A new message after a turn that ended without its
+                    // reply (stopped): that turn closes with its results,
+                    // then the message starts the next one.
+                    self.known.extend(results.iter().map(|m| key(m)));
+                    self.finish_old_turn(label, Some((answers, calls))).await?;
+                    self.new_turn(label, request, Vec::new(), after, sink).await
+                }
             }
             State::Waiting(calls) => {
                 // Oscar went on without these calls: end the old turn first.
@@ -940,6 +968,37 @@ impl Session {
         }
     }
 
+    /// The next event: one read early first, then Claude Code's output.
+    async fn next_event(&mut self) -> Option<Event> {
+        match self.backlog.pop_front() {
+            Some(e) => Some(e),
+            None => self.events.recv().await,
+        }
+    }
+
+    /// Wait (a few seconds at most) until Claude Code echoes the user
+    /// message starting like `text`: then it has it, and a tool result
+    /// released next cannot overtake it. Anything else read meanwhile is
+    /// kept for the step.
+    async fn wait_for_echo(&mut self, text: &str) {
+        let start: String = text.chars().take(60).collect();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let Ok(Some(event)) = tokio::time::timeout(left, self.events.recv()).await else {
+                return;
+            };
+            if let Event::Line(v) = &event
+                && v["type"] == "user"
+                && echoed_text(&v["message"]["content"]).starts_with(&start)
+            {
+                tracing::debug!("claude-code: the steer was echoed");
+                return;
+            }
+            self.backlog.push_back(event);
+        }
+    }
+
     /// End a turn Oscar no longer follows: answer what is held, interrupt,
     /// and read to its end.
     async fn finish_old_turn(
@@ -947,9 +1006,10 @@ impl Session {
         label: &str,
         mut held: Option<(HashMap<String, Value>, Vec<ToolCall>)>,
     ) -> Result<(), ProviderError> {
+        let request_id = format!("interrupt-{}", self.known.len());
         let interrupt = json!({
             "type": "control_request",
-            "request_id": format!("interrupt-{}", self.known.len()),
+            "request_id": request_id,
             "request": {"subtype": "interrupt"},
         });
         for call in std::mem::take(&mut self.held) {
@@ -960,14 +1020,22 @@ impl Session {
             let _ = call.reply.send(reply);
         }
         self.send(label, &interrupt).await?;
-        loop {
-            let event = tokio::time::timeout(Duration::from_secs(120), self.events.recv())
+        // Both the turn's end and the interrupt's answer, in either order
+        // (a turn that ended before the interrupt arrived ends normally;
+        // an idle Claude Code only answers): nothing stale is left for the
+        // next turn to read as its own.
+        let (mut ended, mut acked) = (false, false);
+        while !(ended && acked) {
+            let event = tokio::time::timeout(Duration::from_secs(120), self.next_event())
                 .await
                 .map_err(|_| self.gone(label, "no answer to an interrupt"))?;
             match event {
-                Some(Event::Line(v)) if v["type"] == "result" => {
-                    self.state = State::Idle;
-                    return Ok(());
+                Some(Event::Line(v)) if v["type"] == "result" => ended = true,
+                Some(Event::Line(v))
+                    if v["type"] == "control_response"
+                        && v["response"]["request_id"] == request_id.as_str() =>
+                {
+                    acked = true
                 }
                 Some(Event::Line(_)) => {}
                 Some(Event::Call(call)) => {
@@ -980,6 +1048,8 @@ impl Session {
                 Some(Event::Closed) | None => return Err(self.gone(label, "output ended")),
             }
         }
+        self.state = State::Idle;
+        Ok(())
     }
 
     /// Read events until the step ends: tool calls (the turn waits for
@@ -1009,7 +1079,7 @@ impl Session {
             }
         }
         loop {
-            let Some(event) = self.events.recv().await else {
+            let Some(event) = self.next_event().await else {
                 return Err(self.gone(label, "output ended"));
             };
             let v = match event {
@@ -1117,6 +1187,19 @@ impl Session {
                 _ => {}
             }
         }
+    }
+}
+
+/// The text of an echoed user message (a string, or text blocks).
+fn echoed_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
     }
 }
 

@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo "$$" >> "$D/claude-pids.log"
-emit() { printf '%s\n' "$1"; }
+emit() { printf '%s\n' "$1"; printf 'OUT %s\n' "$1" >> "$D/claude-trace.log"; }
 emit '{"type":"system","subtype":"init","model":"'"$model"'","apiKeySource":"none"}'
 if [ -n "$cfg" ]; then
   json=$(cat "$cfg")
@@ -70,12 +70,24 @@ call() {
   emit '{"type":"stream_event","event":{"type":"message_stop"}}'
   read -r answer <&"${MCP[0]}"
   got=$(printf '%s' "$answer" | sed -E 's/.*"text":"(([^"\\]|\\.)*)".*/\1/' | tr -d '\\"' | head -c 300)
+  # Like Claude Code: a user message sent while the tool ran joins this turn.
+  if read -t 0.5 -r extra; then
+    printf 'IN  %s\n' "$extra" >> "$D/claude-trace.log"
+    case "$extra" in
+      *'"control_request"'*)
+        rid=$(printf '%s' "$extra" | sed -E 's/.*"request_id":"([^"]*)".*/\1/')
+        emit '{"type":"control_response","response":{"subtype":"success","request_id":"'"$rid"'","response":{"still_queued":[]}}}' ;;
+      *) got="$got / also: $(printf '%s' "$extra" | sed -E 's/.*"content":"(([^"\\]|\\.)*)".*/\1/' | tr -d '\\"' | tail -c 80)" ;;
+    esac
+  fi
 }
 while read -r line; do
+  printf 'IN  %s\n' "$line" >> "$D/claude-trace.log"
   case "$line" in
-    *control_request*interrupt*)
-      emit '{"type":"control_response","response":{"subtype":"success"}}'
-      emit '{"type":"result","subtype":"error_during_execution","is_error":true}'
+    *'"control_request"'*)
+      # Like Claude Code when no turn runs: an answer, no result.
+      rid=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]*)".*/\1/')
+      emit '{"type":"control_response","response":{"subtype":"success","request_id":"'"$rid"'","response":{"still_queued":[]}}}'
       continue ;;
   esac
   turn=$((turn+1))
@@ -83,6 +95,7 @@ while read -r line; do
   case "$text" in
     *"read the file"*) call read_file '{"path":"a.txt"}'; say "turn $turn, the file says: $got" ;;
     *"write the file"*) call write_file '{"path":"b.txt","content":"x"}'; say "turn $turn, writing said: $got" ;;
+    *"run the slow command"*) call bash '{"command":"sleep 20; echo slow-done"}'; say "turn $turn, slow said: $got" ;;
     *"hit the limit"*)
       emit '{"type":"assistant","message":{"content":[{"type":"text","text":"You have hit your limit · resets 5pm"}]},"error":"rate_limit"}'
       emit '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your limit · resets 5pm"}' ;;
@@ -677,4 +690,109 @@ fn real_claude_code_in_matrix() {
     );
     assert!(say("!model claude-code:sonnet").contains("claude-code:sonnet"));
     assert!(say("What was the code word? Just the word.").contains("KIWI-3"));
+}
+
+#[test]
+fn a_message_after_a_stop_reaches_claude_as_the_users_own() {
+    // After /stop cut a running tool, the next message must start a new turn
+    // as the user's message, never ride inside the stopped tool's result
+    // (Claude rightly ignores instructions found in tool output).
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("cc-stop-then");
+    let claude = fake_claude(&dir);
+    let mut env = env_for(&claude);
+    env.extend([
+        ("TELEGRAM_BOT_TOKEN", TOKEN.to_string()),
+        ("TELEGRAM_API_URL", api.url.clone()),
+        ("TELEGRAM_ALLOWED_USERS", YURI.to_string()),
+        ("TELEGRAM_POLL_TIMEOUT", "1".to_string()),
+        ("OSCAR_APPROVE", "auto".to_string()),
+    ]);
+    let gw = spawn(
+        &dir,
+        "http://127.0.0.1:9/unused",
+        &env,
+        &["telegram", "serve"],
+    );
+    let first = ask(&api, YURI, YURI, "hello");
+    let pid = first
+        .split("process ")
+        .nth(1)
+        .unwrap()
+        .split(':')
+        .next()
+        .unwrap()
+        .to_string();
+    api.push_text(YURI, YURI, "run the slow command");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(ask(&api, YURI, YURI, "/stop"), "Stopped.");
+    let before = replies(&api, YURI).len();
+    api.push_text(YURI, YURI, "Say ALIVE.");
+    let deadline = Instant::now() + WAIT;
+    let after = loop {
+        let now = replies(&api, YURI);
+        if now.len() > before {
+            break now[before].text.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no reply after the stop; log:\n{}\ntrace:\n{}",
+            gw.log(),
+            log(&claude, "claude-trace.log")
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(
+        after.starts_with(&format!("turn 3, process {pid}: Say ALIVE")),
+        "a new turn with the user's own words, in the same process: {after}"
+    );
+}
+
+#[test]
+fn a_steer_joins_the_running_turn_as_the_users_own_message() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("cc-steer");
+    let claude = fake_claude(&dir);
+    let mut env = env_for(&claude);
+    env.extend([
+        ("TELEGRAM_BOT_TOKEN", TOKEN.to_string()),
+        ("TELEGRAM_API_URL", api.url.clone()),
+        ("TELEGRAM_ALLOWED_USERS", YURI.to_string()),
+        ("TELEGRAM_POLL_TIMEOUT", "1".to_string()),
+        ("OSCAR_APPROVE", "auto".to_string()),
+    ]);
+    let gw = spawn(
+        &dir,
+        "http://127.0.0.1:9/unused",
+        &env,
+        &["telegram", "serve"],
+    );
+    let before = replies(&api, YURI).len();
+    api.push_text(YURI, YURI, "run the slow command");
+    std::thread::sleep(Duration::from_secs(3));
+    api.push_text(YURI, YURI, "/steer also say STEER-OK");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let reply = loop {
+        let now: Vec<String> = replies(&api, YURI)
+            .into_iter()
+            .skip(before)
+            .map(|s| s.text)
+            .filter(|t| t.starts_with("turn"))
+            .collect();
+        if let Some(r) = now.first() {
+            break r.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no reply; log:\n{}\ntrace:\n{}",
+            gw.log(),
+            log(&claude, "claude-trace.log")
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(
+        reply.contains("STEER-OK"),
+        "the steer reached Claude as a user message in the same turn: {reply}\ntrace:\n{}",
+        log(&claude, "claude-trace.log")
+    );
 }

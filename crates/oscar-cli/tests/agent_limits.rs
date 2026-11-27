@@ -173,8 +173,14 @@ fn compress_in_a_chat_summarises_and_the_summary_carries_on() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
+    // Messages long enough that a summary is shorter than they are (a
+    // summary that is not is left unapplied: see oscar-core's limits tests).
     for word in ["one", "two", "three", "four", "five", "six"] {
-        assert_eq!(ask(word), format!("echo: {word}"));
+        let text = format!(
+            "{word} {}",
+            "and some more words to make it long ".repeat(12)
+        );
+        assert_eq!(ask(&text), format!("echo: {}", text.trim()));
     }
     let reply = ask("/compress keep the release names");
     assert!(reply.contains("Compressed the conversation"), "{reply}");

@@ -87,6 +87,7 @@ pub fn session_lines(
     store: &Store,
     session: &str,
     context: Option<(u64, Option<u64>)>,
+    plan: bool,
 ) -> Result<Vec<String>> {
     let mut lines = Vec::new();
     let info = store
@@ -165,6 +166,8 @@ pub fn session_lines(
         )
     } else if unpriced.is_empty() {
         "Cost: nothing yet".into()
+    } else if plan {
+        "Cost: none per token: included in your Claude plan, whose usage limits apply".into()
     } else {
         format!("Cost: unknown (no price for {})", unpriced.join(", "))
     });
@@ -309,9 +312,8 @@ pub async fn chat_report(
     context: Option<(u64, Option<u64>)>,
 ) -> String {
     let mut lines = match store.lock() {
-        Ok(store) => {
-            session_lines(&store, session, context).unwrap_or_else(|e| vec![e.to_string()])
-        }
+        Ok(store) => session_lines(&store, session, context, on_claude_plan(settings))
+            .unwrap_or_else(|e| vec![e.to_string()]),
         Err(_) => vec!["usage: the session store is busy".into()],
     };
     lines.extend(account_lines(home, settings, false).await);
@@ -346,15 +348,11 @@ pub async fn run(home: &Path, settings: &Settings, args: UsageArgs) -> Result<()
         println!("No sessions yet.");
     } else {
         let history = store.messages(&session).unwrap_or_default();
-        let window = settings.model_id().and_then(|model| {
-            settings
-                .target()
-                .ok()
-                .and_then(|t| crate::failover::context_window(settings, &t))
-                .or_else(|| oscar_providers::limits::known(model).context)
-        });
+        let window = settings
+            .model_id()
+            .and_then(|model| window_of(home, settings, model));
         let context = Some((oscar_core::estimate_tokens(&history), window));
-        for line in session_lines(&store, &session, context)? {
+        for line in session_lines(&store, &session, context, on_claude_plan(settings))? {
             println!("{}", crate::visible_inline(&line));
         }
     }
@@ -364,9 +362,85 @@ pub async fn run(home: &Path, settings: &Settings, args: UsageArgs) -> Result<()
     Ok(())
 }
 
+/// Whether `settings` run on the user's own Claude plan (Claude Code).
+fn on_claude_plan(settings: &crate::config::Settings) -> bool {
+    settings
+        .provider_id()
+        .is_some_and(|p| p.id() == oscar_providers::claude_code::ID)
+}
+
+/// The cost part of a usage line: never "$0" for turns that had no price.
+pub(crate) fn cost_words(settings: &crate::config::Settings, cost: f64, unpriced: u64) -> String {
+    if cost == 0.0 && on_claude_plan(settings) {
+        return "no per-token cost (your Claude plan)".into();
+    }
+    if cost == 0.0 && unpriced > 0 {
+        return "cost unknown (no price for these turns)".into();
+    }
+    format!(
+        "cost {}{}",
+        oscar_core::format_usd(cost),
+        if unpriced > 0 {
+            " (some turns have no price)"
+        } else {
+            ""
+        }
+    )
+}
+
+/// A model's window as the catalogues tell it: the provider's own list,
+/// models.dev, then the family (Claude Code's aliases as today's models).
+fn window_of(home: &Path, settings: &Settings, model: &str) -> Option<u64> {
+    let model = if on_claude_plan(settings) {
+        oscar_providers::claude_code::canonical(model)
+    } else {
+        model.to_string()
+    };
+    settings
+        .target()
+        .ok()
+        .and_then(|t| crate::failover::context_window(settings, &t))
+        .or_else(|| crate::catalogue::lookup(home, settings, &model).and_then(|(_, e)| e.context))
+        .or_else(|| oscar_providers::limits::known(&model).context)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings_of(provider: &str) -> Settings {
+        let dir = oscar_testkit::TempDir::new("usage-settings");
+        let flags = crate::config::Flags {
+            provider: Some(provider.into()),
+            model: Some("m".into()),
+            base_url: None,
+        };
+        let env = |k: &str| (k == "OPENAI_API_KEY").then(|| "x".to_string());
+        Settings::resolve(
+            &dir,
+            &flags,
+            &env,
+            None,
+            &crate::config::Credentials::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn unpriced_turns_never_cost_nothing() {
+        let api = settings_of("openai-compatible");
+        assert_eq!(
+            cost_words(&api, 0.0, 3),
+            "cost unknown (no price for these turns)"
+        );
+        assert_eq!(cost_words(&api, 0.25, 0), "cost $0.25");
+        assert!(cost_words(&api, 0.25, 2).ends_with("(some turns have no price)"));
+        let plan = settings_of("claude-code");
+        assert_eq!(
+            cost_words(&plan, 0.0, 3),
+            "no per-token cost (your Claude plan)"
+        );
+    }
 
     #[test]
     fn numbers_and_durations_read_well() {
@@ -404,7 +478,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let lines = session_lines(&store, "s-usage", Some((50_000, Some(200_000)))).unwrap();
+        let lines = session_lines(&store, "s-usage", Some((50_000, Some(200_000))), false).unwrap();
         let text = lines.join("\n");
         assert!(
             text.contains("Context: about 50,000 of 200,000 tokens (25%)"),
@@ -417,7 +491,9 @@ mod tests {
         assert!(text.contains("input $"), "{text}");
         assert!(text.contains("cache reads $"), "{text}");
         assert!(text.contains("unknown for some-unknown-model-x"), "{text}");
-        let none = session_lines(&store, "s-usage", None).unwrap().join("\n");
+        let none = session_lines(&store, "s-usage", None, false)
+            .unwrap()
+            .join("\n");
         assert!(none.contains("Context: unknown"), "{none}");
     }
 }

@@ -297,6 +297,9 @@ pub struct CompressReport {
     pub replaced: usize,
     pub tokens_before: u64,
     pub tokens_after: u64,
+    /// A summary was written but came out no shorter than the messages it
+    /// would replace, so the conversation was left as it was.
+    pub not_smaller: bool,
     /// Tokens the summary cost.
     pub usage: Usage,
 }
@@ -2408,6 +2411,28 @@ where
             self.summarize(&middle, focus, turn, trigger).await
         };
         self.summary_failed = summary.is_err();
+        // A summary no shorter than what it replaces is not applied: asked
+        // for, the conversation stays as it was; automatic, long tool
+        // outputs are shortened instead.
+        let summary = match summary {
+            Ok((text, model)) => {
+                let view = compress::summary_message(&text, replaced, latest.as_deref());
+                let new = compress::estimate_tokens(std::slice::from_ref(&view));
+                let old = compress::estimate_tokens(&middle);
+                if new < old {
+                    Ok((text, model))
+                } else if why == Squeeze::Manual {
+                    report.not_smaller = true;
+                    report.tokens_after = before;
+                    return Some(report);
+                } else {
+                    Err(format!(
+                        "the summary ({new} tokens) was no shorter than what it replaced ({old})"
+                    ))
+                }
+            }
+            Err(e) => Err(e),
+        };
         match summary {
             Ok((summary, model)) => {
                 let view = compress::summary_message(&summary, replaced, latest.as_deref());

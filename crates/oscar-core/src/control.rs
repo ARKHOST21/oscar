@@ -392,6 +392,13 @@ pub fn steer_message(text: &str) -> String {
     )
 }
 
+/// Whether `text` is a user message that joins a turn already running (a
+/// steer or a redirect, worded as above) rather than starting a new one.
+pub fn joins_running_turn(text: &str) -> bool {
+    text.starts_with("[The user interrupted you")
+        || text.starts_with("[A message from the user arrived while you were working")
+}
+
 /// Notes for the model that are not the user's words.
 pub fn notes_message(notes: &[String]) -> String {
     let mut out = String::from("[Oscar:");

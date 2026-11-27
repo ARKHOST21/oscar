@@ -943,6 +943,13 @@ pub fn fast_command(arg: Option<&str>, on: bool, target: Option<&Target>) -> (bo
 
 /// One line about a compression, for the chats and the gateways.
 pub fn compress_note(report: &oscar_core::CompressReport) -> String {
+    if report.not_smaller {
+        return format!(
+            "Left the conversation as it was: a summary came out no shorter than the messages it \
+             would replace (about {} tokens now).",
+            report.tokens_before
+        );
+    }
     if !report.compressed {
         return format!(
             "Nothing to compress yet: the conversation is short (about {} tokens).",
@@ -1066,6 +1073,13 @@ mod tests {
             ..Default::default()
         };
         assert!(compress_note(&report).starts_with("Nothing to compress"));
+        report.not_smaller = true;
+        assert!(
+            compress_note(&report).contains("no shorter"),
+            "{}",
+            compress_note(&report)
+        );
+        report.not_smaller = false;
         report.compressed = true;
         report.summarized = true;
         report.replaced = 40;

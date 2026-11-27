@@ -2747,23 +2747,19 @@ impl ChatHandler {
             RoomCommand::Usage => {
                 let (prompt, completion, cached, cost, unknown) =
                     store()?.usage_totals(session).map_err(db_err)?;
+                let current = self.room_current(inbound, model);
                 let head = format!(
-                    "This conversation: {prompt} prompt + {completion} completion tokens ({cached} cached), cost {}{}",
-                    oscar_core::format_usd(cost),
-                    if unknown > 0 {
-                        " (some turns have no price)"
-                    } else {
-                        ""
-                    }
+                    "This conversation: {prompt} prompt + {completion} completion tokens ({cached} cached), {}",
+                    crate::usage_cmd::cost_words(&current, cost, unknown)
                 );
                 // The split, the context and the account (see `usage_cmd`).
-                let current = self.room_current(inbound, model);
                 let history = store()?.messages(session).unwrap_or_default();
-                let window = current
-                    .target()
-                    .ok()
-                    .and_then(|t| crate::failover::context_window(&current, &t))
-                    .or_else(|| oscar_providers::limits::known(model).context);
+                // The window the agent itself works with: the room's model
+                // through the same tuning (a setting, a learned window, the
+                // provider's list, the catalogue, the family).
+                let mut room_cfg = self.shared.main_cfg();
+                room_cfg.settings = current.clone();
+                let window = Some(crate::tuning::Tuning::load(&room_cfg, model).context_window);
                 let context = Some((oscar_core::estimate_tokens(&history), window));
                 let report = crate::usage_cmd::chat_report(
                     &cfg.home,

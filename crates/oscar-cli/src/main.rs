@@ -3123,19 +3123,24 @@ fn slash_command(
             let store = store.lock().unwrap();
             let (p, c, cached, cost, unknown) = store.usage_totals(session)?;
             let _ = writeln!(out, "prompt {p}, completion {c}, cached {cached}");
-            if unknown > 0 {
-                let _ = writeln!(
-                    out,
-                    "cost {} (unknown for {unknown} turn(s): no price for this model)",
-                    oscar_core::format_usd(cost)
-                );
-            } else {
-                let _ = writeln!(out, "cost {}", oscar_core::format_usd(cost));
-            }
-            // The split, the duration and the context (see `usage_cmd`).
+            let _ = writeln!(
+                out,
+                "{}",
+                usage_cmd::cost_words(&cfg.settings, cost, unknown)
+            );
+            // The split, the duration and the context (see `usage_cmd`):
+            // the window the agent works with.
             let history = store.messages(session).unwrap_or_default();
-            let context = Some((oscar_core::estimate_tokens(&history), None));
-            for line in usage_cmd::session_lines(&store, session, context)? {
+            let window = cfg
+                .settings
+                .model_id()
+                .map(|model| tuning::Tuning::load(cfg, model).context_window);
+            let context = Some((oscar_core::estimate_tokens(&history), window));
+            let plan = cfg
+                .settings
+                .provider_id()
+                .is_some_and(|p| p.id() == oscar_providers::claude_code::ID);
+            for line in usage_cmd::session_lines(&store, session, context, plan)? {
                 let _ = writeln!(out, "{}", visible_inline(&line));
             }
             out.pop();

@@ -7,6 +7,31 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.25] - 2026-11-27
+
+### Fixed
+- Claude Code as the model: a message sent after `/stop` (or `!stop`) cut
+  a running tool short reaches Claude as your own new message. It used to
+  ride inside the stopped tool's result, where Claude rightly ignored it as
+  untrusted text. A steer (`/steer`, `!steer`) joins the running turn the
+  same way, as your message rather than tool output.
+- `/compress` and `!compress` no longer make a conversation bigger: a
+  summary that comes out no shorter than the messages it would replace is
+  not applied (the chats say the conversation was left as it was), and an
+  automatic compaction then shortens long tool outputs instead.
+- A memory entry saved with blank lines inside says so in the tool's reply
+  (they are saved as single line breaks, since a blank line separates
+  entries), so the model no longer tells you the blank lines were kept.
+- `/usage`, `!usage` and `oscar usage` never show a cost of `$0.0000` for
+  turns that had no price: they say the cost is unknown, and with Claude
+  Code that there is no per-token cost (your Claude plan). Their context
+  line uses the window the agent itself works with (your setting, a learned
+  window, the provider's list, the catalogue), instead of saying "window
+  unknown" for models whose provider list states none.
+- `!memory` and `/memory` say "Nothing saved in MEMORY.md yet" instead of
+  "(empty)", and point to the other file when it has entries (a fact about
+  you is kept in USER.md: `!memory user`).
+
 ## [0.1.24] - 2026-11-27
 
 ### Fixed
@@ -713,7 +738,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.24...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.25...main
+[0.1.25]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.24...v0.1.25
 [0.1.24]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.23...v0.1.24
 [0.1.23]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.22...v0.1.23
 [0.1.22]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.21...v0.1.22

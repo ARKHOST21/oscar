@@ -126,7 +126,7 @@ pub fn command(home: &Path, arg: &str, prefix: &str) -> String {
                 Err(e) => return format!("memory: {e}"),
             };
             let mut out = if entries.is_empty() {
-                "(empty)".to_string()
+                format!("Nothing saved in {} yet.", scope.file_name())
             } else {
                 entries
                     .iter()
@@ -135,6 +135,20 @@ pub fn command(home: &Path, arg: &str, prefix: &str) -> String {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
+            // The other file: notes and the user's profile are kept apart,
+            // and a fact about the user is in the profile.
+            let (other, how) = match scope {
+                Scope::Memory => (Scope::User, format!("{prefix}memory user")),
+                Scope::User => (Scope::Memory, format!("{prefix}memory")),
+            };
+            let others = store.load(other).map(|e| e.len()).unwrap_or(0);
+            if others > 0 {
+                out.push_str(&format!(
+                    "\n({} has {others} entr{}: {how})",
+                    other.file_name(),
+                    if others == 1 { "y" } else { "ies" }
+                ));
+            }
             let waiting = store.pending().len();
             if waiting > 0 {
                 out.push_str(&format!(
@@ -244,6 +258,23 @@ mod tests {
         }
         // The oldest are forgotten, bounded.
         assert!(snapshots.get_or_make("conv-a", || "remade".into()) == "remade");
+    }
+
+    #[test]
+    fn the_listing_says_when_a_file_is_empty_and_points_to_the_other() {
+        let dir = home("listing");
+        assert_eq!(command(&dir, "", "!"), "Nothing saved in MEMORY.md yet.");
+        store(&dir).add(Scope::User, "dog is called Max").unwrap();
+        let notes = command(&dir, "", "!");
+        assert!(
+            notes.starts_with("Nothing saved in MEMORY.md yet."),
+            "{notes}"
+        );
+        assert!(
+            notes.contains("USER.md has 1 entry: !memory user"),
+            "{notes}"
+        );
+        assert!(command(&dir, "user", "!").contains("0. dog is called Max"));
     }
 
     #[test]

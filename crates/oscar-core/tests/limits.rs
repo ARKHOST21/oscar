@@ -606,6 +606,34 @@ async fn a_plain_refusal_on_a_long_conversation_is_taken_for_an_overflow() {
 }
 
 #[tokio::test]
+async fn a_summary_no_shorter_than_what_it_replaces_is_not_applied() {
+    // Short exchanges summarised at length: compressing would make the
+    // conversation bigger, so it is left as it was.
+    let wordy: Step = Box::new(|_| {
+        Ok(done(
+            Message::assistant(
+                format!("- {}", "a long summary line ".repeat(400)),
+                Vec::new(),
+            ),
+            StopReason::EndTurn,
+        ))
+    });
+    let (script, _) = Script::new(vec![wordy]);
+    let (built, _) = agent(script);
+    let mut agent = built.with_compression(CompressionPolicy::for_window(1_000_000));
+    let mut short = Vec::new();
+    for i in 0..8 {
+        short.push(Message::user(format!("q{i}")));
+        short.push(Message::assistant(format!("a{i}"), Vec::new()));
+    }
+    agent.set_history(short.clone());
+    let report = agent.compress_now(None, None).await;
+    assert!(report.not_smaller, "{report:?}");
+    assert!(!report.compressed);
+    assert_eq!(agent.history().to_vec(), short, "left as it was");
+}
+
+#[tokio::test]
 async fn compress_now_works_on_demand_with_a_focus() {
     let summarise: Step = Box::new(|r| {
         assert!(r.messages[1].content.contains("the database migration"));

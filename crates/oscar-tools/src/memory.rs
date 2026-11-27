@@ -321,9 +321,10 @@ impl MemoryStore {
                     entries.push(entry);
                     applied.indexes.push(entries.len() - 1);
                     applied.notes.push(format!(
-                        "added to {} as entry {}",
+                        "added to {} as entry {}{}",
                         scope.file_name(),
-                        entries.len() - 1
+                        entries.len() - 1,
+                        joined_note(text)
                     ));
                 }
                 Op::Replace { target, text, .. } => {
@@ -347,9 +348,11 @@ impl MemoryStore {
                     }
                     entries[i] = entry;
                     applied.indexes.push(i);
-                    applied
-                        .notes
-                        .push(format!("replaced entry {i} of {}", scope.file_name()));
+                    applied.notes.push(format!(
+                        "replaced entry {i} of {}{}",
+                        scope.file_name(),
+                        joined_note(text)
+                    ));
                 }
                 Op::Remove { target, .. } => {
                     let i = find(entries, target).map_err(fail)?;
@@ -707,6 +710,16 @@ fn find(entries: &[String], target: &Target) -> Result<usize, String> {
     }
 }
 
+/// Said when an entry had blank lines inside, so the model does not tell
+/// the user they were kept.
+fn joined_note(text: &str) -> &'static str {
+    if text.trim().lines().any(|l| l.trim().is_empty()) {
+        " (its blank lines were saved as single line breaks: a blank line separates entries)"
+    } else {
+        ""
+    }
+}
+
 /// An entry's lines with the blank ones left out: entries are separated by
 /// a blank line in their file, so a blank line inside one would split it
 /// into two on the next load and shift every index after it.
@@ -878,6 +891,17 @@ mod tests {
         let entries = s.load(Scope::Memory).unwrap();
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[1], "a\nb");
+        let said = s
+            .apply(&[Op::Add {
+                scope: Scope::Memory,
+                text: "one\n\ntwo".into(),
+            }])
+            .unwrap();
+        assert!(
+            said.notes.join(" ").contains("single line breaks"),
+            "{:?}",
+            said.notes
+        );
     }
 
     #[test]

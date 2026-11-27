@@ -1195,7 +1195,7 @@ impl oscar_dashboard::Backend for DashBackend {
                 "kind": match p.kind { oscar_learn::Kind::Create => "create", oscar_learn::Kind::Patch { .. } => "patch" },
                 "name": p.name,
                 "description": mask_text(&p.description),
-                "scores": format!("{:?}", p.scores),
+                "scores": scores_text(&p.scores),
             })).collect::<Vec<_>>()
         }))
     }
@@ -1209,9 +1209,16 @@ impl oscar_dashboard::Backend for DashBackend {
             "kind": match p.kind { oscar_learn::Kind::Create => "create", oscar_learn::Kind::Patch { .. } => "patch" },
             "name": p.name,
             "description": mask_text(&p.description),
-            "scores": format!("{:?}", p.scores),
+            "scores": scores_text(&p.scores),
             "rationale": mask_text(&p.rationale),
             "diff": mask_text(&p.diff),
+            // All a new skill would write, so it is never accepted unseen.
+            "body": mask_text(&p.body),
+            "files": p.files.iter().map(|f| json!({
+                "path": f.path,
+                "content": mask_text(&f.content),
+            })).collect::<Vec<_>>(),
+            "overlaps": p.overlaps,
         }))
     }
 
@@ -1489,6 +1496,18 @@ impl oscar_dashboard::Backend for DashBackend {
             }),
         })
     }
+}
+
+/// A proposal's scores in words (`reusability 4 · generality 4 · …`);
+/// empty for one made by hand, which carries none.
+fn scores_text(s: &oscar_learn::Scores) -> String {
+    if *s == oscar_learn::Scores::default() {
+        return String::new();
+    }
+    format!(
+        "reusability {} · generality {} · verifiability {} · novelty {} (of 5)",
+        s.reusability, s.generality, s.verifiability, s.novelty
+    )
 }
 
 #[cfg(test)]

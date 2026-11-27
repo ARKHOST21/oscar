@@ -184,7 +184,7 @@ starts from the first event (or after the one named in `Last-Event-ID` or
 | `tool.completed` | `tool`, `ok` |
 | `tool.output` | `tool`, `ok`, `preview`: what it returned, cut to 500 characters |
 | `tool.refused` | `tool`, `code`: refused by policy or an approval |
-| `approval.request` | `request_id`, `tool`, `reason`, `detail`, `dangerous`, `offer_session` |
+| `approval.request` | `request_id`, `tool`, `reason`, `detail` (the whole command, secrets masked; past 64,000 characters cut, and `detail_cut` is true), `detail_chars`, `detail_cut`, `dangerous`, `offer_session` |
 | `approval.resolved` | `request_id`, `decision` (`allow`, `allow_session`, `deny`), `by` (`api`, `timeout`, `run`) |
 | `clarify.request` | `request_id`, `questions` (`question`, `choices`, `multi_select`) |
 | `clarify.resolved` | `request_id`, `by` |
@@ -310,7 +310,10 @@ command `oscar`, argument `acp`.
   are asked; in `smart` mode the reviewer model decides routine ones first;
   in `never` mode nothing is asked and everything that needs approval is
   refused. Allow and deny rules apply before any of that. An editor that cannot answer (an error, no answer in
-  10 minutes) gets the call refused.
+  10 minutes) gets the call refused. The question carries the whole command
+  (secrets masked; past 64,000 characters it says it is cut and how long
+  the whole is), and its title, the command's first line, ends in "…" when
+  more lines follow.
 - **Cancel** stops the turn at once; open tool items are marked failed and a
   permission question still open is dropped. The next prompt continues from
   the stored transcript.

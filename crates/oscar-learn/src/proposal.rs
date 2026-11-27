@@ -39,6 +39,11 @@ pub struct Proposal {
     /// Where it came from: `review` (the background review) or `learn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// A read-only skill (built in, a plugin's or a project's) this new
+    /// skill is close to: it is never written at once, it waits for the
+    /// user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlaps: Option<String>,
 }
 
 /// One supporting file of a proposed skill.

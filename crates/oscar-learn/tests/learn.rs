@@ -97,6 +97,140 @@ fn near_duplicate_becomes_a_patch_not_a_new_skill() {
     assert!(proposal.diff.contains("+ "));
 }
 
+/// A built-in skill, as the binary ships it: read-only for Oscar.
+fn bundled(dir: &std::path::Path, name: &str, description: &str) {
+    let folder = dir.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        format!(
+            "---\nname: {name}\ndescription: {description}\nversion: 1.0.0\nauthor: Oscar\n---\n\n\
+             # {name}\n\n## When to Use\n- always\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// The duplicate check aims only at skills Oscar may change: a near-duplicate
+/// of a built-in skill is a new skill that waits for the user, saying so; a
+/// changeable one still gets the text when a built-in one is closer; a
+/// locked one stops it.
+#[test]
+fn a_near_duplicate_oscar_may_not_change_is_never_patched() {
+    let dir = tmp("dupe-readonly");
+    let (built_in, user) = (dir.join("bundled"), dir.join("skills"));
+    // The same words as the review's skill: as close as can be.
+    bundled(
+        &built_in,
+        "runbook-production",
+        "Run the deploy checklist for production.",
+    );
+    let lib = Library::with_bundled(&built_in, &user);
+    let review = || {
+        parse(&review_json(
+            (5, 4, 5, 3),
+            "deploy-runbook-production",
+            "Run the deploy checklist for production.",
+            "## Production notes\n\n- drain first\n",
+        ))
+        .unwrap()
+    };
+
+    // Only the built-in skill is close: a separate skill, flagged.
+    let proposal = to_proposal(&review(), &lib).expect("proposal");
+    assert!(matches!(proposal.kind, Kind::Create), "{:?}", proposal.kind);
+    assert_eq!(proposal.name, "deploy-runbook-production");
+    assert_eq!(proposal.overlaps.as_deref(), Some("runbook-production"));
+    assert!(
+        proposal.rationale.starts_with(
+            "Close to the read-only skill `runbook-production` (Run the deploy checklist for \
+             production), so this would be a separate skill; it waits for your yes."
+        ),
+        "{}",
+        proposal.rationale
+    );
+    assert!(proposal.rationale.ends_with("recurring deploy procedure"));
+    // Kept with the proposal, and read back.
+    let store = ProposalStore::new(dir.join("proposals"));
+    store.save(&proposal).unwrap();
+    assert_eq!(
+        store.load(&proposal.id).unwrap().overlaps.as_deref(),
+        Some("runbook-production")
+    );
+
+    // A skill of the user's folder close enough (if less close than the
+    // built-in one) gets the text.
+    lib.create(&skill(
+        "deploy-runbook",
+        "Run the deploy checklist for staging.",
+        "# Deploy\n\n## When to Use\n- staging deploys\n",
+        Origin::Agent,
+    ))
+    .unwrap();
+    let proposal = to_proposal(&review(), &lib).expect("proposal");
+    assert!(matches!(proposal.kind, Kind::Patch { .. }));
+    assert_eq!(proposal.name, "deploy-runbook");
+    assert!(proposal.body.contains("staging deploys") && proposal.body.contains("drain first"));
+    assert_eq!(proposal.overlaps, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The closest skill is locked: not the review's to change, nor to copy.
+#[test]
+fn a_locked_near_duplicate_means_no_proposal() {
+    let dir = tmp("dupe-locked");
+    let lib = Library::new(dir.join("skills"));
+    lib.create(&skill(
+        "deploy-runbook",
+        "Run the deploy checklist for staging.",
+        "# Deploy\n\n## When to Use\n- staging deploys\n",
+        Origin::User,
+    ))
+    .unwrap();
+    lib.set_flags(
+        "deploy-runbook",
+        oscar_skills::Flags {
+            locked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let review = parse(&review_json(
+        (5, 4, 5, 3),
+        "deploy-runbook-production",
+        "Run the deploy checklist for production.",
+        "## Production notes\n\n- drain first\n",
+    ))
+    .unwrap();
+    assert!(to_proposal(&review, &lib).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Far from every skill: a new skill as before, nothing flagged.
+#[test]
+fn a_new_skill_far_from_the_others_is_not_flagged() {
+    let dir = tmp("dupe-far");
+    let (built_in, user) = (dir.join("bundled"), dir.join("skills"));
+    bundled(
+        &built_in,
+        "systematic-debugging",
+        "Find the root cause with a tight repro.",
+    );
+    let lib = Library::with_bundled(&built_in, &user);
+    let review = parse(&review_json(
+        (5, 4, 5, 3),
+        "deploy-runbook-production",
+        "Run the deploy checklist for production.",
+        "## Production notes\n\n- drain first\n",
+    ))
+    .unwrap();
+    let proposal = to_proposal(&review, &lib).expect("proposal");
+    assert!(matches!(proposal.kind, Kind::Create));
+    assert_eq!(proposal.overlaps, None);
+    assert_eq!(proposal.rationale, "recurring deploy procedure");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_new_skills_description_is_fitted_so_accepting_never_fails_on_its_form() {
     let dir = tmp("fitted");

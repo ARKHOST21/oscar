@@ -3989,6 +3989,50 @@ async fn learn(cfg: &Cfg, source: &str, apply_now: bool) -> Result<()> {
     Ok(())
 }
 
+/// A proposal in full for the terminal (`oscar proposals show`): what it
+/// is and why, its scores, then all it would write (a new skill's text and
+/// its files, or an update's diff) and how to decide. Model text has its
+/// control characters escaped.
+fn proposal_in_full(p: &oscar_learn::Proposal) -> String {
+    let (what, change) = match p.kind {
+        oscar_learn::Kind::Create => ("new skill", &p.body),
+        oscar_learn::Kind::Patch { .. } => ("update to", &p.diff),
+    };
+    let mut out = format!(
+        "{} · {what} {}\n{}\n",
+        p.id,
+        visible_inline(&p.name),
+        visible_inline(&p.description)
+    );
+    if !p.rationale.trim().is_empty() {
+        out.push_str(&format!("Why: {}\n", visible_inline(&p.rationale)));
+    }
+    // Proposals made by hand (`/learn`, the model's skill_create) carry none.
+    let s = p.scores;
+    if s != oscar_learn::Scores::default() {
+        out.push_str(&format!(
+            "Scores: reusability {}, generality {}, verifiability {}, novelty {} (of 5)\n",
+            s.reusability, s.generality, s.verifiability, s.novelty
+        ));
+    }
+    out.push('\n');
+    out.push_str(visible(change.trim_end()).trim_end());
+    out.push('\n');
+    for file in &p.files {
+        out.push_str(&format!(
+            "\n── {} ──\n{}\n",
+            visible_inline(&file.path),
+            visible(file.content.trim_end()).trim_end()
+        ));
+    }
+    out.push_str(&format!(
+        "\nAccept it with `oscar proposals accept {id}`, reject it with `oscar proposals reject \
+         {id}`.\n",
+        id = p.id
+    ));
+    out
+}
+
 fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
     let store = proposals_store(cfg);
     let lib = library(cfg);
@@ -3996,25 +4040,20 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
         ProposalsCmd::List => {
             for p in store.list().map_err(|e| anyhow!(e))? {
                 let kind = match p.kind {
-                    oscar_learn::Kind::Create => "create",
-                    oscar_learn::Kind::Patch { .. } => "patch",
+                    oscar_learn::Kind::Create => "new   ",
+                    oscar_learn::Kind::Patch { .. } => "update",
                 };
                 println!(
-                    "{}  {}  {}  {:?}",
+                    "{}  {kind}  {}  {}",
                     p.id,
-                    kind,
                     visible_inline(&p.name),
-                    p.scores
+                    visible_inline(&p.description)
                 );
             }
         }
         ProposalsCmd::Show { id } => {
             let p = store.load(&id).map_err(|e| anyhow!(e))?;
-            println!(
-                "id: {}\nkind: {:?}\nname: {}\ndescription: {}",
-                p.id, p.kind, p.name, p.description
-            );
-            println!("scores: {:?}\n\n{}", p.scores, p.diff);
+            print!("{}", proposal_in_full(&p));
         }
         ProposalsCmd::Accept { ids, description } => {
             let ids = learning::proposal_ids(&store, &ids.join(" ")).map_err(|e| anyhow!(e))?;

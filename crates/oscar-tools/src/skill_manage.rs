@@ -265,6 +265,7 @@ impl SkillManage {
             )));
         }
         let warnings = lint_text(name, content, &dir.join("SKILL.md"))?;
+        self.no_near_duplicate(name, content, &dir)?;
         screen("SKILL.md", content)?;
         write(&dir.join("SKILL.md"), content)?;
         Ok(with_warnings(
@@ -274,6 +275,46 @@ impl SkillManage {
                 dir.display()
             ),
             &warnings,
+        ))
+    }
+
+    /// Refuse a new skill on the subject of one that exists (the background
+    /// review's check: the words of name and description, see
+    /// `oscar_learn::dedupe`): the index would hold two skills the model
+    /// cannot tell apart. The text goes to that skill, or the new one says
+    /// how it differs.
+    fn no_near_duplicate(&self, name: &str, content: &str, dir: &Path) -> Result<(), ToolError> {
+        let Ok(new) = oscar_skills::parse(content, &dir.join("SKILL.md"), Origin::User) else {
+            return Ok(());
+        };
+        let Some((other, _)) = oscar_learn::dedupe::nearest(&self.library, name, &new.description)
+        else {
+            return Ok(());
+        };
+        let Ok(existing) = self.library.get(&other) else {
+            return Ok(());
+        };
+        let differs = "If yours is a different task, give it a name and a description that say \
+                       how it differs.";
+        Err(ToolError::Failed(
+            if oscar_learn::dedupe::changeable(&self.library, &existing) {
+                format!(
+                    "`{other}` ({}) is already a skill on this subject: add to it with action \
+                     patch or edit instead of creating `{name}`. {differs}",
+                    existing.description
+                )
+            } else {
+                format!(
+                    "the {} skill `{other}` ({}) already covers this subject, and Oscar does not \
+                     change it: read it with skill_view. {differs}",
+                    if self.library.is_locked(&other) {
+                        "locked"
+                    } else {
+                        origin_label(&self.library, &existing)
+                    },
+                    existing.description
+                )
+            },
         ))
     }
 

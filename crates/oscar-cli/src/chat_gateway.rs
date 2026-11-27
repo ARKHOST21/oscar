@@ -381,13 +381,18 @@ impl Approver for ChatApprover {
             }
             _ => {}
         }
-        let mut summary = prompt.detail.clone();
-        if summary.chars().count() > 1500 {
-            summary = summary.chars().take(1500).collect::<String>() + "…";
-        }
-        if prompt.dangerous {
-            summary = format!("⚠️ {}\n{summary}", prompt.phrase);
-        }
+        // Why it asks, above the command: a dangerous command's warning, or
+        // what the call does beyond its text (the process that gets the
+        // input, a card filled in). The plain "… requires approval" says
+        // nothing the prompt does not. A long command is cut and sent whole
+        // as a file by the broker.
+        let reason = if prompt.dangerous {
+            Some(format!("⚠️ {}", prompt.phrase))
+        } else if prompt.phrase.trim_end().ends_with("requires approval") {
+            None
+        } else {
+            Some(prompt.phrase.clone())
+        };
         let scope = oscar_approval::SessionAllows::scope(prompt);
         // "Allow always" shows the exact rule it saves; never for dangerous
         // commands.
@@ -403,10 +408,11 @@ impl Approver for ChatApprover {
         };
         match self
             .approvals
-            .request_offering(
+            .request_with_reason(
                 &self.room,
                 &name,
-                &summary,
+                reason.as_deref(),
+                &prompt.detail,
                 scope.as_deref(),
                 always.as_deref(),
             )

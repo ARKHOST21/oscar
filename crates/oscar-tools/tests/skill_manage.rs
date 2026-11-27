@@ -262,3 +262,69 @@ async fn skills_list_names_origins() {
         .unwrap();
     assert!(only.content.contains("\"count\":1"), "{}", only.content);
 }
+
+/// A new skill on the subject of one that exists (the review's check on
+/// name and description words) is refused with where the text goes; one
+/// that says how it differs is created.
+#[tokio::test]
+async fn a_near_duplicate_skill_is_refused_with_where_its_text_goes() {
+    let s = setup("near-duplicate");
+    manage(
+        &s,
+        json!({"action": "create", "name": "deploy-runbook", "content": skill_md("deploy-runbook", "Run the deploy checklist for staging.")}),
+    )
+    .await
+    .unwrap();
+    // Close to the user's skill: add to it instead.
+    let err = manage(
+        &s,
+        json!({"action": "create", "name": "deploy-runbook-production", "content": skill_md("deploy-runbook-production", "Run the deploy checklist for production.")}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("`deploy-runbook` (Run the deploy checklist for staging.) is already a skill on this subject: add to it with action patch or edit instead of creating `deploy-runbook-production`."),
+        "{err}"
+    );
+    assert!(err.contains("say how it differs"), "{err}");
+    assert!(!s.root.join("user/deploy-runbook-production").exists());
+
+    // Close to a built-in skill: read it.
+    let err = manage(
+        &s,
+        json!({"action": "create", "name": "shipped-notes", "content": skill_md("shipped-notes", "Ships with Oscar, notes.")}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("the bundled skill `shipped` (Ships with Oscar.) already covers this subject, and Oscar does not change it: read it with skill_view."),
+        "{err}"
+    );
+
+    // Locked: named so.
+    s.library
+        .set_flags(
+            "deploy-runbook",
+            oscar_skills::Flags {
+                locked: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let err = manage(
+        &s,
+        json!({"action": "create", "name": "deploy-runbook-production", "content": skill_md("deploy-runbook-production", "Run the deploy checklist for production.")}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("the locked skill `deploy-runbook`"), "{err}");
+
+    // Saying how it differs: created.
+    let out = manage(
+        &s,
+        json!({"action": "create", "name": "database-failover", "content": skill_md("database-failover", "Fail the primary database over to its replica.")}),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("created skill `database-failover`"), "{out}");
+}

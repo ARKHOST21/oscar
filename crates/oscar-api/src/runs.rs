@@ -38,7 +38,10 @@ const MAX_EVENTS: usize = 20_000;
 /// Characters of a tool preview.
 const PREVIEW: usize = 500;
 /// Characters of an approval's detail.
-const DETAIL: usize = 2_000;
+/// Characters of a command an approval request carries: all of it (with
+/// secrets masked) up to this; past it, the request says it is cut and how
+/// long the whole is (`detail_cut`, `detail_chars`).
+const APPROVAL_DETAIL: usize = 64_000;
 
 /// A run's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -643,10 +646,21 @@ impl RunLink {
         }
         let offer_session = offer_session && !prompt.dangerous;
         let (tx, rx) = oneshot::channel();
+        let detail = oscar_core::redact(&prompt.detail);
+        let total = detail.chars().count();
         let shown = json!({
             "tool": clean_name(&prompt.tool),
             "reason": clip(&prompt.phrase, 300),
-            "detail": clip(&prompt.detail, DETAIL),
+            "detail": if total > APPROVAL_DETAIL {
+                format!(
+                    "{}\n… (cut short: the first {APPROVAL_DETAIL} of {total} characters)",
+                    detail.chars().take(APPROVAL_DETAIL).collect::<String>()
+                )
+            } else {
+                detail
+            },
+            "detail_chars": total,
+            "detail_cut": total > APPROVAL_DETAIL,
             "dangerous": prompt.dangerous,
             "depth": prompt.depth,
             "offer_session": offer_session,

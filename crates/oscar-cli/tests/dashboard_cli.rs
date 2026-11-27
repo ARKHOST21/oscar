@@ -481,6 +481,63 @@ async fn the_dashboard_reads_and_changes_oscars_state_without_leaking_secrets() 
     assert_eq!(d.get("/api/proposals").await.1["proposals"], json!([]));
     let (status, _) = d.post("/api/proposals/nope/accept", json!({})).await;
     assert_eq!(status, 400);
+    // A new skill's proposal comes with all it would write (its text and
+    // files), why, the read-only skill it is close to, and scores in words.
+    let waiting = oscar_learn::Proposal {
+        id: "p-20261127-120000-002".into(),
+        kind: oscar_learn::Kind::Create,
+        name: "sandbox-notes".into(),
+        description: "Notes on sandboxed services.".into(),
+        body: "## When to Use\n\n- a sandboxed service fails\n\nEND-OF-THE-SKILL".into(),
+        diff: "+ (new skill)\n".into(),
+        scores: oscar_learn::Scores {
+            reusability: 4,
+            generality: 4,
+            verifiability: 5,
+            novelty: 3,
+        },
+        rationale: "Close to the read-only skill `oscar-agent` (…). a fix that recurs".into(),
+        created_at: chrono::Utc::now(),
+        files: vec![oscar_learn::ProposalFile {
+            path: "references/units.md".into(),
+            content: "ProtectSystem=strict needs PrivateTmp=yes".into(),
+        }],
+        source: Some("review".into()),
+        overlaps: Some("oscar-agent".into()),
+    };
+    oscar_learn::ProposalStore::new(d.root.join("home/skills/.proposals"))
+        .save(&waiting)
+        .unwrap();
+    let (_, listed) = d.get("/api/proposals").await;
+    assert_eq!(
+        listed["proposals"][0]["scores"],
+        "reusability 4 · generality 4 · verifiability 5 · novelty 3 (of 5)"
+    );
+    let (status, shown) = d.get("/api/proposals/p-20261127-120000-002").await;
+    assert_eq!(status, 200, "{shown}");
+    assert!(
+        shown["body"]
+            .as_str()
+            .unwrap()
+            .ends_with("END-OF-THE-SKILL"),
+        "{shown}"
+    );
+    assert_eq!(
+        shown["files"],
+        json!([{"path": "references/units.md", "content": "ProtectSystem=strict needs PrivateTmp=yes"}])
+    );
+    assert_eq!(shown["overlaps"], "oscar-agent");
+    assert!(
+        shown["rationale"]
+            .as_str()
+            .unwrap()
+            .ends_with("a fix that recurs")
+    );
+    let (status, _) = d
+        .post("/api/proposals/p-20261127-120000-002/reject", json!({}))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(d.get("/api/proposals").await.1["proposals"], json!([]));
 
     // Signing in with the form gives a cookie that works.
     let r = client()

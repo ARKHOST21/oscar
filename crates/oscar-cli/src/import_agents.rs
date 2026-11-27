@@ -804,6 +804,7 @@ fn proposal(
         created_at: chrono::Utc::now(),
         files,
         source: Some(format!("import:{}", agent.id())),
+        overlaps: None,
     }
 }
 

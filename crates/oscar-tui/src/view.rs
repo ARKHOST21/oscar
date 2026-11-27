@@ -1257,145 +1257,73 @@ fn render_status(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     frame.render_widget(Paragraph::new(fit(spans, width)), area);
 }
 
-/// Fewest rows of command the approval box keeps on a short screen before
-/// anything else gives way: first the lines that explain the choices, then
-/// the blank rows, then the reason. The choices themselves always show.
-const APPROVAL_COMMAND_ROWS: usize = 3;
+/// Fewest rows of its body (a command, a question, help text) a question
+/// box keeps on a short screen before anything else gives way: first the
+/// lines that only explain the choices, then the blank rows, then the head.
+/// The choices, an answer line and fields always show.
+const MODAL_BODY_ROWS: usize = 3;
 
-fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    let Some(approval) = &app.approval else {
-        return;
-    };
-    let width = area.width.saturating_sub(4).clamp(20, 100);
-    let inner_width = width.saturating_sub(2) as usize;
-    let mut reason: Vec<Line<'static>> = Vec::new();
-    push_wrapped(
-        &mut reason,
-        vec![Span::styled(approval.reason.clone(), theme.muted())],
-        inner_width,
-        0,
-    );
-    let mut command: Vec<Line<'static>> = Vec::new();
-    for detail in approval.detail.lines() {
-        // The command is what the human approves: full weight, never muted.
-        push_wrapped(
-            &mut command,
-            vec![Span::raw(detail.to_string())],
-            inner_width,
-            2,
-        );
-    }
-    // The choices, in order, each saying whether it only explains (and may
-    // give way on a short screen).
-    let mut choices: Vec<(Vec<Line<'static>>, bool)> = Vec::new();
-    let mut choice = |spans: Vec<Span<'static>>, indent: usize, explains: bool| {
-        let mut rows = Vec::new();
-        push_wrapped(&mut rows, spans, inner_width, indent);
-        choices.push((rows, explains));
-    };
-    if let Some(note) = &app.approval_note {
-        // Denying, with an instruction for Oscar instead.
-        choice(
-            vec![
-                Span::styled("instead › ", theme.ask()),
-                Span::raw(note.clone()),
-                Span::styled("▏", theme.ask()),
-            ],
-            10,
-            false,
-        );
-        choice(
-            vec![Span::styled(
-                "Enter denies this and sends Oscar what you typed (it joins the turn) · Esc goes back to the choices",
-                theme.muted(),
-            )],
-            0,
-            true,
-        );
-    } else {
-        match &approval.session_scope {
-            Some(scope) => {
-                choice(
-                    vec![
-                        Span::styled("[o] allow once", theme.ask()),
-                        Span::raw("    "),
-                        Span::styled("[s] allow for this session", theme.ask()),
-                        Span::raw("    "),
-                        Span::styled("[d] deny", theme.ask()),
-                    ],
-                    0,
-                    false,
-                );
-                choice(
-                    vec![Span::styled(format!("s allows {scope}."), theme.muted())],
-                    0,
-                    true,
-                );
-            }
-            None => choice(
-                vec![
-                    Span::styled("[o] allow once", theme.ask()),
-                    Span::raw("    "),
-                    Span::styled("[d] deny", theme.ask()),
-                    Span::styled("    dangerous: asks every time", theme.muted()),
-                ],
-                0,
-                false,
-            ),
-        }
-        // "Allow always": the exact rule it saves, before the choice.
-        if let Some(rule) = &approval.always {
-            choice(
-                vec![
-                    Span::styled("[a] always allow", theme.ask()),
-                    Span::styled(
-                        format!(" — saves the allow rule `{rule}` in config.toml"),
-                        theme.muted(),
-                    ),
-                ],
-                0,
-                false,
-            );
-        }
-        choice(
-            vec![Span::styled(
-                "[i] deny and tell Oscar what to do instead",
-                theme.ask(),
-            )],
-            0,
-            false,
-        );
-        choice(
-            vec![Span::styled(
-                "[y] allow and [n] deny work too · Esc denies",
-                theme.muted(),
-            )],
-            0,
-            true,
-        );
-    }
-    let max_height = area.height.saturating_sub(2).max(5);
-    // Rows inside the border.
-    let rows = max_height.saturating_sub(2) as usize;
-    let choice_rows = |explaining: bool| -> usize {
-        choices
-            .iter()
-            .filter(|(_, explains)| explaining || !explains)
-            .map(|(lines, _)| lines.len())
+/// A row of a question box's foot (under the part that scrolls).
+enum Foot {
+    /// Always shown: choices, the answer line, fields.
+    Keep(Vec<Line<'static>>),
+    /// Only explains the choices: gives way first on a short screen.
+    Explain(Vec<Line<'static>>),
+    /// A blank row: gives way next.
+    Blank,
+}
+
+/// What a question box shows, by how each part behaves on a short screen.
+struct Modal {
+    /// Above the body (an approval's reason): gives way last.
+    head: Vec<Line<'static>>,
+    /// What scrolls when the box is too short for all of it.
+    body: Vec<Line<'static>>,
+    foot: Vec<Foot>,
+    /// What the body is, for the line under it ("command", "question").
+    what: &'static str,
+}
+
+/// The rows of `modal` for a box with `rows` rows inside its border: all of
+/// it when it fits, with a blank row between head, body and foot. Else the
+/// body scrolls from the app's `modal_scroll`, a line under it saying how
+/// much is below (or that it ends there), and on a very short screen the
+/// explaining lines, the blank rows and the head give way in turn. Sets the
+/// app's scroll limit and page for the keys and the wheel.
+fn modal_lines(
+    app: &App,
+    theme: &Theme,
+    rows: usize,
+    inner_width: usize,
+    modal: Modal,
+) -> Vec<Line<'static>> {
+    let Modal {
+        head,
+        mut body,
+        foot,
+        what,
+    } = modal;
+    let foot_rows = |blanks: bool, explaining: bool| -> usize {
+        foot.iter()
+            .map(|f| match f {
+                Foot::Keep(lines) => lines.len(),
+                Foot::Explain(lines) if explaining => lines.len(),
+                Foot::Blank if blanks => 1,
+                _ => 0,
+            })
             .sum()
     };
-    // What shows besides the command: (the reason, the blank rows, the
-    // explaining lines), and the rows left for the command.
-    let all = reason.len() + 2 + command.len() + choice_rows(true);
-    let ((with_reason, blanks, explaining), room) = if all <= rows {
-        ((true, true, true), command.len())
+    let gaps = |with_head: bool| usize::from(with_head && !head.is_empty()) + 1;
+    let all = head.len() + gaps(true) + body.len() + foot_rows(true, true);
+    let ((with_head, blanks, explaining), room) = if all <= rows {
+        ((true, true, true), body.len())
     } else {
-        // Taller than the box: the command scrolls, one row saying where.
-        let room = |(with_reason, blanks, explaining): (bool, bool, bool)| {
+        // Taller than the box: the body scrolls, one row saying where.
+        let room = |(with_head, blanks, explaining): (bool, bool, bool)| {
             rows.saturating_sub(
-                if with_reason { reason.len() } else { 0 }
-                    + if blanks { 2 } else { 0 }
-                    + choice_rows(explaining)
+                if with_head { head.len() } else { 0 }
+                    + if blanks { gaps(with_head) } else { 0 }
+                    + foot_rows(blanks, explaining)
                     + 1,
             )
         };
@@ -1407,25 +1335,25 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         ];
         let layout = layouts
             .into_iter()
-            .find(|&l| room(l) >= APPROVAL_COMMAND_ROWS)
+            .find(|&l| room(l) >= MODAL_BODY_ROWS)
             .unwrap_or((false, false, false));
         (layout, room(layout).max(1))
     };
-    let limit = command.len().saturating_sub(room);
-    let offset = app.approval_scroll.min(limit);
-    app.approval_scroll_limit.set(limit);
-    app.approval_rows.set(room);
-    let end = (offset + room).min(command.len());
+    let limit = body.len().saturating_sub(room);
+    let offset = app.modal_scroll.min(limit);
+    app.modal_scroll_limit.set(limit);
+    app.modal_rows.set(room);
+    let end = (offset + room).min(body.len());
+    let below = body.len() - end;
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    if with_reason {
-        lines.extend(reason);
+    if with_head && !head.is_empty() {
+        lines.extend(head);
+        if blanks {
+            lines.push(Line::default());
+        }
     }
-    if blanks {
-        lines.push(Line::default());
-    }
-    let below = command.len() - end;
-    lines.extend(command.drain(offset..end));
+    lines.extend(body.drain(offset..end));
     if limit > 0 {
         let (note, style) = if below > 0 {
             (
@@ -1434,7 +1362,7 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             )
         } else {
             (
-                "  the command ends here · ↑ PgUp Home or the wheel go back".to_string(),
+                format!("  the {what} ends here · ↑ PgUp Home or the wheel go back"),
                 theme.muted(),
             )
         };
@@ -1443,11 +1371,152 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     if blanks {
         lines.push(Line::default());
     }
-    for (rows, explains) in choices {
-        if explaining || !explains {
-            lines.extend(rows);
+    for f in foot {
+        match f {
+            Foot::Keep(rows) => lines.extend(rows),
+            Foot::Explain(rows) if explaining => lines.extend(rows),
+            Foot::Blank if blanks => lines.push(Line::default()),
+            _ => {}
         }
     }
+    lines
+}
+
+/// `spans` wrapped to `width` (rows after the first indented by `indent`).
+fn wrapped(spans: Vec<Span<'static>>, width: usize, indent: usize) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    push_wrapped(&mut rows, spans, width, indent);
+    rows
+}
+
+/// `text` in `style`, each of its lines wrapped to `width` on its own (the
+/// wrap takes one line: a line break inside it would be lost and the lines
+/// run together).
+fn wrapped_lines(text: &str, style: Style, width: usize) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        push_wrapped(
+            &mut rows,
+            vec![Span::styled(line.to_string(), style)],
+            width,
+            0,
+        );
+    }
+    rows
+}
+
+fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let Some(approval) = &app.approval else {
+        return;
+    };
+    let width = area.width.saturating_sub(4).clamp(20, 100);
+    let inner_width = width.saturating_sub(2) as usize;
+    let head = wrapped_lines(&approval.reason, theme.muted(), inner_width);
+    let mut body: Vec<Line<'static>> = Vec::new();
+    for detail in approval.detail.lines() {
+        // The command is what the human approves: full weight, never muted.
+        push_wrapped(
+            &mut body,
+            vec![Span::raw(detail.to_string())],
+            inner_width,
+            2,
+        );
+    }
+    let mut foot: Vec<Foot> = Vec::new();
+    if let Some(note) = &app.approval_note {
+        // Denying, with an instruction for Oscar instead.
+        foot.push(Foot::Keep(wrapped(
+            vec![
+                Span::styled("instead › ", theme.ask()),
+                Span::raw(note.clone()),
+                Span::styled("▏", theme.ask()),
+            ],
+            inner_width,
+            10,
+        )));
+        foot.push(Foot::Explain(wrapped(
+            vec![Span::styled(
+                "Enter denies this and sends Oscar what you typed (it joins the turn) · Esc goes back to the choices",
+                theme.muted(),
+            )],
+            inner_width,
+            0,
+        )));
+    } else {
+        match &approval.session_scope {
+            Some(scope) => {
+                foot.push(Foot::Keep(wrapped(
+                    vec![
+                        Span::styled("[o] allow once", theme.ask()),
+                        Span::raw("    "),
+                        Span::styled("[s] allow for this session", theme.ask()),
+                        Span::raw("    "),
+                        Span::styled("[d] deny", theme.ask()),
+                    ],
+                    inner_width,
+                    0,
+                )));
+                foot.push(Foot::Explain(wrapped(
+                    vec![Span::styled(format!("s allows {scope}."), theme.muted())],
+                    inner_width,
+                    0,
+                )));
+            }
+            None => foot.push(Foot::Keep(wrapped(
+                vec![
+                    Span::styled("[o] allow once", theme.ask()),
+                    Span::raw("    "),
+                    Span::styled("[d] deny", theme.ask()),
+                    Span::styled("    dangerous: asks every time", theme.muted()),
+                ],
+                inner_width,
+                0,
+            ))),
+        }
+        // "Allow always": the exact rule it saves, before the choice.
+        if let Some(rule) = &approval.always {
+            foot.push(Foot::Keep(wrapped(
+                vec![
+                    Span::styled("[a] always allow", theme.ask()),
+                    Span::styled(
+                        format!(" — saves the allow rule `{rule}` in config.toml"),
+                        theme.muted(),
+                    ),
+                ],
+                inner_width,
+                0,
+            )));
+        }
+        foot.push(Foot::Keep(wrapped(
+            vec![Span::styled(
+                "[i] deny and tell Oscar what to do instead",
+                theme.ask(),
+            )],
+            inner_width,
+            0,
+        )));
+        foot.push(Foot::Explain(wrapped(
+            vec![Span::styled(
+                "[y] allow and [n] deny work too · Esc denies",
+                theme.muted(),
+            )],
+            inner_width,
+            0,
+        )));
+    }
+    let max_height = area.height.saturating_sub(2).max(5);
+    let lines = modal_lines(
+        app,
+        theme,
+        max_height.saturating_sub(2) as usize,
+        inner_width,
+        Modal {
+            head,
+            body,
+            foot,
+            what: "command",
+        },
+    );
     let height = (lines.len() as u16 + 2).min(max_height);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
@@ -1474,17 +1543,14 @@ fn render_secret(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     };
     let width = area.width.saturating_sub(4).clamp(20, 100);
     let inner_width = width.saturating_sub(2) as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    push_wrapped(
-        &mut lines,
-        vec![Span::styled(
-            crate::app::sanitize(&view.detail),
-            theme.muted(),
-        )],
+    // The help text scrolls; the fields (the one being typed into among
+    // them) and the keys always show.
+    let body = wrapped_lines(
+        &crate::app::sanitize(&view.detail),
+        theme.muted(),
         inner_width,
-        0,
     );
-    lines.push(Line::default());
+    let mut fields: Vec<Line<'static>> = Vec::new();
     for (i, field) in view.fields.iter().enumerate() {
         let value = if i < view.index {
             view.values.get(i)
@@ -1510,11 +1576,9 @@ fn render_secret(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         if i == view.index && field.masked {
             spans.push(Span::styled("  (hidden)".to_string(), theme.muted()));
         }
-        push_wrapped(&mut lines, spans, inner_width, 4);
+        push_wrapped(&mut fields, spans, inner_width, 4);
     }
-    lines.push(Line::default());
-    push_wrapped(
-        &mut lines,
+    let keys = wrapped(
         vec![Span::styled(
             if view.index + 1 >= view.fields.len() {
                 "Enter saves · Esc cancels"
@@ -1527,6 +1591,18 @@ fn render_secret(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         0,
     );
     let max_height = area.height.saturating_sub(2).max(5);
+    let lines = modal_lines(
+        app,
+        theme,
+        max_height.saturating_sub(2) as usize,
+        inner_width,
+        Modal {
+            head: Vec::new(),
+            body,
+            foot: vec![Foot::Keep(fields), Foot::Blank, Foot::Keep(keys)],
+            what: "text",
+        },
+    );
     let height = (lines.len() as u16 + 2).min(max_height);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
@@ -1645,14 +1721,14 @@ fn render_clarify(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     };
     let width = area.width.saturating_sub(4).clamp(20, 100);
     let inner_width = width.saturating_sub(2) as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    push_wrapped(
-        &mut lines,
-        vec![Span::raw(crate::app::sanitize(&q.question))],
+    // The question scrolls; the choices, the answer line and the keys
+    // always show.
+    let body = wrapped_lines(
+        &crate::app::sanitize(&q.question),
+        Style::default(),
         inner_width,
-        0,
     );
-    lines.push(Line::default());
+    let mut choices: Vec<Line<'static>> = Vec::new();
     for (i, choice) in q.choices.iter().enumerate() {
         let mark = if view.picked.get(i).copied().unwrap_or(false) {
             if q.multi_select { "[x]" } else { "(•)" }
@@ -1667,7 +1743,7 @@ fn render_clarify(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             ""
         };
         push_wrapped(
-            &mut lines,
+            &mut choices,
             vec![
                 Span::styled(format!("{} {mark} ", i + 1), theme.ask()),
                 Span::raw(crate::app::sanitize(choice)),
@@ -1689,16 +1765,13 @@ fn render_clarify(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     } else {
         Span::raw(crate::app::sanitize(&view.input))
     };
-    lines.push(Line::default());
-    lines.push(Line::from(vec![Span::styled("› ", theme.ask()), typed]));
-    lines.push(Line::default());
+    let answer = vec![Line::from(vec![Span::styled("› ", theme.ask()), typed])];
     let pick_hint = match (q.choices.is_empty(), q.multi_select) {
         (true, _) => "",
         (false, true) => "digits toggle · ",
         (false, false) => "a digit picks · ",
     };
-    push_wrapped(
-        &mut lines,
+    let keys = wrapped(
         vec![Span::styled(
             format!("{pick_hint}Enter answers (empty skips) · Esc dismisses"),
             theme.muted(),
@@ -1706,7 +1779,25 @@ fn render_clarify(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         inner_width,
         0,
     );
+    let mut foot = Vec::new();
+    if !choices.is_empty() {
+        foot.push(Foot::Keep(choices));
+        foot.push(Foot::Blank);
+    }
+    foot.extend([Foot::Keep(answer), Foot::Blank, Foot::Explain(keys)]);
     let max_height = area.height.saturating_sub(2).max(5);
+    let lines = modal_lines(
+        app,
+        theme,
+        max_height.saturating_sub(2) as usize,
+        inner_width,
+        Modal {
+            head: Vec::new(),
+            body,
+            foot,
+            what: "question",
+        },
+    );
     let height = (lines.len() as u16 + 2).min(max_height);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,

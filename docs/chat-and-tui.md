@@ -392,7 +392,10 @@ many seconds. In smart mode the reviewer's decisions show as notices.
 When Oscar needs a decision it asks with `clarify`: a box shows the question
 and up to four choices (its recommendation first). A digit picks (or toggles,
 when several may be chosen), typing gives your own answer, Enter answers
-(empty skips), Esc dismisses. The line chat prints the choices numbered and
+(empty skips), Esc dismisses. A question taller than the box scrolls as a
+long command does in the approval box (↑↓, PgUp/PgDn, Home/End, the mouse
+wheel), while the choices and your answer stay on screen; so does a secret
+prompt's help text, its fields always in view. The line chat prints the choices numbered and
 reads your reply; with no terminal at all, Oscar decides and says what it
 assumed.
 

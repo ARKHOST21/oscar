@@ -1724,7 +1724,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                     if app.approval.is_some() || app.clarify.is_some() || app.secret.is_some() {
                         waiting.clarify.push_back((questions, reply));
                     } else {
-                        app.clarify = Some(oscar_tui::ClarifyView::new(questions));
+                        app.ask_questions(questions);
                         pending_clarify = Some(reply);
                     }
                 }
@@ -1734,7 +1734,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         // One secret prompt at a time; a second is refused.
                         let _ = reply.send(None);
                     } else {
-                        app.secret = Some(view);
+                        app.ask_secret(view);
                         pending_secret = Some(reply);
                     }
                 }
@@ -2147,7 +2147,7 @@ fn next_modal(
         app.ask(view);
         *pending = Some(reply);
     } else if let Some((questions, reply)) = waiting.clarify.pop_front() {
-        app.clarify = Some(oscar_tui::ClarifyView::new(questions));
+        app.ask_questions(questions);
         *pending_clarify = Some(reply);
     }
 }

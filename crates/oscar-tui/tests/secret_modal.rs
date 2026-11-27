@@ -110,3 +110,59 @@ fn a_paste_lands_in_the_field_and_esc_cancels() {
         Action::SecretCancelled
     );
 }
+
+/// A help text taller than the box (a skill's setup with several settings)
+/// scrolls; every field, the one being typed into among them, and the keys
+/// stay on screen.
+#[test]
+fn long_help_text_scrolls_and_every_field_stays_on_screen() {
+    let mut app = App::default();
+    let help: String = (1..=40)
+        .map(|i| format!("HELP-{i:02}: what setting {i} is for.\n"))
+        .collect();
+    let field = |label: &str, masked| SecretFieldView {
+        label: label.into(),
+        masked,
+    };
+    app.ask_secret(SecretView::new(
+        "Set up the pixel-art skill".into(),
+        help,
+        vec![
+            field("API host", false),
+            field("API user", false),
+            field("API key", true),
+            field("Project", false),
+        ],
+    ));
+    let shown = screen(&app);
+    for label in ["› API host:", "API user:", "API key:", "Project:"] {
+        assert!(shown.contains(label), "{label}:\n{shown}");
+    }
+    assert!(
+        shown.contains("Enter moves to the next field · Esc cancels"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("HELP-01") && !shown.contains("HELP-40"),
+        "{shown}"
+    );
+    assert!(shown.contains("more lines below"), "{shown}");
+
+    // End shows the end of the help; typing still fills the field.
+    key(&mut app, KeyCode::End);
+    let shown = screen(&app);
+    assert!(
+        shown.contains("HELP-40") && !shown.contains("HELP-01"),
+        "{shown}"
+    );
+    assert!(shown.contains("the text ends here"), "{shown}");
+    typed(&mut app, "pixel.example");
+    key(&mut app, KeyCode::Enter);
+    let shown = screen(&app);
+    assert!(
+        shown.contains("API host: pixel.example") && shown.contains("› API user:"),
+        "{shown}"
+    );
+    key(&mut app, KeyCode::Home);
+    assert!(screen(&app).contains("HELP-01"));
+}

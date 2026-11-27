@@ -206,6 +206,14 @@ async fn a_keyed_run_asks_its_caller_and_sessions_outlive_the_server() {
             .contains("mkdir made-by-run"),
         "{waiting}"
     );
+    // The whole command, and saying so: how long it is, not cut.
+    let detail = waiting["pending"][0]["detail"].as_str().unwrap();
+    assert_eq!(
+        waiting["pending"][0]["detail_chars"],
+        detail.chars().count(),
+        "{waiting}"
+    );
+    assert_eq!(waiting["pending"][0]["detail_cut"], false, "{waiting}");
     assert!(!dir.join("ws/made-by-run").exists());
     let (status, _) = post(&server, &format!("/runs/{run}/approve"), json!({})).await;
     assert_eq!(status, 200);

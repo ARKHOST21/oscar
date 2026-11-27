@@ -224,9 +224,13 @@ pub async fn run_review(
 /// Turn a review into a proposal, choosing Patch when a near-duplicate exists.
 ///
 /// The skill the review `extends` is updated when it is one in the user's
-/// folder (a locked one: no proposal at all); otherwise a near-duplicate is,
-/// else the skill is new. A support file goes with it, and the skill gets
-/// a pointer to it when the new text has none.
+/// folder (a locked one: no proposal at all); otherwise a near-duplicate
+/// Oscar may change is, else the skill is new. A near-duplicate it may not
+/// change: a locked one means no proposal (as for `extends`); a read-only
+/// one (built in, a plugin's or a project's) makes the new skill one that
+/// waits for the user ([`Proposal::overlaps`]), never written at once. A
+/// support file goes with it, and the skill gets a pointer to it when the
+/// new text has none.
 pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
     if !review.should_create() {
         return None;
@@ -263,16 +267,23 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
     {
         return None;
     }
-    let (target, description) = match extended {
+    let near = |keep: &dyn Fn(&oscar_skills::Skill) -> bool| {
+        dedupe::nearest_where(library, &skill.name, &skill.description, keep)
+            .and_then(|(name, _score)| library.get(&name).ok())
+    };
+    let (target, description, overlaps) = match extended {
         Some(existing) if matches!(existing.origin, Origin::Agent | Origin::User) => {
             let description = existing.description.clone();
-            (Some(existing), description)
+            (Some(existing), description, None)
         }
-        _ => (
-            dedupe::nearest(library, &skill.name, &skill.description)
-                .and_then(|(name, _score)| library.get(&name).ok()),
-            skill.description.clone(),
-        ),
+        // The near-duplicate gets the text when Oscar may change it.
+        _ => match near(&|s| dedupe::changeable(library, s)) {
+            Some(existing) => (Some(existing), skill.description.clone(), None),
+            None => match near(&|_| true) {
+                Some(other) if library.is_locked(&other.name) => return None,
+                other => (None, skill.description.clone(), other),
+            },
+        },
     };
 
     let (kind, name, body, diff_text) = match target {
@@ -316,6 +327,18 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
         ));
     }
 
+    // Close to a skill Oscar may not change: said first, so whoever
+    // decides sees it.
+    let rationale = match &overlaps {
+        Some(other) => format!(
+            "Close to the read-only skill `{}` ({}), so this would be a separate skill; it \
+             waits for your yes. {}",
+            other.name,
+            other.description.trim_end_matches('.'),
+            review.rationale
+        ),
+        None => review.rationale.clone(),
+    };
     Some(Proposal {
         id: new_id(),
         kind,
@@ -324,9 +347,10 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
         body,
         diff: diff_text,
         scores: review.scores,
-        rationale: review.rationale.clone(),
+        rationale: rationale.trim_end().to_string(),
         created_at: now,
         files: file.into_iter().collect(),
         source: Some("review".into()),
+        overlaps: overlaps.map(|s| s.name),
     })
 }

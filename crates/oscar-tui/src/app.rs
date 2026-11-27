@@ -819,14 +819,16 @@ pub struct App {
     /// The approval box takes an instruction instead of a choice (`i`):
     /// what is typed so far.
     pub approval_note: Option<String>,
-    /// Rows the approval box's command is scrolled down from its top, when
-    /// it is taller than the box. [`App::ask`] opens each at the top.
-    pub approval_scroll: usize,
-    /// How far the approval box's command can scroll (0: it fits), as last
-    /// drawn (the view sets it).
-    pub approval_scroll_limit: std::cell::Cell<usize>,
-    /// How many rows of the command the approval box shows, as last drawn.
-    pub approval_rows: std::cell::Cell<usize>,
+    /// Rows the open question box (an approval, a question, a secret
+    /// prompt: one at a time) is scrolled down from the top of what it asks
+    /// (the command, the question, the help text), when that is taller than
+    /// the box. [`App::ask`], [`App::ask_questions`] and [`App::ask_secret`]
+    /// open each at the top.
+    pub modal_scroll: usize,
+    /// How far it can scroll (0: it fits), as last drawn (the view sets it).
+    pub modal_scroll_limit: std::cell::Cell<usize>,
+    /// How many of those rows the box shows, as last drawn.
+    pub modal_rows: std::cell::Cell<usize>,
     /// The transcript browser, when open (Esc Esc on an empty prompt).
     pub transcript: Option<TranscriptView>,
     /// The earlier message being edited from the transcript browser (its
@@ -1504,34 +1506,57 @@ impl App {
     pub fn ask(&mut self, view: ApprovalView) {
         self.approval = Some(view);
         self.approval_note = None;
-        self.approval_scroll = 0;
-        self.approval_scroll_limit.set(0);
+        self.modal_top();
     }
 
-    /// Scroll the approval box's command down (positive) or up (negative)
-    /// by `rows`, within the command as last drawn.
-    fn scroll_approval(&mut self, rows: isize) {
-        let limit = self.approval_scroll_limit.get();
-        let now = self.approval_scroll.min(limit);
-        self.approval_scroll = if rows >= 0 {
+    /// Open the question box for `questions`, at the top of the first.
+    pub fn ask_questions(&mut self, questions: Vec<ClarifyQuestion>) {
+        self.clarify = Some(ClarifyView::new(questions));
+        self.modal_top();
+    }
+
+    /// Open the secret prompt for `view`, at the top of its help text.
+    pub fn ask_secret(&mut self, view: SecretView) {
+        self.secret = Some(view);
+        self.modal_top();
+    }
+
+    /// The open question box at the top of what it asks.
+    fn modal_top(&mut self) {
+        self.modal_scroll = 0;
+        self.modal_scroll_limit.set(0);
+    }
+
+    /// Whether a question box is open (an approval, a question, a secret
+    /// prompt).
+    fn modal_open(&self) -> bool {
+        self.approval.is_some() || self.clarify.is_some() || self.secret.is_some()
+    }
+
+    /// Scroll the open question box down (positive) or up (negative) by
+    /// `rows`, within what it asks as last drawn.
+    fn scroll_modal(&mut self, rows: isize) {
+        let limit = self.modal_scroll_limit.get();
+        let now = self.modal_scroll.min(limit);
+        self.modal_scroll = if rows >= 0 {
             (now + rows as usize).min(limit)
         } else {
             now.saturating_sub(rows.unsigned_abs())
         };
     }
 
-    /// The keys that scroll a command taller than the approval box: ↑↓,
-    /// PgUp/PgDn (the rows the box shows, less one, so a row stays in view),
-    /// Home and End. Whether `code` was one.
-    fn approval_scroll_key(&mut self, code: KeyCode) -> bool {
-        let page = self.approval_rows.get().saturating_sub(1).max(1) as isize;
+    /// The keys that scroll what a question box asks when it is taller than
+    /// the box: ↑↓, PgUp/PgDn (the rows the box shows, less one, so a row
+    /// stays in view), Home and End. Whether `code` was one.
+    fn modal_scroll_key(&mut self, code: KeyCode) -> bool {
+        let page = self.modal_rows.get().saturating_sub(1).max(1) as isize;
         match code {
-            KeyCode::Up => self.scroll_approval(-1),
-            KeyCode::Down => self.scroll_approval(1),
-            KeyCode::PageUp => self.scroll_approval(-page),
-            KeyCode::PageDown => self.scroll_approval(page),
-            KeyCode::Home => self.approval_scroll = 0,
-            KeyCode::End => self.approval_scroll = self.approval_scroll_limit.get(),
+            KeyCode::Up => self.scroll_modal(-1),
+            KeyCode::Down => self.scroll_modal(1),
+            KeyCode::PageUp => self.scroll_modal(-page),
+            KeyCode::PageDown => self.scroll_modal(page),
+            KeyCode::Home => self.modal_scroll = 0,
+            KeyCode::End => self.modal_scroll = self.modal_scroll_limit.get(),
             _ => return false,
         }
         true
@@ -1544,14 +1569,13 @@ impl App {
         }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
-            // Over an approval whose command is taller than its box, the
-            // wheel scrolls the command (else the transcript, as below).
-            Event::Mouse(mouse)
-                if self.approval.is_some() && self.approval_scroll_limit.get() > 0 =>
-            {
+            // Over a question box whose command, question or help text is
+            // taller than the box, the wheel scrolls that (else the
+            // transcript, as below).
+            Event::Mouse(mouse) if self.modal_open() && self.modal_scroll_limit.get() > 0 => {
                 match mouse.kind {
-                    MouseEventKind::ScrollUp => self.scroll_approval(-(WHEEL_LINES as isize)),
-                    MouseEventKind::ScrollDown => self.scroll_approval(WHEEL_LINES as isize),
+                    MouseEventKind::ScrollUp => self.scroll_modal(-(WHEEL_LINES as isize)),
+                    MouseEventKind::ScrollDown => self.scroll_modal(WHEEL_LINES as isize),
                     _ => {}
                 }
                 Action::None
@@ -1906,7 +1930,7 @@ impl App {
         // answered. ↑↓, PgUp/PgDn, Home and End scroll a command taller
         // than the box, while choosing or typing.
         if self.approval.is_some() {
-            if self.approval_scroll_key(key.code) {
+            if self.modal_scroll_key(key.code) {
                 return Action::None;
             }
             if let Some(note) = self.approval_note.as_mut() {
@@ -1987,7 +2011,11 @@ impl App {
         }
 
         // A secret prompt takes every key: typing fills the current field,
-        // Enter moves to the next (and submits after the last), Esc cancels.
+        // Enter moves to the next (and submits after the last), Esc cancels;
+        // ↑↓, PgUp/PgDn, Home and End scroll help text taller than the box.
+        if self.secret.is_some() && self.modal_scroll_key(key.code) {
+            return Action::None;
+        }
         if let Some(view) = self.secret.as_mut() {
             return match key.code {
                 KeyCode::Esc => {
@@ -2028,7 +2056,11 @@ impl App {
 
         // Open questions take every key: a digit picks a choice (toggles
         // with multi-select), typing writes your own answer, Enter moves on
-        // (empty = skip), Esc dismisses them all.
+        // (empty = skip), Esc dismisses them all; ↑↓, PgUp/PgDn, Home and
+        // End scroll a question taller than the box.
+        if self.clarify.is_some() && self.modal_scroll_key(key.code) {
+            return Action::None;
+        }
         if let Some(view) = self.clarify.as_mut() {
             return match key.code {
                 KeyCode::Esc => {
@@ -2045,6 +2077,8 @@ impl App {
                         self.clarify = None;
                         Action::Clarified(answers)
                     } else {
+                        // The next question, from its top.
+                        self.modal_top();
                         Action::None
                     }
                 }

@@ -341,7 +341,16 @@ at once, even while a turn runs:
 
 - **Approvals** show the exact command. Telegram and Discord put buttons
   under it (✅ Allow once, 🔁 Allow for this session, 📌 Always allow, ❌
-  Deny); Matrix pre-seeds the same as reaction pills. "Always allow" names
+  Deny); Matrix pre-seeds the same as reaction pills. A command longer
+  than a prompt carries (1,500 characters, so it stays one message on
+  every platform) shows its start, a line under it says it is cut short
+  and how long it is, and all of it arrives just before the prompt as a
+  file (`approval-<ref>.txt`, secrets masked like the prompt), so you can
+  read every line before you answer. Above the command stands why it asks
+  when that says more than the command does: a dangerous command's
+  warning, the background process that gets the input, a card that gets
+  filled in. Nothing in a command can close its code block, also on
+  Discord (whose code blocks are three backticks only). "Always allow" names
   the exact rule it saves in the message before anyone presses it, and is
   never offered for dangerous commands. Only
   [approvers](#admins-and-approvers) count, for every answer including
@@ -467,7 +476,10 @@ keeps answering after a gateway restart, as long as what it names still
 waits (30 days at most); once it was decided, by a press or typed, it
 answers nothing. `!proposals` posts each waiting proposal with its choices
 (up to five; more are listed), so one proposed before a notice had choices
-is decided the same way; `!memory pending` lists the memory changes.
+is decided the same way; `!memory pending` lists the memory changes. 📄
+(or `!skills diff <id>`) shows all a proposal would write: a new skill's
+whole text and its reference files, or an update's diff; a long one comes
+in parts, or as a file with a preview, like long replies.
 
 A new skill's description is fitted to the skill index when it is proposed
 (one sentence ending with a full stop, at most 60 characters, cut after a

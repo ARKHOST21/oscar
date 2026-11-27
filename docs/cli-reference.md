@@ -584,8 +584,10 @@ See [operations.md](operations.md) for each in detail.
   at once, or a proposal with `skill_review_apply = "propose"` (`--apply`
   accepts it at once).
 - `oscar proposals list|show <id>|accept <id>…|reject <id>…` — review;
-  accept and reject take several ids, or `all` (one that fails does not
-  stop the others); `accept <id> --description "<text>"` gives the skill
+  `list` gives each one's id, kind and description, `show` all it would
+  write (a new skill's whole text and files, or an update's diff), why and
+  its scores; accept and reject take several ids, or `all` (one that fails
+  does not stop the others); `accept <id> --description "<text>"` gives the skill
   another description, e.g. when the proposed one does not pass the lint.
 - `oscar curator status|run [--now] [--dry-run]|state|consolidate|purge
   [--days <n>] [--dry-run]` — skill lifecycle. `run --idle-hours <n>`

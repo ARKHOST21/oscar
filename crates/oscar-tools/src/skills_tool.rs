@@ -168,6 +168,7 @@ impl Tool for SkillCreate {
             created_at: chrono::Utc::now(),
             files: Vec::new(),
             source: Some("agent".into()),
+            overlaps: None,
         };
         match self.proposals.save(&proposal) {
             Ok(path) => Ok(ToolOutput::ok(format!(

@@ -550,6 +550,69 @@ fn a_long_command_scrolls_in_the_approval_box_and_the_choices_stay() {
     assert!(!shown.contains("more lines below") && !shown.contains("ends here"));
 }
 
+/// A question taller than the box scrolls; the choices, the answer line
+/// and the keys stay on screen, and the next question opens at its top.
+#[test]
+fn a_long_question_scrolls_and_its_choices_stay() {
+    use oscar_tui::ClarifyQuestion;
+    let long: String = (1..=60)
+        .map(|i| format!("CONTEXT-{i:02}: one more thing to weigh.\n"))
+        .collect();
+    let mut a = app();
+    a.ask_questions(vec![
+        ClarifyQuestion {
+            question: format!("{long}Which server first?"),
+            choices: vec!["staging".into(), "production".into()],
+            multi_select: false,
+        },
+        ClarifyQuestion {
+            question: format!("{long}And when?"),
+            choices: vec!["now".into(), "tonight".into()],
+            multi_select: false,
+        },
+    ]);
+    let shown = screen(&a, 80, 24);
+    for part in [
+        "1 ( ) staging",
+        "2 ( ) production",
+        "› or type your own answer",
+    ] {
+        assert!(shown.contains(part), "{part}:\n{shown}");
+    }
+    assert!(
+        shown.contains("CONTEXT-01") && !shown.contains("Which server first?"),
+        "{shown}"
+    );
+    assert!(shown.contains("more lines below"), "{shown}");
+    // Each line of the question on its own row, never run together.
+    assert!(
+        shown
+            .lines()
+            .any(|l| l.contains("│CONTEXT-02: one more thing to weigh.")),
+        "{shown}"
+    );
+
+    key(&mut a, KeyCode::End);
+    let shown = screen(&a, 80, 24);
+    assert!(
+        shown.contains("Which server first?") && !shown.contains("CONTEXT-01"),
+        "{shown}"
+    );
+    assert!(shown.contains("the question ends here"), "{shown}");
+    assert!(shown.contains("1 ( ) staging"), "{shown}");
+
+    // A digit still picks, Enter moves on: the next question from its top.
+    key(&mut a, KeyCode::Char('1'));
+    assert!(screen(&a, 80, 24).contains("1 (•) staging"));
+    key(&mut a, KeyCode::Enter);
+    let shown = screen(&a, 80, 24);
+    assert!(
+        shown.contains("question 2 of 2") && shown.contains("CONTEXT-01"),
+        "{shown}"
+    );
+    assert!(shown.contains("1 ( ) now"), "{shown}");
+}
+
 #[test]
 fn model_text_cannot_put_control_characters_on_screen() {
     let mut a = app();

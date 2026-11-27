@@ -79,6 +79,12 @@ changed). Actions:
 
 - **Only your skill folder.** Bundled, plugin, project and extra skills are
   never changed, and a new skill cannot take their names.
+- **No second skill on one subject.** A new skill whose name and
+  description share most of their words (60%, the review's own check) with
+  an existing one is refused, with where the text goes instead: added to
+  that skill (`patch`, `edit`) when it is yours, or read with `skill_view`
+  when it is bundled, locked or a project's. A skill that really is about
+  something else says so in its name and description.
 - **Every change asks**, like a file write: in `ask` mode you see the action,
   the skill, the file and the new text; in `auto` mode it is approved with an
   audit line. "Allow always" is not offered for it.
@@ -325,7 +331,19 @@ never slows a turn down:
   or incomplete — it **writes it at once** through `skill_manage`, in this
   order: a section added to the skill that was in play, a support file
   (`references/<topic>.md`) under it with a pointer, or a new skill named
-  for the class of task (never for today's instance):
+  for the class of task (never for today's instance). **Skills on the same
+  subject are not made twice**: the reviewer sees the list of your skills,
+  and a new skill whose name and description share most of their words
+  (60%) with one Oscar may change is added to that skill instead. One close
+  to a skill Oscar may not change is handled apart: close to a locked
+  skill, nothing is written (the lock keeps it as it is); close to a
+  bundled, plugin or project skill, it becomes a separate skill that
+  always waits for your yes, also when changes are written at once, and
+  its notice says which skill it is close to ("— it is close to the
+  read-only skill … , so it waits for your yes"). The words are compared,
+  not their meaning: two skills on one subject worded very differently can
+  both be kept, which `oscar curator consolidate --dry-run` finds among
+  the agent's own. A change is written:
   - the same lint, scan and origin rules as the model's own changes; it
     may improve any skill in your folder — one you wrote, adopted or
     imported, or the agent's own (a new one is marked agent-managed, so
@@ -382,7 +400,10 @@ never slows a turn down:
   list`, `show <id>`, `accept <id>`, `reject <id>`; in the chat with
   `/proposals`, `/accept <id>`, `/reject <id>`; in chat gateways with
   `!proposals`, `!accept <id>`, `!reject <id>`, or a press on the
-  proposal's notice (✅ adds it, ❌ drops it, 📄 shows it first). Each takes several ids at
+  proposal's notice (✅ adds it, ❌ drops it, 📄 shows it first).
+  `oscar proposals show <id>`, 📄, `!skills diff <id>` and the dashboard
+  show all a proposal would write (a new skill's whole text and its files,
+  or an update's diff), why it was proposed, and its scores. Each takes several ids at
   once (`accept p-1 p-2`, or with commas) or `all` for every proposal
   waiting (`/accept all`, `oscar proposals accept all`), and the chats
   also take `skills pending`, `skills diff <id>`, `skills approve <id>` or

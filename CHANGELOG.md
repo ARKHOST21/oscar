@@ -7,6 +7,50 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.29] - 2026-11-27
+
+### Fixed
+- A chat approval (Matrix, Telegram, Discord) cut a command longer than
+  1,500 characters with only a "…", and nothing in the chat showed the
+  rest before you answered. The prompt now says it is cut short and how
+  long the command is, and all of it arrives just before the prompt as a
+  file (`approval-<ref>.txt`, secrets masked like the prompt). Why it asks
+  stands above the command when that says more than the command does (the
+  background process that gets the input, a card that gets filled in),
+  and on Discord, whose code blocks are three backticks only, nothing in a
+  command can close its code block any more and render the rest as
+  formatting.
+- The full-screen chat's question box (`clarify`) and secret prompt cut
+  off a long question or help text at the bottom of the screen, along with
+  the choices, your answer or the field being typed into. They now scroll
+  like the approval box, the choices and fields always in view, and a
+  question keeps its line breaks (its lines ran together).
+- Proposals are shown whole wherever they are decided. `oscar proposals
+  show` printed only "+ (new skill)" for a new skill; it now prints its
+  whole text and its files, why it was proposed and its scores in words
+  (and `list` each one's description). 📄 and `!skills diff` in the chats
+  cut at 3,000 characters with a path on the server and listed reference
+  files by name; they now send all of it. The dashboard showed a new
+  skill's proposal without its text; it now shows the text, the files and
+  why.
+- The background review no longer aims an update at a skill Oscar may not
+  change. Its duplicate check took the closest skill of any kind, so a new
+  skill close to a bundled or locked one became an update nobody could
+  apply, and the lesson was dropped without a word; a skill of yours that
+  was close too got nothing. The check now looks at the skills Oscar may
+  change: one close to a locked skill is left alone, and one close to a
+  bundled, plugin or project skill becomes a separate skill that always
+  waits for your yes, its notice saying which skill it is close to.
+- `skill_manage` refused only a new skill with an existing skill's exact
+  name, so the agent could make a second skill on one subject under
+  another name. It now runs the review's duplicate check too, and says
+  where the text goes instead.
+- The API server cut an approval's command at 2,000 characters with a
+  lone "…"; it now sends all of it (up to 64,000 characters) with
+  `detail_chars` and `detail_cut`. Editors over ACP get up to 64,000
+  characters with the cut said in numbers, and a title that ends in "…"
+  when more lines follow its first.
+
 ## [0.1.28] - 2026-11-27
 
 ### Fixed
@@ -848,7 +892,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.28...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.29...main
+[0.1.29]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.28...v0.1.29
 [0.1.28]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.27...v0.1.28
 [0.1.27]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.26...v0.1.27
 [0.1.26]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.25...v0.1.26

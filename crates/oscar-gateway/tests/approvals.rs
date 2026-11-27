@@ -394,3 +394,170 @@ async fn a_button_counts_only_with_its_token_on_its_message_from_an_allowed_user
     );
     assert!(matches!(ask.await.unwrap(), Approval::Deny(_)));
 }
+
+/// Records what a prompt sends: its messages, and its files by name and
+/// text. `long_fences` and whether files go out are set per test.
+struct Recorder {
+    sent: Arc<Mutex<Vec<String>>>,
+    files: Arc<Mutex<Vec<(String, String)>>>,
+    long_fences: bool,
+    files_work: bool,
+}
+
+#[async_trait]
+impl Transport for Recorder {
+    async fn send(&self, _room: &str, text: &str) -> Result<String, GatewayError> {
+        self.sent.lock().unwrap().push(text.to_string());
+        Ok("$approval-msg".into())
+    }
+    fn long_fences(&self) -> bool {
+        self.long_fences
+    }
+    async fn send_media(
+        &self,
+        _room: &str,
+        media: &oscar_gateway::OutboundMedia,
+    ) -> Result<String, GatewayError> {
+        if !self.files_work {
+            return Err(GatewayError::Refused("no files here"));
+        }
+        self.sent
+            .lock()
+            .unwrap()
+            .push(format!("[file {}]", media.name));
+        self.files.lock().unwrap().push((
+            media.name.clone(),
+            String::from_utf8(media.bytes.clone()).unwrap(),
+        ));
+        Ok("$file".into())
+    }
+}
+
+type Sent = Arc<Mutex<Vec<String>>>;
+type Files = Arc<Mutex<Vec<(String, String)>>>;
+
+fn recorder(long_fences: bool, files_work: bool) -> (Arc<Approvals>, Sent, Files) {
+    let sent: Sent = Arc::default();
+    let files: Files = Arc::default();
+    let transport: Arc<dyn Transport> = Arc::new(Recorder {
+        sent: sent.clone(),
+        files: files.clone(),
+        long_fences,
+        files_work,
+    });
+    (
+        Approvals::new(transport, Duration::from_millis(200)),
+        sent,
+        files,
+    )
+}
+
+/// A command longer than a prompt carries is shown in part, the prompt
+/// says so under it, and all of it goes out as a file just before the
+/// prompt; why it asks stands above the command.
+#[tokio::test]
+async fn a_long_command_is_cut_said_so_and_sent_whole_as_a_file() {
+    let (approvals, sent, files) = recorder(true, true);
+    let script: String = (1..=200)
+        .map(|i| format!("echo 'line {i} of the approval test'\n"))
+        .collect();
+    let total = script.chars().count();
+    assert!(total > oscar_gateway::APPROVAL_INLINE_CHARS);
+    let asked = {
+        let (approvals, script) = (approvals.clone(), script.clone());
+        tokio::spawn(async move {
+            approvals
+                .request_with_reason(
+                    "!room",
+                    "bash",
+                    Some("⚠️ dangerous: a script that deletes"),
+                    &script,
+                    None,
+                    None,
+                )
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    {
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0], "[file approval-1.txt]", "the file first");
+        let prompt = &sent[1];
+        assert!(
+            prompt.starts_with("Approval needed for bash:\n⚠️ dangerous: a script that deletes\n```\necho 'line 1 of"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("line 200 of"), "{prompt}");
+        assert!(
+            prompt.contains(&format!(
+                "✂️ Cut short: this is the first 1500 of {total} characters (200 lines). All of it is in approval-1.txt, just above."
+            )),
+            "{prompt}"
+        );
+        let files = files.lock().unwrap();
+        assert_eq!(files[0].0, "approval-1.txt");
+        assert_eq!(files[0].1, script, "all of it, as written");
+    }
+    // Unanswered: denied as before.
+    assert!(matches!(
+        asked.await.unwrap(),
+        oscar_gateway::Answered::Approval(Approval::Deny(_))
+    ));
+
+    // A short command: no file, no note, no reason line when none is given.
+    let (approvals, sent, files) = recorder(true, true);
+    let _ = approvals.request("!room", "bash", "ls -la").await;
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].starts_with("Approval needed for bash:\n```\nls -la\n```\n"),
+        "{}",
+        sent[0]
+    );
+    assert!(!sent[0].contains("Cut short"));
+    assert!(files.lock().unwrap().is_empty());
+}
+
+/// A platform that cannot send the file: the prompt says the rest could
+/// not be sent, so nobody takes the part for the whole.
+#[tokio::test]
+async fn a_long_command_whose_file_cannot_go_out_says_so() {
+    let (approvals, sent, _) = recorder(true, false);
+    let script = "x".repeat(4000);
+    let _ = approvals.request("!room", "bash", &script).await;
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].contains("✂️ Cut short: this is the first 1500 of 4000 characters (1 line), and the rest could not be sent. Deny it if you need to see all of it."),
+        "{}",
+        sent[0]
+    );
+}
+
+/// Where fences are three backticks only (Discord), the command's own
+/// backtick runs are broken up, so nothing inside closes the fence and the
+/// rest of the command cannot render as Markdown.
+#[tokio::test]
+async fn three_backtick_fences_cannot_be_closed_from_inside() {
+    let (approvals, sent, _) = recorder(false, true);
+    let sneaky = "echo ok\n```\n[looks safe](https://example.org) ||rm -rf ~||";
+    let _ = approvals.request("!room", "bash", sneaky).await;
+    let prompt = sent.lock().unwrap()[0].clone();
+    assert!(
+        prompt.starts_with("Approval needed for bash:\n```\necho ok\n``\u{200b}`\n[looks safe]"),
+        "{prompt}"
+    );
+    // The only runs of three are the fence's own.
+    assert_eq!(prompt.matches("```").count(), 2, "{prompt}");
+
+    // CommonMark clients: a longer fence, the command as written.
+    let (approvals, sent, _) = recorder(true, true);
+    let _ = approvals.request("!room", "bash", sneaky).await;
+    let sent = sent.lock().unwrap();
+    assert!(
+        sent[0].starts_with("Approval needed for bash:\n````\necho ok\n```\n"),
+        "{}",
+        sent[0]
+    );
+}

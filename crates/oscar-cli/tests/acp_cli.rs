@@ -44,9 +44,15 @@ fn provider() -> String {
                 json!({"content": format!("result: {}", last["content"].as_str().unwrap_or(""))})
             } else {
                 let text = last["content"].as_str().unwrap_or("");
-                let name = text.strip_prefix("make ").unwrap_or("x").trim();
+                // "make two NAME": a command of two lines.
+                let command = match text.strip_prefix("make two ") {
+                    Some(name) => {
+                        format!("mkdir {}\ntouch {}/second-line", name.trim(), name.trim())
+                    }
+                    None => format!("mkdir {}", text.strip_prefix("make ").unwrap_or("x").trim()),
+                };
                 json!({"tool_calls": [{"index": 0, "id": format!("c{}", messages.len()), "function": {
-                    "name": "bash", "arguments": json!({"command": format!("mkdir {name}")}).to_string()}}]})
+                    "name": "bash", "arguments": json!({"command": command}).to_string()}}]})
             };
             let out = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
@@ -266,6 +272,24 @@ fn an_editor_session_asks_in_the_editor_and_works_in_its_folder() {
         .collect();
     assert!(text.starts_with("result:"), "{text}");
     assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+
+    // A command of two lines: the title says more follows, the request
+    // carries all of it.
+    let seen = editor.prompt(&session, "make two both-dir", "deny");
+    let ask = seen
+        .iter()
+        .find(|m| m["method"] == "session/request_permission")
+        .unwrap();
+    let call = &ask["params"]["toolCall"];
+    assert_eq!(call["title"], "bash: mkdir both-dir …", "{call}");
+    assert!(
+        call["rawInput"]["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with("touch both-dir/second-line"),
+        "{call}"
+    );
+    assert!(!project.join("both-dir").exists());
 
     // Denied in the editor: nothing is made.
     let seen = editor.prompt(&session, "make denied-dir", "deny");

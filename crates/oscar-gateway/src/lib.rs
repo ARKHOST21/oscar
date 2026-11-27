@@ -1705,6 +1705,14 @@ pub trait Transport: Send + Sync {
         false
     }
 
+    /// Whether the client takes a code fence of more than three backticks
+    /// (CommonMark), so a fence longer than any backtick run inside keeps
+    /// all the text inside it. Discord's does not: there the fence is three
+    /// backticks and the text's own runs are broken up instead.
+    fn long_fences(&self) -> bool {
+        true
+    }
+
     /// Send `text` with `offers` under it and return the message id.
     /// Default: the text, then each offer's emoji as a reaction pill on it
     /// (our own reactions never answer anything).
@@ -1910,6 +1918,9 @@ impl<T: Transport + ?Sized> Transport for Arc<T> {
     }
     fn has_buttons(&self) -> bool {
         (**self).has_buttons()
+    }
+    fn long_fences(&self) -> bool {
+        (**self).long_fences()
     }
     async fn send_choices(
         &self,
@@ -2118,6 +2129,34 @@ const MAX_DENY_REASON: usize = 2000;
 /// What the session option covers when the caller does not say.
 const SESSION_SCOPE: &str = "for this session";
 
+/// Characters of a command an approval prompt shows in the chat: the prompt
+/// stays one message on every platform (Discord takes 2,000 characters, the
+/// options included). A longer command is cut there, the prompt says so,
+/// and all of it goes out as a file just before, so the person can read the
+/// whole command before answering.
+pub const APPROVAL_INLINE_CHARS: usize = 1500;
+
+/// `text` without a run of three backticks (a zero-width space breaks each
+/// one up), for a client whose code fences are always three backticks: no
+/// text inside can close the fence early.
+fn without_fence_runs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = 0;
+    for c in text.chars() {
+        if c == '`' {
+            if run == 2 {
+                out.push('\u{200b}');
+                run = 0;
+            }
+            run += 1;
+        } else {
+            run = 0;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The options under an approval prompt.
 fn approval_offers(token: String, offer_session: bool, offer_always: bool) -> Offers {
     let offer = |choice: Choice, label: &str, emoji: &str, style| Offer {
@@ -2261,13 +2300,70 @@ impl Approvals {
         session_scope: Option<&str>,
         always: Option<&str>,
     ) -> Answered {
+        self.request_with_reason(room, name, None, summary, session_scope, always)
+            .await
+    }
+
+    /// Like [`Self::request_offering`], with `reason` (why it asks: a
+    /// dangerous command's warning, the process that gets the input …) on
+    /// its own line above the command. A command longer than
+    /// [`APPROVAL_INLINE_CHARS`] is shown in part, the prompt says so, and
+    /// all of it is sent as `approval-<ref>.txt` just before the prompt.
+    pub async fn request_with_reason(
+        &self,
+        room: &str,
+        name: &str,
+        reason: Option<&str>,
+        summary: &str,
+        session_scope: Option<&str>,
+        always: Option<&str>,
+    ) -> Answered {
         let offer_session = session_scope.is_some();
         let scope = session_scope.unwrap_or(SESSION_SCOPE);
         let id = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        // Longer than a prompt carries: its start here, all of it in a file
+        // (redacted like the prompt), so nobody approves what they cannot see.
+        let total = summary.chars().count();
+        let (shown, cut) = if total > APPROVAL_INLINE_CHARS {
+            let head: String = summary.chars().take(APPROVAL_INLINE_CHARS).collect();
+            let file = format!("approval-{id}.txt");
+            let media = OutboundMedia {
+                kind: MediaKind::File,
+                bytes: oscar_core::redact(summary).into_bytes(),
+                mime: "text/plain".into(),
+                name: file.clone(),
+                voice: false,
+            };
+            let lines = match summary.lines().count() {
+                1 => "1 line".to_string(),
+                n => format!("{n} lines"),
+            };
+            let note = match self.transport.send_media(room, &media).await {
+                Ok(_) => format!(
+                    "✂️ Cut short: this is the first {APPROVAL_INLINE_CHARS} of {total} \
+                     characters ({lines}). All of it is in {file}, just above."
+                ),
+                Err(e) => {
+                    eprintln!("approval {id}: its file could not be sent: {e}");
+                    format!(
+                        "✂️ Cut short: this is the first {APPROVAL_INLINE_CHARS} of {total} \
+                         characters ({lines}), and the rest could not be sent. Deny it if you \
+                         need to see all of it."
+                    )
+                }
+            };
+            (head, Some(note))
+        } else {
+            (summary.to_string(), None)
+        };
         // The command sits in a fence nothing inside it can close, so a client
         // that renders Markdown still shows exactly what is being approved.
-        let longest = summary.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-        let fence = "`".repeat(longest.max(2) + 1);
+        let (fence, shown) = if self.transport.long_fences() {
+            let longest = shown.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            ("`".repeat(longest.max(2) + 1), shown)
+        } else {
+            ("```".to_string(), without_fence_runs(&shown))
+        };
         let p = self.transport.command_prefix();
         // One option per line: the reaction pills under the message are laid
         // out by the client, the legend above them is ours to make readable.
@@ -2302,8 +2398,14 @@ impl Approvals {
             ),
             None => options,
         };
+        let reason = reason
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| format!("{}\n", r.trim()))
+            .unwrap_or_default();
+        let cut = cut.map(|c| format!("{c}\n")).unwrap_or_default();
         let text = format!(
-            "Approval needed for {name}:\n{fence}\n{summary}\n{fence}\n{options} (ref {id})"
+            "Approval needed for {name}:\n{reason}{fence}\n{shown}\n{fence}\n{cut}{options} (ref \
+             {id})"
         );
         // Buttons where the platform has them; otherwise the options are
         // pre-seeded as reactions on our own message, which the client shows
@@ -2672,6 +2774,10 @@ impl Transport for Counted {
 
     fn has_buttons(&self) -> bool {
         self.inner.has_buttons()
+    }
+
+    fn long_fences(&self) -> bool {
+        self.inner.long_fences()
     }
 
     async fn send_choices(
@@ -4480,6 +4586,10 @@ impl<T: Transport> Transport for RedactingTransport<T> {
 
     fn has_buttons(&self) -> bool {
         self.inner.has_buttons()
+    }
+
+    fn long_fences(&self) -> bool {
+        self.inner.long_fences()
     }
 
     async fn send_choices(

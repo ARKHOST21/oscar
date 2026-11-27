@@ -989,11 +989,18 @@
           await loadProposals();
           if (verdict === 'accept') await loadSkills();
         });
+        // What accepting writes, all of it: a new skill's text and its
+        // files, or an update's diff.
+        const isNew = str(pr.kind) === 'create';
+        const files = list(pr.files).map((f) => [
+          el('h4', null, str(f.path)),
+          el('pre', null, str(f.content))]).flat();
         propDetail.replaceChildren(
-          panelHead(`${str(pr.kind)} ${str(pr.name)}`.trim() || id, grow(), closeBtn(propDetail)),
+          panelHead(`${isNew ? 'new skill' : 'update to'} ${str(pr.name)}`.trim() || id, grow(), closeBtn(propDetail)),
           pr.description ? el('p', null, str(pr.description)) : null,
-          kv([['id', pr.id || id], ['scores', pr.scores]]),
-          pr.diff ? diffView(pr.diff) : empty('No diff.'),
+          kv([['id', pr.id || id], ['why', pr.rationale], ['scores', pr.scores]].filter(([, v]) => str(v))),
+          isNew ? el('pre', null, str(pr.body)) : (pr.diff ? diffView(pr.diff) : empty('No diff.')),
+          ...files,
           el('div', { class: 'row' },
             el('button', { class: 'primary', onclick: decide('accept') }, 'Accept'),
             el('button', { class: 'danger', onclick: decide('reject') }, 'Reject')));

@@ -403,9 +403,11 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
     if name.is_empty() {
         name = "learned-skill".into();
     }
-    let near = dedupe::nearest(library, &name, &learned.description)
-        .map(|(n, _)| n)
-        .or_else(|| library.get(&name).ok().map(|s| s.name));
+    let near = dedupe::nearest_where(library, &name, &learned.description, |s| {
+        dedupe::changeable(library, s)
+    })
+    .map(|(n, _)| n)
+    .or_else(|| library.get(&name).ok().map(|s| s.name));
     let existing = near.and_then(|n| library.get(&n).ok());
     let (kind, name, body, diff_text) = match existing {
         Some(skill)
@@ -463,6 +465,7 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
         created_at: chrono::Utc::now(),
         files: learned.references.clone(),
         source: Some("learn".into()),
+        overlaps: None,
     }
 }
 

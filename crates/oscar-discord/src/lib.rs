@@ -563,6 +563,11 @@ impl Transport for DiscordTransport {
         true
     }
 
+    /// Discord's Markdown has three-backtick fences only.
+    fn long_fences(&self) -> bool {
+        false
+    }
+
     async fn send_choices(
         &self,
         room: &str,

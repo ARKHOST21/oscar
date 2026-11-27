@@ -27,24 +27,35 @@ pub fn kind(tool: &str) -> &'static str {
 }
 
 /// One line, at most `max` characters, control characters dropped, known
-/// secrets masked: for titles.
+/// secrets masked: for titles. A cut line ends in "…", and so does a first
+/// line that more lines follow (" …"), so a title never passes for all of a
+/// command.
 pub fn one_line(text: &str, max: usize) -> String {
     let line = oscar_core::redact(text.lines().next().unwrap_or(""));
     let mut out: String = line.chars().filter(|c| !c.is_control()).take(max).collect();
     if line.chars().count() > max {
         out.push('…');
+    } else if text.trim_end().lines().nth(1).is_some() {
+        out.push_str(" …");
     }
     out
 }
 
+/// Characters of a command a permission request shows: all of it (secrets
+/// masked) up to this; past it, it says it is cut and how long the whole is.
+const PERMISSION_DETAIL: usize = 64_000;
+
 /// Text cut to `max` characters, secrets masked: for item content.
 fn clip(text: &str, max: usize) -> String {
     let text = oscar_core::redact(text);
-    if text.chars().count() <= max {
+    let total = text.chars().count();
+    if total <= max {
         return text;
     }
     let mut out: String = text.chars().take(max).collect();
-    out.push_str("\n… [truncated]");
+    out.push_str(&format!(
+        "\n… [cut short: the first {max} of {total} characters]"
+    ));
     out
 }
 
@@ -267,8 +278,8 @@ impl Tracker {
             "kind": kind(tool),
             "status": "pending",
             "content": [{"type": "content", "content": {"type": "text",
-                "text": format!("{}\n\n{}", one_line(phrase, 300), clip(detail, 4000))}}],
-            "rawInput": {"tool": tool, "detail": clip(detail, 4000)},
+                "text": format!("{}\n\n{}", one_line(phrase, 300), clip(detail, PERMISSION_DETAIL))}}],
+            "rawInput": {"tool": tool, "detail": clip(detail, PERMISSION_DETAIL)},
         })
     }
 
@@ -444,7 +455,9 @@ mod tests {
 
     #[test]
     fn titles_are_one_clean_line() {
-        assert_eq!(one_line("echo hi\nrm -rf /", 50), "echo hi");
+        // More lines follow: the title says so.
+        assert_eq!(one_line("echo hi\nrm -rf /", 50), "echo hi …");
+        assert_eq!(one_line("echo hi\n", 50), "echo hi");
         assert_eq!(one_line("a\u{1b}[2Jb", 50), "a[2Jb");
         assert_eq!(one_line(&"x".repeat(10), 4), "xxxx…");
     }

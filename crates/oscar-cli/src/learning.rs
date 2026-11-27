@@ -573,6 +573,9 @@ pub enum SkillOutcome {
         /// What the conversation read from outside, when that is why the
         /// change was proposed instead of written; empty otherwise.
         untrusted: Vec<String>,
+        /// The read-only skill this new one is close to, when that is why
+        /// it was proposed instead of written.
+        overlaps: Option<String>,
     },
     /// Nothing worth a skill, and why (the reviewer's own words).
     Nothing {
@@ -1195,7 +1198,24 @@ impl Reviewer {
                 name,
                 update,
                 description,
+                overlaps: Some(other),
+                ..
+            } => Some(Note {
+                text: format!(
+                    "📚 {} proposed: {name} ({id}){} — it is close to the read-only skill \
+                     {other}, so it waits for your yes.",
+                    if update { "skill update" } else { "new skill" },
+                    what(&description)
+                ),
+                waits: Some(Waits::Skill(id)),
+            }),
+            SkillOutcome::Proposed {
+                id,
+                name,
+                update,
+                description,
                 untrusted,
+                ..
             } if !untrusted.is_empty() => Some(Note {
                 text: format!(
                     "📚 {} proposed: {name} ({id}){} — this conversation read web/untrusted \
@@ -1308,10 +1328,13 @@ impl Reviewer {
         // `skill_review_apply = direct` (the default): the change goes
         // through skill_manage at once (linted and scanned like the model's
         // own, in the ledger, with an audit line); refused, it is proposed
-        // as with `propose`.
+        // as with `propose`. A new skill close to a read-only one always
+        // waits for the user: whether it adds to what Oscar ships is theirs
+        // to say.
         if let Some(proposal) = &proposal
             && direct
             && untrusted.is_empty()
+            && proposal.overlaps.is_none()
         {
             match apply_directly(&self.home, &self.library, proposal).await {
                 Ok(_) => {
@@ -1336,6 +1359,7 @@ impl Reviewer {
                     name: proposal.name,
                     description: proposal.description,
                     untrusted,
+                    overlaps: proposal.overlaps,
                 },
                 Err(e) => SkillOutcome::Failed(format!("the proposal could not be saved: {e}")),
             },
@@ -1487,6 +1511,7 @@ pub fn refine_report(
             update,
             description,
             untrusted,
+            overlaps,
         } => out.push_str(&format!(
             "Skills: proposed {} `{name}` ({}) as {id}{}. {prefix}accept {id} or {prefix}reject \
              {id}.",
@@ -1496,13 +1521,15 @@ pub fn refine_report(
                 "a new skill"
             },
             clip(&description),
-            if untrusted.is_empty() {
-                String::new()
-            } else {
-                format!(
+            match overlaps {
+                Some(other) => {
+                    format!(" (it is close to the read-only skill `{other}`, so it waits for you)")
+                }
+                None if untrusted.is_empty() => String::new(),
+                None => format!(
                     " (this conversation read web/untrusted content ({}), so it waits for you)",
                     untrusted.join(", ")
-                )
+                ),
             }
         )),
         SkillOutcome::Nothing { rationale } => out.push_str(&format!(
@@ -1610,14 +1637,15 @@ pub fn proposals_command(
                         oscar_learn::Kind::Create => ("new", p.body.trim().to_string()),
                         oscar_learn::Kind::Patch { .. } => ("update", p.diff.trim().to_string()),
                     };
-                    let mut shown: String = change.chars().take(3000).collect();
-                    if change.chars().count() > 3000 {
-                        shown.push_str(&format!(
-                            "\n… (the whole proposal: {})",
-                            proposals.path(id).display()
-                        ));
-                    }
-                    let files = if p.files.is_empty() {
+                    // All it would write, files too: what is accepted is
+                    // never only on the server. A long one goes out as long
+                    // replies do (in parts, or as a file with a preview).
+                    let files: String = p
+                        .files
+                        .iter()
+                        .map(|f| format!("\n\n**{}**\n\n{}", f.path, f.content.trim()))
+                        .collect();
+                    let with = if p.files.is_empty() {
                         String::new()
                     } else {
                         format!(
@@ -1630,7 +1658,7 @@ pub fn proposals_command(
                         )
                     };
                     format!(
-                        "`{}` {kind} **{}**: {}\nWhy: {}{files}\n\n{shown}\n\nAccept with \
+                        "`{}` {kind} **{}**: {}\nWhy: {}{with}\n\n{change}{files}\n\nAccept with \
                          `accept {}`, reject with `reject {}`.",
                         p.id, p.name, p.description, p.rationale, p.id, p.id
                     )
@@ -1926,6 +1954,7 @@ mod tests {
                 update: false,
                 description: "Deploy the web tier.".into(),
                 untrusted: Vec::new(),
+                overlaps: None,
             }),
             "!",
         );
@@ -2708,6 +2737,63 @@ mod tests {
             "{outcome:?}"
         );
         assert!(home.join("skills/friday-freeze/SKILL.md").is_file());
+    }
+
+    /// A new skill close to a read-only (built-in) one is never written at
+    /// once, even with `skill_review_apply = direct`: it waits for the user,
+    /// and the chat notice and `/refine` say why.
+    #[tokio::test]
+    async fn a_new_skill_close_to_a_built_in_one_waits_for_the_user() {
+        let home = oscar_testkit::TempDir::new("review-overlap");
+        let built_in = home.join("skills-bundled").join("deploy-calendar-check");
+        std::fs::create_dir_all(&built_in).unwrap();
+        std::fs::write(
+            built_in.join("SKILL.md"),
+            "---\nname: deploy-calendar-check\ndescription: Check the deploy calendar before \
+             shipping.\nversion: 1.0.0\nauthor: Oscar\n---\n\n# Deploy calendar\n\n## When to \
+             Use\n- before shipping\n",
+        )
+        .unwrap();
+        let reviewer = reviewer_at(&home, FREEZE);
+        assert!(reviewer.library.is_bundled("deploy-calendar-check"));
+        assert!(applies_directly(&home), "direct, the default");
+
+        let outcome = reviewer.skill_review_outcome(&conversation()).await;
+        let Some(SkillOutcome::Proposed {
+            id,
+            update: false,
+            overlaps: Some(other),
+            ..
+        }) = &outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(other, "deploy-calendar-check");
+        assert!(!home.join("skills/friday-freeze").exists(), "not written");
+        let stored = reviewer.proposals.load(id).unwrap();
+        assert!(
+            stored
+                .rationale
+                .starts_with("Close to the read-only skill `deploy-calendar-check`"),
+            "{}",
+            stored.rationale
+        );
+        let text = refine_report(Some(MemoryOutcome::default()), outcome.clone(), "!");
+        assert!(
+            text.contains(
+                "(it is close to the read-only skill `deploy-calendar-check`, so it waits for you)"
+            ),
+            "{text}"
+        );
+        // The chat's notice.
+        let note = reviewer.skill_review(&conversation()).await.unwrap();
+        assert!(
+            note.text
+                .contains("— it is close to the read-only skill deploy-calendar-check, so it waits for your yes."),
+            "{}",
+            note.text
+        );
+        assert!(!home.join("skills/friday-freeze").exists());
     }
 
     #[tokio::test]

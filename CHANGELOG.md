@@ -7,6 +7,39 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.30] - 2026-11-28
+
+### Fixed
+- A skill the background review proposed next to a bundled one could take
+  that skill's very name and description (a lesson about `himalaya`
+  became a new skill `himalaya`), so it could never be accepted and read
+  like a copy of the bundled skill. It is now proposed under a name of
+  its own (`himalaya-notes`), described as "More on himalaya: …", and
+  accepting it adds it next to the bundled skill, which stays as it is.
+  The reviewer now sees which skills are read-only, and is told to leave
+  facts about your own setup out of skills and to name a lesson for what
+  it adds. A lesson named like one of your own skills goes into that
+  skill.
+- Since 0.1.29 the reason above a chat approval was read as Markdown: in
+  "reads a folder of credential files: ~/.config (… ~/.config/gh/hosts.yml)"
+  the two `~` struck the paths through. It is shown as written again.
+- The bundled `himalaya` skill described himalaya 1, and version 2 has no
+  `folder` or `template` commands, so the agent stumbled on searches,
+  replies and moves. It now gives version 2's commands (`mailbox`, `-m`,
+  `envelope search`, `message reply` / `compose` then `message send`,
+  `message move --to`, `flag add --flag`), with version 1's differences in
+  a table, and says that `-a <account>` is an option, never part of a
+  search query.
+- A chat approval cut a long command before masking secrets in it, so a
+  key that straddled the cut could show in part; the reason above the
+  command was escaped before masking, with the same risk. Secrets are now
+  masked first. On Discord the whole prompt now stays one message: the
+  command is cut shorter when the reason and the options are long.
+- `/learn` next to a bundled, plugin, project or locked skill now proposes
+  its skill under a name of its own and says why it waits for your yes,
+  as the review does, instead of "refused, proposed instead". A skill you
+  turned off no longer stops a new one on its subject.
+
 ## [0.1.29] - 2026-11-27
 
 ### Fixed
@@ -892,7 +925,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.29...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.30...main
+[0.1.30]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.29...v0.1.30
 [0.1.29]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.28...v0.1.29
 [0.1.28]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.27...v0.1.28
 [0.1.27]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.26...v0.1.27

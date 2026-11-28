@@ -328,3 +328,33 @@ async fn a_near_duplicate_skill_is_refused_with_where_its_text_goes() {
     .unwrap();
     assert!(out.contains("created skill `database-failover`"), "{out}");
 }
+
+/// A skill the user turned off never loads, so a new skill on its subject
+/// is created rather than sent to patch it.
+#[tokio::test]
+async fn a_turned_off_skill_does_not_block_its_replacement() {
+    let s = setup("near-duplicate-off");
+    manage(
+        &s,
+        json!({"action": "create", "name": "deploy-runbook", "content": skill_md("deploy-runbook", "Run the deploy checklist for staging.")}),
+    )
+    .await
+    .unwrap();
+    let off = Arc::new(
+        Library::with_bundled(s.root.join("bundled"), s.root.join("user"))
+            .with_disabled(vec!["deploy-runbook".into()]),
+    );
+    let out = SkillManage::new(off)
+        .run(
+            json!({"action": "create", "name": "deploy-runbook-production", "content": skill_md("deploy-runbook-production", "Run the deploy checklist for production.")}),
+            &ctx(&s),
+        )
+        .await
+        .map(|o| o.content)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert!(
+        out.contains("created skill `deploy-runbook-production`"),
+        "{out}"
+    );
+}

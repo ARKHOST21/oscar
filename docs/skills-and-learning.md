@@ -340,7 +340,11 @@ never slows a turn down:
   bundled, plugin or project skill, it becomes a separate skill that
   always waits for your yes, also when changes are written at once, and
   its notice says which skill it is close to ("— it is close to the
-  read-only skill … , so it waits for your yes"). The words are compared,
+  read-only skill … , so it waits for your yes"). Such a skill never takes
+  the read-only skill's name or description: one the reviewer named after
+  it is proposed as `<name>-notes`, described as "More on <name>: …", and
+  accepting it adds that skill next to the bundled one, which stays as it
+  is. The reviewer sees the read-only skills marked as such in its list. The words are compared,
   not their meaning: two skills on one subject worded very differently can
   both be kept, which `oscar curator consolidate --dry-run` finds among
   the agent's own. A change is written:

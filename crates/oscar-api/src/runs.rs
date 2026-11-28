@@ -37,7 +37,6 @@ pub const MAX_RUNS: usize = 256;
 const MAX_EVENTS: usize = 20_000;
 /// Characters of a tool preview.
 const PREVIEW: usize = 500;
-/// Characters of an approval's detail.
 /// Characters of a command an approval request carries: all of it (with
 /// secrets masked) up to this; past it, the request says it is cut and how
 /// long the whole is (`detail_cut`, `detail_chars`).

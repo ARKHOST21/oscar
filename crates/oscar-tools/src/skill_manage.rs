@@ -287,7 +287,11 @@ impl SkillManage {
         let Ok(new) = oscar_skills::parse(content, &dir.join("SKILL.md"), Origin::User) else {
             return Ok(());
         };
-        let Some((other, _)) = oscar_learn::dedupe::nearest(&self.library, name, &new.description)
+        // A skill the user turned off never loads: a new one may replace it.
+        let Some((other, _)) =
+            oscar_learn::dedupe::nearest_where(&self.library, name, &new.description, |s| {
+                oscar_learn::dedupe::active(&self.library, s)
+            })
         else {
             return Ok(());
         };

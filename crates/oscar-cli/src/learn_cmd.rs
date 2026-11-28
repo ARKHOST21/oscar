@@ -343,7 +343,15 @@ async fn run(
     // page is the user's own choice of source here, so it is written like
     // any other, and the ledger says where the content came from.
     let note = web_source_note(&label);
-    let written = crate::learning::applies_directly(&cfg.home)
+    // Close to a read-only skill: whether it adds to what Oscar ships is
+    // the user's to say, so it is proposed, and the note says why.
+    if let Some(other) = &proposal.overlaps {
+        notes.push(format!(
+            "it is close to the read-only skill `{other}`, so it waits for your yes"
+        ));
+    }
+    let written = proposal.overlaps.is_none()
+        && crate::learning::applies_directly(&cfg.home)
         && match crate::learning::apply_directly_noted(
             &cfg.home, &library, &proposal, "learn", &note,
         )

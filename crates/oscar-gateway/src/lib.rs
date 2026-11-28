@@ -2136,6 +2136,15 @@ const SESSION_SCOPE: &str = "for this session";
 /// whole command before answering.
 pub const APPROVAL_INLINE_CHARS: usize = 1500;
 
+/// Characters of a whole approval prompt (the command, why it asks, the
+/// options): one Discord message (2,000) with room to spare. A command that
+/// would take it past this is cut, at most to [`APPROVAL_INLINE_CHARS`],
+/// shorter when the rest is long.
+pub const APPROVAL_PROMPT_CHARS: usize = 1900;
+
+/// Characters of a cut command a prompt always shows, however long the rest.
+const APPROVAL_MIN_SHOWN: usize = 200;
+
 /// `text` without a run of three backticks (a zero-width space breaks each
 /// one up), for a client whose code fences are always three backticks: no
 /// text inside can close the fence early.
@@ -2321,49 +2330,6 @@ impl Approvals {
         let offer_session = session_scope.is_some();
         let scope = session_scope.unwrap_or(SESSION_SCOPE);
         let id = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        // Longer than a prompt carries: its start here, all of it in a file
-        // (redacted like the prompt), so nobody approves what they cannot see.
-        let total = summary.chars().count();
-        let (shown, cut) = if total > APPROVAL_INLINE_CHARS {
-            let head: String = summary.chars().take(APPROVAL_INLINE_CHARS).collect();
-            let file = format!("approval-{id}.txt");
-            let media = OutboundMedia {
-                kind: MediaKind::File,
-                bytes: oscar_core::redact(summary).into_bytes(),
-                mime: "text/plain".into(),
-                name: file.clone(),
-                voice: false,
-            };
-            let lines = match summary.lines().count() {
-                1 => "1 line".to_string(),
-                n => format!("{n} lines"),
-            };
-            let note = match self.transport.send_media(room, &media).await {
-                Ok(_) => format!(
-                    "✂️ Cut short: this is the first {APPROVAL_INLINE_CHARS} of {total} \
-                     characters ({lines}). All of it is in {file}, just above."
-                ),
-                Err(e) => {
-                    eprintln!("approval {id}: its file could not be sent: {e}");
-                    format!(
-                        "✂️ Cut short: this is the first {APPROVAL_INLINE_CHARS} of {total} \
-                         characters ({lines}), and the rest could not be sent. Deny it if you \
-                         need to see all of it."
-                    )
-                }
-            };
-            (head, Some(note))
-        } else {
-            (summary.to_string(), None)
-        };
-        // The command sits in a fence nothing inside it can close, so a client
-        // that renders Markdown still shows exactly what is being approved.
-        let (fence, shown) = if self.transport.long_fences() {
-            let longest = shown.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-            ("`".repeat(longest.max(2) + 1), shown)
-        } else {
-            ("```".to_string(), without_fence_runs(&shown))
-        };
         let p = self.transport.command_prefix();
         // One option per line: the reaction pills under the message are laid
         // out by the client, the legend above them is ours to make readable.
@@ -2398,15 +2364,94 @@ impl Approvals {
             ),
             None => options,
         };
+        // Secrets masked first, in the command and the reason: a cut or an
+        // escape must never leave a piece of one that the masking of the
+        // whole message no longer recognises.
+        let summary = oscar_core::redact(summary);
+        // Shown as written: outside the fence its Markdown would render (two
+        // `~` in `~/.config … ~/.config` struck the paths through).
         let reason = reason
             .filter(|r| !r.trim().is_empty())
-            .map(|r| format!("{}\n", r.trim()))
+            .map(|r| {
+                format!(
+                    "{}\n",
+                    activity::escape_inline(&oscar_core::redact(r.trim()))
+                )
+            })
             .unwrap_or_default();
-        let cut = cut.map(|c| format!("{c}\n")).unwrap_or_default();
-        let text = format!(
-            "Approval needed for {name}:\n{reason}{fence}\n{shown}\n{fence}\n{cut}{options} (ref \
-             {id})"
-        );
+        // The command sits in a fence nothing inside it can close, so a client
+        // that renders Markdown still shows exactly what is being approved.
+        let long_fences = self.transport.long_fences();
+        let fenced = |text: &str| -> (String, String) {
+            if long_fences {
+                let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+                ("`".repeat(longest.max(2) + 1), text.to_string())
+            } else {
+                ("```".to_string(), without_fence_runs(text))
+            }
+        };
+        let compose = |fence: &str, shown: &str, cut: &str| {
+            format!(
+                "Approval needed for {name}:\n{reason}{fence}\n{shown}\n{fence}\n{cut}{options} \
+                 (ref {id})"
+            )
+        };
+        let (fence, shown) = fenced(&summary);
+        let whole = compose(&fence, &shown, "");
+        let text = if whole.chars().count() <= APPROVAL_PROMPT_CHARS {
+            whole
+        } else {
+            // Longer than one message carries: its start here, all of it in a
+            // file sent just before (masked like the prompt), so nobody
+            // approves what they cannot see.
+            let total = summary.chars().count();
+            let file = format!("approval-{id}.txt");
+            let media = OutboundMedia {
+                kind: MediaKind::File,
+                bytes: summary.clone().into_bytes(),
+                mime: "text/plain".into(),
+                name: file.clone(),
+                voice: false,
+            };
+            let lines = match summary.lines().count() {
+                1 => "1 line".to_string(),
+                n => format!("{n} lines"),
+            };
+            let sent = match self.transport.send_media(room, &media).await {
+                Ok(_) => true,
+                Err(e) => {
+                    eprintln!("approval {id}: its file could not be sent: {e}");
+                    false
+                }
+            };
+            let note = |shown: usize| {
+                if sent {
+                    format!(
+                        "✂️ Cut short: this is the first {shown} of {total} characters \
+                         ({lines}). All of it is in {file}, just above.\n"
+                    )
+                } else {
+                    format!(
+                        "✂️ Cut short: this is the first {shown} of {total} characters \
+                         ({lines}), and the rest could not be sent. Deny it if you need to see \
+                         all of it.\n"
+                    )
+                }
+            };
+            // As much of the start as fits beside the rest of the prompt (at
+            // most APPROVAL_INLINE_CHARS), so it stays one message.
+            let mut keep = APPROVAL_INLINE_CHARS.min(total);
+            loop {
+                let head: String = summary.chars().take(keep).collect();
+                let (fence, shown) = fenced(&head);
+                let text = compose(&fence, &shown, &note(keep));
+                let over = text.chars().count().saturating_sub(APPROVAL_PROMPT_CHARS);
+                if over == 0 || keep <= APPROVAL_MIN_SHOWN {
+                    break text;
+                }
+                keep = keep.saturating_sub(over).max(APPROVAL_MIN_SHOWN);
+            }
+        };
         // Buttons where the platform has them; otherwise the options are
         // pre-seeded as reactions on our own message, which the client shows
         // as pills. Our own reactions are from the bot, so `resolve` ignores

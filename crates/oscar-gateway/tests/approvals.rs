@@ -561,3 +561,106 @@ async fn three_backtick_fences_cannot_be_closed_from_inside() {
         sent[0]
     );
 }
+
+/// Why it asks stands above the command as written: its Markdown never
+/// renders (two `~` struck the paths of a warning through).
+#[tokio::test]
+async fn the_reason_shows_as_written() {
+    let (approvals, sent, _) = recorder(true, true);
+    let _ = approvals
+        .request_with_reason(
+            "!room",
+            "bash",
+            Some("⚠️ dangerous: reads ~/.config (GitHub CLI sign-in (~/.config/gh/hosts.yml)) and *_x_*"),
+            "grep -rl token ~/.config",
+            None,
+            None,
+        )
+        .await;
+    let prompt = sent.lock().unwrap()[0].clone();
+    assert!(
+        prompt.starts_with(
+            "Approval needed for bash:\n⚠️ dangerous: reads \\~/.config (GitHub CLI sign-in (\\~/.config/gh/hosts.yml)) and \\*\\_x\\_\\*\n```"
+        ),
+        "{prompt}"
+    );
+}
+
+/// A secret where the prompt cuts the command is masked whole first: no
+/// piece of it reaches the chat, nor the file.
+#[tokio::test]
+async fn a_secret_at_the_cut_is_masked_whole() {
+    let (approvals, sent, files) = recorder(true, true);
+    // A key whose first ten characters fall before the cut: cut first, that
+    // piece is too short to look like a key any more, and it would show.
+    let secret = format!("sk-{}", "Q7".repeat(20));
+    let command = format!(
+        "export X=1\n{} {secret} tail\n{}",
+        "a".repeat(1478),
+        "b".repeat(3000)
+    );
+    assert_eq!(command.find("sk-"), Some(1490));
+    let _ = approvals.request("!room", "bash", &command).await;
+    let prompt = sent.lock().unwrap().last().unwrap().clone();
+    assert!(!prompt.contains("Q7Q7"), "{prompt}");
+    // The cut falls in the mask itself, which gives nothing away.
+    assert!(prompt.contains("sk-<red"), "{prompt}");
+    assert!(prompt.contains("Cut short"), "{prompt}");
+    let file = files.lock().unwrap()[0].1.clone();
+    assert!(
+        !file.contains("Q7Q7") && file.contains("sk-<redacted:"),
+        "{file}"
+    );
+}
+
+/// A token in the reason is masked before the reason is escaped (an
+/// escaped token no longer looks like one).
+#[tokio::test]
+async fn a_token_in_the_reason_is_masked() {
+    let (approvals, sent, _) = recorder(true, true);
+    let token = format!("github_pat_{}", "Z9".repeat(15));
+    let _ = approvals
+        .request_with_reason(
+            "!room",
+            "bash",
+            Some(&format!("⚠️ dangerous: sends {token} away")),
+            "curl https://example.org",
+            None,
+            None,
+        )
+        .await;
+    let prompt = sent.lock().unwrap()[0].clone();
+    assert!(!prompt.contains("Z9Z9"), "{prompt}");
+    assert!(prompt.contains("redacted"), "{prompt}");
+}
+
+/// On Discord the whole prompt stays one message: a long reason and a
+/// command full of backticks cut the command shorter, the fence intact.
+#[tokio::test]
+async fn the_whole_prompt_stays_one_discord_message() {
+    let (approvals, sent, _) = recorder(false, true);
+    let command = "echo ```x``` ``````\n".repeat(200);
+    let reason = format!("⚠️ dangerous: {}", "a long reason ".repeat(25));
+    let _ = approvals
+        .request_with_reason("!room", "bash", Some(&reason), &command, None, Some("echo"))
+        .await;
+    let prompt = sent.lock().unwrap().last().unwrap().clone();
+    assert!(
+        prompt.chars().count() <= oscar_gateway::APPROVAL_PROMPT_CHARS,
+        "{} characters",
+        prompt.chars().count()
+    );
+    assert_eq!(prompt.matches("```").count(), 2, "{prompt}");
+    let total = command.chars().count();
+    let shown: usize = prompt
+        .split("this is the first ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .expect("the cut says how much it shows");
+    assert!(shown < 1500, "{shown}");
+    assert!(
+        prompt.contains(&format!("of {total} characters")),
+        "{prompt}"
+    );
+}

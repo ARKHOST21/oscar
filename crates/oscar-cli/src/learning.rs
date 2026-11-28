@@ -1289,7 +1289,11 @@ impl Reviewer {
         if transcript.trim().is_empty() {
             return None;
         }
-        let index = self.library.index().unwrap_or_default();
+        // Read-only skills marked, so the review never names a lesson after one.
+        let index = oscar_learn::review::mark_read_only(
+            &self.library,
+            &self.library.index().unwrap_or_default(),
+        );
         let review = match oscar_learn::review::run_review(
             self.provider.as_ref(),
             &self.model,

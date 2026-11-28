@@ -128,6 +128,11 @@ pub fn prompt_with(transcript: &str, existing_index: &str, in_play: &str) -> Vec
          dates, fix-x-today). If a skill with the same purpose exists, your text is added to it.\n\
          Locked skills stay as they are: say in the rationale what you would change. Never \
          delete or rename a skill.\n\
+         Skills marked [read-only] in the list (built in, a plugin's or a project's, or locked) \
+         are never changed, and a new skill never takes one's name or description. A lesson \
+         about one that concerns this user's own setup (accounts, hosts, preferences) is not a \
+         skill: skill null. A general lesson it lacks is a new skill named for what it adds \
+         (himalaya-account-options), with a description of its own.\n\
          Score each dimension 0-5:\n\
          - reusability: will this class of task come up again for this user?\n\
          - generality: does the lesson hold beyond this one instance?\n\
@@ -221,6 +226,52 @@ pub async fn run_review(
     parse(&completion.message.content)
 }
 
+/// `name`, or, when a skill has it (a bundled one above all: accepting a
+/// new skill under its name would fail), `<name>-notes` (then `-notes-2` …).
+fn free_name(library: &Library, name: &str) -> String {
+    let taken = |n: &str| library.get(n).is_ok() || library.is_bundled(n);
+    if !taken(name) {
+        return name.to_string();
+    }
+    let stem: String = name.chars().take(oscar_skills::NAME_MAX - 9).collect();
+    let base = format!("{}-notes", stem.trim_end_matches('-'));
+    let mut candidate = base.clone();
+    let mut n = 2;
+    while taken(&candidate) {
+        candidate = format!("{base}-{n}");
+        n += 1;
+    }
+    candidate
+}
+
+/// `index` (the skill list, one `- name: description` line each) with
+/// "[read-only]" on the skills Oscar may not change (bundled, a plugin's or
+/// a project's, locked), so the review never names a lesson after one.
+pub fn mark_read_only(library: &Library, index: &str) -> String {
+    // One listing for all the lines.
+    let read_only: std::collections::HashSet<String> = library
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| !dedupe::changeable(library, s))
+        .map(|s| s.name)
+        .collect();
+    index
+        .lines()
+        .map(|line| {
+            let name = line
+                .strip_prefix("- ")
+                .and_then(|rest| rest.split_once(": "))
+                .map(|(name, _)| name);
+            match name {
+                Some(n) if read_only.contains(n) => format!("{line} [read-only]"),
+                _ => line.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Turn a review into a proposal, choosing Patch when a near-duplicate exists.
 ///
 /// The skill the review `extends` is updated when it is one in the user's
@@ -271,15 +322,25 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
         dedupe::nearest_where(library, &skill.name, &skill.description, keep)
             .and_then(|(name, _score)| library.get(&name).ok())
     };
+    // A skill that already has the name counts as the closest of all (one
+    // the user turned off counts as none).
+    let same_name = library
+        .get(skill.name.trim())
+        .ok()
+        .filter(|s| dedupe::active(library, s));
     let (target, description, overlaps) = match extended {
         Some(existing) if matches!(existing.origin, Origin::Agent | Origin::User) => {
             let description = existing.description.clone();
             (Some(existing), description, None)
         }
         // The near-duplicate gets the text when Oscar may change it.
-        _ => match near(&|s| dedupe::changeable(library, s)) {
+        _ => match same_name
+            .clone()
+            .filter(|s| dedupe::changeable(library, s))
+            .or_else(|| near(&|s| dedupe::changeable(library, s) && dedupe::active(library, s)))
+        {
             Some(existing) => (Some(existing), skill.description.clone(), None),
-            None => match near(&|_| true) {
+            None => match same_name.or_else(|| near(&|s| dedupe::active(library, s))) {
                 Some(other) if library.is_locked(&other.name) => return None,
                 other => (None, skill.description.clone(), other),
             },
@@ -306,10 +367,16 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
         }
         None => (
             Kind::Create,
-            skill.name.clone(),
+            free_name(library, skill.name.trim()),
             addition,
             String::from("+ (new skill)\n"),
         ),
+    };
+    // A new skill next to a read-only one never reads like it: the same
+    // description says what it adds to.
+    let description = match &overlaps {
+        Some(other) => dedupe::beside(&description, other),
+        None => description,
     };
     // A new skill's description in the form the lint takes (a full stop,
     // the index's length), so accepting it never fails on that: what the

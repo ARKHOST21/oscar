@@ -57,3 +57,41 @@ pub fn nearest_where(
 pub fn changeable(library: &Library, skill: &Skill) -> bool {
     matches!(skill.origin, Origin::Agent | Origin::User) && !library.is_locked(&skill.name)
 }
+
+/// Whether `skill` counts in the duplicate checks: one the user turned off
+/// does not (it never loads: nothing is added to it, and a new skill may
+/// take its place).
+pub fn active(library: &Library, skill: &Skill) -> bool {
+    !library.is_disabled(&skill.name)
+}
+
+/// The same sentence, give or take case and the full stop.
+pub fn same_words(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('.').trim().to_lowercase();
+    norm(a) == norm(b)
+}
+
+/// `description` for a new skill next to the read-only `other`: when it is
+/// `other`'s own, "More on <other>: …", so the two never read alike.
+pub fn beside(description: &str, other: &Skill) -> String {
+    if same_words(description, &other.description) {
+        format!("More on {}: {description}", other.name)
+    } else {
+        description.to_string()
+    }
+}
+
+/// The skill a new one named `name` would sit next to without Oscar being
+/// able to add to it: the one of that name, else the closest active skill,
+/// when it is read-only or locked.
+pub fn read_only_neighbour(library: &Library, name: &str, description: &str) -> Option<Skill> {
+    library
+        .get(name)
+        .ok()
+        .filter(|s| active(library, s))
+        .or_else(|| {
+            nearest_where(library, name, description, |s| active(library, s))
+                .and_then(|(n, _)| library.get(&n).ok())
+        })
+        .filter(|s| !changeable(library, s))
+}

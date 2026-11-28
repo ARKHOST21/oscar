@@ -187,7 +187,10 @@ oscar update                 # verified update, only when run; --rollback undoes
   linted, scanned and kept in the skill history (it can be rolled back).
   A new skill on the subject of one that exists (most words of name and
   description shared) is refused: add to that skill instead, or name and
-  describe yours so the difference shows.
+  describe yours so the difference shows. A lesson about a bundled skill
+  never changes or replaces it: the review proposes a separate skill
+  (`<name>-notes` when it would take the bundled name), which waits for a
+  yes, and accepting it adds that skill next to the bundled one.
   The background review writes the same way, except after untrusted
   content (web pages, email, untrusted MCP servers, other people's
   messages) or with `skill_review_apply = propose`: then it writes a

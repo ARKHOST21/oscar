@@ -183,6 +183,16 @@ async fn the_topics_agent_skill_is_updated_and_a_locked_one_left_alone() {
     let proposal = learn::to_proposal(&learned, &lib, "notes");
     assert!(matches!(proposal.kind, Kind::Create));
     assert_eq!(proposal.name, "expense-filing-2");
+    // Next to a skill Oscar may not add to: flagged and said, as the
+    // review's are, so it waits for the user.
+    assert_eq!(proposal.overlaps.as_deref(), Some("expense-filing"));
+    assert!(
+        proposal
+            .rationale
+            .starts_with("Close to the read-only skill `expense-filing`"),
+        "{}",
+        proposal.rationale
+    );
     // And accepting a change to a locked skill is refused.
     let patch = oscar_learn::Proposal {
         kind: Kind::Patch {
@@ -250,4 +260,38 @@ fn proposal_files_stay_under_references() {
     ] {
         assert!(!valid_file_path(bad), "{bad}");
     }
+}
+
+/// `/learn` next to a bundled skill of the same name: a skill of its own
+/// name, flagged, its description saying what it adds to.
+#[test]
+fn learning_next_to_a_bundled_skill_flags_it_and_keeps_it_apart() {
+    let dir = tmp("learn-bundled");
+    let built_in = dir.join("bundled/himalaya");
+    std::fs::create_dir_all(&built_in).unwrap();
+    std::fs::write(
+        built_in.join("SKILL.md"),
+        "---\nname: himalaya\ndescription: Read, search, and send IMAP/SMTP email from the CLI.\nversion: 1.0.0\nauthor: Oscar\n---\n# Himalaya\n\n## When to Use\n\n- mail\n",
+    )
+    .unwrap();
+    let lib = Library::with_bundled(dir.join("bundled"), dir.join("skills"));
+    let learned = learn::Learned {
+        name: "himalaya".into(),
+        description: "Read, search, and send IMAP/SMTP email from the CLI.".into(),
+        body: "## When to Use\n\n- searching another account\n".into(),
+        references: Vec::new(),
+        notes: Vec::new(),
+        usage: Default::default(),
+    };
+    let proposal = learn::to_proposal(&learned, &lib, "notes");
+    assert!(matches!(proposal.kind, Kind::Create));
+    assert_ne!(proposal.name, "himalaya");
+    assert_eq!(proposal.overlaps.as_deref(), Some("himalaya"));
+    assert!(
+        proposal.description.starts_with("More on himalaya:"),
+        "{}",
+        proposal.description
+    );
+    oscar_learn::apply(&proposal, &lib).expect("accepted next to the bundled one");
+    let _ = std::fs::remove_dir_all(&dir);
 }

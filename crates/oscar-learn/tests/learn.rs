@@ -175,6 +175,105 @@ fn a_near_duplicate_oscar_may_not_change_is_never_patched() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A lesson named after a built-in skill (the model meant to extend it) is a
+/// new skill under a name of its own, its description saying what it adds
+/// to, and accepting it works; the list the review reads marks read-only
+/// skills.
+#[test]
+fn a_lesson_named_after_a_built_in_skill_gets_a_name_of_its_own() {
+    let dir = tmp("dupe-same-name");
+    let (built_in, user) = (dir.join("bundled"), dir.join("skills"));
+    bundled(
+        &built_in,
+        "himalaya",
+        "Read, search, and send IMAP/SMTP email from the CLI.",
+    );
+    let lib = Library::with_bundled(&built_in, &user);
+    let review = parse(&review_json(
+        (5, 4, 5, 4),
+        "himalaya",
+        "Read, search, and send IMAP/SMTP email from the CLI.",
+        "## Account and folder selection\n\n- -a and -f go before the query\n",
+    ))
+    .unwrap();
+    let proposal = to_proposal(&review, &lib).expect("proposal");
+    assert!(matches!(proposal.kind, Kind::Create));
+    assert_eq!(proposal.name, "himalaya-notes");
+    assert_eq!(proposal.overlaps.as_deref(), Some("himalaya"));
+    assert!(
+        proposal
+            .description
+            .starts_with("More on himalaya: Read, search"),
+        "{}",
+        proposal.description
+    );
+    assert!(proposal.description.chars().count() <= oscar_skills::DESCRIPTION_MAX);
+    // Accepting it works (the old proposal, named `himalaya`, never could).
+    let path = apply(&proposal, &lib).expect("accepted");
+    assert!(path.starts_with(&user), "{}", path.display());
+    assert!(lib.get("himalaya-notes").is_ok());
+    // A second one does not take that name either.
+    let again = to_proposal(&review, &lib).expect("proposal");
+    assert!(matches!(again.kind, Kind::Patch { .. }), "{:?}", again.kind);
+    assert_eq!(again.name, "himalaya-notes", "the notes now get the text");
+
+    // The review's list marks what Oscar may not change.
+    let index = oscar_learn::review::mark_read_only(&lib, &lib.index().unwrap());
+    assert!(
+        index.contains(
+            "- himalaya: Read, search, and send IMAP/SMTP email from the CLI. [read-only]"
+        ),
+        "{index}"
+    );
+    assert!(
+        !index.contains(
+            "himalaya-notes: More on himalaya: Read, search, and send IMAP/SMTP email. [read-only]"
+        ),
+        "{index}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A skill of the user's with the very name the review gives (and another
+/// description) gets the text; a locked one stops it.
+#[test]
+fn a_lesson_named_like_a_skill_of_the_users_goes_to_that_skill() {
+    let dir = tmp("dupe-user-name");
+    let lib = Library::new(dir.join("skills"));
+    lib.create(&skill(
+        "deploy-runbook",
+        "Ship releases to every region in order.",
+        "# Deploy\n\n## When to Use\n- regional releases\n",
+        Origin::User,
+    ))
+    .unwrap();
+    let review = parse(&review_json(
+        (5, 4, 5, 3),
+        "deploy-runbook",
+        "Drain traffic before a database migration.",
+        "## Draining\n\n- drain first\n",
+    ))
+    .unwrap();
+    let proposal = to_proposal(&review, &lib).expect("proposal");
+    assert!(
+        matches!(proposal.kind, Kind::Patch { .. }),
+        "{:?}",
+        proposal.kind
+    );
+    assert_eq!(proposal.name, "deploy-runbook");
+    assert!(proposal.body.contains("regional releases") && proposal.body.contains("drain first"));
+    lib.set_flags(
+        "deploy-runbook",
+        oscar_skills::Flags {
+            locked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(to_proposal(&review, &lib).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The closest skill is locked: not the review's to change, nor to copy.
 #[test]
 fn a_locked_near_duplicate_means_no_proposal() {
@@ -336,7 +435,8 @@ fn patch_refuses_bundled_skills_and_locked_user_skills() {
     .unwrap();
     let lib = Library::with_bundled(&bundled, &user);
 
-    // A create proposal cannot take a bundled name.
+    // A review never proposes a bundled name: its skill gets one of its own,
+    // and accepting it leaves the bundled skill as it was.
     let review = parse(&review_json(
         (5, 5, 5, 5),
         "builtin",
@@ -345,8 +445,20 @@ fn patch_refuses_bundled_skills_and_locked_user_skills() {
     ))
     .unwrap();
     let proposal = to_proposal(&review, &lib).unwrap();
-    let err = apply(&proposal, &lib).unwrap_err();
+    assert_eq!(proposal.name, "builtin-notes");
+    // And a create proposal under a bundled name, however made, is refused.
+    let named_so = oscar_learn::Proposal {
+        name: "builtin".into(),
+        ..proposal.clone()
+    };
+    let err = apply(&named_so, &lib).unwrap_err();
     assert!(err.contains("bundled"), "{err}");
+    apply(&proposal, &lib).unwrap();
+    assert!(lib.get("builtin-notes").is_ok());
+    assert_eq!(
+        lib.get("builtin").unwrap().description,
+        "Built-in behaviour for deploys."
+    );
 
     // A patch proposal against a user-authored skill applies only while the
     // skill is unlocked: locking it is what keeps changes off it.

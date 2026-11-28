@@ -145,6 +145,159 @@ fn a_reviewed_skill_close_to_a_built_in_one_waits_for_a_yes_in_the_chat() {
     let _ = std::fs::remove_dir_all(&*dir);
 }
 
+/// The review names its lesson after the built-in skill, as a model that
+/// means to extend it does; only when the list it reads marks that skill
+/// read-only (otherwise it answers with a name that fails the test).
+fn same_name_reviewer() -> String {
+    scripted(|body| {
+        let system = body["messages"][0]["content"].as_str().unwrap_or("");
+        if system.contains("You review finished agent tasks") {
+            let marked = system.contains(
+                "- deploy-calendar-check: Check the deploy calendar before shipping. [read-only]",
+            ) && system
+                .contains("are never changed, and a new skill never takes one's name");
+            let review = json!({
+                "scores": {"reusability": 5, "generality": 4, "verifiability": 5, "novelty": 4},
+                "skill": {
+                    "name": if marked { "deploy-calendar-check" } else { "no-read-only-mark" },
+                    "description": "Check the deploy calendar before shipping.",
+                    "body": "## When to Use\n\n- before any deploy\n\n## Fridays\n\n- never on a Friday\n",
+                },
+                "rationale": "a rule that will come up again"
+            });
+            return json!({"content": review.to_string()});
+        }
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        match messages.last() {
+            Some(last) if last["role"] == "tool" => {
+                json!({"content": "It is Thursday, so I shipped it."})
+            }
+            _ if last_user(body).contains("never on a Friday") => {
+                json!({"tool_calls":[{"index":0, "id": "d1", "function":{"name":"bash",
+                    "arguments": "{\"command\":\"date +%A\"}"}}]})
+            }
+            _ => json!({"content": "ok"}),
+        }
+    })
+}
+
+#[test]
+fn a_lesson_named_after_a_built_in_skill_gets_its_own_name_and_can_be_accepted() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = fresh_dir("dupes-same-name");
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    std::fs::create_dir_all(dir.join("home/skills")).unwrap();
+    let built_in = dir.join("bundled/deploy-calendar-check");
+    std::fs::create_dir_all(&built_in).unwrap();
+    std::fs::write(
+        built_in.join("SKILL.md"),
+        skill_md(
+            "deploy-calendar-check",
+            "Check the deploy calendar before shipping.",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("home/config.toml"),
+        "creation_nudge_interval = \"1\"\n",
+    )
+    .unwrap();
+    let token = hs.login(OSCAR, "OSCARDEV");
+    let mut gw = spawn(
+        &dir,
+        &same_name_reviewer(),
+        &[
+            ("MATRIX_HOMESERVER", hs.url.clone()),
+            ("MATRIX_ACCESS_TOKEN", token),
+            ("MATRIX_ALLOWED_USERS", YURI.to_string()),
+            ("MATRIX_ADMINS", YURI.to_string()),
+            ("OSCAR_REVIEW", "1".to_string()),
+            (
+                "OSCAR_BUNDLED_SKILLS",
+                dir.join("bundled").display().to_string(),
+            ),
+        ],
+        &["matrix", "serve"],
+    );
+    let said = |hs: &FakeHomeserver| -> Vec<String> {
+        hs.timeline(ROOM)
+            .iter()
+            .filter(|e| e["sender"] == OSCAR && e["type"] == "m.room.message")
+            .filter_map(|e: &Value| e["content"]["body"].as_str().map(str::to_string))
+            .collect()
+    };
+    let wait_for = |hs: &FakeHomeserver, what: &str, found: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(t) = said(hs).into_iter().find(|t| found(t)) {
+                return t;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}; said: {:?}\nlog:\n{}",
+                said(hs),
+                gw.log()
+            );
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    hs.inject(
+        ROOM,
+        YURI,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": "ship the release, but never on a Friday"}),
+    );
+    let notice = wait_for(&hs, "the review's notice", &|t: &str| {
+        t.contains("📚 new skill proposed")
+    });
+    assert!(
+        notice.contains("new skill proposed: deploy-calendar-check-notes (p-"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("More on deploy-calendar-check: Check the deploy calendar"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains(
+            "it is close to the read-only skill deploy-calendar-check, so it waits for your yes."
+        ),
+        "{notice}"
+    );
+    let id = notice
+        .split("(p-")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .map(|rest| format!("p-{rest}"))
+        .unwrap();
+
+    // Accepting it works, and the built-in skill stays as it was.
+    hs.inject(
+        ROOM,
+        YURI,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": format!("!accept {id}")}),
+    );
+    let accepted = wait_for(&hs, "the answer to !accept", &|t: &str| {
+        t.contains("deploy-calendar-check-notes") && !t.contains("📚")
+    });
+    gw.stop();
+    let made = dir.join("home/skills/deploy-calendar-check-notes/SKILL.md");
+    assert!(made.is_file(), "{accepted}");
+    assert!(
+        std::fs::read_to_string(&made)
+            .unwrap()
+            .contains("never on a Friday")
+    );
+    assert!(
+        std::fs::read_to_string(built_in.join("SKILL.md"))
+            .unwrap()
+            .contains("description: Check the deploy calendar before shipping.")
+    );
+    let _ = std::fs::remove_dir_all(&*dir);
+}
+
 /// "save the production runbook": `skill_manage create` for a skill on the
 /// subject of one the user has; then what the tool said.
 fn duplicating_model() -> String {
@@ -205,5 +358,68 @@ fn the_agents_own_near_duplicate_skill_is_refused_with_where_its_text_goes() {
         "ok={ok}\n{out}\n{err}"
     );
     assert!(!dir.join("home/skills/deploy-runbook-production").exists());
+    let _ = std::fs::remove_dir_all(&*dir);
+}
+
+/// The teacher behind `oscar learn`: a skill named and described like the
+/// bundled one.
+fn teacher_model() -> String {
+    scripted(|body| {
+        let system = body["messages"][0]["content"].as_str().unwrap_or("");
+        if system.contains("You turn source material into one reusable skill") {
+            let skill = json!({"name": "expense-filing",
+                "description": "File an expense through the portal.",
+                "body": "# Expenses\n\n## When to Use\n\n- attaching receipts\n"});
+            return json!({"content": skill.to_string()});
+        }
+        json!({"content": "ok"})
+    })
+}
+
+#[test]
+fn oscar_learn_next_to_a_bundled_skill_waits_for_a_yes_and_says_why() {
+    let dir = fresh_dir("dupes-learn");
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    std::fs::create_dir_all(dir.join("home/skills")).unwrap();
+    std::fs::write(
+        dir.join("ws/notes.md"),
+        "Attach the receipt before you submit.",
+    )
+    .unwrap();
+    let built_in = dir.join("bundled/expense-filing");
+    std::fs::create_dir_all(&built_in).unwrap();
+    std::fs::write(
+        built_in.join("SKILL.md"),
+        skill_md("expense-filing", "File an expense through the portal."),
+    )
+    .unwrap();
+    let (ok, out, err) = run(
+        &dir,
+        &[
+            ("OPENAI_BASE_URL", teacher_model()),
+            ("OSCAR_REVIEW", "0".to_string()),
+            (
+                "OSCAR_BUNDLED_SKILLS",
+                dir.join("bundled").display().to_string(),
+            ),
+        ],
+        &["learn", "notes.md"],
+    );
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains(
+            "it is close to the read-only skill `expense-filing`, so it waits for your yes"
+        ),
+        "{out}{err}"
+    );
+    assert!(out.contains("Proposed as p-"), "{out}");
+    assert!(!out.contains("Written at once"), "{out}");
+    let made: Vec<_> = std::fs::read_dir(dir.join("home/skills"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .collect();
+    assert!(made.is_empty(), "nothing written: {made:?}");
     let _ = std::fs::remove_dir_all(&*dir);
 }

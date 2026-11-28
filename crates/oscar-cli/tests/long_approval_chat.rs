@@ -150,3 +150,68 @@ fn a_long_command_is_cut_in_the_prompt_sent_whole_as_a_file_and_runs_when_approv
     gw.stop();
     let _ = std::fs::remove_dir_all(&*dir);
 }
+
+/// "find the token": a search through a folder of credential files, which
+/// always asks a person.
+fn credential_search_model() -> String {
+    scripted(|body| {
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        match messages.last() {
+            Some(last) if last["role"] == "tool" => json!({"content": "done"}),
+            _ if last_user(body).contains("find the token") => {
+                json!({"tool_calls":[{"index":0, "id": "g1", "function":{"name":"bash",
+                    "arguments": json!({"command": "grep -rl token ~/.config"}).to_string()}}]})
+            }
+            _ => json!({"content": "ok"}),
+        }
+    })
+}
+
+/// Why a dangerous command asks stands above it as written: the paths of
+/// the warning are not struck through by Markdown (`~` … `~`).
+#[test]
+fn a_dangerous_commands_warning_shows_its_paths_as_written() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = fresh_dir("approval-reason-matrix");
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    std::fs::create_dir_all(dir.join(".config/gh")).unwrap();
+    std::fs::write(dir.join(".config/gh/hosts.yml"), "github.com:\n  user: x\n").unwrap();
+    let token = hs.login(OSCAR, "OSCARDEV");
+    let mut gw = spawn(
+        &dir,
+        &credential_search_model(),
+        &[
+            ("MATRIX_HOMESERVER", hs.url.clone()),
+            ("MATRIX_ACCESS_TOKEN", token),
+            ("MATRIX_ALLOWED_USERS", YURI.to_string()),
+        ],
+        &["matrix", "serve"],
+    );
+    hs.inject(
+        ROOM,
+        YURI,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": "find the token"}),
+    );
+    let is_prompt = |e: &Value| {
+        e["content"]["body"]
+            .as_str()
+            .is_some_and(|b| b.starts_with("Approval needed for bash"))
+    };
+    wait_for("the approval prompt", &|| gw.log(), || {
+        from_oscar(&hs).iter().any(is_prompt)
+    });
+    let prompt = from_oscar(&hs).into_iter().find(is_prompt).unwrap();
+    gw.stop();
+    let body = prompt["content"]["body"].as_str().unwrap();
+    let html = prompt["content"]["formatted_body"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(body.contains("⚠️ dangerous:"), "{body}");
+    assert!(body.contains("\\~/.config"), "escaped in the text: {body}");
+    // What Element shows: the paths as written, nothing struck through.
+    assert!(html.contains("~/.config"), "{html}");
+    assert!(!html.contains("<del>") && !html.contains("<s>"), "{html}");
+    let _ = std::fs::remove_dir_all(&*dir);
+}

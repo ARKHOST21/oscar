@@ -398,13 +398,20 @@ pub async fn run(
 /// the user's folder on the same topic when there is one (the new material
 /// folded in, its references added), else a new skill (renamed when
 /// another skill has the name).
-pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposal {
-    let mut name = oscar_skills::hub::slug(&learned.name);
+/// The skill name `learned` asks for, as a slug.
+fn slug_of(learned: &Learned) -> String {
+    let name = oscar_skills::hub::slug(&learned.name);
     if name.is_empty() {
-        name = "learned-skill".into();
+        "learned-skill".into()
+    } else {
+        name
     }
+}
+
+pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposal {
+    let name = slug_of(learned);
     let near = dedupe::nearest_where(library, &name, &learned.description, |s| {
-        dedupe::changeable(library, s)
+        dedupe::changeable(library, s) && dedupe::active(library, s)
     })
     .map(|(n, _)| n)
     .or_else(|| library.get(&name).ok().map(|s| s.name));
@@ -447,12 +454,25 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
             file.content.chars().count()
         ));
     }
+    // A new skill next to one Oscar may not add to (bundled, a plugin's or
+    // a project's, locked) is flagged, as the review's is: it waits for the
+    // user, and never reads like that skill.
+    let neighbour = match kind {
+        Kind::Create => {
+            dedupe::read_only_neighbour(library, &slug_of(learned), &learned.description)
+        }
+        Kind::Patch { .. } => None,
+    };
     // A new skill's description in the form the lint takes, so accepting
     // it never fails on that.
-    let description = match kind {
-        Kind::Create => oscar_skills::fit_description(&learned.description),
-        Kind::Patch { .. } => learned.description.clone(),
+    let description = match (&kind, &neighbour) {
+        (Kind::Create, Some(other)) => {
+            oscar_skills::fit_description(&dedupe::beside(&learned.description, other))
+        }
+        (Kind::Create, None) => oscar_skills::fit_description(&learned.description),
+        (Kind::Patch { .. }, _) => learned.description.clone(),
     };
+    let learned_from = format!("learned from {}", clip(label, 200));
     Proposal {
         id: new_id(),
         kind,
@@ -461,11 +481,19 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
         body,
         diff: diff_text,
         scores: Scores::default(),
-        rationale: format!("learned from {}", clip(label, 200)),
+        rationale: match &neighbour {
+            Some(other) => format!(
+                "Close to the read-only skill `{}` ({}), so this would be a separate skill; it \
+                 waits for your yes. {learned_from}",
+                other.name,
+                other.description.trim_end_matches('.')
+            ),
+            None => learned_from,
+        },
         created_at: chrono::Utc::now(),
         files: learned.references.clone(),
         source: Some("learn".into()),
-        overlaps: None,
+        overlaps: neighbour.map(|s| s.name),
     }
 }
 

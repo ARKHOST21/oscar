@@ -1,5 +1,10 @@
 # Himalaya Configuration Reference
 
+These examples use himalaya v1's key names. Version 2 calls folders
+mailboxes: its aliases are `mailbox.alias.<name>` (v1:
+`folder.aliases.<name>`), and `himalaya account check` validates the file
+after a change. `himalaya --version` says which one is installed.
+
 Configuration file location: `~/.config/himalaya/config.toml`.
 
 This file is the user's to write: it names their servers and how their

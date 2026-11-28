@@ -298,15 +298,18 @@ impl oscar_core::Tool for SharedBrowser {
 fn approvals_line(mode: ApproveMode, how: &str) -> String {
     match mode {
         ApproveMode::Ask => format!(
-            "I ask here before commands that change things — {how}. Dangerous commands always ask."
+            "I ask here before commands that change things — {how}. Dangerous commands ask \
+             every time, unless you allowed that exact command for this session."
         ),
         ApproveMode::Auto => format!(
             "auto — commands run without asking and are written to the audit log; dangerous \
-             ones always ask here — {how}."
+             ones ask here ({how}), every time unless you allowed that exact command for this \
+             session."
         ),
         ApproveMode::Smart => format!(
             "smart — a reviewer model approves routine commands (with an audit line) and \
-             refuses clearly harmful ones; the rest, and dangerous ones always, ask here — {how}."
+             refuses clearly harmful ones; the rest ask here ({how}), and so do dangerous ones, \
+             every time unless you allowed that exact command for this session."
         ),
         ApproveMode::Never => "never — anything that needs approval is refused.".into(),
     }
@@ -4039,6 +4042,37 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
         let mut told_paused: std::collections::HashSet<String> = Default::default();
         // Bot messages answered in a row per room (the bot-loop guard).
         let mut bot_streak: HashMap<String, usize> = HashMap::new();
+        // What this loop sends on its way (the answer to a press, a
+        // command's reply, a notice) never holds it up: it receives for
+        // every chat, and one chat that is slow to take a message must not
+        // keep the others waiting (see `on_the_way`).
+        let answer_press = |press: &Press, ack: Ack| {
+            let (platform, press) = (platform.clone(), press.clone());
+            on_the_way(async move { platform.ack(&press, &ack).await })
+        };
+        let say = |room: &str, key: String, text: String| {
+            let (gw, room) = (gw.clone(), room.to_string());
+            on_the_way(async move {
+                if let Err(e) = gw.deliver(name, &room, &key, &text).await {
+                    eprintln!("{name}: command reply: {e}");
+                }
+            })
+        };
+        // A message that joined, or waits behind, a turn which itself waits
+        // for an approval is told so (in a conversation the room shares:
+        // elsewhere the approval may be someone else's). It stands in for
+        // the ⏩ / ⏳, so it follows their rules: not with `busy_ack` off,
+        // never for a bot.
+        let waits_on_approval = |inbound: &Inbound, lane: &Lane, busy: oscar_gateway::Busy| {
+            let note = (options.busy_ack
+                && !inbound.meta.from_bot
+                && lane.user.is_none()
+                && approvals.pending_for_room(&inbound.room).is_some())
+            .then(|| waiting_note(busy, transport.has_buttons(), transport.command_prefix()))
+            .flatten();
+            note.zip(inbound.event_id.clone())
+                .map(|(note, id)| (format!("waiting:{id}"), note))
+        };
         loop {
             let incoming = match platform.next(cursor.as_deref()).await {
                 Ok(incoming) => {
@@ -4066,9 +4100,7 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                 if let Some(spec) = model_press(&shared.chat_models, press)
                     && access.allows_as(&press.sender, &press.roles)
                 {
-                    platform
-                        .ack(press, &Ack::Applied(format!("Switching to {spec}…")))
-                        .await;
+                    answer_press(press, Ack::Applied(format!("Switching to {spec}…"))).await;
                     picked.push(Inbound {
                         platform: name.to_string(),
                         room: press.room.clone(),
@@ -4096,7 +4128,7 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                 match crate::decisions::press(&ledger, name, press, &shared.cfg.home) {
                     crate::decisions::Pressed::NotOurs => {}
                     _ if !access.allows_as(&press.sender, &press.roles) => {
-                        platform.ack(press, &Ack::Refused(NOT_ALLOWED.into())).await;
+                        answer_press(press, Ack::Refused(NOT_ALLOWED.into())).await;
                         continue;
                     }
                     crate::decisions::Pressed::Run { command, decides } => {
@@ -4105,7 +4137,7 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                                 "{name}: {} pressed on a decision notice but is not an admin",
                                 press.sender
                             );
-                            platform.ack(press, &Ack::Refused(NOT_DECIDER.into())).await;
+                            answer_press(press, Ack::Refused(NOT_DECIDER.into())).await;
                             continue;
                         }
                         let note = crate::decisions::ack_note(&command).to_string();
@@ -4115,7 +4147,7 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                         } else {
                             Ack::Refused(note)
                         };
-                        platform.ack(press, &ack).await;
+                        answer_press(press, ack).await;
                         let p = gw.transport().command_prefix();
                         picked.push(Inbound {
                             platform: name.to_string(),
@@ -4142,7 +4174,7 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                         continue;
                     }
                     crate::decisions::Pressed::Gone => {
-                        platform.ack(press, &Ack::Refused(NOT_WAITING.into())).await;
+                        answer_press(press, Ack::Refused(NOT_WAITING.into())).await;
                         continue;
                     }
                     crate::decisions::Pressed::Ignored => continue,
@@ -4151,7 +4183,7 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                 if let Ack::Refused(why) = &ack {
                     tracing::debug!("{name}: press by {} not applied: {why}", press.sender);
                 }
-                platform.ack(press, &ack).await;
+                answer_press(press, ack).await;
             }
 
             // Group chatter the platform observes (Telegram's observe mode):
@@ -4188,7 +4220,9 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                     // once per message), or given a pairing code when
                     // pairing is on; ignored in groups.
                     if received.direct && pairing_on {
-                        pair_stranger(&gw, &pairing, &inbound).await;
+                        let (gw, pairing, inbound) = (gw.clone(), pairing.clone(), inbound.clone());
+                        on_the_way(async move { pair_stranger(&gw, &pairing, &inbound).await })
+                            .await;
                     } else if received.direct {
                         eprintln!(
                             "{name}: message from {}, who is not an allowed user",
@@ -4332,12 +4366,8 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                         };
                         (authz::refusal(p, &word), chat_admin::After::Nothing)
                     };
-                    if let Some(id) = &inbound.event_id
-                        && let Err(e) = gw
-                            .deliver(name, &inbound.room, &format!("command:{id}"), &text)
-                            .await
-                    {
-                        eprintln!("{name}: command reply: {e}");
+                    if let Some(id) = &inbound.event_id {
+                        say(&inbound.room, format!("command:{id}"), text).await;
                     }
                     if let chat_admin::After::Restart(scope) = after {
                         let (home, room, notifier) =
@@ -4366,23 +4396,18 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                         Ok(Now::Quiet) => (None, None),
                         Ok(Now::Absorbed) => {
                             ledger.absorb(&inbound);
-                            acknowledge(
-                                &transport,
-                                &options,
-                                &inbound,
-                                oscar_gateway::Busy::Steered,
-                            );
+                            let steered = oscar_gateway::Busy::Steered;
+                            match waits_on_approval(&inbound, &lane, steered) {
+                                Some((key, note)) => say(&inbound.room, key, note).await,
+                                None => acknowledge(&transport, &options, &inbound, steered),
+                            }
                             (None, None)
                         }
                         Ok(Now::Queue(text, note)) => (note, Some(text)),
                         Err(e) => (Some(format!("That did not work: {e}")), None),
                     };
-                    if let (Some(text), Some(id)) = (note, &inbound.event_id)
-                        && let Err(e) = gw
-                            .deliver(name, &inbound.room, &format!("command:{id}"), &text)
-                            .await
-                    {
-                        eprintln!("{name}: command reply: {e}");
+                    if let (Some(text), Some(id)) = (note, &inbound.event_id) {
+                        say(&inbound.room, format!("command:{id}"), text).await;
                     }
                     if let Some(text) = queue {
                         inbound.text = text;
@@ -4398,20 +4423,29 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                     } else {
                         format!("{p}platform resume {name}")
                     };
-                    let _ = transport
-                        .notice(
-                            &inbound.room,
-                            &format!(
-                                "⏸ I'm paused here by an admin; your message waits until {until}."
-                            ),
-                        )
-                        .await;
+                    let (transport, room) = (transport.clone(), inbound.room.clone());
+                    on_the_way(async move {
+                        let _ = transport
+                            .notice(
+                                &room,
+                                &format!(
+                                    "⏸ I'm paused here by an admin; your message waits until \
+                                     {until}."
+                                ),
+                            )
+                            .await;
+                    })
+                    .await;
                 }
                 // `queue <text>` waits like a message typed while busy.
+                let queued = oscar_gateway::Busy::Queued;
                 if let Some(RoomCommand::QueueAdd(text)) = command {
                     inbound.text = text;
                     if handler.lane_busy(&lane.key) {
-                        acknowledge(&transport, &options, &inbound, oscar_gateway::Busy::Queued);
+                        match waits_on_approval(&inbound, &lane, queued) {
+                            Some((key, note)) => say(&inbound.room, key, note).await,
+                            None => acknowledge(&transport, &options, &inbound, queued),
+                        }
                     }
                     messages.push(inbound);
                     continue;
@@ -4423,11 +4457,17 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                     && let Some(busy) = handler.busy_input(&inbound, &access)
                 {
                     ledger.absorb(&inbound);
-                    acknowledge(&transport, &options, &inbound, busy);
+                    match waits_on_approval(&inbound, &lane, busy) {
+                        Some((key, note)) => say(&inbound.room, key, note).await,
+                        None => acknowledge(&transport, &options, &inbound, busy),
+                    }
                     continue;
                 }
                 if handler.lane_busy(&lane.key) {
-                    acknowledge(&transport, &options, &inbound, oscar_gateway::Busy::Queued);
+                    match waits_on_approval(&inbound, &lane, queued) {
+                        Some((key, note)) => say(&inbound.room, key, note).await,
+                        None => acknowledge(&transport, &options, &inbound, queued),
+                    }
                 }
                 messages.push(inbound);
             }
@@ -4672,6 +4712,46 @@ async fn kanban_watchers(handler: &ChatHandler, platform: &'static str, chunk: u
     }
 }
 
+/// How long the receiving loop waits for something it sends on the way (a
+/// command's reply, a notice, the answer to a press) before it goes on to
+/// the next message.
+const RECEIVING_WAITS: Duration = Duration::from_secs(5);
+
+/// Send something on the receiving loop's way without letting it hold the
+/// loop up: `send` runs on a task of its own and is waited for
+/// [`RECEIVING_WAITS`] at most. In time (the usual case) everything stays
+/// in order; when a chat is slow to take it, it still goes out, later,
+/// while the loop is back to receiving for every chat.
+async fn on_the_way<F>(send: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let _ = tokio::time::timeout(RECEIVING_WAITS, tokio::spawn(send)).await;
+}
+
+/// What a message hears when it joined (`Steered`) or waits behind
+/// (`Queued`) a turn that itself waits for an approval: without it the
+/// person gets ⏩ or ⏳ and then nothing until the approval is answered or
+/// times out. `None` for a redirect (it refuses the approval and the turn
+/// answers).
+fn waiting_note(busy: oscar_gateway::Busy, buttons: bool, p: &str) -> Option<String> {
+    let how = if buttons {
+        format!("press a button on it, or type {p}approve or {p}deny")
+    } else {
+        format!("react ✅ or ❌ on it, or type {p}approve or {p}deny")
+    };
+    match busy {
+        oscar_gateway::Busy::Steered => Some(format!(
+            "⏩ Your message joins the turn once the approval above is answered: {how}."
+        )),
+        oscar_gateway::Busy::Queued => Some(format!(
+            "⏳ Your message waits: the turn before it is waiting for an answer to the \
+             approval above ({how})."
+        )),
+        oscar_gateway::Busy::Redirected => None,
+    }
+}
+
 /// Say (as configured) that a message sent while a turn runs was taken:
 /// ⚡ redirected, ⏳ queued, ⏩ steered. Never for bots; beside the
 /// receiving loop, so a slow platform does not hold it up.
@@ -4892,6 +4972,7 @@ mod tests {
             detail: detail.into(),
             depth: 0,
             dangerous,
+            workspace: None,
         };
         let (routine, dangerous) = (
             prompt("cargo test --release", false),

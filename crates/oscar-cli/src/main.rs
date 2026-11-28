@@ -2157,16 +2157,30 @@ impl Approver for CliApprover {
             )
         };
         let original = prompt;
+        // How long there is to answer: what `approval_timeout` says, and
+        // in the line chat half an hour when it says nothing. Without the
+        // chat's line reader (`oscar run`, `oscar rollback`) a prompt that
+        // ran out would leave a read behind that takes the next line
+        // typed, so there the wait has a limit only when one was set.
+        let timeout = self.timeout.or_else(|| {
+            line_input::hub()
+                .is_some()
+                .then_some(approvals::TERMINAL_WAIT)
+        });
+        // And what no answer means.
+        let limit = match timeout {
+            Some(wait) => format!("  {}\n", style.dim(&approvals::wait_line(wait))),
+            None => String::new(),
+        };
         let prompt = format!(
-            "\n{} {}\n{shown}{choices} ",
+            "\n{} {}\n{shown}{limit}{choices} ",
             style.ask(&format!("? allow {}", visible_inline(name))),
             style.dim(&format!("({})", visible_inline(&original.phrase))),
         );
-        let Some(answer) = read_answer(prompt, self.timeout).await else {
+        let Some(answer) = read_answer(prompt, timeout).await else {
             eprintln!(
-                "\n{} no answer in {}s: refused{}",
-                style.bad("[approve]"),
-                self.timeout.map(|t| t.as_secs()).unwrap_or(0),
+                "\n{}{}",
+                style.bad(&approvals::expired_line(timeout.unwrap_or_default(), name)),
                 if line_input::hub().is_some() {
                     ""
                 } else {
@@ -2188,7 +2202,7 @@ impl Approver for CliApprover {
                 )),
                 style.dim("[y/N] (N: allow just this once)")
             );
-            let confirmed = read_answer(question, self.timeout)
+            let confirmed = read_answer(question, timeout)
                 .await
                 .is_some_and(|a| a.trim().eq_ignore_ascii_case("y"));
             if confirmed {
@@ -3287,6 +3301,8 @@ fn line_approver(mode: &live::LiveMode, cfg: &Cfg, session: &str) -> Box<dyn App
         session: session.to_string(),
         theme: theme_name(cfg),
         rules: approvals::RuleBook::shared(&cfg.home),
+        // What `approval_timeout` says; the line chat's own default is
+        // applied where the prompt is asked (see `CliApprover::ask`).
         timeout: approvals::approval_timeout(&cfg.home),
     });
     let style = style::Style::detect().with_theme(theme_name(cfg));
@@ -3641,6 +3657,24 @@ fn sync_bundled_skills(cfg: &Cfg) {
             }
             if !report.updated.is_empty() {
                 tracing::info!(skills = ?report.updated, "bundled skills updated");
+                // Notes kept beside an updated skill were written for its old
+                // text: they say so wherever it loads, and the first
+                // conversation that reads the skill compares them with the
+                // new one; the log says it once.
+                let lib = library(cfg);
+                let noted: Vec<&String> = report
+                    .updated
+                    .iter()
+                    .filter(|name| lib.notes(name).is_some())
+                    .collect();
+                if !noted.is_empty() {
+                    tracing::info!(
+                        skills = ?noted,
+                        "updated skills have local notes written for their earlier text: Oscar \
+                         compares them with the new text the first time it reads each skill \
+                         (`oscar skills notes` shows them)"
+                    );
+                }
             }
             if !report.kept_user_changes.is_empty() {
                 tracing::debug!(skills = ?report.kept_user_changes, "bundled skills kept as edited");
@@ -3719,6 +3753,19 @@ fn skills(cfg: &Cfg, cmd: SkillsCmd) -> Result<()> {
                     oscar_skills::Origin::Extra => {
                         format!(" [extra, {}]", visible_inline(&folder()))
                     }
+                };
+                // Notes kept beside it, and whether they need a look.
+                let tag = if oscar_skills::notes::takes_notes(&skill)
+                    && lib.notes(&skill.name).is_some()
+                {
+                    let check = if lib.notes_stale(&skill) {
+                        ": written for an earlier version, check them"
+                    } else {
+                        ""
+                    };
+                    format!("{tag} [local notes{check}]")
+                } else {
+                    tag
                 };
                 println!(
                     "{}  {}  ({}){}",
@@ -3997,6 +4044,11 @@ fn proposal_in_full(p: &oscar_learn::Proposal) -> String {
     let (what, change) = match p.kind {
         oscar_learn::Kind::Create => ("new skill", &p.body),
         oscar_learn::Kind::Patch { .. } => ("update to", &p.diff),
+        // What goes, marked `-`, among what stays.
+        oscar_learn::Kind::Notes {
+            replaces: Some(_), ..
+        } => ("trim the notes on the read-only skill", &p.diff),
+        oscar_learn::Kind::Notes { .. } => ("notes on the read-only skill", &p.body),
     };
     let mut out = format!(
         "{} · {what} {}\n{}\n",
@@ -4042,6 +4094,8 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
                 let kind = match p.kind {
                     oscar_learn::Kind::Create => "new   ",
                     oscar_learn::Kind::Patch { .. } => "update",
+                    oscar_learn::Kind::Notes { replaces: None, .. } => "notes ",
+                    oscar_learn::Kind::Notes { .. } => "trim  ",
                 };
                 println!(
                     "{}  {kind}  {}  {}",
@@ -4074,8 +4128,15 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
                 {
                     println!("{id}: description fitted to the skill index: \"{fitted}\"");
                 }
+                let notes = store
+                    .load(&id)
+                    .ok()
+                    .and_then(|p| learning::notes_accepted(&p, "oscar "));
                 match store.accept(&id, &lib) {
-                    Ok(path) => println!("applied {}", path.display()),
+                    Ok(path) => match notes {
+                        Some(done) => println!("{id}: {done}"),
+                        None => println!("applied {}", path.display()),
+                    },
                     Err(e) => {
                         eprintln!("could not accept {id}: {e}");
                         failed += 1;
@@ -4089,8 +4150,15 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
         ProposalsCmd::Reject { ids } => {
             let mut failed = 0;
             for id in learning::proposal_ids(&store, &ids.join(" ")).map_err(|e| anyhow!(e))? {
+                // A trim rejected: the notes stay, checked by the user.
+                let p = store.load(&id).ok();
                 match store.reject(&id) {
-                    Ok(()) => println!("rejected {id}"),
+                    Ok(()) => match p
+                        .and_then(|p| oscar_learn::notes_check::kept_after_reject(&p, &lib))
+                    {
+                        Some(kept) => println!("rejected {id}: {kept}"),
+                        None => println!("rejected {id}"),
+                    },
                     Err(e) => {
                         eprintln!("could not reject {id}: {e}");
                         failed += 1;

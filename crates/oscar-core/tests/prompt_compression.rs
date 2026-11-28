@@ -254,6 +254,14 @@ fn assembled_prompt_is_stable_for_unchanged_state() {
         a.context.contains("Never print secrets") && a.context.contains("`vision_analyze`"),
         "the secret and helper rules are in the cached context tier"
     );
+    // No "I'll keep an eye on it" with nothing scheduled.
+    assert!(
+        a.context
+            .contains("never say you will keep an eye on something")
+            && a.context.contains("the `cronjob` tool"),
+        "{}",
+        a.context
+    );
 
     let c = build("2026-11-23");
     assert!(a.same_prefix(&c), "date belongs in the volatile tier");

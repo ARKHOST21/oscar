@@ -7,6 +7,213 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.31] - 2026-11-28
+
+### Added
+- Notes on bundled skills. What Oscar learns about a bundled or plugin
+  skill is kept as notes beside it (`$OSCAR_HOME/skills/.notes/<skill>/`),
+  one set per skill, and loads under the skill's own text wherever it
+  loads. The skill itself stays as shipped and keeps taking every update;
+  when an update changes it, its notes say they were written for an
+  earlier version (to you, and to the model) until you check or clear
+  them. Notes always wait for your yes: the background review and the
+  agent's `skill_manage` (new action `note`) only propose them. `oscar skills notes [<name>]
+  [--checked | --clear]` and, in the chats, `skills notes [<name>
+  [checked | clear]]` show, check and clear them (in the chats checking
+  and clearing are for admins); every change is in the skill ledger, so
+  `oscar skills rollback` undoes it. `oscar skills list`, `skills show`
+  and the dashboard show them.
+- Notes an update overtook are tidied. The first conversation that reads
+  a bundled skill after an update changed it has the review model compare
+  its notes with the new text, part by part, once per version: the parts
+  the new text now says itself, or contradicts, are proposed to go ("📚
+  after the update to himalaya, 1 of the 3 parts of the notes kept on it
+  can go …"), with a diff of what goes; when it covers none, the notes
+  are marked checked against it and the chat is told. Accepting is your
+  decision, refused if the notes changed since, and undone by `oscar
+  skills rollback`; rejecting keeps the notes as they are, checked against
+  the new version. It is part of the skill review (`creation_nudge_interval
+  = 0` turns it off too).
+- A dangerous command can be allowed for this session. The prompt for a
+  dangerous shell command of a kind a task repeats (a recursive delete or
+  permission change, `find … -delete`, `truncate`, git's `reset --hard`,
+  `clean -f`, force push, `branch -D`, `stash drop`, `checkout .`) now
+  offers "allow for this session" beside allow once and deny: the chats'
+  pills, buttons and `approve session`, the full-screen and line chat's
+  `s`, the dashboard and the API (not editors over ACP, whose only kind
+  for it is "always"). It covers that exact command in that folder until
+  the conversation ends, and the prompt says so ("this exact dangerous
+  command in /srv/app for the rest of the session: it then runs again
+  without asking"); nothing like it, not the same words in another folder
+  (a helper's worktree, the workspace after `/worktree`), no other
+  conversation, chat or job, nothing after a restart, and nothing while
+  approvals are `never`. Each run under it is in the audit log
+  (`session_approved`, with the folder) and told to the
+  `approval_decided` hooks. The first time still always goes to a person,
+  in every mode, "allow always" is still never offered, and the other
+  dangers ask every time as before and say so: reading a secret store,
+  Oscar's own settings, `dd`, a danger behind `sudo`, `su`, `eval` or
+  `$( )`, a command whose target a variable or a list decides (`rm -rf
+  "$DIR"`, anything behind `xargs`), a command on another machine or in
+  a container, dangerous input to a background process.
+
+### Changed
+- Every approval prompt says how long there is to answer ("⏳ 5 min to
+  answer, then it counts as denied"), and when nobody answers the chat or
+  terminal says so ("⌛ No answer within 5 min: bash was not run.")
+  instead of the question just lapsing. The terminal chats (full-screen
+  and line chat) now have a limit too: half an hour, where they waited
+  without end; the full-screen chat closes the box then. Chats keep five
+  minutes. `approval_timeout` sets both, as before; `oscar doctor` shows
+  them. `oscar run` and `oscar rollback` still wait until you answer
+  unless `approval_timeout` is set.
+- "Allow for this session" for a shell command is for that command in
+  the folder it was asked in: the same words from a helper's worktree, or
+  after the workspace changed, ask again (they were covered before).
+- A lesson the review writes for a bundled or plugin skill (extending it,
+  or under its name) becomes notes on it, not a separate skill (0.1.30
+  proposed `<name>-notes`, a second skill on the same subject that kept
+  the lesson out of the skill's own view). A lesson only close to a
+  read-only skill, under a name of its own, is still a separate skill
+  that waits for your yes, and so is what `/learn` makes next to a bundled
+  skill. The review sees the notes already kept on a skill it reads, and
+  notes already kept word for word are not proposed again.
+- The buttons under a skill proposal on Telegram and Discord read
+  "✅ Accept" and "❌ Reject" (they were "✅ Add the skill" and "❌ Drop
+  it"), the pills' legend on Matrix "✅ accepts it · ❌ rejects it", and the
+  note after a press "✅ Accepting it…" or "❌ Rejecting it…", as a proposal
+  may now also trim notes. Memory changes keep "✅ Save it" and "❌ Drop
+  it".
+- A new skill the review or `/learn` proposes under the name of a skill
+  that exists is named `<name>-2` (then `-3` …), no longer
+  `<name>-notes`.
+- Oscar no longer says it will keep an eye on something, check back or
+  flag it later when nothing is scheduled to do that: its instructions
+  say nothing of it runs between messages unless a job is scheduled, so it
+  either schedules the check (`cronjob`, saying when it runs) or offers
+  to.
+
+### Fixed
+- Security (0.1.30 and earlier): a shell command could hide commands
+  from the approval check. The check read quotes the shell does not open:
+  after an escaped quote (`echo \'; rm -rf x; echo \'`) or an apostrophe
+  in a comment (`echo start # don't …` on a line before the `rm`),
+  everything up to the next quote counted as text, so a delete or an
+  upload behind it ran without a question, in every approval mode, with
+  no audit line. No ill intent was needed: two apostrophes in the
+  comments of a multi-line command were enough. The check now reads a
+  line the way the shell does (backslashes, comments, line
+  continuations, `$'…'` as both bash and `sh` read it), a line it is not
+  sure of always asks, and its reading is tested against the real
+  shells, by a table and by a few thousand generated lines on every
+  test run. More ways to the same end are closed: a `((` or `$[`
+  anywhere in the text made the check stop reading here-documents (an
+  apostrophe in one then hid the commands after it); a quote inside
+  backticks (``echo `: "`; rm -rf x; echo `: "` ``), or nested inside
+  `"$( )"` or `"${ }"`, hid what followed. A line nested deeper than the
+  check reads asks a person. Also caught now: a command after a redirect
+  (`echo hi > out; rm -rf x`).
+- `/learn --apply` next to a read-only skill said the new skill waited for
+  your yes, then added it as asked. It now says it was added as you asked.
+- A chat gateway could stop answering until it was restarted: on Matrix
+  with encrypted rooms every room at once, elsewhere the one turn. The
+  "⏳ still working" note of a long turn (every three minutes) was written
+  in the turn's place. When it came due at the moment the turn was posting
+  something itself (a tool line, the text before a call), the note waited
+  for a lock the turn held, and the turn, no longer run, never gave it
+  back: the command it was about to run never started. In an encrypted
+  Matrix room that lock could be the encryption layer's, which receiving
+  needed too, so no message in any room was read any more and nothing was
+  logged. The note is now written beside the turn, and receiving no
+  longer waits for a message on its way out, in any room.
+- A Matrix homeserver that takes a request and never answers (a restart
+  at the wrong moment, a connection that died without a word) held up
+  whatever asked, without end: no request had a time limit. Each now has
+  one: 30 seconds (`MATRIX_REQUEST_TIMEOUT`, `matrix_request_timeout`,
+  1-600), 15 to connect, a multiple for `/sync`. Files are not cut off
+  for being large or the link slow: a download has no limit on the whole
+  (it is given up when nothing of it comes for three minutes), an upload
+  gets three minutes and a second more for every 8 KiB.
+  A tool line, a text before a call or a piece of a streamed reply that a
+  platform does not take within 90 seconds is given up, and the turn goes
+  on. What the receiving side sends on its way (a command's reply, a
+  notice, the answer to a press) no longer keeps other chats waiting.
+- An approval prompt that cannot be posted is a refusal that is said: an
+  error, or a prompt (or its file) not taken within 90 seconds, refuses
+  the command, and the chat reads "⚠️ I could not post the approval
+  prompt for bash here (…), so I did not run it. Nothing was approved."
+  once a message gets through. Before, a prompt the platform never
+  answered was waited for without end.
+- A `steer` or `queue` sent while the turn waits for an approval got ⏩ or
+  ⏳ and then nothing until the approval was answered or ran out. It is
+  now told what the turn waits for and how to answer it.
+- A "⏳ still working" message of a turn that made no tool call stayed
+  under the answer. It is removed once the turn is over, whether the
+  reply is out, has to wait for the platform, or the turn failed; and
+  the activity message of a turn that failed after a tool call no longer
+  goes on saying "still working".
+- Dangerous shell commands that slipped past the check for them, and so
+  ran without asking under `approve = "auto"`, are caught: behind a
+  variable assignment (`FOO=1 rm -rf x`), in a subshell or a group
+  (`( rm -rf x )`, `{ rm -rf x; }`), inside `if`, `while`, `for` or
+  `case`, after `time`, `command`, `exec`, `nohup`, `nice` and the like,
+  with an escaped or quoted name (`r\m`, `'rm'`), behind `sudo` with
+  flags or variables or `su -c`, git with `-C` or `-c` before the
+  subcommand, and `find -exec sudo rm`. Each asks a person like the plain
+  command it wraps.
+- A dangerous command sent to another machine or a container ran without
+  asking under `approve = "auto"`: `ssh host 'sudo rm -rf /srv'`,
+  `ansible all -m shell -a "rm -rf /srv"`, `docker exec c rm -rf /data`.
+  What `ssh`, `ansible -a` (shell, command, raw; `file` with
+  `state=absent`), `docker`/`podman`/`kubectl exec`, `nsenter`, `chroot`
+  and the like run is now judged like a command here: a dangerous one
+  asks a person, every time, and one that would be refused on this
+  machine is asked about rather than refused. Harmless remote commands
+  run as before. The same for a program name the shell computes when it
+  is used destructively (`$RM -rf x`, `a=rm; $a -rf x`), for
+  interpreter one-liners that delete a tree or run a dangerous command
+  (`python3 -c "shutil.rmtree(…)"`), behind package runners (`uv run`,
+  `npm exec`, `cargo run --`), in a git alias given on the command line
+  (`git -c alias.x='!rm -rf y' x`) and in a here-document fed to a shell.
+  New among the dangerous commands, here and on the other side alike: a
+  shell fed by a pipe (`… | sh`, `… | bash -s`, `… | ssh host`),
+  `docker`/`podman` `system prune`, `volume rm|prune`, `container
+  prune`, `image prune -a`, `rm -f|-v`, `compose down -v|--rmi` and
+  `compose rm -f|-v`, `kubectl delete`, `drain` and `replace --force`,
+  `helm uninstall`, `terraform destroy`. Stopping and restarting
+  (`docker stop`, `kubectl rollout`, `systemctl restart`) ask as before.
+  Text that only mentions such a command is not taken for one where that
+  can be told: the title or body given to `gh` and `glab`, a
+  here-document written to a file with `cat` or `tee`.
+- Matrix: room keys that arrived while a key query to the homeserver
+  failed were skipped, so the messages they were for could not be read.
+  They are read whatever becomes of the query, and a message from a
+  session whose device is not known yet waits for it (two minutes at
+  most) instead of being judged without it.
+- Discord: a rate-limit header that is not a number (`NaN`) could stop
+  the gateway. It is ignored.
+- When Oscar was stopped or restarted in the middle of a command, the
+  model was only told "the previous process stopped" and could make up a
+  reason (one told its user that their own message had cut the command
+  off). It is now told that Oscar stopped or was restarted, that the
+  command may have run, so it checks before doing it again, and not to
+  guess why.
+- The background review could offer a skill change that holds the name of
+  the machine Oscar runs on, an absolute home path or something that
+  looks like a credential. Skills never take those (they are shared and
+  synced), so accepting it always failed ("contains the machine
+  hostname"). Such a change is no longer offered: the chat is told the
+  lesson was not kept and why, and the review is told to write "the
+  host", `~` or a placeholder instead. `/learn`, the agent's
+  `skill_create` and importing another agent's skills say so instead of
+  proposing it, and the reason no longer repeats your home path. A trim
+  of notes is not screened again (it only keeps part of what you
+  accepted), and one accepted at the same moment as a lesson can no
+  longer drop that lesson.
+- On a machine whose hostname is `oscar` (or `oscar-agent`), every skill
+  that names Oscar's own commands (`oscar skills list` …) was refused as
+  "contains the machine hostname". Those hostnames no longer count.
+
 ## [0.1.30] - 2026-11-28
 
 ### Fixed
@@ -925,7 +1132,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.30...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.31...main
+[0.1.31]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.30...v0.1.31
 [0.1.30]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.29...v0.1.30
 [0.1.29]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.28...v0.1.29
 [0.1.28]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.27...v0.1.28

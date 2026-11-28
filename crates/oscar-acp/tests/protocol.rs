@@ -37,6 +37,7 @@ fn bash(detail: &str, dangerous: bool) -> ApprovalPrompt {
         detail: detail.into(),
         depth: 0,
         dangerous,
+        workspace: None,
     }
 }
 

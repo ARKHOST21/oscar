@@ -817,6 +817,19 @@ pub fn parse(text: &str) -> Option<RoomCommand> {
                 {
                     RoomCommand::Skills(tail.unwrap_or_default())
                 }
+                // The notes kept beside read-only skills: all of them, one
+                // skill's, or `<name> checked|clear`.
+                Some("notes")
+                    if after.as_deref().is_none_or(|a| {
+                        let words: Vec<String> =
+                            a.split_whitespace().map(str::to_ascii_lowercase).collect();
+                        words.len() == 1
+                            || (words.len() == 2
+                                && matches!(words[1].as_str(), "checked" | "clear"))
+                    }) =>
+                {
+                    RoomCommand::Skills(tail.unwrap_or_default())
+                }
                 _ => return None,
             }
         }
@@ -966,6 +979,21 @@ mod tests {
             parse("!skills diff p-1"),
             Some(RoomCommand::Skills("diff p-1".into()))
         );
+        // The notes kept beside read-only skills.
+        for (text, args) in [
+            ("!skills notes", "notes"),
+            ("!skills notes himalaya", "notes himalaya"),
+            ("!skills notes himalaya clear", "notes himalaya clear"),
+            ("!skills notes himalaya Checked", "notes himalaya Checked"),
+        ] {
+            assert_eq!(
+                parse(text),
+                Some(RoomCommand::Skills(args.into())),
+                "{text}"
+            );
+        }
+        // Anything else after it is a message, not a command.
+        assert_eq!(parse("!skills notes himalaya are great"), None);
         assert_eq!(
             parse("!skills approval off"),
             Some(RoomCommand::Skills("approval off".into()))

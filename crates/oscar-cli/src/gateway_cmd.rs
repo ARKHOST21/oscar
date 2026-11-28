@@ -484,7 +484,16 @@ pub(crate) fn matrix_client(lookup: &Lookup) -> Result<oscar_matrix::MatrixClien
     let token = lookup
         .get("MATRIX_ACCESS_TOKEN")
         .ok_or_else(|| anyhow!("missing environment variable MATRIX_ACCESS_TOKEN"))?;
-    let client = oscar_matrix::MatrixClient::new(homeserver, token);
+    let mut client = oscar_matrix::MatrixClient::new(homeserver, token);
+    // MATRIX_REQUEST_TIMEOUT: how many seconds the homeserver gets to
+    // answer one request (30 unless set). There is always a limit.
+    if let Some(seconds) = lookup
+        .get("MATRIX_REQUEST_TIMEOUT")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|s| oscar_matrix::REQUEST_TIMEOUT_RANGE.contains(s))
+    {
+        client = client.with_request_timeout(Duration::from_secs(seconds));
+    }
     match lookup.get("MATRIX_PROXY") {
         Some(proxy) => client.with_proxy(&proxy).map_err(|e| anyhow!("{e}")),
         None => Ok(client),

@@ -1504,6 +1504,15 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             0,
         )));
     }
+    // How long there is to answer, and what no answer means: kept in view
+    // however long the command is.
+    if let Some(wait) = &app.approval_wait {
+        foot.push(Foot::Keep(wrapped(
+            vec![Span::styled(wait.clone(), theme.muted())],
+            inner_width,
+            0,
+        )));
+    }
     let max_height = area.height.saturating_sub(2).max(5);
     let lines = modal_lines(
         app,

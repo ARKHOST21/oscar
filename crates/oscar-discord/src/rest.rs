@@ -185,7 +185,7 @@ impl DiscordRest {
     fn note_limits(&self, route: &str, headers: &reqwest::header::HeaderMap) {
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         let remaining = header("x-ratelimit-remaining").and_then(|v| v.parse::<u64>().ok());
-        let reset_after = header("x-ratelimit-reset-after").and_then(|v| v.parse::<f64>().ok());
+        let reset_after = header("x-ratelimit-reset-after").and_then(seconds);
         let mut limits = self.limits.lock().unwrap();
         match (remaining, reset_after) {
             (Some(0), Some(after)) => {
@@ -275,11 +275,7 @@ impl DiscordRest {
             let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             if status == 429 {
                 let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-                let wait = value["retry_after"]
-                    .as_f64()
-                    .or_else(|| header("retry-after").and_then(|v| v.parse().ok()))
-                    .unwrap_or(1.0)
-                    .clamp(0.05, 60.0);
+                let wait = retry_after(&value, header("retry-after"));
                 let global = value["global"].as_bool() == Some(true)
                     || header("x-ratelimit-global") == Some("true");
                 self.hold(&route, global, Duration::from_secs_f64(wait));
@@ -708,9 +704,61 @@ pub(crate) fn without_embeds(body: &Value) -> Value {
     body
 }
 
+/// Seconds as a rate-limit header gives them, when they are a number one
+/// can wait for. `NaN` and `inf` parse as numbers, `NaN` passes every
+/// clamp, and neither is a duration: making one of them panics (while the
+/// limits are locked, which would fail every later request too).
+fn seconds(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// How long a 429 says to wait, in seconds: the body's `retry_after`, else
+/// the `Retry-After` header, else one second; never less than 50 ms or
+/// more than a minute.
+fn retry_after(body: &Value, header: Option<&str>) -> f64 {
+    body["retry_after"]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .or_else(|| header.and_then(seconds))
+        .unwrap_or(1.0)
+        .clamp(0.05, 60.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limit_times_that_are_no_numbers_are_ignored_not_panicked_on() {
+        for raw in ["NaN", "nan", "inf", "-inf", "infinity", "soon", ""] {
+            assert_eq!(seconds(raw), None, "{raw:?}");
+            // A 429 with such a header waits the usual second.
+            let wait = retry_after(&Value::Null, Some(raw));
+            assert_eq!(wait, 1.0, "{raw:?}");
+            let _ = Duration::from_secs_f64(wait);
+        }
+        assert_eq!(seconds(" 2.5 "), Some(2.5));
+        assert_eq!(
+            retry_after(&serde_json::json!({"retry_after": 0.3}), Some("9")),
+            0.3
+        );
+        assert_eq!(retry_after(&Value::Null, Some("9")), 9.0);
+        assert_eq!(retry_after(&Value::Null, Some("1e400")), 1.0);
+        assert_eq!(retry_after(&Value::Null, Some("600")), 60.0);
+        assert_eq!(retry_after(&Value::Null, Some("-3")), 0.05);
+
+        // The bucket header: noted when it is a time, ignored (and the
+        // limits left usable) when it is not.
+        let rest = DiscordRest::new("http://x", "token");
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset-after", "NaN".parse().unwrap());
+        rest.note_limits("POST /channels/1/messages", &headers);
+        assert!(rest.limits.lock().unwrap().routes.is_empty());
+        headers.insert("x-ratelimit-reset-after", "0.2".parse().unwrap());
+        rest.note_limits("POST /channels/1/messages", &headers);
+        assert_eq!(rest.limits.lock().unwrap().routes.len(), 1);
+    }
 
     #[test]
     fn message_ids_share_a_route_key() {

@@ -466,6 +466,7 @@ pub fn session_skills(cfg: &Cfg, names: &[String]) -> Result<String> {
     for name in names {
         let skill = library
             .get(name)
+            .map(|skill| library.with_notes(skill))
             .map_err(|e| anyhow!("--skill {name}: {e}"))?;
         library.record_use(&skill.name, skill.agent_managed);
         out.push_str(&format!(

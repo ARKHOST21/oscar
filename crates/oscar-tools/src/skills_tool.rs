@@ -59,10 +59,18 @@ impl Tool for SkillView {
                     tool: "skill_view".into(),
                     message: "missing 'name'".into(),
                 })?;
-        let skill = match self.library.get_enabled(name) {
+        // The skill's own text (its notes come after it, see below), so a
+        // long skill never cuts its notes off.
+        if self.library.is_disabled(name) {
+            return Ok(ToolOutput::error(format!(
+                "skill '{name}' is turned off (skills_disabled); the owner can turn it on again"
+            )));
+        }
+        let skill = match self.library.get(name) {
             Ok(skill) => skill,
             Err(e) => return Ok(ToolOutput::error(e.to_string())),
         };
+        let notes = self.library.notes_section(&skill);
         let Some(dir) = skill.path.parent().map(|p| p.to_path_buf()) else {
             return Ok(ToolOutput::error("skill has no folder".to_string()));
         };
@@ -81,6 +89,10 @@ impl Tool for SkillView {
             None => {
                 self.library.record_use(name, skill.agent_managed);
                 let mut body = cap(skill.body);
+                if let Some(notes) = notes {
+                    let notes: String = notes.chars().take(8_000).collect();
+                    body = format!("{}\n\n{}", body.trim_end(), notes.trim_end());
+                }
                 let files = skill_files(&dir);
                 if !files.is_empty() {
                     body.push_str(&format!(
@@ -170,6 +182,13 @@ impl Tool for SkillCreate {
             source: Some("agent".into()),
             overlaps: None,
         };
+        // Accepting it would be refused: not offered.
+        if let Some(issue) = proposal.privacy_issue() {
+            return Ok(ToolOutput::error(format!(
+                "not proposed: the skill {issue}; skills are shared and synced, so write it \
+                 without this machine's names, paths or keys"
+            )));
+        }
         match self.proposals.save(&proposal) {
             Ok(path) => Ok(ToolOutput::ok(format!(
                 "proposal {} saved to {}; a human must accept it with `oscar proposals accept`",

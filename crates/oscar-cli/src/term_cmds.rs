@@ -439,7 +439,7 @@ pub async fn skills(cfg: &Cfg, args: &str) -> String {
         }
         _ => "usage: /skills [list | search <words> | show <name> | install <hub-id> | install \
               confirm | pending | approve <id…|all> | reject <id…|all> | diff <id> | approval \
-              [on|off]]"
+              [on|off] | notes [<name> [checked|clear]]]"
             .into(),
     }
 }
@@ -448,9 +448,14 @@ fn show_skill(cfg: &Cfg, name: &str) -> String {
     let lib = crate::skills_hub::library_at(&cfg.home);
     match lib.get(name) {
         Ok(skill) => {
+            // Its notes, after its start, so they always show.
+            let notes = lib
+                .notes_section(&skill)
+                .map(|n| format!("\n\n{}", n.trim()))
+                .unwrap_or_default();
             let body: String = skill.body.lines().take(15).collect::<Vec<_>>().join("\n");
             visible(&format!(
-                "{} {} ({}) — {}\n{}\n\n{}{}",
+                "{} {} ({}) — {}\n{}\n\n{}{}{notes}",
                 skill.name,
                 skill.version,
                 skill.origin.label(),

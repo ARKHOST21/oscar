@@ -60,6 +60,19 @@ pub enum MoreCmd {
         #[command(subcommand)]
         cmd: BundleCmd,
     },
+    /// Local notes kept beside bundled skills (what Oscar learned here about
+    /// a bundled or plugin skill, approved by you; loaded with the skill):
+    /// every skill that has some, or one skill's.
+    Notes {
+        name: Option<String>,
+        /// Mark them as checked against the skill's text as it is now (after
+        /// an update said to check them).
+        #[arg(long, requires = "name", conflicts_with = "clear")]
+        checked: bool,
+        /// Remove them (`oscar skills rollback <name>` brings them back).
+        #[arg(long, requires = "name")]
+        clear: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -83,6 +96,50 @@ fn flaggable(lib: &Library, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Every skill with notes, one line each; one skill's notes in full.
+pub fn notes_report(lib: &Library, name: Option<&str>) -> String {
+    let state = |name: &str| match lib.get(name) {
+        Ok(skill) if !oscar_skills::notes::takes_notes(&skill) => match skill.origin {
+            oscar_skills::Origin::User | oscar_skills::Origin::Agent => {
+                " (a skill of yours has this name now: they do not load)"
+            }
+            _ => " (a project's or another folder's skill has this name now: they do not load)",
+        },
+        Ok(skill) if lib.notes_stale(&skill) => {
+            " (written for an earlier version of the skill: check them)"
+        }
+        Ok(_) => "",
+        Err(_) => " (the skill is no longer installed)",
+    };
+    match name {
+        None => {
+            let noted = lib.noted();
+            if noted.is_empty() {
+                return "No skill has local notes.".into();
+            }
+            noted
+                .iter()
+                .map(|n| {
+                    let about = lib
+                        .notes(n)
+                        .map(|notes| oscar_learn::proposal::notes_summary(&notes.text))
+                        .unwrap_or_default();
+                    format!("{n}: {}{}", visible_inline(&about), state(n))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        Some(name) => match lib.notes(name) {
+            None => format!("{name} has no local notes."),
+            Some(notes) => format!(
+                "Local notes on {name}{}:\n\n{}",
+                state(name),
+                crate::visible(notes.text.trim())
+            ),
+        },
+    }
+}
+
 pub fn run(home: &Path, cmd: MoreCmd) -> Result<()> {
     let lib = crate::skills_hub::library_at(home);
     let set = |name: &str, change: &dyn Fn(&mut Flags)| -> Result<Flags> {
@@ -93,6 +150,31 @@ pub fn run(home: &Path, cmd: MoreCmd) -> Result<()> {
         Ok(flags)
     };
     match cmd {
+        MoreCmd::Notes {
+            name,
+            checked,
+            clear,
+        } => {
+            let said = match name.as_deref() {
+                Some(name) if clear => match lib.clear_notes(name, "user") {
+                    Ok(true) => format!(
+                        "cleared the notes on {name} (`oscar skills rollback {name}` brings them \
+                         back)"
+                    ),
+                    Ok(false) => format!("{name} has no local notes."),
+                    Err(e) => bail!("{e}"),
+                },
+                Some(name) if checked => match lib.check_notes(name, "user") {
+                    Ok(true) => {
+                        format!("the notes on {name} are marked as checked against its text now")
+                    }
+                    Ok(false) => format!("{name} has no local notes."),
+                    Err(e) => bail!("{e}"),
+                },
+                name => notes_report(&lib, name),
+            };
+            println!("{said}");
+        }
         MoreCmd::Pin { name } => {
             set(&name, &|f| f.pinned = true)?;
             println!(

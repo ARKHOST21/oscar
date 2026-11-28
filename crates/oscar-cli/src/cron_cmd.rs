@@ -497,7 +497,7 @@ fn job_prompt(cfg: &Cfg, request: &RunRequest, check: Option<&str>) -> String {
         let library = crate::library(cfg);
         let mut loaded = String::new();
         for name in &job.settings.skills {
-            if let Ok(skill) = library.get(name) {
+            if let Ok(skill) = library.get(name).map(|skill| library.with_notes(skill)) {
                 loaded.push_str(&format!("\n## {}\n\n{}\n", skill.name, skill.body.trim()));
             }
         }
@@ -2036,6 +2036,7 @@ mod tests {
             detail: detail.into(),
             depth: 0,
             dangerous,
+            workspace: None,
         }
     }
 

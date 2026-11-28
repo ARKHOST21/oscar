@@ -321,6 +321,14 @@ async fn run(
     *usage = learned.usage;
     notes.extend(learned.notes.iter().cloned());
     let proposal = oscar_learn::learn::to_proposal(&learned, &library, &label);
+    // Refused when written or accepted alike: said now, not offered.
+    if let Some(issue) = proposal.privacy_issue() {
+        return Err(format!(
+            "the skill it gave {issue}, and skills are shared and synced, so they never carry \
+             this machine's names, paths or keys (leave them out of the source, or say what to use \
+             instead)"
+        ));
+    }
     let refs = if proposal.files.is_empty() {
         String::new()
     } else {
@@ -346,9 +354,11 @@ async fn run(
     // Close to a read-only skill: whether it adds to what Oscar ships is
     // the user's to say, so it is proposed, and the note says why.
     if let Some(other) = &proposal.overlaps {
-        notes.push(format!(
-            "it is close to the read-only skill `{other}`, so it waits for your yes"
-        ));
+        notes.push(if apply_now {
+            format!("it is close to the read-only skill `{other}`; added as you asked")
+        } else {
+            format!("it is close to the read-only skill `{other}`, so it waits for your yes")
+        });
     }
     let written = proposal.overlaps.is_none()
         && crate::learning::applies_directly(&cfg.home)

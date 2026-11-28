@@ -100,9 +100,40 @@ pub struct Crypto {
     trust: Trust,
     store: PathBuf,
     /// One pump at a time: the sync loop and a send must not both send the
-    /// same outgoing request.
+    /// same outgoing request. It is held while requests are on their way to
+    /// the homeserver, so the receiving loop never waits for it without a
+    /// limit (see [`Crypto::receive_sync_beside`]).
     pump: tokio::sync::Mutex<()>,
+    /// How long the homeserver gets to answer one request.
+    timeout: std::time::Duration,
+    /// A flush for the receiving loop is running on a task of its own.
+    flushing: std::sync::atomic::AtomicBool,
+    /// Flushes that took the pump so far, and the newest of them that sent
+    /// everything queued.
+    flushes_begun: std::sync::atomic::AtomicU64,
+    flushes_done: std::sync::atomic::AtomicU64,
+    /// The devices behind new keys are known once a flush begun at this
+    /// count or later is done (see [`Crypto::devices_outstanding`]).
+    devices_due: std::sync::atomic::AtomicU64,
 }
+
+/// How a flush the receiving loop waited for ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flushed {
+    Done,
+    Failed,
+    /// Not within the wait; it goes on beside.
+    Late,
+}
+
+/// How long the receiving loop waits for the devices behind new keys to be
+/// fetched (so the keys, and the messages they open, are judged knowing
+/// the device) before it goes on without them.
+pub const SENDER_DEVICES_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// After a flush for the receiving loop failed, the next one waits this
+/// long (what was queued stays queued; a send flushes too).
+const FLUSH_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Crypto {
     /// Open (or create) the store for `user`/`device` under `root` and publish
@@ -115,11 +146,23 @@ impl Crypto {
         root: &Path,
         trust: Trust,
     ) -> Result<Self, MatrixError> {
-        Self::open_with(base, token, user, device, root, trust, oscar_net::client()).await
+        Self::open_with(
+            base,
+            token,
+            user,
+            device,
+            root,
+            trust,
+            crate::http_builder().build().unwrap_or_default(),
+            crate::REQUEST_TIMEOUT,
+        )
+        .await
     }
 
     /// [`Crypto::open`], talking to the homeserver through `http` (the
-    /// client's own, with `MATRIX_PROXY`).
+    /// client's own, with `MATRIX_PROXY`), each request answered within
+    /// `timeout`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn open_with(
         base: &str,
         token: &str,
@@ -128,6 +171,7 @@ impl Crypto {
         root: &Path,
         trust: Trust,
         http: reqwest::Client,
+        timeout: std::time::Duration,
     ) -> Result<Self, MatrixError> {
         let user_id = UserId::parse(user).map_err(|e| MatrixError::Decode(e.to_string()))?;
         let device_id: ruma::OwnedDeviceId = device.into();
@@ -155,9 +199,20 @@ impl Crypto {
             trust,
             store,
             pump: tokio::sync::Mutex::new(()),
+            timeout,
+            flushing: std::sync::atomic::AtomicBool::new(false),
+            flushes_begun: Default::default(),
+            flushes_done: Default::default(),
+            devices_due: Default::default(),
         };
         crypto.flush().await?;
         Ok(crypto)
+    }
+
+    /// Give the homeserver `timeout` to answer each request from now on.
+    pub fn with_request_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = timeout.max(std::time::Duration::from_millis(1));
+        self
     }
 
     pub fn trust(&self) -> Trust {
@@ -421,6 +476,7 @@ impl Crypto {
         let (status, bytes) = crate::send_patiently(
             || request.try_clone().expect("a GET can be cloned"),
             crate::RATE_LIMIT_PATIENCE,
+            self.timeout,
         )
         .await?;
         if !status.is_success() {
@@ -436,16 +492,130 @@ impl Crypto {
     /// messages, device-list changes, one-time-key counts), then send whatever
     /// it asks for.
     pub async fn receive_sync(&self, sync: &serde_json::Value) -> Result<(), MatrixError> {
-        let to_device: Vec<Raw<AnyToDeviceEvent>> = sync
-            .pointer("/to_device/events")
-            .and_then(|v| v.as_array())
-            .map(|events| {
-                events
-                    .iter()
-                    .filter_map(|e| serde_json::from_value(e.clone()).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+        if self.track_senders(sync).await? {
+            self.flush().await?;
+        }
+        self.feed_sync(sync).await?;
+        self.flush().await
+    }
+
+    /// [`Self::receive_sync`] for the receiving loop, which serves every
+    /// room and so never waits for the homeserver without a limit here:
+    /// what the machine asks for is sent on a task of its own. Only the
+    /// devices behind new keys (of people who just sent some, or whose
+    /// devices changed) are waited for, before and after the keys are
+    /// read as in [`Self::receive_sync`], and for [`SENDER_DEVICES_WAIT`]
+    /// at most each time; a send that holds the pump meanwhile (it is
+    /// sharing a room key, or the homeserver is slow to answer it) costs
+    /// such a batch that long and no other batch anything.
+    pub async fn receive_sync_beside(
+        self: &std::sync::Arc<Self>,
+        sync: &serde_json::Value,
+    ) -> Result<(), MatrixError> {
+        // Whatever goes wrong before the keys are read, they are read: the
+        // homeserver hands each to-device message over once.
+        let senders = match self.track_senders(sync).await {
+            Ok(any) => any,
+            Err(e) => {
+                eprintln!("e2ee: the senders of new keys: {e}");
+                false
+            }
+        };
+        // Waited for once per batch: when the first wait ran out (a send
+        // holds the pump, the homeserver is slow) a second one would too.
+        let mut first = Flushed::Done;
+        if senders {
+            first = self.flush_within(SENDER_DEVICES_WAIT).await;
+        }
+        self.feed_sync(sync).await?;
+        // New keys, or devices that changed: what the machine now asks the
+        // homeserver (the devices behind those keys) decides whether the
+        // messages of this very batch may be read, so it is waited for, a
+        // little. Anything else is sent beside.
+        if !(senders || has_device_changes(sync)) {
+            self.flush_beside();
+            return Ok(());
+        }
+        if first == Flushed::Late || self.flush_within(SENDER_DEVICES_WAIT).await != Flushed::Done {
+            // Not fetched (yet): the receiving loop goes on, and what this
+            // batch's keys open is not refused as coming from an unknown
+            // device before the devices are here (see
+            // `devices_outstanding`). The fetch goes on, or is tried
+            // again, beside.
+            self.devices_wanted();
+            self.flush_beside();
+        }
+        Ok(())
+    }
+
+    /// The devices behind the keys just read are not fetched yet: they are
+    /// once a flush that begins from now on is done (one that began before
+    /// may have asked the machine before it knew of them).
+    fn devices_wanted(&self) {
+        use std::sync::atomic::Ordering;
+        let due = self.flushes_begun.load(Ordering::SeqCst) + 1;
+        self.devices_due.fetch_max(due, Ordering::SeqCst);
+    }
+
+    /// Whether devices behind keys already read are still being fetched (a
+    /// wait for them ran out, or the homeserver failed the query). Until
+    /// they are here, a message that looks like it comes from an unverified
+    /// session may only be one whose session is not known yet: it is kept
+    /// and judged again, not refused (see [`PendingDecryptions::retry`]).
+    pub fn devices_outstanding(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.flushes_done.load(Ordering::SeqCst) < self.devices_due.load(Ordering::SeqCst)
+    }
+
+    /// Send what the machine has queued on a task of its own and wait for
+    /// it `limit` at most. Not done by then (the homeserver is slow, or a
+    /// send holds the pump): it goes on beside.
+    async fn flush_within(self: &std::sync::Arc<Self>, limit: std::time::Duration) -> Flushed {
+        let crypto = self.clone();
+        let flushed = tokio::spawn(async move { crypto.flush().await });
+        match tokio::time::timeout(limit, flushed).await {
+            Ok(Ok(Ok(()))) => Flushed::Done,
+            Ok(Ok(Err(e))) => {
+                eprintln!("e2ee: the devices behind new keys: {e}");
+                Flushed::Failed
+            }
+            Ok(Err(e)) => {
+                eprintln!("e2ee: the devices behind new keys: {e}");
+                Flushed::Failed
+            }
+            Err(_) => {
+                eprintln!(
+                    "e2ee: the devices behind new keys were not fetched within {}s; reading on, \
+                     and judging their messages once they are",
+                    limit.as_secs()
+                );
+                Flushed::Late
+            }
+        }
+    }
+
+    /// Send what the machine has queued on a task of its own, one such
+    /// task at a time. A round that finds one still running leaves it to
+    /// the next round (the receiving loop comes by several times a second).
+    fn flush_beside(self: &std::sync::Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.flushing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let crypto = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crypto.flush().await {
+                eprintln!("e2ee: {e}");
+                tokio::time::sleep(FLUSH_RETRY_AFTER).await;
+            }
+            crypto.flushing.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Track the users who sent the to-device messages of `sync`; whether
+    /// there were any (their devices are then worth fetching before the
+    /// messages are read).
+    async fn track_senders(&self, sync: &serde_json::Value) -> Result<bool, MatrixError> {
         // Know who sent each to-device message before processing it: a room
         // key from a device the machine has never queried is recorded as
         // "unknown device", and under the cross-signed policy every message in
@@ -465,14 +635,29 @@ impl Crypto {
                     .collect()
             })
             .unwrap_or_default();
-        if !senders.is_empty() {
-            let refs: Vec<&UserId> = senders.iter().map(AsRef::as_ref).collect();
-            self.machine
-                .update_tracked_users(refs)
-                .await
-                .map_err(|e| MatrixError::Crypto(e.to_string()))?;
-            self.flush().await?;
+        if senders.is_empty() {
+            return Ok(false);
         }
+        let refs: Vec<&UserId> = senders.iter().map(AsRef::as_ref).collect();
+        self.machine
+            .update_tracked_users(refs)
+            .await
+            .map_err(|e| MatrixError::Crypto(e.to_string()))?;
+        Ok(true)
+    }
+
+    /// Hand the E2EE parts of `sync` to the machine. Nothing is sent.
+    async fn feed_sync(&self, sync: &serde_json::Value) -> Result<(), MatrixError> {
+        let to_device: Vec<Raw<AnyToDeviceEvent>> = sync
+            .pointer("/to_device/events")
+            .and_then(|v| v.as_array())
+            .map(|events| {
+                events
+                    .iter()
+                    .filter_map(|e| serde_json::from_value(e.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
         let lists: DeviceLists = sync
             .get("device_lists")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -498,7 +683,7 @@ impl Crypto {
             .receive_sync_changes(changes, &self.trust.decryption())
             .await
             .map_err(|e| MatrixError::Crypto(format!("process sync: {e}")))?;
-        self.flush().await
+        Ok(())
     }
 
     /// Decrypt one `m.room.encrypted` timeline event.
@@ -603,8 +788,12 @@ impl Crypto {
 
     /// Send every request the machine has queued.
     pub async fn flush(&self) -> Result<(), MatrixError> {
+        use std::sync::atomic::Ordering;
         let _pump = self.pump.lock().await;
-        self.flush_locked().await
+        let begun = self.flushes_begun.fetch_add(1, Ordering::SeqCst) + 1;
+        self.flush_locked().await?;
+        self.flushes_done.fetch_max(begun, Ordering::SeqCst);
+        Ok(())
     }
 
     async fn flush_locked(&self) -> Result<(), MatrixError> {
@@ -767,6 +956,7 @@ impl Crypto {
         let (status, bytes) = crate::send_patiently(
             || request.try_clone().expect("a JSON request can be cloned"),
             crate::RATE_LIMIT_PATIENCE,
+            self.timeout,
         )
         .await?;
         if !status.is_success() {
@@ -777,6 +967,15 @@ impl Crypto {
         }
         Ok(bytes.to_vec())
     }
+}
+
+/// Whether `sync` says that someone's devices changed (or that someone
+/// left with theirs).
+fn has_device_changes(sync: &serde_json::Value) -> bool {
+    ["/device_lists/changed", "/device_lists/left"]
+        .iter()
+        .filter_map(|path| sync.pointer(path).and_then(|v| v.as_array()))
+        .any(|users| !users.is_empty())
 }
 
 /// Parse a successful response body into a ruma response type.
@@ -952,6 +1151,11 @@ impl PendingDecryptions {
     /// Try every waiting event again. Returns the ones that decrypted, as
     /// `(room, plaintext event)`, and the ones that ran out of time or turned
     /// out to be refused.
+    ///
+    /// An event whose session looks unverified waits too, for as long as
+    /// the devices behind new keys are still being fetched
+    /// ([`Crypto::devices_outstanding`]): its session may only be unknown
+    /// so far. With the devices here it is read, or refused for good.
     pub async fn retry(
         &mut self,
         crypto: &Crypto,
@@ -959,11 +1163,18 @@ impl PendingDecryptions {
         let mut decrypted = Vec::new();
         let mut gave_up = Vec::new();
         let mut keep = Vec::new();
+        // Asked before decrypting: devices that arrive in between only
+        // cost one more round.
+        let fetching = crypto.devices_outstanding();
         for (mut item, since) in std::mem::take(&mut self.items) {
             match crypto.decrypt(&item.room, &item.event).await {
                 Decryption::Plain(plain) => decrypted.push((item.room, plain)),
                 Decryption::MissingKey(reason) if since.elapsed() < self.ttl => {
                     item.outcome = Decryption::MissingKey(reason);
+                    keep.push((item, since));
+                }
+                Decryption::Untrusted(reason) if fetching && since.elapsed() < self.ttl => {
+                    item.outcome = Decryption::Untrusted(reason);
                     keep.push((item, since));
                 }
                 outcome => {

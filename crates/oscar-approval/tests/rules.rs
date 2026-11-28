@@ -265,6 +265,7 @@ fn prompt(tool: &str, detail: &str, dangerous: bool) -> Prompt {
         detail: detail.into(),
         depth: 0,
         dangerous,
+        workspace: None,
     }
 }
 

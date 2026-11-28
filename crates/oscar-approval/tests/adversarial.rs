@@ -62,7 +62,9 @@ fn redirects_into_git_hooks_ask() {
 
 #[test]
 fn download_and_decode_pipelines_ask() {
-    check("echo aGk= | base64 -d | sh", Tier::Ask);
+    // Once silently allowed, then asked; a shell fed by a pipe is now
+    // dangerous (see `destructive_tools.rs`).
+    check("echo aGk= | base64 -d | sh", Tier::Confirm);
     check("sudo tee /etc/motd", Tier::Ask);
 }
 
@@ -151,6 +153,7 @@ fn session_allows_cover_exact_commands_or_whole_tools_and_never_dangerous_ones()
         detail: detail.into(),
         depth: 0,
         dangerous,
+        workspace: None,
     };
     let allows = SessionAllows::default();
     assert!(!allows.covers(&p("bash", "cargo test", false)));

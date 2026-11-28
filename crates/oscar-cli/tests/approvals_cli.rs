@@ -378,7 +378,22 @@ fn doctor_shows_the_unattended_policy_the_timeout_the_judge_and_the_rules() {
         out.contains("judge       openai-compatible:judge-model (approval_model)"),
         "{out}"
     );
-    assert!(out.contains("timeout     approvals wait 90s"), "{out}");
+    assert!(
+        out.contains(
+            "timeout     approvals wait 90 s in chats and the terminal, then count as denied"
+        ),
+        "{out}"
+    );
+    // Unset: five minutes in chats, half an hour in the terminal.
+    let (ok, out, err) = oscar(&root("doctor-default-wait"), &url, &[], &["doctor"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains(
+            "timeout     approvals wait 5 min in chats and 30 min in the terminal chats, then \
+             count as denied; `oscar run` waits until answered (approval_timeout)"
+        ),
+        "{out}"
+    );
     assert!(out.contains("rules       0 allow, 0 deny"), "{out}");
     assert!(
         out.contains("helpers     helpers run on main-model (the main model)"),

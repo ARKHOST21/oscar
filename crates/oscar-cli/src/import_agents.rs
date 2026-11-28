@@ -810,7 +810,8 @@ fn proposal(
 
 /// Checks every proposal passes: the skill scan and the privacy check.
 fn checked(proposal: &Proposal) -> Result<(), String> {
-    if let Some(issue) = oscar_skills::privacy_issue(&proposal.body) {
+    // What accepting checks: the description and every file too.
+    if let Some(issue) = proposal.privacy_issue() {
         return Err(format!("it holds private data ({issue})"));
     }
     let mut all = vec![("SKILL.md".to_string(), proposal.body.clone())];

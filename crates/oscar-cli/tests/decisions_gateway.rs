@@ -205,7 +205,7 @@ fn matrix_pills_decide_a_skill_proposal_and_memory_changes_even_after_a_restart(
     );
     assert!(
         text.ends_with(&format!(
-            "✅ adds it · ❌ drops it · 📄 shows it first (or type !accept {id} / !reject {id})"
+            "✅ accepts it · ❌ rejects it · 📄 shows it first (or type !accept {id} / !reject {id})"
         )),
         "{text}"
     );
@@ -331,10 +331,7 @@ fn telegram_buttons_show_then_add_a_proposed_skill() {
     );
     let buttons = notice.buttons();
     let labels: Vec<&str> = buttons.iter().map(|(l, _)| l.as_str()).collect();
-    assert_eq!(
-        labels,
-        ["✅ Add the skill", "❌ Drop it", "📄 Show it first"]
-    );
+    assert_eq!(labels, ["✅ Accept", "❌ Reject", "📄 Show it first"]);
     let data = |label: &str| {
         buttons
             .iter()
@@ -343,7 +340,7 @@ fn telegram_buttons_show_then_add_a_proposed_skill() {
             .unwrap()
     };
     // Someone not on the list: told no, nothing decided.
-    api.press(TG_MALLORY, &notice, &data("Add"));
+    api.press(TG_MALLORY, &notice, &data("Accept"));
     let deadline = Instant::now() + WAIT;
     while api.calls("answerCallbackQuery").is_empty() {
         assert!(Instant::now() < deadline, "no answer; log:\n{}", gw.log());
@@ -364,7 +361,7 @@ fn telegram_buttons_show_then_add_a_proposed_skill() {
     assert!(still.markup.is_some(), "showing keeps the choices");
     assert!(waiting_proposal(&dir).is_some());
     // Add: accepted as a typed /accept would be; the buttons go.
-    api.press(TG_YURI, &still, &data("Add"));
+    api.press(TG_YURI, &still, &data("Accept"));
     // (The id's backticks are formatting on Telegram.)
     api.wait_sent("accepted", WAIT, &|| gw.log(), |s| {
         s.text.starts_with("Accepted ")
@@ -373,7 +370,11 @@ fn telegram_buttons_show_then_add_a_proposed_skill() {
     });
     let decided = api.sent().into_iter().find(|s| s.id == notice.id).unwrap();
     assert!(decided.markup.is_none(), "buttons removed once decided");
-    assert!(decided.text.ends_with("✅ Adding it…"), "{}", decided.text);
+    assert!(
+        decided.text.ends_with("✅ Accepting it…"),
+        "{}",
+        decided.text
+    );
     assert!(skill_file(&dir).is_file());
 }
 
@@ -424,7 +425,7 @@ fn discord_buttons_drop_a_proposed_skill() {
     let drop = notice
         .buttons()
         .into_iter()
-        .find(|(l, _)| l.contains("Drop"))
+        .find(|(l, _)| l.contains("Reject"))
         .unwrap()
         .1;
     fake.press(DC_YURI, &notice, &drop, false);

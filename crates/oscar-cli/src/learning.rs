@@ -62,6 +62,9 @@ const REVIEW_REPLY_TOKENS: u32 = 3_000;
 /// Skills in play shown to the skill review at most, and characters of each.
 const IN_PLAY_SKILLS: usize = 3;
 const IN_PLAY_CHARS: usize = 4_000;
+/// Skills whose notes an update overtook compared after one conversation,
+/// at most.
+const NOTES_CHECKS: usize = 3;
 
 /// What a chat is told when a background review changed something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -576,10 +579,20 @@ pub enum SkillOutcome {
         /// The read-only skill this new one is close to, when that is why
         /// it was proposed instead of written.
         overlaps: Option<String>,
+        /// Notes on the read-only skill `name` (kept beside it), not a
+        /// change of a skill's text.
+        notes: bool,
     },
     /// Nothing worth a skill, and why (the reviewer's own words).
     Nothing {
         rationale: String,
+    },
+    /// A change the privacy check would refuse (it names this machine or
+    /// holds a credential): not kept, and never offered, as no one could
+    /// accept it.
+    Withheld {
+        name: String,
+        issue: String,
     },
     Failed(String),
     /// The change was made at once (`skill_review_apply = direct`, the
@@ -666,6 +679,13 @@ pub async fn apply_directly_noted(
         return Err(format!("{} is outside references/", bad.path));
     }
     let args = match &proposal.kind {
+        // Notes on a read-only skill always wait for the user's yes.
+        oscar_learn::Kind::Notes { .. } => {
+            return Err(format!(
+                "notes on the read-only skill {} wait for the user's yes",
+                proposal.name
+            ));
+        }
         oscar_learn::Kind::Create => {
             let skill = oscar_skills::Skill {
                 name: proposal.name.clone(),
@@ -832,8 +852,8 @@ impl Note {
 pub fn typed_choice(waits: &Waits, prefix: &str) -> String {
     match waits {
         Waits::Skill(id) => format!(
-            "{prefix}accept {id} adds it, {prefix}reject {id} drops it, {prefix}skills diff {id} \
-             shows it first."
+            "{prefix}accept {id} accepts it, {prefix}reject {id} rejects it, {prefix}skills diff \
+             {id} shows it first."
         ),
         Waits::Memory(ids) => {
             let ids = ids.join(" ");
@@ -917,12 +937,26 @@ impl Reviewer {
             skills_offered,
             &reads,
         );
-        if !due.memory && !due.skills {
+        // Notes an update overtook, on a skill this turn read: they are
+        // compared with its new text after the turn, a review due or not
+        // (not when the skill review is off). A comparison that fails is
+        // asked again when the skill is read again, not after every turn.
+        let overtaken = skills_offered
+            && self.settings.skill_after > 0
+            && !self.overtaken_notes(latest_turn(&messages)).is_empty();
+        if !due.memory && !due.skills && !overtaken {
             return;
         }
         // `review_notice = off`: the reviews run, the chat is not told.
         let notify = notify.filter(|_| self.settings.notice != Notice::Off);
         let handle = tokio::spawn(async move {
+            if overtaken {
+                for note in self.notes_check(latest_turn(&messages)).await {
+                    if let Some(n) = &notify {
+                        n(note);
+                    }
+                }
+            }
             if due.memory {
                 let note = self
                     .memory_review_noting(&messages, &due.memory_reads)
@@ -974,6 +1008,21 @@ impl Reviewer {
         if std::env::var("OSCAR_REVIEW").is_ok_and(|v| v == "0") {
             return None;
         }
+        // On a shell the decision is Oscar's own command line.
+        let shell = |note: Note| match &note.waits {
+            Some(Waits::Skill(id)) => format!(
+                "{}\n`oscar proposals accept {id}` accepts it, `oscar proposals reject {id}` \
+                 rejects it, `oscar proposals show {id}` shows it first.",
+                note.text
+            ),
+            _ => note.text,
+        };
+        let mut said: Vec<String> = Vec::new();
+        // Notes an update overtook, on a skill the run read (not when the
+        // skill review is off).
+        if skills_offered && self.settings.skill_after > 0 {
+            said.extend(self.notes_check(messages).await.into_iter().map(shell));
+        }
         let due = take_due_noting(
             &self.home,
             session,
@@ -983,22 +1032,15 @@ impl Reviewer {
             skills_offered,
             &self.untrusted_reads(latest_turn(messages)),
         );
-        if !due.skills {
+        if due.skills
+            && let Some(note) = self.skill_review_noting(messages, &due.skills_reads).await
+        {
+            said.push(shell(note));
+        }
+        if self.settings.notice == Notice::Off || said.is_empty() {
             return None;
         }
-        self.skill_review_noting(messages, &due.skills_reads)
-            .await
-            .filter(|_| self.settings.notice != Notice::Off)
-            .map(|note| match &note.waits {
-                // On a shell the decision is Oscar's own command line.
-                Some(Waits::Skill(id)) => format!(
-                    "{}
-`oscar proposals accept {id}` adds it, `oscar proposals reject {id}` \
-                     drops it, `oscar proposals show {id}` shows it first.",
-                    note.text
-                ),
-                _ => note.text,
-            })
+        Some(said.join("\n"))
     }
 
     /// Run the memory review now; returns a note when something was saved.
@@ -1196,6 +1238,20 @@ impl Reviewer {
             SkillOutcome::Proposed {
                 id,
                 name,
+                description,
+                notes: true,
+                ..
+            } => Some(Note {
+                text: format!(
+                    "📚 notes proposed for the read-only skill {name} ({id}){} — kept beside \
+                     the skill, which keeps its own updates; they wait for your yes.",
+                    what(&description)
+                ),
+                waits: Some(Waits::Skill(id)),
+            }),
+            SkillOutcome::Proposed {
+                id,
+                name,
                 update,
                 description,
                 overlaps: Some(other),
@@ -1254,6 +1310,11 @@ impl Reviewer {
                 },
                 about(&description)
             ))),
+            SkillOutcome::Withheld { name, issue } => Some(Note::told(format!(
+                "📚 a lesson from this conversation ({name}) was not kept: it {issue}, and skills \
+                 are shared and synced, so they never carry this machine's names, paths or keys. \
+                 Ask me to write it without them if you want it."
+            ))),
             SkillOutcome::Nothing { rationale } if verbose && !rationale.trim().is_empty() => {
                 Some(Note::told(format!(
                     "📚 no skill from this conversation: {}",
@@ -1310,6 +1371,19 @@ impl Reviewer {
         // A locked skill is not the review's to change.
         let mut proposal = oscar_learn::to_proposal(&review, &self.library)
             .filter(|p| self.may_change(&p.name, &p.kind));
+        // One that names this machine (its hostname, a home path) or holds a
+        // credential would be refused when written or accepted: not offered.
+        if let Some(p) = &proposal
+            && let Some(issue) = p.privacy_issue()
+        {
+            let _ = self
+                .proposals
+                .log_rejection(review.scores, &format!("not kept: {issue}"));
+            return Some(SkillOutcome::Withheld {
+                name: p.name.clone(),
+                issue,
+            });
+        }
         // After untrusted content (web pages, other people's messages …) a
         // change that would be written at once waits for the user instead
         // (`review_untrusted = propose`, the default).
@@ -1339,6 +1413,7 @@ impl Reviewer {
             && direct
             && untrusted.is_empty()
             && proposal.overlaps.is_none()
+            && !matches!(proposal.kind, oscar_learn::Kind::Notes { .. })
         {
             match apply_directly(&self.home, &self.library, proposal).await {
                 Ok(_) => {
@@ -1359,6 +1434,7 @@ impl Reviewer {
             Some(proposal) => match self.proposals.save(&proposal) {
                 Ok(_) => SkillOutcome::Proposed {
                     update: matches!(proposal.kind, oscar_learn::Kind::Patch { .. }),
+                    notes: matches!(proposal.kind, oscar_learn::Kind::Notes { .. }),
                     id: proposal.id,
                     name: proposal.name,
                     description: proposal.description,
@@ -1384,6 +1460,14 @@ impl Reviewer {
         match kind {
             oscar_learn::Kind::Create => !self.library.is_locked(name),
             oscar_learn::Kind::Patch { .. } => self.may_update(name),
+            // Notes only ever beside a skill that takes them.
+            oscar_learn::Kind::Notes { .. } => {
+                !self.library.is_locked(name)
+                    && self
+                        .library
+                        .get(name)
+                        .is_ok_and(|s| oscar_skills::notes::takes_notes(&s))
+            }
         }
     }
 
@@ -1418,16 +1502,167 @@ impl Reviewer {
             let Ok(skill) = self.library.get(name) else {
                 continue;
             };
-            if !self.may_update(&skill.name) {
+            // A read-only skill is shown with the notes kept beside it: what
+            // the review adds becomes notes too, and only what both lack.
+            let notes =
+                oscar_skills::notes::takes_notes(&skill) && !self.library.is_disabled(&skill.name);
+            if !notes && !self.may_update(&skill.name) {
                 continue;
             }
             let body: String = skill.body.chars().take(IN_PLAY_CHARS).collect();
             out.push_str(&format!(
-                "### {} ({})\n{}\n\n",
+                "### {} ({}){}\n{}\n\n",
                 skill.name,
                 skill.description,
+                if notes {
+                    " [read-only: what you add becomes notes on it]"
+                } else {
+                    ""
+                },
                 body.trim_end()
             ));
+            if notes && let Some(kept) = self.library.notes(&skill.name) {
+                let earlier = if self.library.notes_stale(&skill) {
+                    " (written for an earlier version of the skill)"
+                } else {
+                    ""
+                };
+                let kept: String = kept.text.chars().take(IN_PLAY_CHARS).collect();
+                out.push_str(&format!(
+                    "Notes kept on it so far{earlier}:\n{}\n\n",
+                    kept.trim_end()
+                ));
+            }
+        }
+        out
+    }
+
+    /// The skills `messages` read (with `skill_view`) whose notes an update
+    /// overtook (see [`oscar_skills::Library::notes_overtaken`]): turned on
+    /// and not locked, at most [`NOTES_CHECKS`].
+    fn overtaken_notes(&self, messages: &[Message]) -> Vec<oscar_skills::Skill> {
+        let mut seen = BTreeSet::new();
+        messages
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .filter(|call| call.name == "skill_view")
+            .filter_map(|call| call.arguments.get("name").and_then(|v| v.as_str()))
+            .filter(|name| seen.insert(name.to_string()))
+            .filter(|name| !self.library.is_disabled(name) && !self.library.is_locked(name))
+            .filter_map(|name| self.library.get(name).ok())
+            .filter(|skill| self.library.notes_overtaken(skill))
+            .take(NOTES_CHECKS)
+            .collect()
+    }
+
+    /// Compare the notes an update overtook, on the skills `messages` read,
+    /// with each skill's text now (one call to the review model each, once
+    /// per version of the skill). The parts it covers or contradicts are
+    /// proposed to go, always for the user to decide; when it covers none,
+    /// the notes are marked as checked against it, and the chat is told.
+    async fn notes_check(&self, messages: &[Message]) -> Vec<Note> {
+        let mut out = Vec::new();
+        for skill in self.overtaken_notes(messages) {
+            let name = skill.name.clone();
+            // One comparison of a skill at a time here: a conversation that
+            // reads it meanwhile leaves it to the one comparing.
+            let Some(_comparing) = Comparing::start(self.library.root(), &name) else {
+                continue;
+            };
+            // Another may have finished in the meantime.
+            if !self.library.notes_overtaken(&skill) {
+                continue;
+            }
+            let Some(notes) = self.library.notes(&name) else {
+                continue;
+            };
+            let now = oscar_skills::notes::fingerprint(&skill);
+            let check = match oscar_learn::notes_check::run(
+                self.provider.as_ref(),
+                &self.model,
+                &skill,
+                &notes.text,
+            )
+            .await
+            {
+                Ok(check) => check,
+                Err(e) => {
+                    // Not marked: asked again the next time the skill is read.
+                    tracing::info!(
+                        "the notes on {name} were not compared with its update: {}",
+                        clip_line(&e, 200)
+                    );
+                    continue;
+                }
+            };
+            // Changed while they were compared (a lesson accepted
+            // meanwhile): this comparison is of notes that are no more.
+            if self.library.notes(&name).map(|n| n.text) != Some(notes.text.clone()) {
+                continue;
+            }
+            // Compared with this version: not asked again for it.
+            let _ = self.library.mark_compared(&name, &now);
+            let Some(proposal) = oscar_learn::notes_check::to_proposal(&skill, &notes.text, &check)
+            else {
+                // Only part of long notes was compared: they stay flagged.
+                if !check.complete {
+                    continue;
+                }
+                // The new text covers none of them: they hold against it too.
+                if matches!(self.library.check_notes(&name, "review"), Ok(true)) {
+                    out.push(Note::told(format!(
+                        "📚 compared the notes kept on {name} with its update: it covers none of \
+                         them, so they stay, checked against version {} (`oscar skills notes \
+                         {name}` shows them)",
+                        skill.version
+                    )));
+                }
+                continue;
+            };
+            // Only part of long notes was compared: the trim keeps their
+            // old base, so what was not compared still asks for a look.
+            let mut proposal = proposal;
+            if !check.complete
+                && let oscar_learn::Kind::Notes { base, .. } = &mut proposal.kind
+            {
+                *base = notes.base.clone();
+                proposal.rationale.push_str(
+                    " Only the first part of the notes was compared: the rest still asks for a look.",
+                );
+            }
+            let parts = oscar_skills::notes::numbered(&oscar_skills::notes::blocks(&notes.text)).1;
+            let dropped = check.drop.len();
+            let (what, outcome) = if proposal.body.is_empty() {
+                ("the notes kept on it can go".to_string(), "they go")
+            } else if dropped == 1 {
+                (
+                    format!("1 of the {parts} parts of the notes kept on it can go"),
+                    "that part goes and the rest stays",
+                )
+            } else {
+                (
+                    format!("{dropped} of the {parts} parts of the notes kept on it can go"),
+                    "those parts go and the rest stays",
+                )
+            };
+            let why = if check.why.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", clip_line(&check.why, 200))
+            };
+            match self.proposals.save(&proposal) {
+                Ok(_) => out.push(Note {
+                    text: format!(
+                        "📚 after the update to {name}, {what} ({}){why} — accepted, {outcome}; \
+                         it waits for your yes.",
+                        proposal.id
+                    ),
+                    waits: Some(Waits::Skill(proposal.id.clone())),
+                }),
+                Err(e) => {
+                    tracing::warn!("a proposal for the notes on {name} could not be saved: {e}")
+                }
+            }
         }
         out
     }
@@ -1446,7 +1681,13 @@ impl Reviewer {
             .skill_review_outcome_noting(messages, &skills_reads)
             .await;
         mark_done(&self.home, session, counts(messages));
-        refine_report(memory, skills, prefix)
+        let mut report = refine_report(memory, skills, prefix);
+        // Notes an update overtook, on a skill this conversation read.
+        for note in self.notes_check(messages).await {
+            report.push('\n');
+            report.push_str(&note.with_typed_choice(prefix));
+        }
+        report
     }
 }
 
@@ -1512,10 +1753,22 @@ pub fn refine_report(
         SkillOutcome::Proposed {
             id,
             name,
+            description,
+            notes: true,
+            ..
+        } => out.push_str(&format!(
+            "Skills: proposed notes on the read-only skill `{name}` ({}) as {id}, kept beside \
+             it. {prefix}accept {id} or {prefix}reject {id}.",
+            clip(&description)
+        )),
+        SkillOutcome::Proposed {
+            id,
+            name,
             update,
             description,
             untrusted,
             overlaps,
+            ..
         } => out.push_str(&format!(
             "Skills: proposed {} `{name}` ({}) as {id}{}. {prefix}accept {id} or {prefix}reject \
              {id}.",
@@ -1547,6 +1800,10 @@ pub fn refine_report(
         SkillOutcome::Failed(e) => {
             out.push_str(&format!("Skills: the review failed: {}", clip(&e)))
         }
+        SkillOutcome::Withheld { name, issue } => out.push_str(&format!(
+            "Skills: `{name}` was not kept: it {issue} (skills never carry this machine's names, \
+             paths or keys)."
+        )),
         SkillOutcome::Applied {
             name,
             update,
@@ -1602,6 +1859,8 @@ pub fn proposals_command(
                     let kind = match p.kind {
                         oscar_learn::Kind::Create => "new",
                         oscar_learn::Kind::Patch { .. } => "update",
+                        oscar_learn::Kind::Notes { replaces: None, .. } => "notes on",
+                        oscar_learn::Kind::Notes { .. } => "trim notes on",
                     };
                     out.push_str(&format!(
                         "- `{}` {kind} **{}**: {}\n",
@@ -1639,7 +1898,18 @@ pub fn proposals_command(
                 Ok(p) => {
                     let (kind, change) = match p.kind {
                         oscar_learn::Kind::Create => ("new", p.body.trim().to_string()),
-                        oscar_learn::Kind::Patch { .. } => ("update", p.diff.trim().to_string()),
+                        oscar_learn::Kind::Patch { .. } => ("update", fenced_diff(&p.diff)),
+                        // What goes, marked `-`, among what stays.
+                        oscar_learn::Kind::Notes {
+                            replaces: Some(_), ..
+                        } => (
+                            "trim the notes kept beside the read-only skill",
+                            fenced_diff(&p.diff),
+                        ),
+                        oscar_learn::Kind::Notes { .. } => (
+                            "notes kept beside the read-only skill",
+                            p.body.trim().to_string(),
+                        ),
                     };
                     // All it would write, files too: what is accepted is
                     // never only on the server. A long one goes out as long
@@ -1673,13 +1943,77 @@ pub fn proposals_command(
             Err(why) => why,
             Ok(ids) => ids
                 .iter()
-                .map(|id| match proposals.reject(id) {
-                    Ok(()) => format!("Rejected `{id}`."),
-                    Err(e) => format!("could not reject `{id}`: {e}"),
+                .map(|id| {
+                    // A trim rejected: the notes stay, checked by the user.
+                    let p = proposals.load(id).ok();
+                    match proposals.reject(id) {
+                        Ok(()) => match p
+                            .and_then(|p| oscar_learn::notes_check::kept_after_reject(&p, library))
+                        {
+                            Some(kept) => format!("Rejected `{id}`: {kept}."),
+                            None => format!("Rejected `{id}`."),
+                        },
+                        Err(e) => format!("could not reject `{id}`: {e}"),
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
         },
+    }
+}
+
+/// A diff as a chat shows it: in a code fence (```diff), so its `-` and
+/// `+` markers are not read as Markdown lists; a run of three backticks in
+/// it is broken up (a zero-width space), so nothing inside closes the fence.
+fn fenced_diff(diff: &str) -> String {
+    let mut body = String::with_capacity(diff.len());
+    let mut run = 0;
+    for c in diff.trim_end().chars() {
+        if c == '`' {
+            if run == 2 {
+                body.push('\u{200b}');
+                run = 0;
+            }
+            run += 1;
+        } else {
+            run = 0;
+        }
+        body.push(c);
+    }
+    format!("```diff\n{body}\n```")
+}
+
+/// The skills whose notes are being compared in this process, by library
+/// root and name.
+fn comparing() -> &'static std::sync::Mutex<BTreeSet<String>> {
+    static COMPARING: std::sync::OnceLock<std::sync::Mutex<BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    COMPARING.get_or_init(Default::default)
+}
+
+/// One comparison of a skill's notes under way; it ends when dropped.
+struct Comparing(String);
+
+impl Comparing {
+    /// `None` when that skill's notes are being compared already.
+    fn start(root: &Path, name: &str) -> Option<Self> {
+        let key = format!("{}\n{name}", root.display());
+        // The lock ends with this statement: a `Comparing` made while it is
+        // held would, dropped, lock it again (and remove another's key).
+        let fresh = comparing()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone());
+        if fresh { Some(Comparing(key)) } else { None }
+    }
+}
+
+impl Drop for Comparing {
+    fn drop(&mut self) {
+        comparing()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
     }
 }
 
@@ -1689,6 +2023,10 @@ pub fn waiting_note(p: &oscar_learn::Proposal) -> Note {
     let kind = match p.kind {
         oscar_learn::Kind::Create => "new skill",
         oscar_learn::Kind::Patch { .. } => "skill update",
+        oscar_learn::Kind::Notes {
+            replaces: Some(_), ..
+        } => "notes an update overtook",
+        oscar_learn::Kind::Notes { .. } => "notes on a read-only skill",
     };
     Note {
         text: format!(
@@ -1761,8 +2099,11 @@ fn accept_one(
         }
         None => fitted = fit_for_accept(proposals, id),
     }
-    match proposals.accept(id, library) {
-        Ok(path) => format!(
+    // Notes are kept beside a read-only skill, not a skill of their own.
+    let notes = proposals.load(id).ok().and_then(|p| notes_accepted(&p, ""));
+    match (proposals.accept(id, library), notes) {
+        (Ok(_), Some(done)) => format!("Accepted `{id}`: {done}."),
+        (Ok(path), None) => format!(
             "Accepted `{id}`: {} is in your skills now.{}",
             path.parent()
                 .and_then(|p| p.file_name())
@@ -1772,12 +2113,36 @@ fn accept_one(
                 .map(|f| format!(" Its description was fitted to the skill index: \"{f}\""))
                 .unwrap_or_default()
         ),
-        Err(e) if e.contains("does not pass lint") => format!(
+        (Err(e), _) if e.contains("does not pass lint") => format!(
             "could not accept `{id}`: {e}. `accept {id} --description \"…\"` accepts it with a \
              description of yours."
         ),
-        Err(e) => format!("could not accept `{id}`: {e}"),
+        (Err(e), _) => format!("could not accept `{id}`: {e}"),
     }
+}
+
+/// What accepting the notes proposal `p` did, in a sentence (`None`: not
+/// notes). `prefix`: how Oscar's commands are typed where it is said
+/// (`oscar ` on a shell, nothing in a chat).
+pub fn notes_accepted(p: &oscar_learn::Proposal, prefix: &str) -> Option<String> {
+    let oscar_learn::Kind::Notes { replaces, .. } = &p.kind else {
+        return None;
+    };
+    let name = &p.name;
+    Some(match (replaces.is_some(), p.body.trim().is_empty()) {
+        (true, true) => format!(
+            "the notes on {name} are cleared, as its new version covers them (`oscar skills \
+             rollback {name}` brings them back)"
+        ),
+        (true, false) => format!(
+            "the notes on {name} keep only what its new version lacks, checked against it \
+             (`{prefix}skills notes {name}` shows them)"
+        ),
+        (false, _) => format!(
+            "the notes are kept beside the read-only skill {name} and load with it \
+             (`{prefix}skills notes {name}` shows them)"
+        ),
+    })
 }
 
 /// The proposals waiting, for `/accept <Tab>` in the chats.
@@ -1864,9 +2229,45 @@ pub fn skills_review(
         }
         "diff" => return Some(format!("usage: {prefix}skills diff <id>")),
         "approval" | "mode" => return Some(skills_approval(home, rest, prefix)),
+        "notes" => return Some(skills_notes(library, rest, prefix)),
         _ => return None,
     };
     Some(proposals_command(proposals, library, action))
+}
+
+/// `skills notes [<name> [checked|clear]]` in a chat: the local notes kept
+/// beside read-only skills, shown, marked as checked or cleared.
+fn skills_notes(library: &oscar_skills::Library, rest: &str, prefix: &str) -> String {
+    let mut words = rest.split_whitespace();
+    let name = words.next();
+    let verb = words.next().map(str::to_ascii_lowercase);
+    match (name, verb.as_deref()) {
+        (Some(name), Some("clear")) => match library.clear_notes(name, "user") {
+            Ok(true) => format!(
+                "Cleared the notes on {name}. `oscar skills rollback {name}` brings them back."
+            ),
+            Ok(false) => format!("{name} has no local notes."),
+            Err(e) => format!("The notes on {name} could not be cleared: {e}"),
+        },
+        (Some(name), Some("checked")) => match library.check_notes(name, "user") {
+            Ok(true) => format!("The notes on {name} are marked as checked against its text now."),
+            Ok(false) => format!("{name} has no local notes."),
+            Err(e) => format!("The notes on {name} could not be marked: {e}"),
+        },
+        (_, Some(_)) => format!("usage: {prefix}skills notes [<name> [checked | clear]]"),
+        (name, None) => crate::skills_cmd::notes_report(library, name),
+    }
+}
+
+/// Whether `skills notes …` arguments change notes (clear, checked): in the
+/// chat gateways that is an admin's.
+pub fn changes_notes(args: &str) -> bool {
+    let mut words = args.split_whitespace();
+    matches!(
+        words.next().map(str::to_ascii_lowercase).as_deref(),
+        Some("notes")
+    ) && words.next().is_some()
+        && words.next().is_some()
 }
 
 /// Whether `skills approval …` arguments change the setting (rather than
@@ -1959,6 +2360,7 @@ mod tests {
                 description: "Deploy the web tier.".into(),
                 untrusted: Vec::new(),
                 overlaps: None,
+                notes: false,
             }),
             "!",
         );
@@ -2196,7 +2598,7 @@ mod tests {
         let id = &waiting[0].id;
         assert!(
             note.with_typed_choice("/").ends_with(&format!(
-                "/accept {id} adds it, /reject {id} drops it, /skills diff {id} shows it first."
+                "/accept {id} accepts it, /reject {id} rejects it, /skills diff {id} shows it first."
             )),
             "{note:?}"
         );
@@ -2743,11 +3145,13 @@ mod tests {
         assert!(home.join("skills/friday-freeze/SKILL.md").is_file());
     }
 
-    /// A new skill close to a read-only (built-in) one is never written at
-    /// once, even with `skill_review_apply = direct`: it waits for the user,
-    /// and the chat notice and `/refine` say why.
+    /// A lesson merely close to a read-only (built-in) skill, under a name of
+    /// its own, is a new skill that is never written at once, even with
+    /// `skill_review_apply = direct`: it waits for the user, and the chat
+    /// notice and `/refine` say why. (One named after the bundled skill, or
+    /// extending it, is notes on it: see the end-to-end tests.)
     #[tokio::test]
-    async fn a_new_skill_close_to_a_built_in_one_waits_for_the_user() {
+    async fn a_lesson_merely_close_to_a_built_in_skill_waits_for_the_user() {
         let home = oscar_testkit::TempDir::new("review-overlap");
         let built_in = home.join("skills-bundled").join("deploy-calendar-check");
         std::fs::create_dir_all(&built_in).unwrap();
@@ -2766,6 +3170,7 @@ mod tests {
         let Some(SkillOutcome::Proposed {
             id,
             update: false,
+            notes: false,
             overlaps: Some(other),
             ..
         }) = &outcome
@@ -2789,11 +3194,11 @@ mod tests {
             ),
             "{text}"
         );
-        // The chat's notice.
         let note = reviewer.skill_review(&conversation()).await.unwrap();
         assert!(
-            note.text
-                .contains("— it is close to the read-only skill deploy-calendar-check, so it waits for your yes."),
+            note.text.contains(
+                "— it is close to the read-only skill deploy-calendar-check, so it waits for your yes."
+            ),
             "{}",
             note.text
         );
@@ -3067,6 +3472,423 @@ mod tests {
         // A long resumed session does not trigger at once.
         assert_eq!(take_due(&home, "old", at(50, 80)), (false, false));
         assert_eq!(take_due(&home, "old", at(51, 81)), (false, false));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Answers every request with `reply` (a comparison's), counting them.
+    struct Compares {
+        reply: &'static str,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for Compares {
+        fn name(&self) -> &str {
+            "compares"
+        }
+
+        async fn complete(
+            &self,
+            _request: oscar_core::CompletionRequest,
+            _sink: oscar_core::DeltaSink,
+        ) -> Result<oscar_core::Completion, oscar_core::ProviderError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(oscar_core::Completion {
+                message: Message::assistant(self.reply.to_string(), Vec::new()),
+                usage: Default::default(),
+                stop: oscar_core::StopReason::EndTurn,
+            })
+        }
+    }
+
+    const CALENDAR: &str = "deploy-calendar-check";
+
+    /// A home whose bundled `deploy-calendar-check` (version 2.0.0) has
+    /// notes written for an earlier version of it, and a reviewer whose
+    /// model answers `reply`.
+    fn overtaken(
+        tag: &str,
+        reply: &'static str,
+    ) -> (oscar_testkit::TempDir, Reviewer, Arc<Compares>) {
+        let home = oscar_testkit::TempDir::new(tag);
+        let built_in = home.join("skills-bundled").join(CALENDAR);
+        std::fs::create_dir_all(&built_in).unwrap();
+        std::fs::write(
+            built_in.join("SKILL.md"),
+            "---\nname: deploy-calendar-check\ndescription: Check the deploy calendar before \
+             shipping.\nversion: 2.0.0\nauthor: Oscar\n---\n\n# Deploy calendar\n\n## When to \
+             Use\n- before shipping\n- never on a Friday\n",
+        )
+        .unwrap();
+        let notes = home.join("skills/.notes").join(CALENDAR);
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(
+            notes.join("NOTES.md"),
+            "---\nskill: deploy-calendar-check\nbase: 1.0.0/00000000\n---\n\n## Fridays\n\n- \
+             never ship on a Friday\n- tag the release first\n",
+        )
+        .unwrap();
+        let model = Arc::new(Compares {
+            reply,
+            calls: Default::default(),
+        });
+        let mut reviewer = reviewer_at(&home, FREEZE);
+        reviewer.provider = model.clone();
+        (home, reviewer, model)
+    }
+
+    fn calls(model: &Compares) -> usize {
+        model.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn notes_an_update_covers_are_proposed_to_go_once_per_version() {
+        let (home, reviewer, model) = overtaken(
+            "notes-overtaken",
+            r#"{"drop": [1], "why": "version 2.0.0 says it itself"}"#,
+        );
+        let lib = &reviewer.library;
+        let skill = lib.get(CALENDAR).unwrap();
+        assert!(lib.notes_overtaken(&skill));
+        // Only a skill the conversation read is compared.
+        assert!(reviewer.overtaken_notes(&conversation()).is_empty());
+        let read = conversation_with("skill_view", serde_json::json!({"name": CALENDAR}));
+
+        let notes = reviewer.notes_check(&read).await;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        let Some(Waits::Skill(id)) = &notes[0].waits else {
+            panic!("{notes:?}")
+        };
+        assert_eq!(
+            notes[0].text,
+            format!(
+                "📚 after the update to {CALENDAR}, 1 of the 2 parts of the notes kept on it can go \
+                 ({id}): version 2.0.0 says it itself — accepted, that part goes and the rest \
+                 stays; it waits for your yes."
+            )
+        );
+        assert!(notes[0].with_typed_choice("!").ends_with(&format!(
+            "!accept {id} accepts it, !reject {id} rejects it, !skills diff {id} shows it first."
+        )));
+        // Nothing changes before the yes, and the comparison is not asked
+        // for again for this version.
+        assert!(
+            lib.notes(CALENDAR)
+                .unwrap()
+                .text
+                .contains("never ship on a Friday")
+        );
+        assert!(reviewer.notes_check(&read).await.is_empty());
+        assert_eq!(calls(&model), 1);
+
+        // Listed, shown and accepted in a chat in its own words.
+        let listed = proposals_command(&reviewer.proposals, lib, ProposalAction::List);
+        assert!(listed.contains(&format!("`{id}` trim notes on **{CALENDAR}**: version 2.0.0 covers or changes 1 of their 2 parts")), "{listed}");
+        let shown = proposals_command(&reviewer.proposals, lib, ProposalAction::Show(id));
+        assert!(
+            shown.contains("trim the notes kept beside the read-only skill"),
+            "{shown}"
+        );
+        // In a code fence, so a chat does not read the markers as a list.
+        assert!(
+            shown.contains("```diff\n  ## Fridays\n- - never ship on a Friday"),
+            "{shown}"
+        );
+        // Compared with this version: not compared again while it waits.
+        assert_eq!(
+            lib.notes(CALENDAR).unwrap().compared,
+            oscar_skills::notes::fingerprint(&skill)
+        );
+        assert!(
+            shown.contains("- - never ship on a Friday\n  - tag the release first"),
+            "{shown}"
+        );
+        assert_eq!(
+            waiting_note(&reviewer.proposals.load(id).unwrap())
+                .text
+                .split(':')
+                .next(),
+            Some("📚 notes an update overtook waiting")
+        );
+        let said = proposals_command(&reviewer.proposals, lib, ProposalAction::Accept(id));
+        assert_eq!(
+            said,
+            format!(
+                "Accepted `{id}`: the notes on {CALENDAR} keep only what its new version lacks, \
+                 checked against it (`skills notes {CALENDAR}` shows them)."
+            )
+        );
+        assert_eq!(
+            lib.notes(CALENDAR).unwrap().text,
+            "## Fridays\n\n- tag the release first"
+        );
+        assert!(!lib.notes_stale(&skill));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn notes_an_update_does_not_cover_stay_checked_and_a_failed_comparison_waits() {
+        let read = conversation_with("skill_view", serde_json::json!({"name": CALENDAR}));
+        let (home, reviewer, _) = overtaken(
+            "notes-not-covered",
+            r#"{"drop": [], "why": "it says nothing of tags"}"#,
+        );
+        let notes = reviewer.notes_check(&read).await;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].waits, None, "nothing to decide");
+        assert_eq!(
+            notes[0].text,
+            format!(
+                "📚 compared the notes kept on {CALENDAR} with its update: it covers none of them, \
+                 so they stay, checked against version 2.0.0 (`oscar skills notes {CALENDAR}` shows \
+                 them)"
+            )
+        );
+        let skill = reviewer.library.get(CALENDAR).unwrap();
+        assert!(!reviewer.library.notes_stale(&skill));
+        assert!(reviewer.proposals.list().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+
+        // A reply that is no comparison: nothing decided, asked again the
+        // next time the skill is read.
+        let (home, reviewer, model) = overtaken("notes-no-reply", "I cannot tell.");
+        assert!(reviewer.notes_check(&read).await.is_empty());
+        let skill = reviewer.library.get(CALENDAR).unwrap();
+        assert!(reviewer.library.notes_overtaken(&skill));
+        assert!(reviewer.notes_check(&read).await.is_empty());
+        assert_eq!(calls(&model), 2);
+
+        // A locked or turned-off skill is never compared.
+        reviewer
+            .library
+            .set_flags(
+                CALENDAR,
+                oscar_skills::Flags {
+                    locked: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(reviewer.overtaken_notes(&read).is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn rejecting_a_trim_keeps_the_notes_and_says_so() {
+        let (home, reviewer, _) = overtaken(
+            "notes-trim-rejected",
+            r#"{"drop": [1], "why": "version 2.0.0 says it itself"}"#,
+        );
+        let read = conversation_with("skill_view", serde_json::json!({"name": CALENDAR}));
+        let notes = reviewer.notes_check(&read).await;
+        let Some(Waits::Skill(id)) = &notes[0].waits else {
+            panic!("{notes:?}")
+        };
+        let lib = &reviewer.library;
+        let said = proposals_command(&reviewer.proposals, lib, ProposalAction::Reject(id));
+        assert_eq!(
+            said,
+            format!(
+                "Rejected `{id}`: the notes on {CALENDAR} stay as they are, checked against its \
+                 new version."
+            )
+        );
+        assert!(
+            lib.notes(CALENDAR)
+                .unwrap()
+                .text
+                .contains("never ship on a Friday")
+        );
+        assert!(!lib.notes_stale(&lib.get(CALENDAR).unwrap()));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn only_the_turn_that_read_the_skill_compares_and_never_with_the_review_off() {
+        let (home, mut reviewer, model) =
+            overtaken("notes-latest-turn", r#"{"drop": [], "why": "nothing"}"#);
+        let mut read = conversation_with("skill_view", serde_json::json!({"name": CALENDAR}));
+        assert_eq!(reviewer.overtaken_notes(latest_turn(&read)).len(), 1);
+        // A later turn that read nothing: nothing to compare after it.
+        read.push(Message::user("thanks"));
+        assert!(reviewer.overtaken_notes(latest_turn(&read)).is_empty());
+        // The skill review off (creation_nudge_interval = 0): no comparison
+        // after a run either.
+        reviewer.settings.skill_after = 0;
+        let read = conversation_with("skill_view", serde_json::json!({"name": CALENDAR}));
+        assert_eq!(reviewer.skill_review_when_due("s", &read, true).await, None);
+        assert_eq!(calls(&model), 0);
+        assert!(
+            reviewer
+                .library
+                .notes_overtaken(&reviewer.library.get(CALENDAR).unwrap())
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Answers a comparison, adding a lesson to the notes while it does (as
+    /// an accept at that moment would).
+    struct ChangesNotes(PathBuf);
+
+    #[async_trait::async_trait]
+    impl Provider for ChangesNotes {
+        fn name(&self) -> &str {
+            "changes-notes"
+        }
+
+        async fn complete(
+            &self,
+            _request: oscar_core::CompletionRequest,
+            _sink: oscar_core::DeltaSink,
+        ) -> Result<oscar_core::Completion, oscar_core::ProviderError> {
+            let file = self.0.join("skills/.notes").join(CALENDAR).join("NOTES.md");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                format!("{}\n- accepted meanwhile\n", text.trim_end()),
+            )
+            .unwrap();
+            Ok(oscar_core::Completion {
+                message: Message::assistant(
+                    r#"{"drop": [1, 2], "why": "x"}"#.to_string(),
+                    Vec::new(),
+                ),
+                usage: Default::default(),
+                stop: oscar_core::StopReason::EndTurn,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn notes_that_change_during_the_comparison_are_compared_again_later() {
+        let (home, mut reviewer, _) = overtaken("notes-changed-meanwhile", "unused");
+        reviewer.provider = Arc::new(ChangesNotes(home.to_path_buf()));
+        let read = conversation_with("skill_view", serde_json::json!({"name": CALENDAR}));
+        assert!(reviewer.notes_check(&read).await.is_empty());
+        assert!(
+            reviewer.proposals.list().unwrap().is_empty(),
+            "nothing proposed"
+        );
+        let lib = &reviewer.library;
+        assert!(
+            lib.notes(CALENDAR)
+                .unwrap()
+                .text
+                .contains("accepted meanwhile")
+        );
+        assert!(
+            lib.notes_overtaken(&lib.get(CALENDAR).unwrap()),
+            "compared again later"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_skill_is_compared_once_at_a_time() {
+        let root = Path::new("/nowhere/skills");
+        let first = Comparing::start(root, "himalaya").expect("free");
+        assert!(
+            Comparing::start(root, "himalaya").is_none(),
+            "already under way"
+        );
+        // A refused start neither hangs nor frees the one under way.
+        assert!(
+            Comparing::start(root, "himalaya").is_none(),
+            "still under way"
+        );
+        assert!(Comparing::start(Path::new("/elsewhere"), "himalaya").is_some());
+        drop(first);
+        assert!(Comparing::start(root, "himalaya").is_some(), "free again");
+    }
+
+    #[tokio::test]
+    async fn a_lesson_no_one_could_accept_is_not_offered_and_the_chat_is_told_why() {
+        let home = oscar_testkit::TempDir::new("review-privacy");
+        let reviewer = reviewer_at(
+            &home,
+            "# Friday freeze\n\n## When to Use\n\n- deploys\n\n- the API key is \
+             ghp_abcdefghijklmnopqrstuvwx\n",
+        );
+        let outcome = reviewer.skill_review_outcome(&conversation()).await;
+        let Some(SkillOutcome::Withheld { name, issue }) = &outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(name, "friday-freeze");
+        assert!(
+            issue.starts_with("contains what looks like a credential"),
+            "{issue}"
+        );
+        assert!(
+            reviewer.proposals.list().unwrap().is_empty(),
+            "never offered"
+        );
+        assert!(!home.join("skills/friday-freeze").exists(), "never written");
+        let note = reviewer.skill_review(&conversation()).await.unwrap();
+        assert_eq!(note.waits, None, "nothing to decide");
+        assert!(
+            note.text.starts_with(
+                "📚 a lesson from this conversation (friday-freeze) was not kept: it contains what \
+                 looks like a credential"
+            ),
+            "{}",
+            note.text
+        );
+        assert!(
+            !note.text.contains("abcdefghijklmnop"),
+            "the key is not repeated: {}",
+            note.text
+        );
+        let text = refine_report(Some(MemoryOutcome::default()), outcome.clone(), "!");
+        assert!(
+            text.contains("Skills: `friday-freeze` was not kept"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_trim_of_partly_compared_notes_leaves_them_flagged() {
+        let (home, reviewer, _) = overtaken(
+            "notes-partly",
+            r#"{"drop": [1], "why": "version 2.0.0 says it"}"#,
+        );
+        // Long notes: only their first parts are shown to the comparison.
+        let long: String = (1..=400)
+            .map(|i| format!("- note number {i}, long enough to fill the limit"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let file = home.join("skills/.notes").join(CALENDAR).join("NOTES.md");
+        std::fs::write(
+            &file,
+            format!("---\nskill: {CALENDAR}\nbase: 1.0.0/00000000\n---\n\n{long}\n"),
+        )
+        .unwrap();
+        let read = conversation_with("skill_view", serde_json::json!({"name": CALENDAR}));
+        let notes = reviewer.notes_check(&read).await;
+        let Some(Waits::Skill(id)) = &notes[0].waits else {
+            panic!("{notes:?}")
+        };
+        let lib = &reviewer.library;
+        let p = reviewer.proposals.load(id).unwrap();
+        let oscar_learn::Kind::Notes { base, .. } = &p.kind else {
+            panic!("{:?}", p.kind)
+        };
+        assert_eq!(
+            base, "1.0.0/00000000",
+            "the old base: the rest was not compared"
+        );
+        assert!(
+            p.rationale
+                .contains("Only the first part of the notes was compared")
+        );
+        proposals_command(&reviewer.proposals, lib, ProposalAction::Accept(id));
+        let kept = lib.notes(CALENDAR).unwrap();
+        assert!(!kept.text.contains("note number 1,"), "part 1 went");
+        assert!(kept.text.contains("note number 400,"), "the rest stays");
+        assert!(
+            lib.notes_stale(&lib.get(CALENDAR).unwrap()),
+            "still flagged"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -472,6 +472,14 @@ pub(crate) fn skills_command(cfg: &Cfg, args: &str, prefix: &str, surface: &str)
                     } else {
                         ""
                     };
+                    // Its notes, after its start, so they always show.
+                    let more = match library.notes_section(s) {
+                        Some(notes) => format!(
+                            "{more}\n\n{}",
+                            notes.trim().chars().take(1500).collect::<String>()
+                        ),
+                        None => more.to_string(),
+                    };
                     format!(
                         "{} ({}{})\n{}\n\n{body}{more}\n\n{prefix}{} [prompt] uses it for a message.",
                         s.name,

@@ -145,6 +145,8 @@ pub(crate) fn admin_only(command: &RoomCommand) -> Option<&'static str> {
         RoomCommand::Skills(args) if crate::learning::sets_skills_approval(args) => {
             Some("skills approval")
         }
+        // The notes kept beside read-only skills load into every chat.
+        RoomCommand::Skills(args) if crate::learning::changes_notes(args) => Some("skills notes"),
         // Memory is shared too: deciding on a waiting change is an admin's.
         RoomCommand::Memory(args) if args.starts_with("approve") || args.starts_with("reject") => {
             Some("memory approve/reject")

@@ -18,6 +18,7 @@ fn prompt(tool: &str, detail: &str) -> oscar_core::ApprovalPrompt {
         detail: detail.into(),
         depth: 0,
         dangerous: false,
+        workspace: None,
     }
 }
 

@@ -125,3 +125,34 @@ async fn skill_view_names_the_folder_in_host_mode_only() {
         "the sandbox cannot see it"
     );
 }
+
+#[tokio::test]
+async fn skill_create_refuses_what_no_one_could_accept() {
+    let dir = oscar_testkit::TempDir::new("skillcreate-private");
+    let skills = dir.join("home/skills");
+    let tool = SkillCreate::new(oscar_learn::ProposalStore::new(skills.join(".proposals")));
+    let out = tool
+        .run(
+            json!({
+                "name": "deploy-keys",
+                "description": "Deploy with the right key.",
+                "body": "## When to Use\n- deploys\n\nUse ghp_abcdefghijklmnopqrstuvwx for the API.\n"
+            }),
+            &ToolContext::new(&dir),
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error, "{}", out.content);
+    assert!(
+        out.content
+            .contains("not proposed: the skill contains what looks like a credential"),
+        "{}",
+        out.content
+    );
+    assert!(
+        !out.content.contains("abcdefghijklmnop"),
+        "the key is not repeated"
+    );
+    let proposals = oscar_learn::ProposalStore::new(skills.join(".proposals"));
+    assert!(proposals.list().unwrap().is_empty(), "nothing offered");
+}

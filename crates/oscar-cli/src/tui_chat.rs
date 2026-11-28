@@ -602,7 +602,7 @@ impl Chat<'_> {
             .with_notice(Arc::new(move |text: &str| {
                 let _ = ui.send(UiRequest::Notice(text.to_string()));
             }))
-            .with_timeout(crate::approvals::approval_timeout(&self.cfg.home))
+            .with_timeout(Some(crate::approvals::terminal_wait(&self.cfg.home)))
             .arc()
     }
 
@@ -1218,6 +1218,11 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     let mut pending_secret: Option<tokio::sync::oneshot::Sender<Option<Vec<oscar_tui::Masked>>>> =
         None;
     let mut waiting = Waiting::default();
+    // Every approval box says how long there is to answer.
+    app.approval_wait = Some(format!(
+        "{}.",
+        crate::approvals::wait_line(crate::approvals::terminal_wait(&cfg.home))
+    ));
     // After a stop, the turn gets a few seconds to end before it is
     // aborted the hard way.
     let mut stop_deadline: Option<tokio::time::Instant> = None;
@@ -1654,6 +1659,14 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                 waiting.clarify.retain(|(_, reply)| !reply.is_closed());
             }
             _ = work_tick.tick() => {
+                // An approval nobody answered in time was refused (the
+                // notice says so): its box closes, the next one opens.
+                waiting.asks.retain(|(_, reply)| !reply.is_closed());
+                if pending.as_ref().is_some_and(|reply| reply.is_closed()) {
+                    pending = None;
+                    app.approval = None;
+                    next_modal(&mut app, &mut waiting, &mut pending, &mut pending_clarify);
+                }
                 chat.voice.tick(&mut app, &cfg.home, &cfg.workspace, voice_send.clone());
                 // The goal and the repeats kept in the database; those of a
                 // session just opened come back.
@@ -2708,6 +2721,9 @@ fn command(
         if let Some(next) = change.cfg {
             app.status.workspace = next.workspace.display().to_string();
             chat.switched = Some(Box::new(next));
+            // Another folder: what was allowed "for this session" was
+            // allowed for commands in the one before.
+            chat.allows = Arc::default();
         }
         if change.rebuild {
             if agent.is_some() {
@@ -3948,6 +3964,7 @@ mod tests {
             detail: detail.into(),
             depth: 0,
             dangerous,
+            workspace: None,
         }
     }
 

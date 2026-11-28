@@ -538,6 +538,24 @@ async fn the_dashboard_reads_and_changes_oscars_state_without_leaking_secrets() 
         .await;
     assert_eq!(status, 200);
     assert_eq!(d.get("/api/proposals").await.1["proposals"], json!([]));
+    // A bundled skill's local notes show with it.
+    let lib = oscar_skills::Library::with_bundled(
+        d.root.join("home/skills-bundled"),
+        d.root.join("home/skills"),
+    );
+    let base = oscar_skills::notes::fingerprint(&lib.get("oscar-agent").unwrap());
+    lib.add_notes(
+        "oscar-agent",
+        "- the gateway runs as a service here",
+        &base,
+        "accept",
+        "",
+    )
+    .unwrap();
+    let (status, skill) = d.get("/api/skills/oscar-agent").await;
+    assert_eq!(status, 200);
+    assert_eq!(skill["notes"], "- the gateway runs as a service here");
+    assert_eq!(skill["notes_stale"], false);
 
     // Signing in with the form gives a cookie that works.
     let r = client()

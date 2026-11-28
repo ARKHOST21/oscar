@@ -311,6 +311,11 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "bot_loop_max" => number(value, 0, 100),
         "drain_timeout" => number(value, 0, 3600),
         "matrix_max_media_mb" => number(value, 1, 2048),
+        "matrix_request_timeout" => number(
+            value,
+            *oscar_matrix::REQUEST_TIMEOUT_RANGE.start(),
+            *oscar_matrix::REQUEST_TIMEOUT_RANGE.end(),
+        ),
         "discord_history_backfill_limit" => number(value, 1, 100),
         "telegram_mention_patterns" => oscar_telegram::Patterns::parse(value).map(|_| ()),
         "memory_provider" => {

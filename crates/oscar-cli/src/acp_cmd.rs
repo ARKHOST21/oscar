@@ -424,7 +424,11 @@ impl Approver for AcpApprover {
             }
             _ => {}
         }
-        let offer_session = oscar_approval::SessionAllows::scope(prompt).is_some();
+        // Not for a dangerous command over ACP: the editor's only kind for
+        // it is "always", which it may keep on its side (a dangerous one
+        // can be allowed for the session in the chats and the terminal).
+        let offer_session =
+            !prompt.dangerous && oscar_approval::SessionAllows::scope(prompt).is_some();
         match self.client.ask(prompt, offer_session).await {
             Answer::AllowOnce => Decision::Allow,
             Answer::AllowSession => {

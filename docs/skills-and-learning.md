@@ -76,6 +76,7 @@ changed). Actions:
 | `delete` | `name` | moves the skill to `skills/.archive/` (`oscar skills restore <name>` brings it back) |
 | `write_file` | `name`, `file`, `content` | writes a supporting file, such as `references/notes.md` (at most 1 MiB, never executable) |
 | `remove_file` | `name`, `file` | removes one |
+| `note` | `name` (a bundled or plugin skill), `content` | proposes notes kept beside that skill ([notes on bundled skills](#notes-on-bundled-skills)); you accept them |
 
 - **Only your skill folder.** Bundled, plugin, project and extra skills are
   never changed, and a new skill cannot take their names.
@@ -90,7 +91,12 @@ changed). Actions:
   audit line. "Allow always" is not offered for it.
 - **Checked like your own skills**: `SKILL.md` must pass the lint (the same
   rules as `oscar skills lint`; the frontmatter `name` must match), nothing
-  may hold a key, your home path or the machine's name, and every file is
+  may hold a key, your home path or the machine's name (a machine named
+  `oscar` or `oscar-agent` does not count, so skills can still name
+  Oscar's commands), and
+  a change the
+  background review or `/learn` would make that holds one is not offered:
+  the chat is told the lesson was not kept, and why. Every file is
   scanned like an installed skill — text that tells the model to drop its
   instructions or hide things from you, reaches for credentials, sends data
   away, pipes a download into a shell, or carries invisible characters is
@@ -334,17 +340,17 @@ never slows a turn down:
   for the class of task (never for today's instance). **Skills on the same
   subject are not made twice**: the reviewer sees the list of your skills,
   and a new skill whose name and description share most of their words
-  (60%) with one Oscar may change is added to that skill instead. One close
-  to a skill Oscar may not change is handled apart: close to a locked
-  skill, nothing is written (the lock keeps it as it is); close to a
-  bundled, plugin or project skill, it becomes a separate skill that
-  always waits for your yes, also when changes are written at once, and
-  its notice says which skill it is close to ("— it is close to the
-  read-only skill … , so it waits for your yes"). Such a skill never takes
-  the read-only skill's name or description: one the reviewer named after
-  it is proposed as `<name>-notes`, described as "More on <name>: …", and
-  accepting it adds that skill next to the bundled one, which stays as it
-  is. The reviewer sees the read-only skills marked as such in its list. The words are compared,
+  (60%) with one Oscar may change is added to that skill instead. A lesson
+  about a skill Oscar does not change is handled apart: one the reviewer
+  writes for a bundled or plugin skill (extending it, or under its name)
+  becomes **notes kept beside that skill** (see [notes on bundled
+  skills](#notes-on-bundled-skills)), which always wait for your yes; one
+  that is only that close to a read-only skill, under a name of its own,
+  becomes a separate skill that always waits for your yes, its notice
+  saying which skill it is close to ("— it is close to the read-only skill
+  …, so it waits for your yes"); one about a locked skill is not written
+  (the lock keeps it as it is). The reviewer's list marks those skills
+  `[read-only]` and `[locked]`. The words are compared,
   not their meaning: two skills on one subject worded very differently can
   both be kept, which `oscar curator consolidate --dry-run` finds among
   the agent's own. A change is written:
@@ -404,7 +410,7 @@ never slows a turn down:
   list`, `show <id>`, `accept <id>`, `reject <id>`; in the chat with
   `/proposals`, `/accept <id>`, `/reject <id>`; in chat gateways with
   `!proposals`, `!accept <id>`, `!reject <id>`, or a press on the
-  proposal's notice (✅ adds it, ❌ drops it, 📄 shows it first).
+  proposal's notice (✅ accepts it, ❌ rejects it, 📄 shows it first).
   `oscar proposals show <id>`, 📄, `!skills diff <id>` and the dashboard
   show all a proposal would write (a new skill's whole text and its files,
   or an update's diff), why it was proposed, and its scores. Each takes several ids at
@@ -450,6 +456,58 @@ never slows a turn down:
   It runs also with `OSCAR_REVIEW=0` — you asked — and the cadence counts
   from there.
 - `skill_create` (your tool) also writes a proposal.
+
+### Notes on bundled skills
+A bundled skill (or a plugin's) is never changed by Oscar: it updates with
+Oscar, and you keep every improvement. What Oscar learns about one here, a
+step that differs on your machine, a pitfall the skill does not mention, is
+kept as **notes beside it**:
+
+- **Per skill.** Each skill that got a lesson has its own notes, in
+  `$OSCAR_HOME/skills/.notes/<skill>/NOTES.md`; skills without lessons
+  have none.
+- **Loaded with it.** Wherever the skill loads (`skill_view`, a skill as a
+  command, a bundle, `skills_auto_load`, a chat's skills, `--skill`, a
+  scheduled job), its notes come under its own text, in a "Local notes"
+  section; `skills show` in the chats and the dashboard show them too.
+- **Always your yes.** The background review and the agent's own
+  `skill_manage` (action `note`) only propose notes; nothing is kept until
+  you accept them (✅ on the notice, `accept <id>`, `oscar proposals accept
+  <id>`). Notes already kept word for word are not proposed again, and the
+  review reads the notes a skill already has before it adds any.
+- **Updates keep coming.** The skill itself still updates with every
+  release. When it changes, its notes say they were written for an earlier
+  version, to you (`oscar skills list` shows `[local notes: written for an
+  earlier version, check them]`) and to the model.
+- **Tidied after an update.** The first conversation that reads the skill
+  after an update has the review model compare its notes with the new
+  text, part by part (a paragraph, or an item of a list), once per
+  version. What the new text now says itself, or contradicts, is proposed
+  to go: "📚 after the update to himalaya, 1 of the 3 parts of the notes
+  kept on it can go (p-…): … — accepted, that part goes and the rest
+  stays; it waits for your yes." 📄 (or `skills diff <id>`) shows what
+  goes among what stays; ✅ accepts; ❌ keeps them as they are, checked
+  against the new version. When the new text covers none of them, they
+  are marked checked against it, and the chat is told. A proposal made
+  before the notes changed again is refused, and they are compared
+  afresh; a comparison that fails is tried again the next time the skill
+  is read. It is part of the skill review: with `creation_nudge_interval
+  = 0` none runs (`/refine` still compares). You can always decide
+  yourself: `oscar skills notes <skill> --checked` marks them checked
+  against the new text, `--clear` removes them.
+- **Reversible.** Every change to notes is in the skill ledger: `oscar
+  skills history <skill>` lists it, `oscar skills rollback <skill>` undoes
+  it (also a clear).
+
+`oscar skills notes` lists every skill with notes, `oscar skills notes
+<skill>` shows one skill's; in the chats `skills notes [<skill> [checked |
+clear]]` does the same (checking and clearing are for admins). A lesson
+about one of your own skills goes into its text as before. A project's or
+an extra folder's skill takes no notes (its name is only unique in its
+folder), and a skill of yours that takes a bundled skill's name loads none
+of that skill's notes. `/learn` next to a bundled skill makes a skill of
+its own, which waits for your yes: a source gives a whole skill, not a
+note.
 
 ### Learning from a source (`/learn`)
 `/learn <url | path | text> [what you want from it]` in the terminal chats,

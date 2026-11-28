@@ -95,11 +95,41 @@ send while it works gets ⚡ (it redirected the turn), ⏳ (it waits) or ⏩ (it
 joins the turn). Discord does the same; Telegram keeps reactions off by
 default.
 
+## When the homeserver does not answer
+Every request to the homeserver has a time limit: 30 seconds
+(`MATRIX_REQUEST_TIMEOUT`, or `matrix_request_timeout`, 1-600), and 15 to
+connect. Some get a multiple of it:
+
+| Request | Limit (with the default 30 s) |
+|---|---|
+| `/sync` | twice the limit (1 min); the first one after a start, which carries every room's state, ten times (5 min) |
+| a download | none on the whole file: it has to start, and every further piece of it has to come, within six times the limit (3 min), so a large file on a slow link takes what it takes and one that stands still is given up |
+| an upload | six times the limit (3 min), and a second more for every 8 KiB of the file (64 kbit/s: 100 MB may take three and a half hours more) |
+
+A homeserver that takes a request and never answers (a restart at the
+wrong moment, a connection that died without a word) costs that one
+request: a tool line is given up and the turn goes on, a reply is sent
+again when the homeserver is back, an approval prompt that cannot be
+posted refuses its command. Receiving goes on meanwhile, for every room:
+it does not wait for a message that is on its way out, also not in an
+encrypted room while the room key is being shared. It waits five seconds
+at most for the devices behind new room keys; when the homeserver takes
+longer over them, or a message of Oscar's own is in the way, a message
+from a session Oscar has not seen yet is kept until its device is known
+(two minutes at most) and then read, or refused if the session is not
+verified.
+
 ## Approvals and activity
 When a tool needs approval Oscar posts the exact command in a code block with
-pre-seeded pills ✅ allow once, 🔁 allow for this session, ❌ deny (dangerous
-commands get only ✅/❌). For a shell command 🔁 covers that exact command
-only. With `approve = "auto"` ([approval modes](approvals-and-sandbox.md#approval-modes))
+pre-seeded pills ✅ allow once, 🔁 allow for this session, ❌ deny. For a
+shell command 🔁 covers that exact command only, also for a dangerous one
+of a kind that may have it (the prompt says "this exact dangerous command
+in <folder> for the rest of the session: it then runs again without
+asking": the same words in another folder ask again); the
+other dangerous ones get only ✅/❌ and say "I ask for this one every
+time". Every prompt says how long there is to answer ("⏳ 5 min to answer,
+then it counts as denied"), and when nobody does the room reads "⌛ No
+answer within 5 min: bash was not run." With `approve = "auto"` ([approval modes](approvals-and-sandbox.md#approval-modes))
 only dangerous commands are asked; the rest run and are written to the audit
 log. A bare "yes" or "no" in the room answers the waiting approval too.
 While working, an activity message lists each tool call with a short

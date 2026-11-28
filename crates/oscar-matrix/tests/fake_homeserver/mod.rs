@@ -49,6 +49,66 @@ struct State {
     account_data: BTreeMap<(String, String), Value>,
     /// Redacted events by room, in order (kept out of the timeline).
     redactions: BTreeMap<String, Vec<String>>,
+    /// What goes wrong with which requests (see [`Fault`]).
+    faults: Vec<Trouble>,
+    /// Who made each request in `log` (`None`: no known token).
+    askers: Vec<Option<String>>,
+}
+
+/// How a homeserver fails a request other than by answering with an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Taken and never answered (the connection stays open): a server that
+    /// hangs, or a connection that died without a word. Answered after all
+    /// once the trouble is over ([`FakeHomeserver::heal`]).
+    Stall,
+    /// The connection is closed without an answer (a restart mid-request).
+    Drop,
+    /// The answer starts (status, headers, the length of the body) and the
+    /// body never comes.
+    HalfAnswer,
+    /// Answered after this long.
+    Delay(std::time::Duration),
+    /// Answered at once, the body in ten pieces with this long between
+    /// them: a slow link that works.
+    Slowly(std::time::Duration),
+}
+
+/// A fault for the requests whose `METHOD path` contains `what`.
+#[derive(Debug, Clone)]
+struct Trouble {
+    what: String,
+    fault: Fault,
+    /// How many more requests it is for (`None`: all of them).
+    left: Option<usize>,
+    /// Only this user's requests (`None`: everyone's).
+    who: Option<String>,
+    /// Only requests whose body contains this (`None`: whatever it says).
+    saying: Option<String>,
+}
+
+/// A request as a fault sees it.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    /// `METHOD path`.
+    line: &'a str,
+    user: Option<&'a str>,
+    body: &'a str,
+}
+
+impl Trouble {
+    /// Whether it is for the request `asked`.
+    fn meets(&self, asked: Asked<'_>) -> bool {
+        asked.line.contains(&self.what)
+            && self
+                .who
+                .as_deref()
+                .is_none_or(|who| Some(who) == asked.user)
+            && self
+                .saying
+                .as_deref()
+                .is_none_or(|saying| asked.body.contains(saying))
+    }
 }
 
 #[derive(Default, Clone)]
@@ -192,6 +252,85 @@ impl FakeHomeserver {
         let mut state = self.state.lock().unwrap();
         state.rate_limited_sends = n;
         state.rate_limit_retry_ms = retry_after_ms;
+    }
+
+    /// From now on, requests whose `METHOD path` contains `what` (say
+    /// `"PUT /_matrix/client/v3/sendToDevice"`, or `"/send/m.room"`) meet
+    /// `fault` instead of an answer. Every request is still in
+    /// [`FakeHomeserver::log`] as it arrives.
+    pub fn fail(&self, what: &str, fault: Fault) {
+        self.state.lock().unwrap().faults.push(Trouble {
+            what: what.into(),
+            fault,
+            left: None,
+            who: None,
+            saying: None,
+        });
+    }
+
+    /// [`FakeHomeserver::fail`] for the next `n` such requests only.
+    pub fn fail_next(&self, what: &str, fault: Fault, n: usize) {
+        self.state.lock().unwrap().faults.push(Trouble {
+            what: what.into(),
+            fault,
+            left: Some(n),
+            who: None,
+            saying: None,
+        });
+    }
+
+    /// [`FakeHomeserver::fail`] for the requests of `user` only (the
+    /// others, say the person writing to the bot, are answered as usual).
+    pub fn fail_for(&self, user: &str, what: &str, fault: Fault) {
+        self.state.lock().unwrap().faults.push(Trouble {
+            what: what.into(),
+            fault,
+            left: None,
+            who: Some(user.into()),
+            saying: None,
+        });
+    }
+
+    /// [`FakeHomeserver::fail`] for the requests whose body contains
+    /// `saying` only (one message of many, in a room that is not
+    /// encrypted).
+    pub fn fail_saying(&self, what: &str, saying: &str, fault: Fault) {
+        self.state.lock().unwrap().faults.push(Trouble {
+            what: what.into(),
+            fault,
+            left: None,
+            who: None,
+            saying: Some(saying.into()),
+        });
+    }
+
+    /// The trouble is over: requests are answered again, the stalled ones
+    /// too (those whose client is still waiting).
+    pub fn heal(&self) {
+        self.state.lock().unwrap().faults.clear();
+    }
+
+    /// How many requests whose `METHOD path` contains `what` arrived.
+    pub fn arrived(&self, what: &str) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .log
+            .iter()
+            .filter(|line| line.contains(what))
+            .count()
+    }
+
+    /// How many requests of `user` whose `METHOD path` contains `what`
+    /// arrived.
+    pub fn arrived_from(&self, user: &str, what: &str) -> usize {
+        let state = self.state.lock().unwrap();
+        state
+            .log
+            .iter()
+            .zip(&state.askers)
+            .filter(|(line, asker)| line.contains(what) && asker.as_deref() == Some(user))
+            .count()
     }
 
     /// Append a raw event to a room, as if sent by `sender` (for tests that
@@ -349,6 +488,47 @@ fn decode(segment: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The fault the request `line` meets, if any (one of a counted fault's
+/// requests is used up).
+fn take_fault(state: &mut State, asked: Asked<'_>) -> Option<Fault> {
+    let at = state
+        .faults
+        .iter()
+        .position(|t| t.meets(asked) && t.left != Some(0))?;
+    let trouble = &mut state.faults[at];
+    if let Some(left) = &mut trouble.left {
+        *left -= 1;
+    }
+    Some(trouble.fault)
+}
+
+/// Hold a request without answering for as long as a fault for it stands.
+/// `true`: the trouble is over and the client still waits (answer it now);
+/// `false`: the client hung up.
+fn wait_out(stream: &std::net::TcpStream, shared: &Arc<Mutex<State>>, asked: Asked<'_>) -> bool {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(25)));
+    let mut probe = [0u8; 1];
+    loop {
+        // Nothing more is due from the client: a read that ends means it
+        // closed the connection (it gave up, or the test is over).
+        match stream.peek(&mut probe) {
+            Ok(0) => return false,
+            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return false,
+        }
+        let standing = shared.lock().unwrap().faults.iter().any(|t| t.meets(asked));
+        if !standing {
+            let _ = stream.set_read_timeout(None);
+            return true;
+        }
+    }
+}
+
 fn serve(mut stream: std::net::TcpStream, shared: &Arc<Mutex<State>>) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 65536];
@@ -395,10 +575,50 @@ fn serve(mut stream: std::net::TcpStream, shared: &Arc<Mutex<State>>) {
         .map(decode)
         .collect();
 
+    // Logged as it arrives, whatever becomes of it.
+    let line = format!("{method} {path}");
+    let said = String::from_utf8_lossy(&raw);
+    let (fault, user) = {
+        let mut state = shared.lock().unwrap();
+        state.log.push(line.clone());
+        state.targets.push(target.to_string());
+        let user = state.tokens.get(&token).map(|(user, _)| user.clone());
+        state.askers.push(user.clone());
+        let asked = Asked {
+            line: &line,
+            user: user.as_deref(),
+            body: &said,
+        };
+        (take_fault(&mut state, asked), user)
+    };
+    let asked = Asked {
+        line: &line,
+        user: user.as_deref(),
+        body: &said,
+    };
+    match fault {
+        None | Some(Fault::Slowly(_)) => {}
+        Some(Fault::Drop) => return,
+        Some(Fault::Delay(by)) => std::thread::sleep(by),
+        Some(Fault::Stall) => {
+            if !wait_out(&stream, shared, asked) {
+                return;
+            }
+        }
+        Some(Fault::HalfAnswer) => {
+            let head = "HTTP/1.1 200 X\r\nContent-Type: application/json\r\n\
+                        Content-Length: 4096\r\nConnection: close\r\n\r\n{\"";
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.flush();
+            // The rest never comes; the connection closes when the client
+            // gives up or the trouble is over.
+            wait_out(&stream, shared, asked);
+            return;
+        }
+    }
+
     let (status, kind, reply) = {
         let mut state = shared.lock().unwrap();
-        state.log.push(format!("{method} {path}"));
-        state.targets.push(target.to_string());
         match state.tokens.get(&token).cloned() {
             None => (
                 401,
@@ -444,6 +664,14 @@ fn serve(mut stream: std::net::TcpStream, shared: &Arc<Mutex<State>>) {
         reply.len()
     );
     let _ = stream.write_all(head.as_bytes());
+    if let Some(Fault::Slowly(pause)) = fault {
+        for piece in reply.chunks(reply.len().div_ceil(10).max(1)) {
+            let _ = stream.write_all(piece);
+            let _ = stream.flush();
+            std::thread::sleep(pause);
+        }
+        return;
+    }
     let _ = stream.write_all(&reply);
 }
 

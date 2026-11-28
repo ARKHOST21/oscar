@@ -128,11 +128,16 @@ pub fn prompt_with(transcript: &str, existing_index: &str, in_play: &str) -> Vec
          dates, fix-x-today). If a skill with the same purpose exists, your text is added to it.\n\
          Locked skills stay as they are: say in the rationale what you would change. Never \
          delete or rename a skill.\n\
-         Skills marked [read-only] in the list (built in, a plugin's or a project's, or locked) \
-         are never changed, and a new skill never takes one's name or description. A lesson \
-         about one that concerns this user's own setup (accounts, hosts, preferences) is not a \
-         skill: skill null. A general lesson it lacks is a new skill named for what it adds \
-         (himalaya-account-options), with a description of its own.\n\
+         Skills marked [read-only] in the list (built in, or a plugin's) are never changed: a \
+         general lesson one lacks becomes notes kept beside it, which the user approves. For \
+         that set \"extends\" to its name and write only what it and its notes lack, without a \
+         'When to Use' section. Skills marked [read-only, no notes] (a project's, or another \
+         folder's) are never changed and take no notes: a lesson one lacks is a new skill named \
+         for what it adds. A lesson that concerns this user's own setup (accounts, hosts, \
+         preferences) is not a skill: skill null. Skills marked [locked] stay as they are.\n\
+         Skills are shared and synced: never put this machine's hostname, an absolute home path, \
+         a user name or a credential in one (a change that holds one is not kept); write 'the \
+         host', '~' or a placeholder instead.\n\
          Score each dimension 0-5:\n\
          - reusability: will this class of task come up again for this user?\n\
          - generality: does the lesson hold beyond this one instance?\n\
@@ -227,34 +232,47 @@ pub async fn run_review(
 }
 
 /// `name`, or, when a skill has it (a bundled one above all: accepting a
-/// new skill under its name would fail), `<name>-notes` (then `-notes-2` …).
+/// new skill under its name would fail), `<name>-2` (then `-3` …).
 fn free_name(library: &Library, name: &str) -> String {
     let taken = |n: &str| library.get(n).is_ok() || library.is_bundled(n);
     if !taken(name) {
         return name.to_string();
     }
-    let stem: String = name.chars().take(oscar_skills::NAME_MAX - 9).collect();
-    let base = format!("{}-notes", stem.trim_end_matches('-'));
-    let mut candidate = base.clone();
+    let stem: String = name.chars().take(oscar_skills::NAME_MAX - 4).collect();
+    let stem = stem.trim_end_matches('-');
     let mut n = 2;
-    while taken(&candidate) {
-        candidate = format!("{base}-{n}");
+    loop {
+        let candidate = format!("{stem}-{n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
         n += 1;
     }
-    candidate
 }
 
 /// `index` (the skill list, one `- name: description` line each) with
-/// "[read-only]" on the skills Oscar may not change (bundled, a plugin's or
-/// a project's, locked), so the review never names a lesson after one.
+/// "[read-only]" on the bundled and plugin skills (lessons about them become
+/// notes), "[read-only, no notes]" on the other skills Oscar does not change
+/// (a project's, another folder's) and "[locked]" on locked ones, so the
+/// review never names a lesson after any of them.
 pub fn mark_read_only(library: &Library, index: &str) -> String {
     // One listing for all the lines.
-    let read_only: std::collections::HashSet<String> = library
+    let marks: std::collections::HashMap<String, &str> = library
         .list()
         .unwrap_or_default()
         .into_iter()
-        .filter(|s| !dedupe::changeable(library, s))
-        .map(|s| s.name)
+        .filter_map(|s| {
+            let mark = if library.is_locked(&s.name) {
+                "[locked]"
+            } else if oscar_skills::notes::takes_notes(&s) {
+                "[read-only]"
+            } else if !dedupe::changeable(library, &s) {
+                "[read-only, no notes]"
+            } else {
+                return None;
+            };
+            Some((s.name, mark))
+        })
         .collect();
     index
         .lines()
@@ -263,9 +281,9 @@ pub fn mark_read_only(library: &Library, index: &str) -> String {
                 .strip_prefix("- ")
                 .and_then(|rest| rest.split_once(": "))
                 .map(|(name, _)| name);
-            match name {
-                Some(n) if read_only.contains(n) => format!("{line} [read-only]"),
-                _ => line.to_string(),
+            match name.and_then(|n| marks.get(n)) {
+                Some(mark) => format!("{line} {mark}"),
+                None => line.to_string(),
             }
         })
         .collect::<Vec<_>>()
@@ -328,6 +346,51 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
         .get(skill.name.trim())
         .ok()
         .filter(|s| dedupe::active(library, s));
+    // Where the lesson goes: a skill Oscar may change takes it in its text;
+    // the bundled (or plugin) skill it extends or is named after, as notes
+    // kept beside it; a locked one not at all; one merely close to a
+    // read-only skill is a new skill that waits for the user; else a new
+    // skill.
+    let takes_notes = |s: &oscar_skills::Skill| {
+        oscar_skills::notes::takes_notes(s)
+            && dedupe::active(library, s)
+            && !library.is_locked(&s.name)
+    };
+    // A lesson that extends a skill of the user's goes into it, whatever
+    // name the reviewer gave it.
+    let notes_on = match &extended {
+        Some(s) if takes_notes(s) => Some(s.clone()),
+        Some(s) if dedupe::changeable(library, s) => None,
+        _ => same_name.clone().filter(|s| takes_notes(s)),
+    };
+    // Notes on a bundled skill: the lesson, a support file folded in (notes
+    // are one text), kept beside the skill.
+    if let Some(other) = notes_on {
+        let mut text = skill.body.trim().to_string();
+        if let Some(file) = &file {
+            let topic = file
+                .path
+                .trim_start_matches("references/")
+                .trim_end_matches(".md");
+            text.push_str(&format!("\n\n### {topic}\n\n{}", file.content.trim()));
+        }
+        let text = text.trim().to_string();
+        // Nothing new: empty, or already in the notes kept on it.
+        if text.is_empty()
+            || library
+                .notes(&other.name)
+                .is_some_and(|kept| kept.text.contains(&text))
+        {
+            return None;
+        }
+        return Some(Proposal::notes(
+            &other,
+            &text,
+            &review.rationale,
+            review.scores,
+            "review",
+        ));
+    }
     let (target, description, overlaps) = match extended {
         Some(existing) if matches!(existing.origin, Origin::Agent | Origin::User) => {
             let description = existing.description.clone();
@@ -342,6 +405,8 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
             Some(existing) => (Some(existing), skill.description.clone(), None),
             None => match same_name.or_else(|| near(&|s| dedupe::active(library, s))) {
                 Some(other) if library.is_locked(&other.name) => return None,
+                // Close to a read-only skill without naming it: a new skill
+                // of its own name, which waits for the user.
                 other => (None, skill.description.clone(), other),
             },
         },
@@ -383,7 +448,7 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
     // proposal shows is what is written.
     let description = match kind {
         Kind::Create => oscar_skills::fit_description(&description),
-        Kind::Patch { .. } => description,
+        Kind::Patch { .. } | Kind::Notes { .. } => description,
     };
     let mut diff_text = diff_text;
     if let Some(file) = &file {

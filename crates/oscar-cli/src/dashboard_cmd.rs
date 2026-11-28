@@ -1175,15 +1175,25 @@ impl oscar_dashboard::Backend for DashBackend {
     }
 
     fn skill(&self, name: &str) -> ApiResult {
-        let skill = library(&self.cfg)
+        let lib = library(&self.cfg);
+        let skill = lib
             .get(name)
             .map_err(|e| ApiError::not_found(e.to_string()))?;
+        // Only a skill that takes notes loads them (not one that took the
+        // name of a bundled skill with notes).
+        let notes = lib
+            .notes(&skill.name)
+            .filter(|_| oscar_skills::notes::takes_notes(&skill));
         Ok(json!({
             "name": skill.name,
             "description": mask_text(&skill.description),
             "origin": format!("{:?}", skill.origin).to_lowercase(),
             "path": skill.path.display().to_string(),
             "body": mask_text(&skill.body),
+            // The local notes kept beside a read-only skill, and whether the
+            // skill changed since they were checked.
+            "notes": notes.as_ref().map(|n| mask_text(&n.text)),
+            "notes_stale": lib.notes_stale(&skill),
         }))
     }
 
@@ -1192,7 +1202,9 @@ impl oscar_dashboard::Backend for DashBackend {
         Ok(json!({
             "proposals": list.iter().map(|p| json!({
                 "id": p.id,
-                "kind": match p.kind { oscar_learn::Kind::Create => "create", oscar_learn::Kind::Patch { .. } => "patch" },
+                "kind": match p.kind { oscar_learn::Kind::Create => "create", oscar_learn::Kind::Patch { .. } => "patch", oscar_learn::Kind::Notes { .. } => "notes" },
+                // Notes an update overtook: accepting drops what it covers.
+                "trims": matches!(p.kind, oscar_learn::Kind::Notes { replaces: Some(_), .. }),
                 "name": p.name,
                 "description": mask_text(&p.description),
                 "scores": scores_text(&p.scores),
@@ -1206,7 +1218,8 @@ impl oscar_dashboard::Backend for DashBackend {
             .map_err(ApiError::not_found)?;
         Ok(json!({
             "id": p.id,
-            "kind": match p.kind { oscar_learn::Kind::Create => "create", oscar_learn::Kind::Patch { .. } => "patch" },
+            "kind": match p.kind { oscar_learn::Kind::Create => "create", oscar_learn::Kind::Patch { .. } => "patch", oscar_learn::Kind::Notes { .. } => "notes" },
+            "trims": matches!(p.kind, oscar_learn::Kind::Notes { replaces: Some(_), .. }),
             "name": p.name,
             "description": mask_text(&p.description),
             "scores": scores_text(&p.scores),
@@ -1227,18 +1240,31 @@ impl oscar_dashboard::Backend for DashBackend {
         if accept {
             // A description only off in form is fitted, as in the chats.
             let fitted = crate::learning::fit_for_accept(&store, id);
+            let notes = store
+                .load(id)
+                .ok()
+                .and_then(|p| crate::learning::notes_accepted(&p, "oscar "));
             let path = store.accept(id, &library(&self.cfg)).map_err(bad)?;
-            let message = match fitted {
-                Some(text) => format!(
+            let message = match (notes, fitted) {
+                (Some(done), _) => format!("accepted: {done}"),
+                (None, Some(text)) => format!(
                     "applied {} (description fitted to the skill index: \"{text}\")",
                     path.display()
                 ),
-                None => format!("applied {}", path.display()),
+                (None, None) => format!("applied {}", path.display()),
             };
             Ok(json!({"ok": true, "message": message}))
         } else {
+            // A trim rejected: the notes stay, checked by the user.
+            let p = store.load(id).ok();
             store.reject(id).map_err(bad)?;
-            Ok(json!({"ok": true, "message": format!("rejected {id}")}))
+            let message = match p
+                .and_then(|p| oscar_learn::notes_check::kept_after_reject(&p, &library(&self.cfg)))
+            {
+                Some(kept) => format!("rejected {id}: {kept}"),
+                None => format!("rejected {id}"),
+            };
+            Ok(json!({"ok": true, "message": message}))
         }
     }
 
@@ -1521,6 +1547,7 @@ mod tests {
             detail: "mkdir build".into(),
             depth: 0,
             dangerous,
+            workspace: None,
         }
     }
 

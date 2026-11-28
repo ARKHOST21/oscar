@@ -9,6 +9,7 @@
 pub mod consolidate;
 pub mod dedupe;
 pub mod learn;
+pub mod notes_check;
 pub mod proposal;
 pub mod review;
 

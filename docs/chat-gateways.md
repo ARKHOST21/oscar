@@ -168,6 +168,7 @@ shows them in its `/` menu):
 | `insights [days]` | sessions, messages, tokens, cost, models, tools and approvals over the last 30 days (or 1-365), short |
 | `skills`, `skills search <words>`, `skills show <name>` | the skills this chat may use, read only (installing and removing stay on the command line) |
 | `skills pending`, `skills diff <id>`, `skills approve <id>` / `all`, `skills reject <id>` / `all`, `skills approval [on\|off]` | the skill proposals, as `proposals`, `accept` and `reject` do; changing `approval` is for admins |
+| `skills notes [<name> [checked\|clear]]` | the local notes kept beside bundled skills (see [skills](skills-and-learning.md#notes-on-bundled-skills)): all, one skill's, marked checked or cleared; checking and clearing are for admins |
 | `reload-skills` | this conversation sees new, changed and removed skills from its next reply on, without `new`; Telegram's `/` menu and Discord's slash commands are published again when their commands changed |
 | `queue`, `queue <text>`, `queue clear` (or `q`) | the messages waiting for the current turn to end; add one; drop them |
 | `steer <text>` (or `s <text>`) | add to what Oscar is doing, after its next step (also before its first tool call; a turn that ends without one takes it as the next message) |
@@ -355,9 +356,23 @@ at once, even while a turn runs:
   never offered for dangerous commands. Only
   [approvers](#admins-and-approvers) count, for every answer including
   "always allow"; a press from anyone else is refused (and logged) and the
-  buttons stay. Dangerous commands always ask, also with `approve = "auto"`
-  or `"smart"`. No answer within five minutes (or `approval_timeout`) is a
-  deny.
+  buttons stay. Dangerous commands ask a person also with `approve =
+  "auto"` or `"smart"`. Those of a kind a task repeats (a recursive delete,
+  `git reset --hard`, a force push …) can be allowed for this session too:
+  the prompt says that this covers "this exact dangerous command in
+  <folder> for the rest of the session: it then runs again without
+  asking" — nothing like it, not the same words in another folder (a
+  helper's worktree), not after a new conversation or a restart, and not
+  while approvals are `never`; the others say "I ask for this one every
+  time" ([which is which](approvals-and-sandbox.md#answers)).
+  Every prompt says how long there is to answer ("⏳ 5 min to answer, then
+  it counts as denied"): five minutes, or `approval_timeout`. When nobody
+  answers, the chat reads "⌛ No answer within 5 min: bash was not run."
+  A prompt that cannot be posted is a deny too (the platform refuses it, or
+  does not take it within 90 seconds): the command does not run, and the
+  chat is told so once a message gets through. A `steer` or `queue` sent
+  while the turn waits for an approval gets, in place of its ⏩ or ⏳, a
+  line saying what the turn waits for and how to answer it.
 - **Questions** (`clarify`) come with numbered buttons (or 1️⃣ 2️⃣ pills);
   replying with a number or your own words answers too. They wait 10
   minutes.
@@ -370,8 +385,12 @@ at once, even while a turn runs:
   `verbose`): `off`, `new` (Telegram's default), `all` (the default
   elsewhere) or `verbose` — see [tool activity](#tool-activity). On a long
   turn the newest activity message says "⏳ still working — N min" every few
-  minutes (`still_working_minutes`, default 3, 0 off). `cleanup_progress =
-  "on"` removes the turn's activity messages once the reply is out.
+  minutes (`still_working_minutes`, default 3, 0 off); a message that only
+  ever said that is removed once the reply is out. `cleanup_progress =
+  "on"` removes the turn's activity messages once the reply is out. None
+  of this holds the work up: a tool line or a text before a call that the
+  platform does not take within 90 seconds is given up, and the turn goes
+  on without it.
   `<PLATFORM>_REACTIONS=false` turns the reactions off,
   `<PLATFORM>_TYPING=false` the typing indicator.
 - **Group rooms**: the model sees who wrote each message, as
@@ -465,13 +484,15 @@ carries the decision:
 📚 new skill proposed: systemd-sandbox-debugging (p-20261127-141125-165): Debug
 systemd-sandboxed services failing on read-only /tmp. — this conversation read
 web/untrusted content (web_fetch), so the change waits for your yes.
-✅ adds it · ❌ drops it · 📄 shows it first (or type !accept p-20261127-141125-165 / !reject p-20261127-141125-165)
+✅ accepts it · ❌ rejects it · 📄 shows it first (or type !accept p-20261127-141125-165 / !reject p-20261127-141125-165)
 ```
 
 On Matrix the three are reaction pills under the notice; on Telegram and
-Discord they are buttons ("✅ Add the skill" or "✅ Save it", "❌ Drop it",
-"📄 Show it first"). A press is the same as typing the command, with its
-rules: adding and dropping are for admins, showing is anyone's. The notice
+Discord they are buttons ("✅ Accept", "❌ Reject" and "📄 Show it first"
+under a skill proposal, which may add a skill, an update or notes, or
+trim notes an update overtook; "✅ Save it", "❌ Drop it" and "📄 Show it
+first" under memory changes). A press is the same as typing the command,
+with its rules: deciding is for admins, showing is anyone's. The notice
 keeps answering after a gateway restart, as long as what it names still
 waits (30 days at most); once it was decided, by a press or typed, it
 answers nothing. `!proposals` posts each waiting proposal with its choices
@@ -805,6 +826,7 @@ oscar webhooks test github --payload p.json --event push --send  # signed, to th
 | `OSCAR_CONTEXT_NOTICES` (`context_notices`) | `off`: no notice when a conversation nears compaction or after it (default on) |
 | `OSCAR_DELIVER_NAMED_FILES` (`deliver_named_files`) | `off`: only `MEDIA:` lines and Markdown links send files, not paths standing alone (default on) |
 | `TELEGRAM_PROXY`, `DISCORD_PROXY`, `MATRIX_PROXY` | that platform's connections through a proxy (see [proxies](#proxies)); environment or credentials.env only |
+| `MATRIX_REQUEST_TIMEOUT` (`matrix_request_timeout`) | seconds the homeserver gets to answer one request (default 30, 1-600; uploads, downloads and `/sync` get a multiple) ([matrix](matrix-gateway.md#when-the-homeserver-does-not-answer)) |
 | `[platform_hints.<platform>]` | `append` or `replace` the [platform hint](#in-a-chat) in the system prompt |
 | `OSCAR_UNATTENDED_APPROVE` (`unattended_approve`) | what runs with nobody to ask, also webhook runs without their own `approve`: `never`, `auto` or `smart` (unset: `auto` only with `approve = "auto"`) |
 | `[rooms."<platform>:<room>"]` | [settings per room](#settings-per-room) |

@@ -734,6 +734,7 @@ mod tests {
             detail: "rm -rf build".into(),
             depth: 0,
             dangerous,
+            workspace: None,
         }
     }
 

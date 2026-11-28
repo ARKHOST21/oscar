@@ -204,6 +204,7 @@ where
                 detail: call.arguments.to_string(),
                 depth: 0,
                 dangerous: true,
+                workspace: None,
             }),
             oscar_approval::Gate::Ask(prompt) => oscar_approval::Gate::Ask(prompt),
         };
@@ -230,6 +231,10 @@ where
         )),
         oscar_approval::Gate::Ask(mut prompt) => {
             prompt.depth = ctx.depth;
+            // Where the call runs: a grant "for this session" is for a
+            // command in this folder, not for the same words in a
+            // helper's worktree or another workspace.
+            prompt.workspace = Some(ctx.workspace.display().to_string());
             match approver.ask_in(&prompt, ctx).await {
                 Decision::Allow => Ok(()),
                 Decision::Deny(reason) => {

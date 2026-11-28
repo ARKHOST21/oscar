@@ -643,6 +643,7 @@ mod tests {
             detail: "mkdir build".into(),
             depth: 0,
             dangerous,
+            workspace: None,
         }
     }
 

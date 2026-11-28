@@ -175,7 +175,8 @@ key or read your cloud credentials; use it only for a run you watch.
 Some files are nothing but keys. A shell command that reads one is
 dangerous (confirm tier): a human answers every time, in every approval
 mode — auto and smart included — whatever your allow rules, it is never
-remembered for the session, and with nobody to ask it is refused. A key
+remembered for the session (no "allow for this session" is offered for
+it), and with nobody to ask it is refused. A key
 read into the conversation is a key the model, the provider and the
 transcript have seen, and it takes one line (`echo ${KEY:0:4}`) to start
 leaking it. The prompt names the file and what it holds — `reads a
@@ -319,12 +320,48 @@ and keep the list short.
 |---|---|---|
 | allow | `ls`, `cat`, `grep`, `head` | runs |
 | ask | writing files, `git commit`, `cargo build`, unknown programs, pipelines | asks (auto mode approves, smart mode lets the reviewer decide first, an allow rule runs it) |
-| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `dd of=`, `truncate -s`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) | always asks a human, even in auto or smart mode and with an allow rule; refused when nobody can answer |
+| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `dd of=`, `truncate -s`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed that exact command in that folder [for the session](#answers) (only some kinds can be); refused when nobody can answer |
 | deny | `rm -rf /`, writing to block devices, `mkfs`, `shred`, writing a credential file, invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
 
 A command's verdict includes what runs inside it: `sh -c '…'`, `$( … )`,
 backticks, `<( … )` and `eval` are judged by their contents, so a dangerous
-or refused command in one makes the whole line dangerous or refused.
+or refused command in one makes the whole line dangerous or refused. So is
+what stands behind an assignment (`FOO=1 rm -rf x`), in a subshell or a
+group, inside `if`, `while`, `for` or `case`, after `time`, `command`,
+`exec`, `nohup`, `nice` and the like, behind `sudo` with its options or
+`su -c`, under an escaped or quoted name (`r\m`, `'rm'`), and git with
+`-C` or `-c` before its subcommand.
+
+A command that runs somewhere else is judged by what it runs there:
+`ssh host '…'`, `ansible … -a "…"` (the `shell`, `command` and `raw`
+modules; `file` with `state=absent` too), `docker`, `podman` and `kubectl
+exec`, `nsenter`, `chroot`, `systemd-run`, `watch`, `flock`. A dangerous
+command on the other side is dangerous here and asks a person every time
+(no grant for the session); one that would be refused on this machine
+(writing under `/etc`, `rm -rf /`) is asked about rather than refused,
+since on a server you administer that is your decision. What is harmless
+there runs as before: `ansible web -m shell -a "apt-get install -y nginx"`
+does not ask more than it did. A program whose name the shell computes is
+dangerous when it is used like a destructive one (`$RM -rf x`, `a=rm; $a
+-rf x`, `{rm,-rf,x}`), and so is an interpreter one-liner that deletes a
+tree or runs a dangerous command (`python3 -c "shutil.rmtree(…)"`,
+`perl -e 'system("rm -rf …")'`). Dangerous as well, here and on the other
+side: a shell fed by a pipe (`… | sh`, `… | bash -s`, `… | ssh host`),
+`docker` and `podman` `system prune`, `volume rm` and `prune`, `container
+prune`, `image prune -a`, `rm -f` or `-v`, `compose down -v` or `--rmi`
+and `compose rm -f` or `-v`, `kubectl delete`, `drain` and `replace
+--force`, `helm uninstall`, `terraform destroy`. Stopping and restarting
+things (`docker stop`, `kubectl scale` or `rollout`, `systemctl restart`)
+asks like any change.
+
+**What is not looked into.** The check reads the command line, not what
+runs behind it: a script file or a playbook, a script written in one call
+and run in the next, a program Oscar does not know, options of ordinary
+programs that run a command of their own (`ssh -o ProxyCommand=…`, `rsync
+-e`, `tar --to-command`, `git rebase -x`), `rsync --delete`, database
+clients (`psql -c 'DROP …'`), cloud command lines (`aws … delete-…`,
+`gcloud … delete`). For work you do not watch, `approve = "ask"` or the
+workspace sandbox is the safer setting.
 
 Other tools: `write_file`, `edit_file`, `patch`, `skill_manage`, `web_fetch`
 and Lua tools that write ask; reading (`read_file`, `search_files`,
@@ -507,8 +544,8 @@ sign-in; `oscar doctor` says where a password would come from.
 
 ## Answers
 Allow once; **allow for this session** (the exact shell command, or the whole
-tool for other tools, until the conversation changes — never for
-confirm-tier commands; the prompt says which); **allow always** (saves an
+tool for other tools, until the conversation changes; the prompt says
+which — for dangerous commands see below); **allow always** (saves an
 allow rule, shown in the prompt before you choose: the command with its
 subcommand, such as `cargo test`, or the exact command, or the tool's name;
 never offered for dangerous commands, compound or wrapped commands, input to
@@ -528,11 +565,50 @@ waits redirects the turn (with the default `busy_input_mode`) and refuses
 the approval; the approve commands never count as a redirect. Only users on
 the allowed list can answer.
 
-**No answer in time is a deny.** `approval_timeout` (seconds, 5 to 86400;
-`OSCAR_APPROVAL_TIMEOUT`) sets how long the chats and the terminal wait.
-Unset, chat gateways wait five minutes and the terminal waits until you
-answer. In `oscar run` without the line chat, a prompt that timed out still
-takes the next line typed, so press Enter to go on.
+**A dangerous command for this session.** A dangerous (confirm-tier) shell
+command still always goes to a person the first time, in every mode. For
+the kinds a task repeats — a recursive delete or permission change,
+`find … -delete`, `truncate`, and git's `reset --hard`, `clean -f`, a force
+push, `branch -D`, `stash drop`, `checkout .` — the prompt also offers
+"allow for this session", and says what that is: **this exact command in
+this folder** ("this exact dangerous command in /srv/app for the rest of
+the session: it then runs again without asking") runs again without asking
+until the conversation ends. Nothing like it is covered: another path,
+another flag or one more step asks again, and so do the same words in
+another folder — a helper working in its own worktree, the checkout after
+a grant given in a worktree, the workspace after `/worktree` (which also
+drops the grants). Inside the folder, what the words reach is what the
+folder holds when they run: a glob or a symlink is read then. The grant is
+kept in memory only, per conversation: a new conversation (`/new`, `!new`),
+another chat or room, a restart, a scheduled job or a helper of another
+session start without it; it does not count while approvals are `never`
+(the mode comes first); and every run under it is written to the audit
+log (`session_approved`, with the folder, like the person's own
+`approved`) and told to the `approval_decided` hooks
+(`"why": "session grant"`). "Allow always" is never offered for a dangerous
+command. Everything else that is dangerous asks **every time**, and its
+reason says so ("… a human must approve, every time"): reading a secret
+store, Oscar's own settings, `dd`, a danger behind `sudo`, `su`, `eval` or
+a `$( )`, a command whose target is decided elsewhere (it names a `$`
+variable, a backtick or `<( )`, or it stands behind `xargs`, whose
+targets come from a list: the same words could then delete something
+else), a command on another machine or in a container, a here-document
+fed to a shell, dangerous input to a background process, tools of an
+untrusted MCP server, the vault's `fill_card`. Editors (ACP) are never offered it for a dangerous command:
+their only kind for it is "always", which an editor may keep.
+
+**No answer in time is a deny, and every prompt says so.** Chats wait five
+minutes, the terminal chats (full-screen and line chat) half an hour:
+someone at a keyboard may step away without losing the turn, and a session
+nobody comes back to does not keep a prompt open all night.
+`approval_timeout` (seconds, 5 to 86400; `OSCAR_APPROVAL_TIMEOUT`) sets
+both. The prompt carries the limit ("⏳ 5 min to answer, then it counts as
+denied"), and when it runs out the chat or terminal says "⌛ No answer
+within 5 min: bash was not run." The API and editors (ACP) keep their
+clients' own limits. `oscar run` and `oscar rollback` have no line reader
+of their own and wait until you answer, unless `approval_timeout` is set;
+with it set, a prompt that timed out there still takes the next line
+typed, so press Enter to go on.
 
 **Changing the mode in a conversation.** `/approvals [ask|auto|smart|never]
 [save]` (`!approvals` in chats) switches this session's mode at once: the

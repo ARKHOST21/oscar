@@ -32,6 +32,7 @@ pub mod curator;
 pub mod hub;
 pub mod journey;
 pub mod ledger;
+pub mod notes;
 pub mod trust;
 
 use chrono::{DateTime, Utc};
@@ -799,7 +800,8 @@ impl Library {
                 "skill '{name}' is turned off (skills_disabled); the owner can turn it on again"
             )));
         }
-        self.get(name)
+        // With the local notes kept on it, under its own text.
+        self.get(name).map(|skill| self.with_notes(skill))
     }
 
     pub fn root(&self) -> &Path {
@@ -1322,12 +1324,24 @@ pub fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Skills are shared, synced and pasted into prompts. Refuse the obvious
 /// privacy leaks at write time rather than relying on the author to notice.
 pub fn privacy_issue(text: &str) -> Option<String> {
+    let host = std::fs::read_to_string("/etc/hostname").ok();
+    privacy_issue_in(
+        text,
+        std::env::var("HOME").ok().as_deref(),
+        host.as_deref().map(str::trim),
+    )
+}
+
+/// [`privacy_issue`] for a machine whose home is `home` and whose hostname
+/// is `host`.
+pub fn privacy_issue_in(text: &str, home: Option<&str>, host: Option<&str>) -> Option<String> {
     if let Some(marker) = oscar_core::secret::looks_like_secret(text) {
         return Some(format!("contains what looks like a credential ({marker})"));
     }
-    if let Ok(home) = std::env::var("HOME") {
-        if home.len() > 1 && text.contains(&home) {
-            return Some(format!("contains the absolute home path ({home})"));
+    if let Some(home) = home {
+        // Not repeated: the reason may be shown in a chat.
+        if home.len() > 1 && text.contains(home) {
+            return Some("contains the absolute home path".to_string());
         }
         // Skills are written on one machine and shared; the literal $HOME may
         // not appear even when a path does.
@@ -1342,11 +1356,15 @@ pub fn privacy_issue(text: &str) -> Option<String> {
             }
         }
     }
-    if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
-        let host = host.trim();
+    if let Some(host) = host {
         // Whole-word only: a host named "build" or "debian" must not reject
-        // ordinary prose.
-        if host.len() >= 4 && word_contains(text, host) {
+        // ordinary prose. A host named after Oscar must not reject the skills
+        // that name its commands (`oscar skills list`) or its own skill.
+        let oscars = ["oscar", "oscar-agent"];
+        if host.len() >= 4
+            && !oscars.iter().any(|o| host.eq_ignore_ascii_case(o))
+            && word_contains(text, host)
+        {
             return Some("contains the machine hostname".to_string());
         }
     }

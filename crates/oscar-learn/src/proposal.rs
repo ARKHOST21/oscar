@@ -16,7 +16,22 @@ pub struct Scores {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Kind {
     Create,
-    Patch { base_body: String },
+    Patch {
+        base_body: String,
+    },
+    /// Local notes on a bundled or plugin skill: accepted, `body` is added
+    /// to them; the skill's own text never changes. `base`: the fingerprint
+    /// of the skill's text they were written against (see
+    /// `oscar_skills::notes`).
+    Notes {
+        base: String,
+        /// After an update: the notes as they read when they were compared
+        /// with the skill's new text. Accepted, `body` (what of them it
+        /// still lacks) replaces them, or they go when it is empty; refused
+        /// when they changed since.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +209,10 @@ pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
             proposal.name, proposal.name
         ));
     }
+    // Notes go through their own path (and their own ledger entries).
+    if let Kind::Notes { base, replaces } = &proposal.kind {
+        return apply_notes(proposal, base, replaces.as_deref(), library);
+    }
     if let Some(bad) = proposal.files.iter().find(|f| !valid_file_path(&f.path)) {
         return Err(format!(
             "the proposal names a file outside references/: {}",
@@ -223,6 +242,7 @@ pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
     let action = match proposal.kind {
         Kind::Create => "create",
         Kind::Patch { .. } => "edit",
+        Kind::Notes { .. } => "notes",
     };
     let ledger = oscar_skills::ledger::Ledger::of(library);
     let note = format!("proposal {}", proposal.id);
@@ -242,6 +262,8 @@ pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
 
 fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
     match &proposal.kind {
+        // `apply` takes notes before this; here for completeness.
+        Kind::Notes { base, replaces } => apply_notes(proposal, base, replaces.as_deref(), library),
         Kind::Create => {
             if library.is_bundled(&proposal.name) {
                 return Err(format!(
@@ -300,6 +322,178 @@ fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
                 .map_err(|e| e.to_string())
         }
     }
+}
+
+impl Proposal {
+    /// Notes on the skill `skill` (bundled or a plugin's): `text`, added to
+    /// the notes kept beside it once accepted; `why` follows what they are.
+    pub fn notes(
+        skill: &oscar_skills::Skill,
+        text: &str,
+        why: &str,
+        scores: Scores,
+        source: &str,
+    ) -> Self {
+        let text = text.trim();
+        Proposal {
+            id: new_id(),
+            kind: Kind::Notes {
+                base: oscar_skills::notes::fingerprint(skill),
+                replaces: None,
+            },
+            name: skill.name.clone(),
+            description: notes_summary(text),
+            body: text.to_string(),
+            diff: format!("+ notes kept beside the read-only skill {}\n", skill.name),
+            scores,
+            rationale: format!(
+                "Notes on the read-only skill `{}` ({}): kept beside it, so it keeps its own \
+                 updates; they wait for your yes. {why}",
+                skill.name,
+                skill.description.trim_end_matches('.')
+            )
+            .trim_end()
+            .to_string(),
+            created_at: Utc::now(),
+            files: Vec::new(),
+            source: Some(source.to_string()),
+            overlaps: None,
+        }
+    }
+}
+
+impl Proposal {
+    /// Why writing or accepting this would be refused by the privacy check
+    /// (this machine's hostname, a home path, a credential), if it would:
+    /// such a proposal is never offered, as no one could accept it.
+    pub fn privacy_issue(&self) -> Option<String> {
+        let text = match &self.kind {
+            Kind::Create => format!("{}\n{}", self.description, self.body),
+            Kind::Patch { .. } | Kind::Notes { .. } => self.body.clone(),
+        };
+        if let Some(issue) = oscar_skills::privacy_issue(&text) {
+            return Some(issue);
+        }
+        self.files.iter().find_map(|f| {
+            oscar_skills::privacy_issue(&f.content).map(|issue| format!("{}: {issue}", f.path))
+        })
+    }
+
+    /// What of the notes on `skill` its text still lacks after an update:
+    /// accepted, `kept` replaces the notes that read `was` (they all go
+    /// when it is empty), checked against the skill's text now. `diff`: the
+    /// notes with the parts that go marked `-`; `dropped` of `total` parts
+    /// go; `why`: the comparison's reason.
+    pub fn notes_revision(
+        skill: &oscar_skills::Skill,
+        was: &str,
+        kept: &str,
+        diff: String,
+        dropped: usize,
+        total: usize,
+        why: &str,
+    ) -> Self {
+        let all = kept.trim().is_empty();
+        let version = &skill.version;
+        let description = if all {
+            format!("version {version} covers or changes all of them")
+        } else {
+            format!("version {version} covers or changes {dropped} of their {total} parts")
+        };
+        let why = why.trim().trim_end_matches('.');
+        let said = if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {why}")
+        };
+        let what = if all {
+            "they go"
+        } else {
+            "the parts marked - go and the rest stays, checked against this version"
+        };
+        Proposal {
+            id: new_id(),
+            kind: Kind::Notes {
+                base: oscar_skills::notes::fingerprint(skill),
+                replaces: Some(was.trim().to_string()),
+            },
+            name: skill.name.clone(),
+            description,
+            body: kept.trim().to_string(),
+            diff,
+            scores: Scores::default(),
+            rationale: format!(
+                "The notes kept beside `{}` were written for an earlier version of it; compared \
+                 with version {version}{said}. Accepted, {what}; `oscar skills rollback {}` \
+                 brings them back.",
+                skill.name, skill.name
+            ),
+            created_at: Utc::now(),
+            files: Vec::new(),
+            source: Some("review".to_string()),
+            overlaps: None,
+        }
+    }
+}
+
+/// Accept notes on a read-only skill: screened like a skill's own text,
+/// then added to its notes, or, after an update, put in their place (in
+/// the ledger as a notes change).
+fn apply_notes(
+    proposal: &Proposal,
+    base: &str,
+    replaces: Option<&str>,
+    library: &Library,
+) -> Result<PathBuf> {
+    let note = format!("proposal {}", proposal.id);
+    // A trim only keeps part of what was accepted before: not screened again
+    // (text kept since a hostname or a key list changed must not block
+    // dropping the rest). `revise_notes` checks, under the notes' lock, that
+    // they still read `was`.
+    if let Some(was) = replaces {
+        return library
+            .revise_notes(&proposal.name, &proposal.body, base, was, "accept", &note)
+            .map_err(|e| e.to_string());
+    }
+    if !proposal.body.trim().is_empty() {
+        if let Some(issue) = oscar_skills::privacy_issue(&proposal.body) {
+            return Err(format!("the notes: {issue}"));
+        }
+        let report = oscar_skills::hub::guard::scan([(
+            oscar_skills::notes::NOTES_FILE,
+            proposal.body.as_bytes(),
+            false,
+        )]);
+        if report.dangerous() {
+            return Err(format!(
+                "the notes were refused by the skill scan ({})",
+                report
+                    .findings
+                    .iter()
+                    .map(|f| f.message.clone())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+    }
+    library
+        .add_notes(&proposal.name, &proposal.body, base, "accept", &note)
+        .map_err(|e| e.to_string())
+}
+
+/// What notes are about, in a line: their first heading or line (a skill's
+/// stock "When to Use" heading says nothing, and is passed over).
+pub fn notes_summary(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['#', '-', '*', '>']).trim())
+        .find(|l| !l.is_empty() && !l.eq_ignore_ascii_case("when to use"))
+        .unwrap_or("notes");
+    let mut out: String = line.chars().take(100).collect();
+    if line.chars().count() > 100 {
+        out.push('…');
+    }
+    out
 }
 
 /// Line diff, enough to review by eye.

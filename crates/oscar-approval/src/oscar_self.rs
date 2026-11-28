@@ -270,15 +270,25 @@ pub(crate) fn unescape(word: &str) -> String {
 /// Whether `word` names the oscar binary: `oscar`, a path to it, or the
 /// name this program was started under.
 pub fn is_oscar_program(word: &str) -> bool {
-    let word = unescape(word);
+    // Asked for every word of every command, and of the text in them: the
+    // name of this program is looked up once.
+    static OWN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let word = match word.contains('\\') {
+        true => std::borrow::Cow::Owned(unescape(word)),
+        false => std::borrow::Cow::Borrowed(word),
+    };
     let base = word.rsplit('/').next().unwrap_or(&word);
     if matches!(base, "oscar" | "oscar-cli") {
         return true;
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .is_some_and(|own| own.starts_with("oscar") && own == base)
+    OWN.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .filter(|own| own.starts_with("oscar"))
+    })
+    .as_deref()
+    .is_some_and(|own| own == base)
 }
 
 /// A word whose value the shell decides at run time (`$X`, `$(which oscar)`).
@@ -294,6 +304,46 @@ pub fn in_words(words: &[String]) -> Option<String> {
     in_words_depth(words, 0)
 }
 
+thread_local! {
+    /// What the quoted texts in the command being evaluated were found to
+    /// be (the text, and how deep in other texts it stands): the same
+    /// text is an argument of the same command each way its line is read,
+    /// and is read as a command line once.
+    static IN_TEXT: std::cell::RefCell<std::collections::HashMap<(String, u8), Option<String>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Forget what was found for the last command (see `IN_TEXT`).
+pub(crate) fn forget() {
+    IN_TEXT.with(|known| known.borrow_mut().clear());
+}
+
+/// [`in_words`] for one word that is a command line of its own
+/// (`tmux new 'oscar …'`), `depth` texts deep.
+fn in_text(word: &str, depth: u8) -> Option<String> {
+    let key = crate::evaluating().then(|| (word.to_string(), depth));
+    if let Some(key) = &key
+        && let Some(known) = IN_TEXT.with(|known| known.borrow().get(key).cloned())
+    {
+        return known;
+    }
+    let mut found = None;
+    for segment in crate::parse(word).segments {
+        if let crate::Segment::Program { program, args } = segment {
+            let mut inner = vec![program];
+            inner.extend(args);
+            found = in_words_depth(&inner, depth + 1);
+            if found.is_some() {
+                break;
+            }
+        }
+    }
+    if let Some(key) = key {
+        IN_TEXT.with(|known| known.borrow_mut().insert(key, found.clone()));
+    }
+    found
+}
+
 fn in_words_depth(words: &[String], depth: u8) -> Option<String> {
     for (i, word) in words.iter().enumerate() {
         if is_oscar_program(word)
@@ -301,16 +351,11 @@ fn in_words_depth(words: &[String], depth: u8) -> Option<String> {
         {
             return Some(why);
         }
-        if depth < 3 && word.contains(|c: char| c.is_whitespace() || ";&|".contains(c)) {
-            for segment in crate::parse(word).segments {
-                if let crate::Segment::Program { program, args } = segment {
-                    let mut inner = vec![program];
-                    inner.extend(args);
-                    if let Some(why) = in_words_depth(&inner, depth + 1) {
-                        return Some(why);
-                    }
-                }
-            }
+        if depth < 3
+            && word.contains(|c: char| c.is_whitespace() || ";&|".contains(c))
+            && let Some(why) = in_text(word, depth)
+        {
+            return Some(why);
         }
     }
     // `$OSCAR config set …`, `$(which oscar) config set …` (split in up to
@@ -327,75 +372,17 @@ fn in_words_depth(words: &[String], depth: u8) -> Option<String> {
 
 /// The bodies of `$( … )`, `` ` … ` ``, `<( … )` and `>( … )` in a command,
 /// outermost first (nested ones are found when the body is evaluated).
+///
+/// The reader of the command line finds them (`crate::read`), so quotes
+/// are what the shell makes of them: a backslash takes the next character
+/// as it is, a comment is not a place where a quote opens, and a
+/// substitution inside double quotes or backticks has quotes of its own.
+/// The text between backticks is returned as the shell runs it (one
+/// backslash off before `` ` ``, `\` and `$`), and as it is written.
+/// `$'…'` is a quote for bash (`\'` does not end it) and not for `sh`,
+/// where it ends at the first `'`: what either would run is returned.
 pub fn substitutions(command: &str) -> Vec<String> {
-    let chars: Vec<char> = command.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    let mut single = false;
-    let mut double = false;
-    while i < chars.len() {
-        let c = chars[i];
-        if single {
-            if c == '\'' {
-                single = false;
-            }
-            i += 1;
-            continue;
-        }
-        match c {
-            '\\' => i += 2,
-            '"' => {
-                double = !double;
-                i += 1;
-            }
-            '\'' if !double => {
-                single = true;
-                i += 1;
-            }
-            '`' => {
-                let start = i + 1;
-                let mut j = start;
-                while j < chars.len() && chars[j] != '`' {
-                    if chars[j] == '\\' {
-                        j += 1;
-                    }
-                    j += 1;
-                }
-                out.push(chars[start..j.min(chars.len())].iter().collect());
-                i = j + 1;
-            }
-            '$' | '<' | '>' if chars.get(i + 1) == Some(&'(') => {
-                let start = i + 2;
-                let mut depth = 1usize;
-                let mut j = start;
-                let mut quote: Option<char> = None;
-                while j < chars.len() {
-                    let d = chars[j];
-                    match quote {
-                        Some(q) if d == q => quote = None,
-                        Some(_) => {}
-                        None => match d {
-                            '\'' | '"' => quote = Some(d),
-                            '\\' => j += 1,
-                            '(' => depth += 1,
-                            ')' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        },
-                    }
-                    j += 1;
-                }
-                out.push(chars[start..j.min(chars.len())].iter().collect());
-                i = j + 1;
-            }
-            _ => i += 1,
-        }
-    }
-    out
+    crate::substituted(command, false)
 }
 
 #[cfg(test)]
@@ -440,5 +427,30 @@ mod tests {
             substitutions("echo \"it's $(oscar auth login)\""),
             vec!["oscar auth login"]
         );
+    }
+
+    /// A substitution inside double quotes has quotes of its own, and so
+    /// have backticks: a quote in one does not hide the next.
+    #[test]
+    fn substitutions_have_quotes_of_their_own() {
+        assert_eq!(
+            substitutions("echo \"$(echo \"it's\") $(id)\""),
+            vec!["echo \"it's\"", "id"]
+        );
+        assert_eq!(substitutions("echo \"${x:-\"it's\"} $(id)\""), vec!["id"]);
+        assert_eq!(
+            substitutions("echo `: \"` $(id) `: \"`"),
+            vec![": \"", "id"]
+        );
+        // As the shell runs the text between backticks (one backslash
+        // off), then as it is written.
+        assert_eq!(
+            substitutions("echo `echo \\`id\\``"),
+            vec!["echo `id`", "echo \\`id\\`"]
+        );
+        // In the lines of a here-document a `#` and a quote are
+        // characters.
+        assert_eq!(substitutions("cat <<EOF\n# it's $(id)\nEOF"), vec!["id"]);
+        assert_eq!(substitutions("echo # $(id)"), Vec::<String>::new());
     }
 }

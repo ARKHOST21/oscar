@@ -12,9 +12,13 @@ use crate::message::{Message, Role};
 use std::collections::HashSet;
 
 /// Content of the synthetic result inserted for an interrupted call. It tells
-/// the model the call did not complete, rather than pretending it ran.
-pub const INTERRUPTED_TOOL_RESULT: &str =
-    "interrupted before completion: the previous process stopped while this call was pending";
+/// the model the call did not complete, rather than pretending it ran; that
+/// it may have run all the same; and that why Oscar stopped is not known to
+/// it (a model once told the user their own message had cut the call off).
+pub const INTERRUPTED_TOOL_RESULT: &str = "interrupted before completion: Oscar stopped or was \
+     restarted while this call was running, so its result was lost, and it may have run. Check \
+     whether it took effect before doing it again. Why Oscar stopped is not known here: do not \
+     guess at a reason.";
 
 /// Tool calls of one assistant message that have no result.
 #[derive(Debug, Clone, PartialEq, Eq)]

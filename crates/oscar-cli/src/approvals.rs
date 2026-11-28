@@ -58,6 +58,10 @@ pub(crate) fn record(
     if prompt.dangerous {
         entry["dangerous"] = serde_json::Value::Bool(true);
     }
+    // Where it ran: a grant for the session is for a command in a folder.
+    if let Some(workspace) = &prompt.workspace {
+        entry["workspace"] = serde_json::Value::String(workspace.clone());
+    }
     if let (Some(fields), Some(extra)) = (entry.as_object_mut(), extra.as_object()) {
         for (k, v) in extra {
             fields.insert(k.clone(), v.clone());
@@ -618,6 +622,48 @@ impl Approver for Guard {
 
     async fn ask_in(&self, prompt: &ApprovalPrompt, ctx: &ToolContext) -> Decision {
         if self.allows.as_ref().is_some_and(|a| a.covers(prompt)) {
+            // The mode comes first: with approvals at `never`, what needs
+            // approval is refused, whatever was allowed for the session
+            // before the mode changed.
+            if self.mode.get() == ApproveMode::Never {
+                self.say(&format!(
+                    "[approve:never] refused {}: {}",
+                    crate::visible_inline(&prompt.tool),
+                    crate::visible_inline(&prompt.phrase)
+                ));
+                return Decision::Deny("approval mode is 'never'".into());
+            }
+            // A dangerous command a person allowed for this session: each
+            // further run of it is on record, or it does not run, and
+            // whoever watches approvals (hooks, webhooks) hears of it.
+            if prompt.dangerous {
+                let extra = serde_json::json!({"by": "session grant"});
+                if let Err(e) = record(
+                    &self.audit,
+                    &self.session,
+                    prompt,
+                    "session_approved",
+                    extra,
+                ) {
+                    return Decision::Deny(format!("audit log unavailable: {e}"));
+                }
+                if let Some(hooks) = &self.hooks {
+                    hooks.fire_detached(
+                        crate::hooks::Event::ApprovalDecided,
+                        Some(&self.session),
+                        serde_json::json!({
+                            "tool": prompt.tool,
+                            "reason": prompt.phrase,
+                            "detail": crate::hooks::event_text(&prompt.detail),
+                            "dangerous": true,
+                            "depth": prompt.depth,
+                            "mode": crate::live::mode_name(self.mode.get()),
+                            "decision": "allow",
+                            "why": "session grant",
+                        }),
+                    );
+                }
+            }
             return Decision::Allow;
         }
         let Some(hooks) = &self.hooks else {
@@ -717,10 +763,7 @@ impl Guard {
                 match tokio::time::timeout(limit, self.inner.ask_in(prompt, ctx)).await {
                     Ok(decision) => decision,
                     Err(_) => {
-                        self.say(&format!(
-                            "[approve] no answer in {}s: refused",
-                            limit.as_secs()
-                        ));
+                        self.say(&expired_line(limit, &prompt.tool));
                         return Decision::Deny("approval timed out".into());
                     }
                 }
@@ -789,8 +832,43 @@ pub(crate) fn unattended_mode_from(
     }
 }
 
+/// How long a chat waits for the answer to an approval, unless
+/// `approval_timeout` says otherwise: five minutes (the gateway's own
+/// default).
+pub(crate) const CHAT_WAIT: Duration = Duration::from_secs(300);
+
+/// How long the terminal waits, unless `approval_timeout` says otherwise:
+/// half an hour. Someone at a keyboard sees the prompt when they are there,
+/// so stepping away for a while does not cost the turn; a session nobody
+/// comes back to does not keep a prompt open (one key from running) all
+/// night.
+pub(crate) const TERMINAL_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// How long the terminal (full-screen or line by line) waits for the
+/// answer to an approval.
+pub(crate) fn terminal_wait(home: &Path) -> Duration {
+    approval_timeout(home).unwrap_or(TERMINAL_WAIT)
+}
+
+/// What every approval prompt says about its time limit.
+pub(crate) fn wait_line(wait: Duration) -> String {
+    format!(
+        "⏳ {} to answer, then it counts as denied",
+        oscar_gateway::spoken_wait(wait)
+    )
+}
+
+/// What is said when nobody answered an approval for `tool` within `wait`.
+pub(crate) fn expired_line(wait: Duration, tool: &str) -> String {
+    format!(
+        "⌛ No answer within {}: {} was not run.",
+        oscar_gateway::spoken_wait(wait),
+        crate::visible_inline(tool)
+    )
+}
+
 /// `approval_timeout` (seconds) for the chats and the terminal; `None`
-/// keeps their own defaults (chats five minutes, the terminal no limit).
+/// keeps their own defaults ([`CHAT_WAIT`], [`TERMINAL_WAIT`]).
 pub(crate) fn approval_timeout(home: &Path) -> Option<Duration> {
     connectors::Lookup::load(home)
         .get("OSCAR_APPROVAL_TIMEOUT")
@@ -831,17 +909,22 @@ pub(crate) fn report(cfg: &Cfg) -> Vec<(&'static str, String)> {
         "timeout",
         match (approval_timeout(&cfg.home), raw) {
             (Some(t), _) => format!(
-                "approvals wait {}s in chats and the terminal, then count as denied",
-                t.as_secs()
+                "approvals wait {} in chats and the terminal, then count as denied (every \
+                 prompt says so)",
+                oscar_gateway::spoken_wait(t)
             ),
             (None, Some(raw)) => format!(
-                "approval_timeout `{raw}` is not 5 to 86400 seconds; chats wait 300s, the \
-                 terminal without limit"
+                "approval_timeout `{raw}` is not 5 to 86400 seconds; chats wait {}, the \
+                 terminal {}",
+                oscar_gateway::spoken_wait(CHAT_WAIT),
+                oscar_gateway::spoken_wait(TERMINAL_WAIT)
             ),
-            (None, None) => {
-                "chats wait 300s for an answer, the terminal without limit (approval_timeout)"
-                    .to_string()
-            }
+            (None, None) => format!(
+                "approvals wait {} in chats and {} in the terminal chats, then count as denied; \
+                 `oscar run` waits until answered (approval_timeout)",
+                oscar_gateway::spoken_wait(CHAT_WAIT),
+                oscar_gateway::spoken_wait(TERMINAL_WAIT)
+            ),
         },
     ));
     let book = RuleBook::shared(&cfg.home);
@@ -1001,6 +1084,7 @@ pub(crate) fn suggestions(audit_text: &str, rules: &Rules, min: usize) -> Vec<Su
             detail: detail.to_string(),
             depth: 0,
             dangerous: false,
+            workspace: None,
         };
         let Some(rule) = oscar_approval::rules::proposed(&prompt) else {
             continue;
@@ -1106,6 +1190,7 @@ mod tests {
             detail: detail.into(),
             depth: 0,
             dangerous,
+            workspace: None,
         }
     }
 
@@ -1291,6 +1376,163 @@ mod tests {
             label: "test:cheap".into(),
             timeout: Duration::from_secs(5),
         })
+    }
+
+    /// Someone who never answers.
+    struct Nobody;
+
+    #[async_trait::async_trait]
+    impl Approver for Nobody {
+        async fn ask(&self, _prompt: &ApprovalPrompt) -> Decision {
+            std::future::pending().await
+        }
+    }
+
+    fn plain_guard(
+        home: &Path,
+        inner: Arc<dyn Approver>,
+        allows: Arc<SessionAllows>,
+        said: Arc<Mutex<Vec<String>>>,
+    ) -> Guard {
+        Guard {
+            inner,
+            book: RuleBook::shared(home),
+            judge: OnceLock::from(None),
+            cfg: None,
+            allows: Some(allows),
+            audit: home.join("audit").join("approvals.jsonl"),
+            session: "s1".into(),
+            mode: crate::live::LiveMode::new(ApproveMode::Auto),
+            notice: Some(Arc::new(move |text: &str| {
+                said.lock().unwrap().push(text.to_string())
+            })),
+            timeout: None,
+            on_refusal: None,
+            person_records: true,
+            hooks: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_approval_is_refused_and_said_when_its_time_is_up() {
+        let home = oscar_testkit::TempDir::new("guard-timeout");
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let guard = plain_guard(&home, Arc::new(Nobody), Arc::default(), said.clone())
+            .with_timeout(Some(Duration::from_millis(300)));
+        let asked = tokio::time::timeout(
+            Duration::from_secs(10),
+            guard.ask(&prompt("bash", "rm -rf build", true)),
+        )
+        .await
+        .expect("the wait has an end");
+        assert_eq!(asked, Decision::Deny("approval timed out".into()));
+        assert_eq!(
+            said.lock().unwrap().as_slice(),
+            ["⌛ No answer within 1 s: bash was not run."]
+        );
+        // What the prompts and `oscar doctor` say about the limits.
+        assert_eq!(
+            wait_line(TERMINAL_WAIT),
+            "⏳ 30 min to answer, then it counts as denied"
+        );
+        assert_eq!(
+            wait_line(CHAT_WAIT),
+            "⏳ 5 min to answer, then it counts as denied"
+        );
+        assert_eq!(terminal_wait(&home), TERMINAL_WAIT, "nothing set");
+        std::fs::write(home.join("config.toml"), "approval_timeout = \"45\"\n").unwrap();
+        assert_eq!(terminal_wait(&home), Duration::from_secs(45));
+    }
+
+    #[tokio::test]
+    async fn a_dangerous_command_allowed_for_the_session_runs_again_on_record() {
+        let home = oscar_testkit::TempDir::new("guard-session");
+        let person = Arc::new(Person(Mutex::new(0)));
+        let allows: Arc<SessionAllows> = Arc::default();
+        let guard = plain_guard(&home, person.clone(), allows.clone(), Arc::default());
+        // A command as it is asked from the workspace `folder`.
+        let ask_in = |command: &str, folder: &str| match oscar_approval::gate(
+            "bash",
+            &serde_json::json!({"command": command}),
+            true,
+        ) {
+            oscar_approval::Gate::Ask(mut prompt) => {
+                prompt.workspace = Some(folder.to_string());
+                prompt
+            }
+            other => panic!("{command}: {other:?}"),
+        };
+        let ask = |command: &str| ask_in(command, "/work/checkout");
+        let clean = ask("rm -rf build");
+        assert!(clean.dangerous);
+        // Not granted yet: the person is asked (auto mode never decides a
+        // dangerous one).
+        assert_eq!(guard.ask(&clean).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 1);
+        // Granted for the session (the surface remembers it on "session").
+        assert!(allows.remember(&clean));
+        assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 1, "not asked again");
+        let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
+        let granted: Vec<&str> = audit
+            .lines()
+            .filter(|line| line.contains("\"session_approved\""))
+            .collect();
+        assert_eq!(granted.len(), 1, "{audit}");
+        assert!(
+            granted[0].contains("rm -rf build") && granted[0].contains("\"dangerous\":true"),
+            "{audit}"
+        );
+        // The record says where: the grant, and each run under it, is for
+        // a folder (the person's own "approved" line says it too).
+        assert_eq!(
+            audit
+                .lines()
+                .filter(|line| line.contains("\"workspace\":\"/work/checkout\""))
+                .count(),
+            2,
+            "{audit}"
+        );
+        // Nothing like it is covered, and a danger that asks every time
+        // cannot be granted at all.
+        assert_eq!(guard.ask(&ask("rm -rf src")).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 2, "another command asks");
+        let copy = ask("dd if=a.img of=b.img");
+        assert!(!allows.remember(&copy));
+        assert_eq!(guard.ask(&copy).await, Decision::Allow);
+        assert_eq!(guard.ask(&copy).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 4, "asked every time");
+        // The grant is for the command in its folder: the same words from
+        // a helper's worktree (or after the workspace changed) ask again.
+        let elsewhere = ask_in("rm -rf build", "/work/checkout/.worktrees/helper-1");
+        assert!(!allows.covers(&elsewhere));
+        assert_eq!(guard.ask(&elsewhere).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 5, "another folder asks");
+        // And it does not outlive the mode: with approvals at `never` the
+        // granted command is refused, without asking anyone, and said.
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let guard = plain_guard(&home, person.clone(), allows.clone(), said.clone());
+        guard.mode.set(ApproveMode::Never);
+        assert_eq!(
+            guard.ask(&ask("rm -rf build")).await,
+            Decision::Deny("approval mode is 'never'".into())
+        );
+        assert_eq!(*person.0.lock().unwrap(), 5, "nobody is asked");
+        assert!(
+            said.lock().unwrap()[0].starts_with("[approve:never] refused bash"),
+            "{:?}",
+            said.lock().unwrap()
+        );
+        let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
+        assert_eq!(
+            audit.matches("\"session_approved\"").count(),
+            1,
+            "no run under the grant was recorded in never mode: {audit}"
+        );
+        // Back in a mode that asks, the grant holds again.
+        guard.mode.set(ApproveMode::Auto);
+        assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 5);
     }
 
     #[tokio::test]

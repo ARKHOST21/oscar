@@ -150,7 +150,11 @@ pub fn assemble_at(
          commands always need the human's yes.\nNever print secrets or any part of them \
          (prefixes, lengths); keys are set by the user or `oscar setup`, not read from other \
          programs' key files. Prefer the `task` tool (a helper can use another model) and \
-         `vision_analyze` for images over starting another oscar from the shell.\n{reach_text}",
+         `vision_analyze` for images over starting another oscar from the shell.\nNothing of \
+         yours runs between messages unless a job is scheduled: never say you will keep an eye \
+         on something, check back, follow up or flag it later unless you scheduled that check \
+         now with the `cronjob` tool and say when it runs; otherwise offer to schedule one.\n\
+         {reach_text}",
         workspace.display()
     );
     let rendered = crate::identity::render_context(context_files);

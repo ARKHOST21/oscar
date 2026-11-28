@@ -973,7 +973,13 @@
           panelHead(str(s.name) || name, grow(), closeBtn(skillDetail)),
           s.description ? el('p', null, str(s.description)) : null,
           kv([['origin', s.origin], ['path', s.path]]),
-          el('pre', null, str(s.body)));
+          el('pre', null, str(s.body)),
+          // The notes kept beside a read-only skill, loaded with it.
+          ...(s.notes ? [
+            el('h4', null, s.notes_stale
+              ? 'Local notes (written for an earlier version of this skill: check them)'
+              : 'Local notes'),
+            el('pre', null, str(s.notes))] : []));
         skillDetail.hidden = false;
         skillDetail.scrollIntoView({ block: 'nearest' });
       });
@@ -992,14 +998,17 @@
         // What accepting writes, all of it: a new skill's text and its
         // files, or an update's diff.
         const isNew = str(pr.kind) === 'create';
+        const isNotes = str(pr.kind) === 'notes';
+        // Notes an update overtook: what goes is shown as a diff.
+        const trims = isNotes && pr.trims === true;
         const files = list(pr.files).map((f) => [
           el('h4', null, str(f.path)),
           el('pre', null, str(f.content))]).flat();
         propDetail.replaceChildren(
-          panelHead(`${isNew ? 'new skill' : 'update to'} ${str(pr.name)}`.trim() || id, grow(), closeBtn(propDetail)),
+          panelHead(`${trims ? 'trim the notes on the read-only skill' : isNotes ? 'notes on the read-only skill' : isNew ? 'new skill' : 'update to'} ${str(pr.name)}`.trim() || id, grow(), closeBtn(propDetail)),
           pr.description ? el('p', null, str(pr.description)) : null,
           kv([['id', pr.id || id], ['why', pr.rationale], ['scores', pr.scores]].filter(([, v]) => str(v))),
-          isNew ? el('pre', null, str(pr.body)) : (pr.diff ? diffView(pr.diff) : empty('No diff.')),
+          (isNew || (isNotes && !trims)) ? el('pre', null, str(pr.body)) : (pr.diff ? diffView(pr.diff) : empty('No diff.')),
           ...files,
           el('div', { class: 'row' },
             el('button', { class: 'primary', onclick: decide('accept') }, 'Accept'),

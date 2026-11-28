@@ -385,9 +385,15 @@ Home/End or the mouse wheel. A line under it says how many lines are still
 below, and the choices always stay on screen. On a short screen, the lines
 that only explain the choices give way first. The line chat answers `y` (or `o`) / `s`
 / `a` / `n` (anything else denies) the same way, and asks once more before
-saving the rule. With
-`approval_timeout` set, an unanswered question counts as denied after that
-many seconds. In smart mode the reviewer's decisions show as notices.
+saving the rule. For a dangerous command `s` is offered when it is of a
+kind that may have it, and covers that exact command only ([a dangerous
+command for this session](approvals-and-sandbox.md#answers)); otherwise the
+box says "dangerous: asks every time". An unanswered question counts as
+denied after half an hour (`approval_timeout` changes it): the box and the
+line chat's prompt say so ("⏳ 30 min to answer, then it counts as
+denied"), and when the time is up the box closes and a notice says "⌛ No
+answer within 30 min: bash was not run." In smart mode the reviewer's
+decisions show as notices.
 
 When Oscar needs a decision it asks with `clarify`: a box shows the question
 and up to four choices (its recommendation first). A digit picks (or toggles,

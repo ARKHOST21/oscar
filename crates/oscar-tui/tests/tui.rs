@@ -1194,3 +1194,55 @@ fn focus_and_statusbar_off_hide_the_status_line() {
         assert!(oscar_tui::complete::is_command(name), "{name}");
     }
 }
+
+#[test]
+fn an_approval_box_says_its_time_limit_and_what_a_session_grant_covers() {
+    let mut a = app();
+    a.approval_wait = Some("⏳ 30 min to answer, then it counts as denied.".into());
+    // A dangerous command that may be allowed for the session: `s` is
+    // offered, and what it covers is said.
+    a.approval = Some(ApprovalView {
+        tool: "bash".into(),
+        reason: "dangerous: recursive delete — a human must approve".into(),
+        detail: "rm -rf build".into(),
+        session_scope: Some(
+            "this exact dangerous command for the rest of the session: it then runs again \
+             without asking"
+                .into(),
+        ),
+        always: None,
+    });
+    let shown = screen(&a, 110, 30);
+    assert!(shown.contains("[s] allow for this session"), "{shown}");
+    assert!(
+        shown.contains("s allows this exact dangerous command for the rest of the session"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("30 min to answer, then it counts as denied."),
+        "{shown}"
+    );
+    assert_eq!(key(&mut a, KeyCode::Char('s')), Action::ApproveSession);
+    // One that asks every time: no `s`, and the limit is still there, also
+    // on a short screen.
+    a.approval = Some(ApprovalView {
+        tool: "bash".into(),
+        reason: "dangerous: dd overwrites data in place — a human must approve, every time".into(),
+        detail: "dd if=a.img of=b.img".into(),
+        session_scope: None,
+        always: None,
+    });
+    for height in [30, 14] {
+        let shown = screen(&a, 110, height);
+        assert!(!shown.contains("[s] allow"), "{shown}");
+        assert!(shown.contains("asks every time"), "{shown}");
+        assert!(
+            shown.contains("30 min to answer, then it counts as denied."),
+            "{height}: {shown}"
+        );
+    }
+    assert_ne!(key(&mut a, KeyCode::Char('s')), Action::ApproveSession);
+    // Nothing set: nothing said.
+    a.approval_wait = None;
+    assert!(!screen(&a, 110, 30).contains("to answer"));
+}

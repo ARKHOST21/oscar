@@ -105,7 +105,7 @@ oscar update                 # verified update, only when run; --rollback undoes
 | Running Oscar in Docker: the image (static binary, non-root user, a volume for the home), first setup, chatting in a mounted project, the chat gateways in a container, Docker Compose (`compose.yaml`: gateway and API services, keys in `oscar.env`, health checks, draining) | `references/docker.md` |
 | config.toml, keys, environment variables, precedence, `[skills.<name>]` settings, `[provider_settings.<id>]` (per-provider timeouts, streaming, retries), personalities (`personality`, `[personalities.<name>]`), coding instructions, the ephemeral system prompt, `verify_on_stop`, `idle_compact_after_seconds`, `text_verbosity` | `references/configuration.md` |
 | Providers, keys and base URLs, sign-in, Claude Code as the model (`claude-code`, the user's own Claude subscription), Azure/Bedrock/Vertex, local servers, routing, OpenRouter provider routing, the models.dev catalogue, prices and costs, fallback providers, key pools, keys from 1Password/Bitwarden (Vaultwarden too)/Bitwarden Secrets Manager/KeePass/commands (`op://`, `bw://`, `bws://`, `kp://`, `cmd:`) and why one could not be read, prompt caching and keeping the cache warm (`cache_keep_warm`), mixture of agents (`moa:<preset>`, `[moa.<preset>]`), errors from a provider | `references/providers-and-models.md` |
-| Why a command asked, was refused, or could not reach something; why the workspace sandbox cannot start (user namespaces, AppArmor on Ubuntu 23.10+); smart approvals, allow and deny rules (`oscar approvals`), the approval timeout, what unattended runs may do; the Docker and SSH backends | `references/approvals-and-sandbox.md` |
+| Why a command asked, was refused, or could not reach something; why the workspace sandbox cannot start (user namespaces, AppArmor on Ubuntu 23.10+); smart approvals, allow and deny rules (`oscar approvals`), which dangerous commands can be allowed for a session (that exact command only) and which ask every time, the approval timeout (5 min in chats, 30 min in the terminal, said in every prompt), what unattended runs may do; the Docker and SSH backends | `references/approvals-and-sandbox.md` |
 | Full-screen chat, keys (new lines, Ctrl+G `$EDITOR`, editing keys, vim mode, Ctrl+S stash, Ctrl+Z, clipboard images with Ctrl+V/`/paste`, long pastes), input history and Ctrl+R search, `!command` shell mode, slash commands (`/history`, `/skills` search/install, `/config`, `/toolsets`, `/plugins`, `/version`, `/update`, `/debug`, `/focus`, `/statusbar`, `/model --once`, `/moa`), `/loop --until` and self-paced loops, goals/loops/heartbeats kept across restarts, `-r` back to the session's folder (`--here`, `--create-if-missing`), themes (light, `theme = auto`, skins with a name and prompt symbol), images in the transcript (`inline_images`), typing while Oscar works (redirect, queue, steer), `/btw`, `/bg`, `/goal`, `/approvals`, running helpers and background processes (`/agents`, the live dock, Ctrl+T work monitor), skills as commands, `/rollback`, `@file` references, voice mode (Ctrl+B, `/voice`, spoken replies, hands-free, continuous listening, barge-in), `/handoff` to a chat and back, `/browser connect` to the user's running Chrome, `/personality`, `/worktree` and `oscar -w`, `--yolo`, MCP servers' questions (forms); sessions: titles, `/sessions`, `/resume`, `oscar -c`, `/branch`, `/rewind` (Esc Esc), `/save`, `/insights` | `references/chat-and-tui.md` |
 | Running Matrix, Telegram and Discord together, chat commands (queue, steer, btw, bg, agents, goal, approvals, personality, busy, footer, skills, reload-skills, model --once, discard; sessions, resume, branch, rewind, title, save, insights), streaming replies, the gateway service (install, status, logs), group rooms (a conversation per person, threads), admins and approvers, pairing codes, per-room settings, voice replies, restart/update/pause (pause all) from the chat, files named in replies, platform hints, context notices, proxies, webhook triggers, `!handoff cli` | `references/chat-gateways.md` |
 | Scheduled jobs: schedules, time zone, where results go, why a job's run refused something, missed runs, `!cron`, `oscar cron`, limits; ready-made jobs (`/blueprint`, `!blueprint`) and `/suggestions` | `references/scheduling.md` |
@@ -187,10 +187,15 @@ oscar update                 # verified update, only when run; --rollback undoes
   linted, scanned and kept in the skill history (it can be rolled back).
   A new skill on the subject of one that exists (most words of name and
   description shared) is refused: add to that skill instead, or name and
-  describe yours so the difference shows. A lesson about a bundled skill
-  never changes or replaces it: the review proposes a separate skill
-  (`<name>-notes` when it would take the bundled name), which waits for a
-  yes, and accepting it adds that skill next to the bundled one.
+  describe yours so the difference shows. A lesson about a bundled or
+  plugin skill never changes it: it is kept as local notes beside it
+  (loaded under its text, flagged when an update changed the skill),
+  proposed by the review or by you (`skill_manage` action `note`) and only
+  kept once the user accepts. After an update, the first conversation that
+  reads the skill compares its notes with the new text: what the new text
+  covers is proposed to go (the user accepts), and notes it does not cover
+  are marked checked. `oscar skills notes [<name>] [--checked | --clear]`
+  and `!skills notes` show, check and clear them.
   The background review writes the same way, except after untrusted
   content (web pages, email, untrusted MCP servers, other people's
   messages) or with `skill_review_apply = propose`: then it writes a

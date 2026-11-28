@@ -297,7 +297,7 @@ async fn a_near_duplicate_skill_is_refused_with_where_its_text_goes() {
     .await
     .unwrap_err();
     assert!(
-        err.contains("the bundled skill `shipped` (Ships with Oscar.) already covers this subject, and Oscar does not change it: read it with skill_view."),
+        err.contains("the bundled skill `shipped` (Ships with Oscar.) already covers this subject, and Oscar does not change it: read it with skill_view; what it lacks can be proposed as notes kept beside it (action note), which the user accepts."),
         "{err}"
     );
 
@@ -356,5 +356,84 @@ async fn a_turned_off_skill_does_not_block_its_replacement() {
     assert!(
         out.contains("created skill `deploy-runbook-production`"),
         "{out}"
+    );
+}
+
+/// `note` proposes notes on a read-only skill (never writes them) and is
+/// refused for one of the user's own skills, which take the lesson in their
+/// text.
+#[tokio::test]
+async fn note_proposes_notes_on_a_read_only_skill_and_never_on_ones_own() {
+    let s = setup("note");
+    let out = manage(
+        &s,
+        json!({"action": "note", "name": "shipped", "content": "## Here\n\n- the ship sails on Fridays"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.contains("proposed notes on the read-only skill `shipped` as p-"),
+        "{out}"
+    );
+    assert!(s.library.notes("shipped").is_none(), "only proposed");
+    // Notes already kept word for word are not proposed again.
+    let shipped = s.library.get("shipped").unwrap();
+    s.library
+        .add_notes(
+            "shipped",
+            "## Kept\n\n- the harbour closes at nine",
+            &oscar_skills::notes::fingerprint(&shipped),
+            "accept",
+            "",
+        )
+        .unwrap();
+    let err = manage(
+        &s,
+        json!({"action": "note", "name": "shipped", "content": "- the harbour closes at nine"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("already say this, word for word"), "{err}");
+    let store = oscar_learn::ProposalStore::new(s.root.join("user/.proposals"));
+    let waiting = store.list().unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(matches!(waiting[0].kind, oscar_learn::Kind::Notes { .. }));
+    assert_eq!(waiting[0].description, "Here");
+
+    manage(
+        &s,
+        json!({"action": "create", "name": "mine", "content": skill_md("mine", "Personal deploy steps.")}),
+    )
+    .await
+    .unwrap();
+    let err = manage(
+        &s,
+        json!({"action": "note", "name": "mine", "content": "x"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("is a skill of yours: change it with action edit or patch"),
+        "{err}"
+    );
+    let err = manage(
+        &s,
+        json!({"action": "note", "name": "shipped", "content": "  "}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("the notes are empty"), "{err}");
+    // A project's skill takes none (its name is only unique in its folder).
+    let err = manage(
+        &s,
+        json!({"action": "note", "name": "repo-skill", "content": "x"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains(
+            "is a project skill: notes are only kept on skills that ship with Oscar or a plugin"
+        ),
+        "{err}"
     );
 }

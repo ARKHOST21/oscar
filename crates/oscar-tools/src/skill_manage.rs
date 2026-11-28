@@ -278,6 +278,75 @@ impl SkillManage {
         ))
     }
 
+    /// Propose `content` as notes on the bundled or plugin skill `name`:
+    /// screened like a skill's text, saved as a proposal for the user to
+    /// accept.
+    fn note(&self, name: &str, content: &str) -> Result<String, ToolError> {
+        let skill = self
+            .library
+            .get(name)
+            .map_err(|e| ToolError::Failed(e.to_string()))?;
+        if matches!(
+            skill.origin,
+            oscar_skills::Origin::User | oscar_skills::Origin::Agent
+        ) {
+            return Err(ToolError::Failed(format!(
+                "`{name}` is a skill of yours: change it with action edit or patch (notes are \
+                 for skills that ship with Oscar or a plugin)"
+            )));
+        }
+        if !oscar_skills::notes::takes_notes(&skill) {
+            return Err(ToolError::Failed(format!(
+                "`{name}` is a {} skill: notes are only kept on skills that ship with Oscar or a \
+                 plugin",
+                skill.origin.label()
+            )));
+        }
+        if self.library.is_locked(name) {
+            return Err(ToolError::Failed(format!(
+                "`{name}` is locked: nothing is added to it; tell the user what you would add"
+            )));
+        }
+        if self.library.is_disabled(name) {
+            return Err(ToolError::Failed(format!(
+                "`{name}` is turned off: notes on it would not load"
+            )));
+        }
+        let content = content.trim();
+        if content.is_empty() {
+            return Err(invalid("the notes are empty"));
+        }
+        if self
+            .library
+            .notes(name)
+            .is_some_and(|kept| kept.text.contains(content))
+        {
+            return Err(ToolError::Failed(format!(
+                "the notes kept beside `{name}` already say this, word for word: nothing to \
+                 propose"
+            )));
+        }
+        if let Some(issue) = oscar_skills::privacy_issue(content) {
+            return Err(ToolError::Failed(format!("the notes: {issue}")));
+        }
+        screen(oscar_skills::notes::NOTES_FILE, content)?;
+        let proposal = oscar_learn::Proposal::notes(
+            &skill,
+            content,
+            "Proposed by the agent in a conversation.",
+            Default::default(),
+            "agent",
+        );
+        let store = oscar_learn::ProposalStore::new(self.library.root().join(".proposals"));
+        store.save(&proposal).map_err(ToolError::Failed)?;
+        Ok(format!(
+            "proposed notes on the read-only skill `{name}` as {id}: once the user accepts them \
+             (`accept {id}` in the chats, `oscar proposals accept {id}` on a shell) they are \
+             kept beside the skill and load with it",
+            id = proposal.id
+        ))
+    }
+
     /// Refuse a new skill on the subject of one that exists (the background
     /// review's check: the words of name and description, see
     /// `oscar_learn::dedupe`): the index would hold two skills the model
@@ -300,6 +369,13 @@ impl SkillManage {
         };
         let differs = "If yours is a different task, give it a name and a description that say \
                        how it differs.";
+        // Notes are offered only where they can be kept.
+        let notes = if oscar_skills::notes::takes_notes(&existing) {
+            "; what it lacks can be proposed as notes kept beside it (action note), which the \
+             user accepts"
+        } else {
+            ""
+        };
         Err(ToolError::Failed(
             if oscar_learn::dedupe::changeable(&self.library, &existing) {
                 format!(
@@ -310,7 +386,7 @@ impl SkillManage {
             } else {
                 format!(
                     "the {} skill `{other}` ({}) already covers this subject, and Oscar does not \
-                     change it: read it with skill_view. {differs}",
+                     change it: read it with skill_view{notes}. {differs}",
                     if self.library.is_locked(&other) {
                         "locked"
                     } else {
@@ -507,15 +583,17 @@ impl Tool for SkillManage {
                           content), patch (replace the exact text `old` with `new`, once; \
                           `file` for another file of the skill), delete (moves it to the \
                           archive), write_file (file, content: a supporting file such as \
-                          references/notes.md), remove_file (file). Every change is linted and \
-                          needs approval."
+                          references/notes.md), remove_file (file), note (name of a bundled \
+                          or plugin skill, content: what it lacks; proposed as notes kept beside \
+                          it, which the user accepts). Every change is linted and needs \
+                          approval."
                 .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["create", "edit", "patch", "delete", "write_file", "remove_file"]},
+                    "action": {"type": "string", "enum": ["create", "edit", "patch", "delete", "write_file", "remove_file", "note"]},
                     "name": {"type": "string", "description": "the skill's name (lowercase-hyphenated)"},
-                    "content": {"type": "string", "description": "create/edit: the whole SKILL.md; write_file: the file's text"},
+                    "content": {"type": "string", "description": "create/edit: the whole SKILL.md; write_file: the file's text; note: the notes"},
                     "old": {"type": "string", "description": "patch: the exact text to replace (must occur once)"},
                     "new": {"type": "string", "description": "patch: the replacement"},
                     "file": {"type": "string", "description": "write_file/remove_file/patch: a path inside the skill folder"}
@@ -537,6 +615,11 @@ impl Tool for SkillManage {
         let action = need("action")?;
         let name = need("name")?.trim();
         check_name(name)?;
+        // Notes on a read-only skill are proposed, never written: the user
+        // accepts them (and nothing of the skill changes).
+        if action == "note" {
+            return self.note(name, need("content")?).map(ToolOutput::ok);
+        }
         if !matches!(
             action,
             "create" | "edit" | "patch" | "delete" | "write_file" | "remove_file"

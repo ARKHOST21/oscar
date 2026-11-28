@@ -583,6 +583,10 @@ See [operations.md](operations.md) for each in detail.
   a source into a skill (a large one: a skill with reference files), written
   at once, or a proposal with `skill_review_apply = "propose"` (`--apply`
   accepts it at once).
+- `oscar skills notes [<name>] [--checked | --clear]` — the local notes kept
+  beside bundled and plugin skills: every skill that has some, one skill's, marked as
+  checked against its text now (after an update said to check them), or
+  removed (`oscar skills rollback <name>` brings them back).
 - `oscar proposals list|show <id>|accept <id>…|reject <id>…` — review;
   `list` gives each one's id, kind and description, `show` all it would
   write (a new skill's whole text and files, or an update's diff), why and

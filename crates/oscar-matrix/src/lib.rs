@@ -50,10 +50,66 @@ pub(crate) fn encode_segment(input: &str) -> String {
     out
 }
 
+/// How long the homeserver gets to answer one request, by default
+/// (`MATRIX_REQUEST_TIMEOUT` changes it). Every request has a limit: a
+/// homeserver that takes a request and never answers (a restart at the
+/// wrong moment, a connection that died without a word) costs that one
+/// request, never the turn or the gateway. Uploads, downloads and `/sync`
+/// get a multiple of it.
+pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The shortest and longest `MATRIX_REQUEST_TIMEOUT`, in seconds.
+pub const REQUEST_TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 1..=600;
+
+/// How long connecting to the homeserver may take, at most.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The slowest link a file is still sent over: an upload gets a second
+/// more for every this many bytes (64 kbit/s), so a large file on a slow
+/// link that works is not cut off by a limit made for small ones.
+pub const SLOWEST_UPLOAD: usize = 8 * 1024;
+
+/// A request that did not get its answer: said plainly when the homeserver
+/// took longer than `within` (or, to be reached at all, longer than
+/// connecting may take).
+pub(crate) fn http_error(e: reqwest::Error, within: std::time::Duration) -> MatrixError {
+    if e.is_timeout() {
+        return MatrixError::Http(timed_out(e.is_connect(), within));
+    }
+    MatrixError::Http(e.to_string())
+}
+
+/// What a request that ran out of time says: while `connecting` the limit
+/// that ran out is the one on connecting, when that is the shorter one.
+fn timed_out(connecting: bool, within: std::time::Duration) -> String {
+    let (what, within) = if connecting {
+        ("could not be reached", within.min(CONNECT_TIMEOUT))
+    } else {
+        ("did not answer", within)
+    };
+    format!("the homeserver {what} within {}s", within.as_secs().max(1))
+}
+
+/// Nothing of a file came for `pause`.
+fn stood_still(pause: std::time::Duration) -> MatrixError {
+    MatrixError::Http(format!(
+        "the homeserver did not answer within {}s (nothing of the file came for that long)",
+        pause.as_secs().max(1)
+    ))
+}
+
+/// The HTTP client every homeserver request goes through: Oscar's HTTPS
+/// trust, and a limit on connecting.
+fn http_builder() -> reqwest::ClientBuilder {
+    oscar_net::builder().connect_timeout(CONNECT_TIMEOUT)
+}
+
 pub struct MatrixClient {
     base: String,
     token: Secret,
     http: reqwest::Client,
+    /// How long one request may take ([`REQUEST_TIMEOUT`]).
+    timeout: std::time::Duration,
     seq: std::sync::atomic::AtomicU64,
     /// The largest download (`MATRIX_MAX_MEDIA_MB`; default
     /// [`media::MAX_MEDIA_BYTES`]).
@@ -161,16 +217,21 @@ pub const RATE_LIMIT_PATIENCE: std::time::Duration = std::time::Duration::from_s
 /// `patience` in all ([`RATE_LIMIT_PATIENCE`] for most requests; zero for
 /// ones a later request supersedes, like progress edits). Event sends carry
 /// a transaction id, so a resend can never post twice.
+///
+/// Each try gets `timeout` for its answer (headers and body): a homeserver
+/// that never answers is an error, not a wait without end.
 pub(crate) async fn send_patiently(
     build: impl Fn() -> reqwest::RequestBuilder,
     patience: std::time::Duration,
+    timeout: std::time::Duration,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), MatrixError> {
     let mut waited = std::time::Duration::ZERO;
     loop {
         let response = build()
+            .timeout(timeout)
             .send()
             .await
-            .map_err(|e| MatrixError::Http(e.to_string()))?;
+            .map_err(|e| http_error(e, timeout))?;
         let status = response.status();
         let header = response
             .headers()
@@ -181,7 +242,7 @@ pub(crate) async fn send_patiently(
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| MatrixError::Http(e.to_string()))?
+            .map_err(|e| http_error(e, timeout))?
             .to_vec();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let wait = retry_after(&bytes)
@@ -215,10 +276,43 @@ impl MatrixClient {
         Self {
             base: homeserver.into().trim_end_matches('/').to_string(),
             token: Secret::new(token),
-            http: oscar_net::client(),
+            http: http_builder().build().unwrap_or_default(),
+            timeout: REQUEST_TIMEOUT,
             seq: std::sync::atomic::AtomicU64::new(0),
             max_media: std::sync::atomic::AtomicUsize::new(media::MAX_MEDIA_BYTES),
         }
+    }
+
+    /// Give the homeserver `timeout` to answer a request instead of
+    /// [`REQUEST_TIMEOUT`] (uploads, downloads and `/sync` get a multiple).
+    pub fn with_request_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = timeout.max(std::time::Duration::from_millis(1));
+        self
+    }
+
+    /// How long the homeserver gets to answer one request.
+    pub fn request_timeout(&self) -> std::time::Duration {
+        self.timeout
+    }
+
+    /// A file gets this long whatever its size: for a download to start
+    /// and for each further piece of it to come (it has no limit on the
+    /// whole: as long as it moves it goes on), and for a small upload.
+    fn media_timeout(&self) -> std::time::Duration {
+        self.timeout * 6
+    }
+
+    /// An upload of `bytes` may take this long in all: [`Self::media_timeout`]
+    /// and a second more for every [`SLOWEST_UPLOAD`] bytes, so a large
+    /// file gets the time a slow link needs for it.
+    pub fn upload_timeout(&self, bytes: usize) -> std::time::Duration {
+        self.media_timeout() + std::time::Duration::from_secs((bytes / SLOWEST_UPLOAD) as u64)
+    }
+
+    /// A `/sync` may take this long: the first one (no `since`) carries
+    /// every room's state.
+    fn sync_timeout(&self, first: bool) -> std::time::Duration {
+        self.timeout * if first { 10 } else { 2 }
     }
 
     /// Every request (the encryption layer's too) through `proxy`
@@ -229,7 +323,7 @@ impl MatrixClient {
             .map_err(|why| MatrixError::Http(format!("MATRIX_PROXY: {why}")))?;
         let all = reqwest::Proxy::all(proxy.trim())
             .map_err(|_| MatrixError::Http("MATRIX_PROXY is not a usable proxy URL".into()))?;
-        self.http = oscar_net::builder()
+        self.http = http_builder()
             .proxy(all)
             .build()
             .map_err(|_| MatrixError::Http("MATRIX_PROXY could not be set up".into()))?;
@@ -266,20 +360,36 @@ impl MatrixClient {
         build: impl Fn() -> reqwest::RequestBuilder,
         patience: std::time::Duration,
     ) -> Result<(reqwest::StatusCode, String), MatrixError> {
-        let (status, bytes) = send_patiently(build, patience).await?;
+        let (status, bytes) = send_patiently(build, patience, self.timeout).await?;
         Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     async fn get(&self, path: &str) -> Result<serde_json::Value, MatrixError> {
+        self.get_within(path, self.timeout).await
+    }
+
+    /// A GET answered (headers and body) within `timeout`.
+    async fn get_within(
+        &self,
+        path: &str,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, MatrixError> {
         let response = self
             .http
             .get(format!("{}{}", self.base, path))
             .bearer_auth(self.token.expose())
+            .timeout(timeout)
             .send()
             .await
-            .map_err(|e| MatrixError::Http(e.to_string()))?;
+            .map_err(|e| http_error(e, timeout))?;
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        // A good answer whose body is cut off or not sent in time is an
+        // error of its own, not an empty answer that fails to parse.
+        let text = match response.text().await {
+            Ok(text) => text,
+            Err(e) if status.is_success() => return Err(http_error(e, timeout)),
+            Err(_) => String::new(),
+        };
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
@@ -377,17 +487,23 @@ impl MatrixClient {
         let (server, id) = media::parse_mxc(mxc)?;
         let (server, id) = (encode_segment(server), encode_segment(id));
         let mut last = None;
+        // No limit on the whole file (a large one on a slow link takes
+        // what it takes): the answer has to start, and each further piece
+        // to come, within this long.
+        let within = self.media_timeout();
         for path in [
             format!("/_matrix/client/v1/media/download/{server}/{id}"),
             format!("/_matrix/media/v3/download/{server}/{id}"),
         ] {
-            let response = self
+            let asked = self
                 .http
                 .get(format!("{}{}", self.base, path))
                 .bearer_auth(self.token.expose())
-                .send()
+                .send();
+            let response = tokio::time::timeout(within, asked)
                 .await
-                .map_err(|e| MatrixError::Http(e.to_string()))?;
+                .map_err(|_| stood_still(within))?
+                .map_err(|e| http_error(e, within))?;
             let status = response.status();
             if status.is_success() {
                 let cap = self.max_media();
@@ -401,10 +517,10 @@ impl MatrixClient {
                 // announced cannot make Oscar hold more than the cap.
                 let mut response = response;
                 let mut bytes = Vec::new();
-                while let Some(chunk) = response
-                    .chunk()
+                while let Some(chunk) = tokio::time::timeout(within, response.chunk())
                     .await
-                    .map_err(|e| MatrixError::Http(e.to_string()))?
+                    .map_err(|_| stood_still(within))?
+                    .map_err(|e| http_error(e, within))?
                 {
                     bytes.extend_from_slice(&chunk);
                     if bytes.len() > cap {
@@ -413,7 +529,11 @@ impl MatrixClient {
                 }
                 return Ok(bytes);
             }
-            let body = response.text().await.unwrap_or_default();
+            let body = tokio::time::timeout(within, response.text())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
             let error = MatrixError::Status {
                 status: status.as_u16(),
                 body: body.chars().take(300).collect(),
@@ -444,17 +564,23 @@ impl MatrixClient {
             ),
             None => format!("{}/_matrix/media/v3/upload", self.base),
         };
+        let within = self.upload_timeout(bytes.len());
         let response = self
             .http
             .post(url)
             .bearer_auth(self.token.expose())
             .header(reqwest::header::CONTENT_TYPE, mime)
             .body(bytes)
+            .timeout(within)
             .send()
             .await
-            .map_err(|e| MatrixError::Http(e.to_string()))?;
+            .map_err(|e| http_error(e, within))?;
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(e) if status.is_success() => return Err(http_error(e, within)),
+            Err(_) => String::new(),
+        };
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
@@ -601,9 +727,10 @@ impl MatrixClient {
             ))
             .bearer_auth(self.token.expose())
             .json(&serde_json::json!({}))
+            .timeout(self.timeout)
             .send()
             .await
-            .map_err(|e| MatrixError::Http(e.to_string()))?;
+            .map_err(|e| http_error(e, self.timeout))?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let body = response.text().await.unwrap_or_default();
@@ -627,11 +754,16 @@ impl MatrixClient {
                 "invite": [invite],
                 "topic": "Oscar Agent test room",
             }))
+            .timeout(self.timeout)
             .send()
             .await
-            .map_err(|e| MatrixError::Http(e.to_string()))?;
+            .map_err(|e| http_error(e, self.timeout))?;
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(e) if status.is_success() => return Err(http_error(e, self.timeout)),
+            Err(_) => String::new(),
+        };
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
@@ -658,7 +790,8 @@ impl MatrixClient {
         if let Some(since) = since {
             path.push_str(&format!("&since={}", encode_segment(since)));
         }
-        self.get(&path).await
+        self.get_within(&path, self.sync_timeout(since.is_none()))
+            .await
     }
 
     /// `(user_id, device_id)` behind the access token.
@@ -691,6 +824,7 @@ impl MatrixClient {
             root,
             trust,
             self.http.clone(),
+            self.timeout,
         )
         .await?;
         crypto.check_published_key().await?;
@@ -1425,5 +1559,41 @@ impl Transport for MatrixTransport {
         let txn = self.client.next_txn("media");
         self.send_content(room, "m.room.message", content, &txn)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_timeout_names_the_limit_that_ran_out() {
+        // Connecting has its own, shorter limit: that is the one named.
+        assert_eq!(
+            timed_out(true, Duration::from_secs(30)),
+            "the homeserver could not be reached within 15s"
+        );
+        assert_eq!(
+            timed_out(true, Duration::from_secs(5)),
+            "the homeserver could not be reached within 5s"
+        );
+        assert_eq!(
+            timed_out(false, Duration::from_secs(30)),
+            "the homeserver did not answer within 30s"
+        );
+    }
+
+    #[test]
+    fn a_large_upload_gets_the_time_a_slow_link_needs() {
+        let client = MatrixClient::new("http://x", "t");
+        let flat = REQUEST_TIMEOUT * 6;
+        assert_eq!(client.upload_timeout(0), flat);
+        assert_eq!(client.upload_timeout(SLOWEST_UPLOAD - 1), flat);
+        // 100 MB at 64 kbit/s: three and a half hours, and the flat part.
+        assert_eq!(
+            client.upload_timeout(100 * 1024 * 1024),
+            flat + Duration::from_secs(12_800)
+        );
     }
 }

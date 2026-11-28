@@ -217,8 +217,9 @@ everywhere, and your answer goes through the same gate: it is written to
 
 - `POST /v1/runs/{id}/approve` with `{"request_id": "apr-1"}` (or `{}` when
   only one approval waits); `"scope": "session"` allows the same again for
-  the rest of the session when the request says `offer_session` (never for
-  dangerous commands).
+  the rest of the session when the request says `offer_session` (for a
+  dangerous command only when it is of a kind that may have it, and then
+  for that exact command; see [approvals](approvals-and-sandbox.md#answers)).
 - `POST /v1/runs/{id}/deny`, optionally with `"reason"`: the model is told.
 - An answer resolves only an item this run is waiting for; anything else
   (another run's id, an item already answered, a question) is refused (409).
@@ -306,7 +307,8 @@ command `oscar`, argument `acp`.
   policy appear as failed items.
 - **Approvals** follow the approve mode, and what the mode leaves to a human
   is asked in the editor: *Allow once*, *Allow for this session* (not offered
-  for dangerous commands) or *Deny*. In `auto` mode only dangerous commands
+  for dangerous commands: the protocol's only kind for it is "always", which
+  an editor may keep) or *Deny*. In `auto` mode only dangerous commands
   are asked; in `smart` mode the reviewer model decides routine ones first;
   in `never` mode nothing is asked and everything that needs approval is
   refused. Allow and deny rules apply before any of that. An editor that cannot answer (an error, no answer in

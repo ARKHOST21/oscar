@@ -26,7 +26,7 @@ call after another.
 | `write_file` | yes | write a whole file, creating missing folders within reach |
 | `edit_file` | yes | replace an exact piece of a file; returns a short diff |
 | `patch` | yes | edit files when exact matching is too brittle: a whitespace-tolerant replace, several edits in one file, or a multi-file patch; all-or-nothing |
-| `bash` | per command | run a shell command; harmless reads are allowed, changes ask, dangerous ones always ask a human, some are refused outright |
+| `bash` | per command | run a shell command; harmless reads are allowed, changes ask, dangerous ones ask a human (every time, unless that exact command was allowed for the session), some are refused outright |
 
 **Credential files and `.env`.** No tool writes SSH keys or
 `authorized_keys` (`~/.ssh`, except its `config` and `known_hosts`),

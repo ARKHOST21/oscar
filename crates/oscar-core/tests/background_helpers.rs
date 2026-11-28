@@ -508,6 +508,7 @@ async fn questions_from_several_background_helpers_come_one_at_a_time() {
         detail: "ls".into(),
         depth: 0,
         dangerous: false,
+        workspace: None,
     };
     assert_eq!(main_agent.ask(&prompt).await, Decision::Allow);
     for id in ["h1", "h2", "h3"] {

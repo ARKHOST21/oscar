@@ -1715,7 +1715,9 @@ pub trait Transport: Send + Sync {
 
     /// Send `text` with `offers` under it and return the message id.
     /// Default: the text, then each offer's emoji as a reaction pill on it
-    /// (our own reactions never answer anything).
+    /// (our own reactions never answer anything). The message is what
+    /// counts: a pill that fails or takes too long is skipped, and so are
+    /// the ones after it (the text says what to type instead).
     async fn send_choices(
         &self,
         room: &str,
@@ -1724,8 +1726,12 @@ pub trait Transport: Send + Sync {
     ) -> Result<String, GatewayError> {
         let id = self.send(room, text).await?;
         for offer in &offers.options {
-            if let Some(emoji) = &offer.emoji {
-                let _ = self.react(room, &id, emoji).await;
+            if let Some(emoji) = &offer.emoji
+                && tokio::time::timeout(PILL_WITHIN, self.react(room, &id, emoji))
+                    .await
+                    .is_err()
+            {
+                break;
             }
         }
         Ok(id)
@@ -2214,6 +2220,37 @@ pub struct Approvals {
     /// What the human said with a denial (`!deny <reason>`), by prompt,
     /// until the waiting call reads it.
     reasons: Mutex<HashMap<String, String>>,
+    /// How long posting a prompt may take ([`APPROVAL_POST_WITHIN`]).
+    post_within: Mutex<Duration>,
+}
+
+/// How long posting an approval prompt may take (its file, when the command
+/// is long, and the prompt itself, each). A prompt that is not in the chat
+/// by then is a refusal: nobody can answer what they cannot see, and the
+/// turn must not wait for a platform that does not answer.
+pub const APPROVAL_POST_WITHIN: Duration = Duration::from_secs(90);
+
+/// How long seeding one reaction pill under a message may take. The pills
+/// are a convenience (the message says what to type instead), so a slow one
+/// is skipped.
+const PILL_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long telling a room that a prompt could not be posted, or ran out,
+/// may take.
+const POST_FAILURE_NOTE_WITHIN: Duration = Duration::from_secs(30);
+
+/// How long an approval waits for its answer, as a prompt says it: "5 min",
+/// "90 s", "1 h 30 min".
+pub fn spoken_wait(wait: Duration) -> String {
+    let seconds = wait.as_secs().max(1);
+    match (seconds / 3600, seconds % 3600 / 60, seconds % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, 0) => format!("{m} min"),
+        (0, 1, s) => format!("{} s", 60 + s),
+        (0, m, s) => format!("{m} min {s} s"),
+        (h, 0, _) => format!("{h} h"),
+        (h, m, _) => format!("{h} h {m} min"),
+    }
 }
 
 impl Approvals {
@@ -2224,7 +2261,38 @@ impl Approvals {
             seq: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             reasons: Mutex::new(HashMap::new()),
+            post_within: Mutex::new(APPROVAL_POST_WITHIN),
         })
+    }
+
+    /// Give a prompt `within` to be posted instead of
+    /// [`APPROVAL_POST_WITHIN`].
+    pub fn posting_within(self: Arc<Self>, within: Duration) -> Arc<Self> {
+        *self.post_within.lock().unwrap() = within;
+        self
+    }
+
+    /// The prompt for `name` could not be posted (`why`): the call is
+    /// refused, and the room is told so beside the turn (which does not
+    /// wait for a platform that may still not answer). The note names the
+    /// tool only: the command was never shown, and is not shown here.
+    fn refuse_unposted(&self, room: &str, name: &str, id: u64, why: &str) -> Answered {
+        eprintln!("approval {id}: the prompt could not be posted: {why}");
+        let (transport, room) = (self.transport.clone(), room.to_string());
+        let note = format!(
+            "⚠️ I could not post the approval prompt for {name} here ({why}), so I did not run \
+             it. Nothing was approved."
+        );
+        tokio::spawn(async move {
+            match tokio::time::timeout(POST_FAILURE_NOTE_WITHIN, transport.notice(&room, &note))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("approval {id}: the room could not be told: {e}"),
+                Err(_) => eprintln!("approval {id}: the room could not be told in time"),
+            }
+        });
+        Answered::Approval(Approval::Deny(format!("could not ask for approval: {why}")))
     }
 
     /// Refuse the prompt posted as `target`, passing what the human said
@@ -2330,6 +2398,7 @@ impl Approvals {
         let offer_session = session_scope.is_some();
         let scope = session_scope.unwrap_or(SESSION_SCOPE);
         let id = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let post_within = *self.post_within.lock().unwrap();
         let p = self.transport.command_prefix();
         // One option per line: the reaction pills under the message are laid
         // out by the client, the legend above them is ours to make readable.
@@ -2390,10 +2459,13 @@ impl Approvals {
                 ("```".to_string(), without_fence_runs(text))
             }
         };
+        // How long there is to answer, and what no answer means, in every
+        // prompt.
+        let wait = spoken_wait(self.timeout);
         let compose = |fence: &str, shown: &str, cut: &str| {
             format!(
-                "Approval needed for {name}:\n{reason}{fence}\n{shown}\n{fence}\n{cut}{options} \
-                 (ref {id})"
+                "Approval needed for {name}:\n{reason}{fence}\n{shown}\n{fence}\n{cut}⏳ {wait} to \
+                 answer, then it counts as denied.\n{options} (ref {id})"
             )
         };
         let (fence, shown) = fenced(&summary);
@@ -2417,13 +2489,20 @@ impl Approvals {
                 1 => "1 line".to_string(),
                 n => format!("{n} lines"),
             };
-            let sent = match self.transport.send_media(room, &media).await {
-                Ok(_) => true,
-                Err(e) => {
-                    eprintln!("approval {id}: its file could not be sent: {e}");
-                    false
-                }
-            };
+            let sent =
+                match tokio::time::timeout(post_within, self.transport.send_media(room, &media))
+                    .await
+                {
+                    Ok(Ok(_)) => true,
+                    Ok(Err(e)) => {
+                        eprintln!("approval {id}: its file could not be sent: {e}");
+                        false
+                    }
+                    Err(_) => {
+                        eprintln!("approval {id}: its file could not be sent in time");
+                        false
+                    }
+                };
             let note = |shown: usize| {
                 if sent {
                     format!(
@@ -2457,12 +2536,19 @@ impl Approvals {
         // as pills. Our own reactions are from the bot, so `resolve` ignores
         // them.
         let offers = approval_offers(chat::new_token('a'), offer_session, always.is_some());
-        let event_id = match self.transport.send_choices(room, &text, &offers).await {
-            Ok(id) => id,
-            Err(e) => {
-                return Answered::Approval(Approval::Deny(format!(
-                    "could not ask for approval: {e}"
-                )));
+        // Posted within `post_within`, or refused: an error and a platform
+        // that does not answer both end in `Deny`, never in a call that
+        // runs unseen or a turn that waits without end.
+        let posting = self.transport.send_choices(room, &text, &offers);
+        let event_id = match tokio::time::timeout(post_within, posting).await {
+            Ok(Ok(id)) => id,
+            Ok(Err(e)) => return self.refuse_unposted(room, name, id, &e.to_string()),
+            Err(_) => {
+                let why = format!(
+                    "the chat did not take the prompt within {}s",
+                    post_within.as_secs().max(1)
+                );
+                return self.refuse_unposted(room, name, id, &why);
             }
         };
 
@@ -2485,6 +2571,19 @@ impl Approvals {
             Ok(Err(_)) => Approval::Deny("approval channel closed".into()),
             Err(_) => {
                 self.pending.lock().unwrap().remove(&event_id);
+                // Said in the chat, beside the turn: a prompt never runs
+                // out without a word.
+                let (transport, room) = (self.transport.clone(), room.to_string());
+                let note = format!("⌛ No answer within {wait}: {name} was not run.");
+                tokio::spawn(async move {
+                    let said = transport.notice(&room, &note);
+                    if !matches!(
+                        tokio::time::timeout(POST_FAILURE_NOTE_WITHIN, said).await,
+                        Ok(Ok(()))
+                    ) {
+                        eprintln!("approval {id}: the room could not be told that it ran out");
+                    }
+                });
                 Approval::Deny("approval timed out".into())
             }
         })
@@ -2651,7 +2750,17 @@ pub struct Progress {
     /// The message being answered: a streamed reply points at it where the
     /// platform does that.
     reply_to: Option<String>,
+    /// How long the platform gets to take one message the turn posts on
+    /// its way (zero: [`ON_THE_WAY_WITHIN`]).
+    send_within: Duration,
 }
+
+/// How long the platform gets to take one message a turn posts on its way
+/// (a tool line, the text before a call, a piece of a streamed reply), by
+/// default. Every transport has time limits of its own; this one holds
+/// whatever the transport does, so a turn never waits without end for a
+/// message that only says what it is doing: it goes on without it.
+pub const ON_THE_WAY_WITHIN: Duration = Duration::from_secs(90);
 
 /// A reply being streamed: posted once it has been written for a while,
 /// then edited as it grows (one message per chunk).
@@ -3006,6 +3115,27 @@ impl Progress {
         self.mode == ProgressMode::Verbose
     }
 
+    /// `send`, as a failed send when the platform has not taken it in time
+    /// ([`ON_THE_WAY_WITHIN`]): what a turn posts on its way never holds
+    /// the turn up for good.
+    async fn in_time<T>(
+        &self,
+        send: impl std::future::Future<Output = Result<T, GatewayError>>,
+    ) -> Result<T, GatewayError> {
+        let within = if self.send_within.is_zero() {
+            ON_THE_WAY_WITHIN
+        } else {
+            self.send_within
+        };
+        match tokio::time::timeout(within, send).await {
+            Ok(sent) => sent,
+            Err(_) => Err(GatewayError::Unavailable(format!(
+                "the chat did not take the message within {}s",
+                within.as_secs().max(1)
+            ))),
+        }
+    }
+
     /// The newest activity message, once one was posted.
     pub async fn activity_message(&self) -> Option<String> {
         let state = self.state.lock().await;
@@ -3019,6 +3149,33 @@ impl Progress {
         state
             .segments
             .iter()
+            .filter_map(|s| s.message.clone())
+            .collect()
+    }
+
+    /// The turn is over without [`Self::finish`] (it failed): the newest
+    /// activity message no longer says "still working". Its lines stay as
+    /// they are (a call that was running is not marked as finished).
+    pub async fn stop_saying_still_working(&self) {
+        let mut state = self.state.lock().await;
+        if state.footer.take().is_none() {
+            return;
+        }
+        if let Some(last) = state.segments.len().checked_sub(1)
+            && !state.segments[last].steps.is_empty()
+        {
+            self.render(&mut state, last, true).await;
+        }
+    }
+
+    /// The activity messages that never showed a line of their own: all
+    /// they said was "still working", which is over once the reply is out.
+    pub async fn bare_activity_messages(&self) -> Vec<String> {
+        let state = self.state.lock().await;
+        state
+            .segments
+            .iter()
+            .filter(|s| s.steps.is_empty())
             .filter_map(|s| s.message.clone())
             .collect()
     }
@@ -3232,7 +3389,10 @@ impl Progress {
         if state.segments[at].steps.is_empty() {
             // It only said "still working": the new one says it now.
             if let (Some(transport), Some(id)) = (&self.live, state.segments[at].message.clone())
-                && transport.delete(&self.room, &id).await.is_ok()
+                && self
+                    .in_time(transport.delete(&self.room, &id))
+                    .await
+                    .is_ok()
             {
                 state.segments.remove(at);
             }
@@ -3266,7 +3426,7 @@ impl Progress {
                 // What was posted before it is above it (read first: a post
                 // in between costs at most a new message, never order).
                 let above = self.posts.as_ref().map(|p| p.count(&self.room));
-                if let Ok(id) = transport.status(&self.room, &text).await {
+                if let Ok(id) = self.in_time(transport.status(&self.room, &text)).await {
                     let segment = &mut state.segments[at];
                     segment.message = Some(id);
                     segment.dirty = false;
@@ -3282,7 +3442,11 @@ impl Progress {
                     state.segments[at].dirty = true;
                     return;
                 }
-                if transport.edit(&self.room, &id, &text).await.is_ok() {
+                if self
+                    .in_time(transport.edit(&self.room, &id, &text))
+                    .await
+                    .is_ok()
+                {
                     state.segments[at].dirty = false;
                     state.rendered = Some(std::time::Instant::now());
                 } else {
@@ -3395,7 +3559,7 @@ impl Progress {
             text.push('…');
         }
         // Sent quietly (no ping for each step), like the activity.
-        let _ = transport.notice(&self.room, &text).await;
+        let _ = self.in_time(transport.notice(&self.room, &text)).await;
     }
 
     /// The answer, into the messages streamed for it: `true` when they now
@@ -3456,13 +3620,20 @@ impl Progress {
                 let id = stream.ids[i].clone();
                 // Rate-limited or refused: the next edit (or the final one)
                 // carries the change.
-                if transport.edit_reply(room, &id, &shown, last).await.is_ok() {
+                if self
+                    .in_time(transport.edit_reply(room, &id, &shown, last))
+                    .await
+                    .is_ok()
+                {
                     stream.shown[i] = shown;
                 }
             } else {
                 let sent = match &self.reply_to {
-                    Some(to) => transport.send_reply(room, &shown, "", to, i).await,
-                    None => transport.send(room, &shown).await,
+                    Some(to) => {
+                        self.in_time(transport.send_reply(room, &shown, "", to, i))
+                            .await
+                    }
+                    None => self.in_time(transport.send(room, &shown)).await,
                 };
                 match sent {
                     Ok(id) => {
@@ -3553,6 +3724,9 @@ pub struct Gateway {
     /// A reply longer than this many messages goes out as a file with a
     /// preview (0: never).
     long_reply: usize,
+    /// How long one message a turn posts on its way may take (zero:
+    /// [`ON_THE_WAY_WITHIN`]).
+    send_within: Duration,
 }
 
 /// Messages queued within this long of each other are folded into one turn.
@@ -3612,7 +3786,16 @@ impl Gateway {
             posts,
             silence: Silence::Groups,
             long_reply: 0,
+            send_within: Duration::ZERO,
         }
+    }
+
+    /// Give the platform `within` to take one message a turn posts on its
+    /// way (a tool line, the text before a call) instead of
+    /// [`ON_THE_WAY_WITHIN`].
+    pub fn with_send_limit(mut self, within: Duration) -> Self {
+        self.send_within = within;
+        self
     }
 
     /// Fold queued messages this close together into one turn (default
@@ -4071,6 +4254,7 @@ impl Gateway {
             reply_to: Some(event_id.to_string()),
             max_chars: self.limit,
             posts: Some(self.posts.clone()),
+            send_within: self.send_within,
             ..Default::default()
         };
         progress.set_mode(self.progress_for(&inbound.platform, &inbound.room));
@@ -4134,24 +4318,42 @@ impl Gateway {
             });
             done
         });
-        // A long turn says now and then that it is still at it.
+        // A long turn says now and then that it is still at it. The note is
+        // written beside the turn, never in its place: both are run, side
+        // by side, until the turn ends. Written in the turn's place
+        // (awaited where the timer fires, the turn not run meanwhile), the
+        // note waits for whatever lock the turn holds at that moment (the
+        // activity message's while a tool line is posted, the transport's
+        // own while a message is encrypted) and the turn can never release
+        // it: the turn hangs for good, and so does everything else that
+        // needs the transport's lock (on Matrix, receiving for every room).
         let answer = {
             let started = std::time::Instant::now();
             let respond = handler.respond(inbound, &progress);
-            tokio::pin!(respond);
             if self.still_every.is_zero() {
                 respond.await
             } else {
-                loop {
-                    tokio::select! {
-                        answer = &mut respond => break answer,
-                        _ = tokio::time::sleep(self.still_every) => {
-                            if !asking(&inbound.room) {
-                                progress.heartbeat(started.elapsed()).await;
-                            }
+                let ended = tokio::sync::Notify::new();
+                let still = async {
+                    loop {
+                        tokio::select! {
+                            () = ended.notified() => break,
+                            () = tokio::time::sleep(self.still_every) => {}
+                        }
+                        if !asking(&inbound.room) {
+                            progress.heartbeat(started.elapsed()).await;
                         }
                     }
-                }
+                };
+                let turn = async {
+                    let answer = respond.await;
+                    // A note on its way is finished (it has its own time
+                    // limit), never cut off half posted; no new one starts.
+                    ended.notify_one();
+                    answer
+                };
+                let (answer, ()) = tokio::join!(turn, still);
+                answer
             }
         };
         let outcome = match &answer {
@@ -4163,7 +4365,10 @@ impl Gateway {
             Ok(text) => text,
             Err(e) => {
                 // Never replay started work, but do not leave the user with
-                // silence: one notice, then the claim is terminal.
+                // silence: one notice, then the claim is terminal. Nothing
+                // goes on saying "still working" above it.
+                progress.stop_saying_still_working().await;
+                self.drop_bare_activity(&progress, &inbound.room).await;
                 let _ = self
                     .transport
                     .notice(
@@ -4228,30 +4433,52 @@ impl Gateway {
         let sent = match delivered {
             Ok(sent) => sent,
             Err(e) if e.is_temporary() => {
-                // The reply is stored: it goes out when the platform is back.
+                // The reply is stored: it goes out when the platform is back
+                // (nothing then knows of this turn's activity messages, so
+                // one that only said "still working" goes now).
                 if !self
                     .ledger
                     .schedule_retry(&inbound.platform, &key, &inbound.room)?
                 {
                     self.ledger.mark_failed(&inbound.platform, &key)?;
                 }
+                self.drop_bare_activity(&progress, &inbound.room).await;
                 if let Some(done) = marks {
                     let _ = done.send(outcome);
                 }
                 return Ok(Ran::Deferred(e));
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                self.drop_bare_activity(&progress, &inbound.room).await;
+                return Err(e);
+            }
         };
         self.ledger.mark_sent(&inbound.platform, &key)?;
-        if self.cleanup_progress {
-            for id in progress.activity_messages().await {
-                let _ = self.transport.delete(&inbound.room, &id).await;
-            }
+        // With `cleanup_progress` the activity goes away once the reply is
+        // out. Without it, only a message that said nothing but "still
+        // working": under the answer it would say so for good.
+        let over = if self.cleanup_progress {
+            progress.activity_messages().await
+        } else {
+            progress.bare_activity_messages().await
+        };
+        for id in over {
+            let _ = self.transport.delete(&inbound.room, &id).await;
         }
         if let Some(done) = marks {
             let _ = done.send(outcome);
         }
         Ok(Ran::Delivered(sent))
+    }
+
+    /// The turn is over, however it ended: an activity message that said
+    /// nothing but "still working" goes away (a moment's try each; the
+    /// platform may be the reason the turn ended badly).
+    async fn drop_bare_activity(&self, progress: &Progress, room: &str) {
+        for id in progress.bare_activity_messages().await {
+            let _ = tokio::time::timeout(Duration::from_secs(10), self.transport.delete(room, &id))
+                .await;
+        }
     }
 
     /// Deliver a stored reply (skipping chunks already sent) and finish the

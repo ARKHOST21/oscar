@@ -125,6 +125,34 @@ impl Ledger {
         }
     }
 
+    /// [`Ledger::begin`] for the notes on `skill` (see [`crate::notes`]):
+    /// their folder is backed up when they exist, and the change is marked
+    /// as a notes change (`from: notes`), which a rollback restores as notes.
+    pub fn begin_notes(
+        &self,
+        library: &Library,
+        skill: &str,
+        action: &str,
+        actor: &str,
+        note: &str,
+    ) -> Result<Change, SkillError> {
+        let dir = library.notes_dir(skill);
+        if dir.join(crate::notes::NOTES_FILE).is_file() {
+            return self.begin_at(&dir, "notes", skill, action, actor, note);
+        }
+        Ok(Change {
+            id: new_id(),
+            at: Utc::now(),
+            skill: skill.to_string(),
+            action: action.to_string(),
+            actor: actor.to_string(),
+            backup: None,
+            from: Some("notes".into()),
+            note: note.to_string(),
+            undoes: None,
+        })
+    }
+
     /// [`Ledger::begin`] backing up `dir` (`from`: `live` or `archive`).
     pub fn begin_at(
         &self,
@@ -259,13 +287,20 @@ impl Ledger {
         id: Option<&str>,
     ) -> Result<String, SkillError> {
         let target = self.target(skill, id)?;
-        let mut undo = self.begin(
-            library,
-            skill,
-            "rollback",
-            "user",
-            &format!("undid {} {}", target.action, target.id),
-        )?;
+        let what = format!("undid {} {}", target.action, target.id);
+        // Undoing a notes change backs the notes up, not the skill, under
+        // their lock from the backup to the restore (see `Library::notes_lock`).
+        let notes = target.from.as_deref() == Some("notes");
+        let _lock = if notes {
+            Some(library.notes_lock(skill)?)
+        } else {
+            None
+        };
+        let mut undo = if notes {
+            self.begin_notes(library, skill, "rollback", "user", &what)?
+        } else {
+            self.begin(library, skill, "rollback", "user", &what)?
+        };
         undo.undoes = Some(target.id.clone());
         let result = self.restore(library, &target);
         match result {
@@ -280,7 +315,44 @@ impl Ledger {
         }
     }
 
+    /// Put the notes on a skill back as `change` found them: its backup,
+    /// or none at all when there were none before it.
+    fn restore_notes(&self, library: &Library, change: &Change) -> Result<String, SkillError> {
+        // Under the notes' lock, taken by `rollback`.
+        let name = &change.skill;
+        let dir = library.notes_dir(name);
+        match &change.backup {
+            Some(backup) => {
+                let saved = self.backups().join(backup);
+                if !saved.join(crate::notes::NOTES_FILE).is_file() {
+                    return Err(SkillError::NotFound(format!(
+                        "the backup of the notes on {name} for {} (pruned?)",
+                        change.id
+                    )));
+                }
+                if dir.exists() {
+                    std::fs::remove_dir_all(&dir).map_err(io)?;
+                }
+                copy_dir(&saved, &dir).map_err(io)?;
+                Ok(format!(
+                    "the notes on {name} are back as they were before that change"
+                ))
+            }
+            None => {
+                if dir.exists() {
+                    std::fs::remove_dir_all(&dir).map_err(io)?;
+                }
+                Ok(format!(
+                    "{name} had no notes before that change; it has none now"
+                ))
+            }
+        }
+    }
+
     fn restore(&self, library: &Library, change: &Change) -> Result<String, SkillError> {
+        if change.from.as_deref() == Some("notes") {
+            return self.restore_notes(library, change);
+        }
         let name = &change.skill;
         let live = library.skill_dir(name);
         let archive_root = library.root().join(".archive");

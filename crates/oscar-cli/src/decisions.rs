@@ -91,15 +91,17 @@ fn offers_for(waits: &Waits) -> Offers {
         emoji: Some(emoji.into()),
         style,
     };
-    let yes = match waits {
-        Waits::Skill(_) => "✅ Add the skill",
-        Waits::Memory(_) => "✅ Save it",
+    // A skill proposal adds a skill, an update or notes, or trims notes an
+    // update overtook: "accept" says yes to whichever it is.
+    let (yes, no) = match waits {
+        Waits::Skill(_) => ("✅ Accept", "❌ Reject"),
+        Waits::Memory(_) => ("✅ Save it", "❌ Drop it"),
     };
     Offers {
         token: new_token('d'),
         options: vec![
             offer(YES, yes, "✅", OfferStyle::Success),
-            offer(NO, "❌ Drop it", "❌", OfferStyle::Danger),
+            offer(NO, no, "❌", OfferStyle::Danger),
             offer(SHOW, "📄 Show it first", "📄", OfferStyle::Secondary),
         ],
     }
@@ -118,11 +120,11 @@ fn legend(waits: &Waits, p: &str, buttons: bool) -> String {
     if buttons {
         return format!("Press a button, or type {typed}.");
     }
-    let yes = match waits {
-        Waits::Skill(_) => "adds it",
-        Waits::Memory(_) => "saves it",
+    let (yes, no) = match waits {
+        Waits::Skill(_) => ("accepts it", "rejects it"),
+        Waits::Memory(_) => ("saves it", "drops it"),
     };
-    format!("✅ {yes} · ❌ drops it · 📄 shows it first (or type {typed})")
+    format!("✅ {yes} · ❌ {no} · 📄 shows it first (or type {typed})")
 }
 
 /// What a press on a decision notice comes to.
@@ -223,8 +225,8 @@ fn still_waiting(home: &Path, decision: &Decision) -> Vec<String> {
 /// text, the buttons removed once it decides).
 pub fn ack_note(command: &str) -> &'static str {
     match command.split_whitespace().next().unwrap_or("") {
-        "accept" => "✅ Adding it…",
-        "reject" => "❌ Dropping it…",
+        "accept" => "✅ Accepting it…",
+        "reject" => "❌ Rejecting it…",
         "memory" if command.starts_with("memory approve") => "✅ Saving it…",
         "memory" if command.starts_with("memory reject") => "❌ Dropping it…",
         _ => "📄 Shown below.",
@@ -408,7 +410,7 @@ mod tests {
         let skill = Waits::Skill("p-1".into());
         assert_eq!(
             legend(&skill, "!", false),
-            "✅ adds it · ❌ drops it · 📄 shows it first (or type !accept p-1 / !reject p-1)"
+            "✅ accepts it · ❌ rejects it · 📄 shows it first (or type !accept p-1 / !reject p-1)"
         );
         assert_eq!(
             legend(&skill, "/", true),
@@ -427,7 +429,8 @@ mod tests {
         for o in &offers.options {
             assert!(oscar_gateway::chat::parse_data(&offers.data(o)).is_some());
         }
-        assert_eq!(ack_note("accept p-1"), "✅ Adding it…");
+        assert_eq!(ack_note("accept p-1"), "✅ Accepting it…");
+        assert_eq!(ack_note("reject p-1"), "❌ Rejecting it…");
         assert_eq!(ack_note("memory reject m-1"), "❌ Dropping it…");
         assert_eq!(ack_note("skills diff p-1"), "📄 Shown below.");
         assert!(!valid_id("p-1 x") && !valid_id("../x") && valid_id("mem-1a2b"));

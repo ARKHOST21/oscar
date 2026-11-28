@@ -316,7 +316,7 @@ impl Rules {
             return None;
         }
         let parsed = parse(command);
-        if parsed.segments.is_empty() {
+        if parsed.segments.is_empty() || parsed.unsure {
             return None;
         }
         let policy = Policy::default();
@@ -462,7 +462,7 @@ pub fn proposed(prompt: &Prompt) -> Option<String> {
         return None;
     }
     let parsed = parse(command);
-    if parsed.has_pipe || parsed.segments.len() != 1 {
+    if parsed.has_pipe || parsed.unsure || parsed.segments.len() != 1 {
         return None;
     }
     let Segment::Program { program, args } = &parsed.segments[0] else {

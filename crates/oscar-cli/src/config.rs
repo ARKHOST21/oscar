@@ -394,6 +394,8 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("matrix_free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS"),
     ("matrix_ignore_user_patterns", "MATRIX_IGNORE_USER_PATTERNS"),
     ("matrix_max_media_mb", "MATRIX_MAX_MEDIA_MB"),
+    // Seconds the homeserver gets to answer one request (30).
+    ("matrix_request_timeout", "MATRIX_REQUEST_TIMEOUT"),
     // Telegram groups: more allowed group chats, wake words (regular
     // expressions), forum topics (`chat/topic`) allowed, ignored and
     // answered without a mention, and messages from other bots (off,

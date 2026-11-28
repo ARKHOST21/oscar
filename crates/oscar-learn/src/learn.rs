@@ -461,8 +461,11 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
         Kind::Create => {
             dedupe::read_only_neighbour(library, &slug_of(learned), &learned.description)
         }
-        Kind::Patch { .. } => None,
+        Kind::Patch { .. } | Kind::Notes { .. } => None,
     };
+    // What was learned from a source is a whole skill: next to a read-only
+    // one it stays a skill of its own, flagged (it waits for the user).
+    let learned_from = format!("learned from {}", clip(label, 200));
     // A new skill's description in the form the lint takes, so accepting
     // it never fails on that.
     let description = match (&kind, &neighbour) {
@@ -470,9 +473,8 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
             oscar_skills::fit_description(&dedupe::beside(&learned.description, other))
         }
         (Kind::Create, None) => oscar_skills::fit_description(&learned.description),
-        (Kind::Patch { .. }, _) => learned.description.clone(),
+        (Kind::Patch { .. } | Kind::Notes { .. }, _) => learned.description.clone(),
     };
-    let learned_from = format!("learned from {}", clip(label, 200));
     Proposal {
         id: new_id(),
         kind,

@@ -24,6 +24,9 @@ const KEY_WAIT: Duration = Duration::from_secs(120);
 /// what keeps an idle gateway from asking continuously.
 const PAUSE: Duration = Duration::from_millis(300);
 
+/// How long telling a room that a message could not be read may take.
+const NOTICE_WITHIN: Duration = Duration::from_secs(120);
+
 struct State {
     pending: PendingDecryptions,
     /// Invites already acted on (joined, or logged as ignored).
@@ -265,9 +268,12 @@ impl Platform for MatrixPlatform {
         let mut state = self.state.lock().await;
         // To-device messages, device lists and key counts always reach the
         // crypto layer, so keys stay current even while encrypted rooms are
-        // refused.
+        // refused. What the layer then asks the homeserver for is sent
+        // beside this loop (only the devices behind new keys are waited
+        // for, a few seconds at most): receiving serves every room and
+        // never waits for a send that is talking to the homeserver.
         if let Some(crypto) = &self.crypto
-            && let Err(e) = crypto.receive_sync(&raw).await
+            && let Err(e) = crypto.receive_sync_beside(&raw).await
         {
             eprintln!("e2ee: {e}");
         }
@@ -276,11 +282,24 @@ impl Platform for MatrixPlatform {
         if self.e2ee
             && let Some(crypto) = &self.crypto
         {
+            // While the devices behind new keys are still being fetched (a
+            // wait for them ran out, or the query failed), a message that
+            // looks like it comes from an unverified session may only come
+            // from one not known yet: it waits like one whose key is
+            // missing and is judged again with the devices here, instead
+            // of being refused, and its sender told so, for nothing.
+            let fetching = crypto.devices_outstanding();
             let report = crypto.decrypt_sync(&mut raw).await;
             for missing in report.missing {
                 state.pending.add(missing);
             }
-            unreadable.extend(report.refused);
+            for refused in report.refused {
+                if fetching && matches!(refused.outcome, crate::crypto::Decryption::Untrusted(_)) {
+                    state.pending.add(refused);
+                } else {
+                    unreadable.push(refused);
+                }
+            }
             let (decrypted, gave_up) = state.pending.retry(crypto).await;
             late = decrypted;
             unreadable.extend(gave_up);
@@ -329,9 +348,16 @@ impl Platform for MatrixPlatform {
             }
             if let Some(text) = undecryptable_notice(&event.outcome) {
                 eprintln!("e2ee: cannot read {} in {}", event.event_id, event.room);
-                if let Err(e) = self.notices.send(&event.room, text).await {
-                    eprintln!("e2ee notice: {e}");
-                }
+                // Said beside this loop: a room that is slow to take the
+                // notice does not hold up the others.
+                let (notices, room) = (self.notices.clone(), event.room.clone());
+                tokio::spawn(async move {
+                    match tokio::time::timeout(NOTICE_WITHIN, notices.send(&room, text)).await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(e)) => eprintln!("e2ee notice: {e}"),
+                        Err(_) => eprintln!("e2ee notice: not sent in time"),
+                    }
+                });
             }
         }
 

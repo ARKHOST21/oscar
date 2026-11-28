@@ -23,11 +23,11 @@
 //! it. Like the rest of the classifier this reads words: it is a guard, not
 //! a sandbox.
 
-use crate::oscar_self::{substitutions, unescape};
+use crate::oscar_self::unescape;
 use crate::paths::{
     PathGuard, StoreHit, Stores, env_outside_kind, is_oscars_own, path_segments, relative_segments,
 };
-use crate::{Segment, parse};
+use crate::{Segment, parse_lines};
 
 /// How deep `sh -c`, `eval` and substitutions are followed.
 const MAX_DEPTH: u8 = 4;
@@ -263,11 +263,15 @@ pub(crate) struct StoreRead {
 
 /// Why `command` reads a secret store, in plain words, or `None`.
 /// `workdir` is where it starts (the `bash` tool's argument), if not the
-/// workspace.
+/// workspace. `captured`: the text is the body of a substitution, so the
+/// lines of every here-document in it are read as commands; anywhere else
+/// those that `cat` or `tee` only prints are text (a file that is written
+/// may name a key file without reading it).
 pub(crate) fn store_read(
     guard: &PathGuard,
     command: &str,
     workdir: Option<&str>,
+    captured: bool,
 ) -> Option<StoreRead> {
     let dotglob = command.contains("dotglob") || command.contains("GLOBIGNORE");
     let stores = guard.stores(dotglob);
@@ -282,6 +286,7 @@ pub(crate) fn store_read(
             .first()
             .map(|h| h.to_string_lossy().trim_end_matches('/').to_string()),
         vars: Vec::new(),
+        captured,
     };
     let workspace = match guard.workspaces.first() {
         Some(w) => Dir::At(w.to_string_lossy().into_owned()),
@@ -304,6 +309,9 @@ struct Scan<'g> {
     home: Option<String>,
     /// Variables the command sets (`F=…`, `export F=…`, `for F in …`).
     vars: Vec<(String, String)>,
+    /// The text being read is the body of a substitution, or inside one:
+    /// the lines of every here-document in it are read as commands.
+    captured: bool,
 }
 
 impl Scan<'_> {
@@ -311,20 +319,22 @@ impl Scan<'_> {
         if depth > MAX_DEPTH {
             return None;
         }
+        let captured = self.captured;
         // What runs in substitutions is judged on its own (below); out here
         // it is a value the shell computes.
-        let segments: Vec<Vec<String>> = parse(&without_substitutions(command))
-            .segments
-            .into_iter()
-            .filter_map(|s| match s {
-                Segment::Program { program, args } => {
-                    let mut words = vec![program];
-                    words.extend(args);
-                    Some(words)
-                }
-                Segment::Redirect { .. } => None,
-            })
-            .collect();
+        let segments: Vec<Vec<String>> =
+            parse_lines(&without_substitutions(command, captured), captured)
+                .segments
+                .into_iter()
+                .filter_map(|s| match s {
+                    Segment::Program { program, args } => {
+                        let mut words = vec![program];
+                        words.extend(args);
+                        Some(words)
+                    }
+                    Segment::Redirect { .. } => None,
+                })
+                .collect();
         // Variables first, then every folder the command moves to: a
         // relative path is judged in each of them.
         for words in &segments {
@@ -353,11 +363,15 @@ impl Scan<'_> {
                 }
             }
         }
-        for body in substitutions(command) {
+        for body in crate::substituted(command, captured) {
             if body.trim().is_empty() || body.len() >= command.len() {
                 continue;
             }
-            if let Some(why) = self.command(&body, &dirs, depth + 1) {
+            // What it prints is used by the command around it.
+            self.captured = true;
+            let found = self.command(&body, &dirs, depth + 1);
+            self.captured = captured;
+            if let Some(why) = found {
                 return Some(why);
             }
         }
@@ -950,6 +964,9 @@ impl Scan<'_> {
 
     /// `text` with the first known variable replaced by each of its values.
     fn expand_once(&self, text: &str) -> Option<Vec<String>> {
+        if !text.contains('$') {
+            return None;
+        }
         for (name, _) in &self.vars {
             for written in [format!("${{{name}}}"), format!("${name}")] {
                 let Some(at) = text.find(&written) else {
@@ -1248,135 +1265,167 @@ fn after_variable(form: &str) -> Option<&str> {
 
 /// `command` with each `$( … )`, `` ` … ` ``, `<( … )` and `>( … )` replaced
 /// by a variable (`$__SUB`), quotes respected as in
-/// [`substitutions`](crate::oscar_self::substitutions).
-fn without_substitutions(command: &str) -> String {
+/// [`substitutions`](crate::oscar_self::substitutions). `captured` as for
+/// [`store_read`].
+fn without_substitutions(command: &str, captured: bool) -> String {
     let chars: Vec<char> = command.chars().collect();
     let mut out = String::with_capacity(command.len());
     let mut i = 0usize;
-    let mut single = false;
-    let mut double = false;
-    while i < chars.len() {
-        let c = chars[i];
-        if single {
-            out.push(c);
-            single = c != '\'';
-            i += 1;
+    for span in crate::substitution_spans(command, captured) {
+        // One inside another is replaced with it.
+        if span.start < i {
             continue;
         }
-        match c {
-            '\\' => {
-                out.push(c);
-                if let Some(&next) = chars.get(i + 1) {
-                    out.push(next);
-                }
-                i += 2;
-            }
-            '"' => {
-                double = !double;
-                out.push(c);
-                i += 1;
-            }
-            '\'' if !double => {
-                single = true;
-                out.push(c);
-                i += 1;
-            }
-            '`' => {
-                let mut j = i + 1;
-                while j < chars.len() && chars[j] != '`' {
-                    if chars[j] == '\\' {
-                        j += 1;
-                    }
-                    j += 1;
-                }
-                out.push_str("$__SUB");
-                i = j + 1;
-            }
-            '$' | '<' | '>' if chars.get(i + 1) == Some(&'(') => {
-                let mut depth = 1usize;
-                let mut j = i + 2;
-                let mut quote: Option<char> = None;
-                while j < chars.len() {
-                    let d = chars[j];
-                    match quote {
-                        Some(q) if d == q => quote = None,
-                        Some(_) => {}
-                        None => match d {
-                            '\'' | '"' => quote = Some(d),
-                            '\\' => j += 1,
-                            '(' => depth += 1,
-                            ')' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        },
-                    }
-                    j += 1;
-                }
-                out.push_str("$__SUB");
-                i = j + 1;
-            }
-            _ => {
-                out.push(c);
-                i += 1;
-            }
-        }
+        out.extend(&chars[i..span.start.min(chars.len())]);
+        out.push_str("$__SUB");
+        i = span.end.min(chars.len());
     }
+    out.extend(&chars[i..]);
     out
 }
 
 /// Brace expansion (`{a,b}`), as many forms as [`MAX_FORMS`]. `${…}` is a
 /// variable, not a brace.
+///
+/// The forms come in the order the shell writes them (the list furthest
+/// to the right changes fastest), so the first [`MAX_FORMS`] differ only
+/// in the last few lists: those are expanded, and every list in front of
+/// them is written once, with its first form. A long text with many
+/// lists in it (code, JSON) is read through once, not once for every list.
 fn braces(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    for i in 0..chars.len() {
-        if chars[i] != '{' || (i > 0 && chars[i - 1] == '$') {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut commas = Vec::new();
-        let mut close = None;
-        for (j, &c) in chars.iter().enumerate().skip(i) {
+    if !text.contains('{') {
+        return vec![text.to_string()];
+    }
+    Braces::new(text).forms(0, text.chars().count(), 0)
+}
+
+/// How deep lists in braces inside lists in braces are expanded; deeper
+/// ones are left as they are written.
+const MAX_BRACE_DEPTH: usize = 32;
+
+/// A text and the lists in braces in it.
+struct Braces {
+    chars: Vec<char>,
+    /// For each `{` that opens a list (it closes, it has commas of its
+    /// own, no `$` stands in front of it): where it closes, and where its
+    /// commas are. `None` for every other character.
+    lists: Vec<Option<(usize, Vec<usize>)>>,
+}
+
+impl Braces {
+    fn new(text: &str) -> Self {
+        let chars: Vec<char> = text.chars().collect();
+        let mut lists: Vec<Option<(usize, Vec<usize>)>> = vec![None; chars.len()];
+        // The braces that are open, each with its commas so far.
+        let mut open: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (at, &c) in chars.iter().enumerate() {
             match c {
-                '{' => depth += 1,
+                '{' => open.push((at, Vec::new())),
                 '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = Some(j);
-                        break;
+                    if let Some((start, commas)) = open.pop()
+                        && !commas.is_empty()
+                        && !(start > 0 && chars[start - 1] == '$')
+                    {
+                        lists[start] = Some((at, commas));
                     }
                 }
-                ',' if depth == 1 => commas.push(j),
+                ',' => {
+                    if let Some((_, commas)) = open.last_mut() {
+                        commas.push(at);
+                    }
+                }
                 _ => {}
             }
         }
-        let Some(close) = close else {
-            continue;
-        };
-        if commas.is_empty() {
-            continue;
-        }
-        let prefix: String = chars[..i].iter().collect();
-        let suffix: String = chars[close + 1..].iter().collect();
-        let mut bounds = vec![i];
-        bounds.extend(commas);
-        bounds.push(close);
-        let mut out = Vec::new();
-        for pair in bounds.windows(2) {
-            let alternative: String = chars[pair[0] + 1..pair[1]].iter().collect();
-            for form in braces(&format!("{prefix}{alternative}{suffix}")) {
-                if out.len() >= MAX_FORMS {
-                    return out;
+        Self { chars, lists }
+    }
+
+    /// The first form of `chars[from..to]`: each list replaced by the
+    /// first form of its first part.
+    fn first(&self, from: usize, to: usize, out: &mut String) {
+        // Where to go on after the part being written, and up to where.
+        let mut later: Vec<(usize, usize)> = Vec::new();
+        let (mut at, mut to) = (from, to);
+        loop {
+            while at < to {
+                match &self.lists[at] {
+                    Some((close, commas)) if later.len() < MAX_BRACE_DEPTH => {
+                        later.push((close + 1, to));
+                        to = commas[0];
+                        at += 1;
+                    }
+                    _ => {
+                        out.push(self.chars[at]);
+                        at += 1;
+                    }
                 }
-                out.push(form);
+            }
+            match later.pop() {
+                Some(next) => (at, to) = next,
+                None => return,
             }
         }
-        return out;
     }
-    vec![text.to_string()]
+
+    /// The forms of `chars[from..to]`, at most [`MAX_FORMS`], in order.
+    fn forms(&self, from: usize, to: usize, depth: usize) -> Vec<String> {
+        if depth >= MAX_BRACE_DEPTH {
+            return vec![self.chars[from..to].iter().collect()];
+        }
+        // The lists of this text, not those inside them.
+        let mut lists = Vec::new();
+        let mut at = from;
+        while at < to {
+            match &self.lists[at] {
+                Some((close, _)) => {
+                    lists.push(at);
+                    at = close + 1;
+                }
+                None => at += 1,
+            }
+        }
+        // From the right, until there are forms enough: the forms of what
+        // stands from `end` on.
+        let mut tails = vec![String::new()];
+        let mut end = to;
+        while tails.len() < MAX_FORMS
+            && let Some(start) = lists.pop()
+        {
+            let Some((close, commas)) = &self.lists[start] else {
+                continue;
+            };
+            let between: String = self.chars[close + 1..end].iter().collect();
+            let mut bounds = vec![start];
+            bounds.extend(commas);
+            bounds.push(*close);
+            let mut parts: Vec<String> = Vec::new();
+            for pair in bounds.windows(2) {
+                if parts.len() >= MAX_FORMS {
+                    break;
+                }
+                parts.extend(self.forms(pair[0] + 1, pair[1], depth + 1));
+            }
+            let mut next = Vec::new();
+            'all: for part in &parts {
+                for tail in &tails {
+                    if next.len() >= MAX_FORMS {
+                        break 'all;
+                    }
+                    next.push(format!("{part}{between}{tail}"));
+                }
+            }
+            tails = next;
+            end = start;
+        }
+        // Every list in front of those changes only after more forms
+        // than are kept.
+        let mut head = String::new();
+        self.first(from, end, &mut head);
+        tails
+            .into_iter()
+            .map(|tail| format!("{head}{tail}"))
+            .collect()
+    }
 }
 
 /// A path for the approval prompt: control characters replaced, at most
@@ -1415,8 +1464,107 @@ mod tests {
         assert_eq!(clean_word("~/.hermes/.env)"), "~/.hermes/.env");
         assert_eq!(clean_word("f(x)"), "f(x)");
         assert_eq!(
-            without_substitutions("a $(b $(c) d) `e` <(f) 'x $(y)' \"$(z)\""),
+            without_substitutions("a $(b $(c) d) `e` <(f) 'x $(y)' \"$(z)\"", false),
             "a $__SUB $__SUB $__SUB 'x $(y)' \"$__SUB\""
+        );
+    }
+
+    /// Brace expansion as it was written first: the text is copied and
+    /// read again for every list in it. Kept to compare with.
+    fn braces_one_list_at_a_time(text: &str) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        for i in 0..chars.len() {
+            if chars[i] != '{' || (i > 0 && chars[i - 1] == '$') {
+                continue;
+            }
+            let mut depth = 0usize;
+            let mut commas = Vec::new();
+            let mut close = None;
+            for (j, &c) in chars.iter().enumerate().skip(i) {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(j);
+                            break;
+                        }
+                    }
+                    ',' if depth == 1 => commas.push(j),
+                    _ => {}
+                }
+            }
+            let Some(close) = close else {
+                continue;
+            };
+            if commas.is_empty() {
+                continue;
+            }
+            let prefix: String = chars[..i].iter().collect();
+            let suffix: String = chars[close + 1..].iter().collect();
+            let mut bounds = vec![i];
+            bounds.extend(commas);
+            bounds.push(close);
+            let mut out = Vec::new();
+            for pair in bounds.windows(2) {
+                let alternative: String = chars[pair[0] + 1..pair[1]].iter().collect();
+                for form in braces_one_list_at_a_time(&format!("{prefix}{alternative}{suffix}")) {
+                    if out.len() >= MAX_FORMS {
+                        return out;
+                    }
+                    out.push(form);
+                }
+            }
+            return out;
+        }
+        vec![text.to_string()]
+    }
+
+    /// The forms are the ones a list-by-list expansion gives, in the same
+    /// order, for every short text of braces, commas and names.
+    #[test]
+    fn braces_give_the_same_forms_read_once_as_list_by_list() {
+        let mut state = 0x0b5e_55ed_u64;
+        let mut next = move |n: usize| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n as u64) as usize
+        };
+        const PIECES: [&str; 12] = ["{", "{", "}", "}", ",", ",", "a", "b", "/", "$", ".x", "~"];
+        for _ in 0..20_000 {
+            let text: String = (0..1 + next(18))
+                .map(|_| PIECES[next(PIECES.len())])
+                .collect();
+            // A list right after one whose part ends in `$`: read list by
+            // list it was a variable (`a${c,d}`); the shell expands both.
+            if text.contains("$,") || text.contains("$}") {
+                continue;
+            }
+            assert_eq!(braces(&text), braces_one_list_at_a_time(&text), "{text:?}");
+        }
+        assert_eq!(braces("{a$,b}{c,d}"), vec!["a$c", "a$d", "bc", "bd"]);
+    }
+
+    /// Code or JSON in one word has a list in braces every few characters:
+    /// it is read through once.
+    #[test]
+    fn braces_in_a_long_text_are_expanded_quickly() {
+        let text = "fn f() { g(a, b); } let x = {\"k\": [1, 2], \"v\": {\"a\": 1, \"b\": 2}};\n"
+            .repeat(2000);
+        let start = std::time::Instant::now();
+        let forms = braces(&text);
+        assert_eq!(forms.len(), MAX_FORMS);
+        // Every list but the last few is written with its first part.
+        assert!(
+            forms
+                .iter()
+                .all(|form| form.starts_with("fn f()  g(a let x = \"k\": [1;\n"))
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
         );
     }
 

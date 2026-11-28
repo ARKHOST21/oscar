@@ -7,13 +7,13 @@ provider  = "opencode-go"
 model     = "deepseek-v4.1-flash"
 base_url  = ""                      # optional override
 workspace = "/path/to/project"      # empty: the directory you start oscar in
-approve   = "auto"                  # auto | ask | smart | never; manual = ask, off = auto (dangerous commands always ask)
+approve   = "auto"                  # auto | ask | smart | never; manual = ask, off = auto (dangerous commands ask a person in every mode)
 sandbox   = "host"                  # host | workspace | docker | ssh
 # Approvals (see approvals-and-sandbox.md):
 # allow = ["git status", "cargo test *", "web_fetch"]   # run without asking (never dangerous ones)
 # deny = ["git push", "mcp_github_delete_*"]            # always refused
 # approval_model = "glm-4.5-flash"  # the reviewer for approve = "smart" (provider:model works); default aux_model, then the provider's cheap model
-# approval_timeout = "300"          # seconds the chats and the terminal wait for an answer
+# approval_timeout = "300"          # seconds an approval waits for its answer (unset: 5 min in chats, 30 min in the terminal)
 # unattended_approve = "never"      # never | auto | smart: cron jobs, board worker, API server, webhooks
 # Helpers (`task`, see tools.md):
 # helper_model = "cheap-model"      # helpers' default model (helper_provider for another provider)
@@ -664,6 +664,7 @@ the file) and is described in full on the page linked.
 | `discord_message_content` (`DISCORD_MESSAGE_CONTENT`) | `false`: do not ask for the Message Content intent (direct messages and mentions still work; free-response channels need it) |
 | `discord_upload_limit_mb` (`DISCORD_UPLOAD_LIMIT_MB`) | the largest upload the server takes (default 10; 50 or 100 with boosts) |
 | `matrix_max_media_mb` (`MATRIX_MAX_MEDIA_MB`) | the largest file taken from a Matrix room (default 100) ([matrix](matrix-gateway.md#group-rooms)) |
+| `matrix_request_timeout` (`MATRIX_REQUEST_TIMEOUT`) | seconds the Matrix homeserver gets to answer one request (default 30, 1-600) ([matrix](matrix-gateway.md#when-the-homeserver-does-not-answer)) |
 | `discord_home_channel` (`DISCORD_HOME_CHANNEL`) | where a job's result or a message goes when only `discord` is named (also `matrix_home_channel`, `telegram_home_channel`) |
 | `discord_progress` (`DISCORD_PROGRESS`) | `off`, `new`, `all`, `verbose`: tool activity in Discord (over `progress`; also `matrix_progress`, `telegram_progress`) |
 | `matrix_reactions` (`MATRIX_REACTIONS`) | `false`: no 👀/✅ marks in Matrix (default on; also `telegram_reactions`, `discord_reactions`) |

@@ -819,6 +819,9 @@ pub struct App {
     /// The approval box takes an instruction instead of a choice (`i`):
     /// what is typed so far.
     pub approval_note: Option<String>,
+    /// What every approval box says about its time limit ("⏳ 30 min to
+    /// answer, then it counts as denied"); `None`: nothing.
+    pub approval_wait: Option<String>,
     /// Rows the open question box (an approval, a question, a secret
     /// prompt: one at a time) is scrolled down from the top of what it asks
     /// (the command, the question, the help text), when that is taller than

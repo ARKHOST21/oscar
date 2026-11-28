@@ -5,6 +5,11 @@
 //! answered, done, and clear on leaving, in that order. Without Herdr, with
 //! `terminal_status = off`, or into a pipe, nothing is reported;
 //! `terminal_status = on` reports in any terminal.
+//!
+//! On the same pseudo-terminal, approvals in the terminal: the prompt says
+//! its time limit, an unanswered one is refused and said (the full-screen
+//! chat closes its box), and a dangerous command can be allowed for the
+//! session in the line chat.
 
 #![cfg(target_os = "linux")]
 
@@ -34,6 +39,10 @@ fn model() -> String {
             _ if last_user(body).contains("make it") => json!({"tool_calls":[{"index":0,
                 "id": format!("m{}", messages.len()),
                 "function":{"name":"bash","arguments":"{\"command\":\"mkdir made-dir\"}"}}]}),
+            // A dangerous command (a recursive delete).
+            _ if last_user(body).contains("wipe it") => json!({"tool_calls":[{"index":0,
+                "id": format!("m{}", messages.len()),
+                "function":{"name":"bash","arguments":"{\"command\":\"rm -rf made-dir\"}"}}]}),
             _ => json!({"content": format!("echo: {}", last_user(body))}),
         }
     })
@@ -441,5 +450,344 @@ fn nothing_is_reported_outside_herdr_when_off_or_into_a_pipe_and_on_reports_anyw
         !stdout.contains(OSC) && !stderr.contains(OSC),
         "{stdout:?} {stderr:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- approvals in the terminal: the time limit and the session grant -------
+
+/// The line chat's prompt says how long there is to answer (half an hour
+/// unless set); when nobody answers the call is refused, said in the
+/// terminal, and the turn goes on.
+#[test]
+fn the_line_chat_says_the_time_limit_and_says_when_it_ran_out() {
+    let dir = fresh_dir("approval-line-limit");
+    let model = model();
+    // Unset: half an hour.
+    let (mut screen, mut child) = start(&dir, &model, &[], &["--line", "chat"]);
+    screen.wait_for("you ›");
+    screen.typed("make it");
+    screen.send(b"\r");
+    screen.wait_for("? allow bash");
+    screen.wait_for("⏳ 30 min to answer, then it counts as denied");
+    screen.send(b"n\r");
+    screen.wait_for("tool said: finished");
+    screen.wait_for("you ›");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
+    assert!(!dir.join("ws/made-dir").exists(), "denied");
+
+    // Five seconds, and nobody answers.
+    let (mut screen, mut child) = start(
+        &dir,
+        &model,
+        &[("OSCAR_APPROVAL_TIMEOUT", "5")],
+        &["--line", "chat"],
+    );
+    screen.wait_for("you ›");
+    screen.typed("make it");
+    screen.send(b"\r");
+    screen.wait_for("? allow bash");
+    screen.wait_for("⏳ 5 s to answer, then it counts as denied");
+    screen.wait_for("⌛ No answer within 5 s: bash was not run.");
+    screen.wait_for("tool said: finished");
+    assert!(!dir.join("ws/made-dir").exists(), "it was not run");
+    screen.wait_for("you ›");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The full-screen chat's approval box says the limit, and closes when it
+/// ran out: the notice says so and the next message is typed as usual.
+#[test]
+fn the_full_screen_chat_closes_an_approval_nobody_answered() {
+    let dir = fresh_dir("approval-tui-limit");
+    let model = model();
+    let (mut screen, mut child) =
+        start(&dir, &model, &[("OSCAR_APPROVAL_TIMEOUT", "5")], &["chat"]);
+    screen.wait_for("Ask Oscar anything");
+    screen.typed("make it");
+    screen.send(b"\r");
+    screen.wait_for("answer the approval above");
+    screen.wait_for("⏳ 5 s to answer, then it counts as denied.");
+    // The notice (the screen is redrawn cell by cell, so the record has
+    // it in pieces).
+    screen.wait_for("⌛ No answer within");
+    screen.wait_for("bash was not run.");
+    assert!(!dir.join("ws/made-dir").exists(), "it was not run");
+    // The box is gone: what is typed now is a message, not an answer to it.
+    std::thread::sleep(Duration::from_millis(1500));
+    screen.typed("hello there");
+    screen.send(b"\r");
+    screen.wait_for("echo: hello there");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A dangerous command in the line chat: `s` is offered and says what it
+/// covers, and the same command then runs again without asking.
+#[test]
+fn the_line_chat_allows_a_dangerous_command_for_the_session() {
+    let dir = fresh_dir("approval-line-session");
+    let model = model();
+    let (mut screen, mut child) = start(&dir, &model, &[], &["--line", "chat"]);
+    screen.wait_for("you ›");
+    let made = dir.join("ws/made-dir");
+    std::fs::create_dir_all(&made).unwrap();
+    screen.typed("wipe it");
+    screen.send(b"\r");
+    screen.wait_for("? allow bash");
+    screen.wait_for("dangerous: recursive delete — a human must approve");
+    // What `s` covers, with the folder it is for.
+    screen.wait_for(&format!(
+        "s = allow this exact dangerous command in {} for the rest of the session: it then \
+         runs again without asking",
+        dir.join("ws").display()
+    ));
+    assert!(made.exists(), "nothing ran before the answer");
+    screen.send(b"s\r");
+    screen.wait_for("tool said: finished");
+    assert!(!made.exists());
+    screen.wait_for("you ›");
+    // Again: it runs without a second question.
+    std::fs::create_dir_all(&made).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    screen.typed("wipe it again");
+    screen.send(b"\r");
+    // Nobody answers anything this time: it runs on the grant, on record.
+    let audit =
+        || std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap_or_default();
+    let deadline = Instant::now() + WAIT;
+    while made.exists() || !audit().contains("\"session_approved\"") {
+        assert!(
+            Instant::now() < deadline,
+            "it did not run again on the grant:\n{}\n{}",
+            audit(),
+            screen.text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let audit = audit();
+    assert_eq!(
+        audit.matches("\"event\":\"approved\"").count(),
+        1,
+        "asked once: {audit}"
+    );
+    assert_eq!(
+        audit.matches("\"event\":\"session_approved\"").count(),
+        1,
+        "{audit}"
+    );
+    screen.wait_for("you ›");
+    // The grant does not outlive the mode: with approvals at `never` the
+    // same command is refused.
+    std::fs::create_dir_all(&made).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    screen.typed("/approvals never");
+    screen.send(b"\r");
+    screen.wait_for("approvals never for this session");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.typed("wipe it a third time");
+    screen.send(b"\r");
+    screen.wait_for("[approve:never] refused bash");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(made.exists(), "refused in never mode: {}", screen.text());
+    let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap();
+    assert_eq!(
+        audit.matches("\"event\":\"session_approved\"").count(),
+        1,
+        "{audit}"
+    );
+    screen.wait_for("you ›");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `oscar run` has no line reader of its own, so a prompt that ran out
+/// would leave a read behind that takes the next line typed: there the
+/// wait has a limit only when `approval_timeout` is set. Unset, the prompt
+/// names none and waits, as before.
+#[test]
+fn oscar_run_waits_for_its_answer_unless_a_limit_is_set() {
+    let dir = fresh_dir("approval-run-no-limit");
+    let model = model();
+    let (mut screen, mut child) = start(&dir, &model, &[], &["run", "make it"]);
+    screen.wait_for("? allow bash");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !screen
+            .text()
+            .contains("to answer, then it counts as denied"),
+        "no limit is named where none applies:\n{}",
+        screen.text()
+    );
+    screen.send(b"y\r");
+    wait_exit(&mut child, &screen);
+    assert!(dir.join("ws/made-dir").exists(), "approved: it ran");
+
+    // Set: the prompt says it.
+    let (mut screen, mut child) = start(
+        &dir,
+        &model,
+        &[("OSCAR_APPROVAL_TIMEOUT", "600")],
+        &["run", "make it"],
+    );
+    screen.wait_for("? allow bash");
+    screen.wait_for("⏳ 10 min to answer, then it counts as denied");
+    screen.send(b"n\r");
+    wait_end(&mut child, &screen);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "go" hands `git clean -fdx` to a helper in a worktree of its own;
+/// "again" runs the same words in the checkout itself.
+fn worktree_model() -> String {
+    scripted(|body| {
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        let helper = messages.iter().any(|m| {
+            m["role"] == "system"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("You are a helper handling one delegated task"))
+        });
+        let since_asked = messages
+            .iter()
+            .rev()
+            .take_while(|m| m["role"] != "user")
+            .filter(|m| m["role"] == "tool")
+            .count();
+        let clean = || {
+            json!({"tool_calls":[{"index":0, "id": format!("c{}", messages.len()),
+                "function":{"name":"bash","arguments":"{\"command\":\"git clean -fdx\"}"}}]})
+        };
+        if helper {
+            return if messages.iter().any(|m| m["role"] == "tool") {
+                json!({"content": "helper done"})
+            } else {
+                clean()
+            };
+        }
+        let asked = last_user(body);
+        match (asked.contains("again"), asked.contains("go"), since_asked) {
+            (true, _, 0) => clean(),
+            (true, _, _) => json!({"content": "main cleaned"}),
+            (false, true, 0) => json!({"tool_calls":[{"index":0,
+                "id": format!("t{}", messages.len()),
+                "function":{"name":"task",
+                    "arguments":"{\"task\":\"tidy the tree\",\"worktree\":true}"}}]}),
+            (false, true, _) => json!({"content": "delegated"}),
+            _ => json!({"content": format!("echo: {asked}")}),
+        }
+    })
+}
+
+/// A dangerous command a helper was allowed "for this session" in its own
+/// worktree is not allowed in the checkout: the same words there ask again
+/// (they would delete other files), and the prompt names the folder.
+#[test]
+fn a_grant_given_in_a_helpers_worktree_does_not_cover_the_checkout() {
+    let dir = fresh_dir("approval-worktree");
+    let ws = dir.join("ws");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&ws)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {done:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(ws.join("tracked.txt"), "x\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    let precious = ws.join("precious-notes.txt");
+    std::fs::write(&precious, "untracked work\n").unwrap();
+
+    let model = worktree_model();
+    let (mut screen, mut child) = start(&dir, &model, &[], &["--line", "chat"]);
+    let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    // Answer the prompts until `until` shows: `s` for the helper's
+    // `git clean -fdx` when `grant`, `n` for it otherwise, `y` for the rest.
+    // How often the clean was asked about.
+    // Prompts answered so far (one may be up before the first look).
+    let answered = std::cell::Cell::new(0usize);
+    let answer = |screen: &mut Screen, until: &str, grant: bool| -> usize {
+        let (mut seen, mut cleans) = (answered.get(), 0);
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !squeeze(&screen.text()).contains(&squeeze(until)) {
+            assert!(
+                Instant::now() < deadline,
+                "{until} never showed:\n{}",
+                screen.text()
+            );
+            let text = squeeze(&screen.text());
+            let now = text.matches("?allow").count();
+            if now > seen {
+                std::thread::sleep(Duration::from_millis(500));
+                let text = squeeze(&screen.text());
+                let tail = &text[text.rfind("?allow").unwrap()..];
+                seen = text.matches("?allow").count();
+                answered.set(seen);
+                if tail.contains("gitclean-fdx") {
+                    cleans += 1;
+                    if grant {
+                        // The grant names the folder it is for: the
+                        // helper's worktree, not the checkout.
+                        assert!(tail.contains("thisexactdangerouscommandin"), "{tail}");
+                        assert!(
+                            !tail.contains(&squeeze(&format!(
+                                "command in {} for the rest",
+                                ws.display()
+                            ))),
+                            "{tail}"
+                        );
+                        screen.send(b"s\r");
+                    } else {
+                        screen.send(b"n\r");
+                    }
+                } else {
+                    screen.send(b"y\r");
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        cleans
+    };
+    screen.wait_for("you ›");
+    screen.typed("go");
+    screen.send(b"\r");
+    assert_eq!(
+        answer(&mut screen, "delegated", true),
+        1,
+        "{}",
+        screen.text()
+    );
+    screen.wait_for("you ›");
+    assert!(
+        precious.exists(),
+        "the helper cleaned its own worktree only"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    screen.typed("again");
+    screen.send(b"\r");
+    let asked = answer(&mut screen, "main cleaned", false);
+    assert_eq!(asked, 1, "the checkout asks for itself:\n{}", screen.text());
+    assert!(
+        precious.exists(),
+        "untracked work in the checkout was deleted on a grant given for the helper's worktree"
+    );
+    screen.wait_for("you ›");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
     let _ = std::fs::remove_dir_all(&dir);
 }

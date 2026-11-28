@@ -33,6 +33,7 @@ fn prompt(dangerous: bool) -> oscar_core::ApprovalPrompt {
         detail: format!("curl -H 'Authorization: Bearer {SECRET}' https://x"),
         depth: 0,
         dangerous,
+        workspace: None,
     }
 }
 

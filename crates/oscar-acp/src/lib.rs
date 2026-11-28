@@ -418,6 +418,9 @@ impl Client {
         };
         let mut options =
             vec![json!({"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"})];
+        // Never for a dangerous command: the protocol has no kind for "this
+        // session" (the option goes out as `allow_always`), and an editor
+        // may remember such an answer for good on its side.
         if offer_session && !prompt.dangerous {
             options.push(
                 json!({"optionId": "allow_session", "name": "Allow for this session", "kind": "allow_always"}),

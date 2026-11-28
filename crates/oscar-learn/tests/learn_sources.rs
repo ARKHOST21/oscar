@@ -262,10 +262,11 @@ fn proposal_files_stay_under_references() {
     }
 }
 
-/// `/learn` next to a bundled skill of the same name: a skill of its own
-/// name, flagged, its description saying what it adds to.
+/// `/learn` next to a bundled skill: what was learned (a whole skill) stays
+/// a skill of its own, flagged, and accepting it adds it beside the bundled
+/// one.
 #[test]
-fn learning_next_to_a_bundled_skill_flags_it_and_keeps_it_apart() {
+fn learning_next_to_a_bundled_skill_waits_as_a_skill_of_its_own() {
     let dir = tmp("learn-bundled");
     let built_in = dir.join("bundled/himalaya");
     std::fs::create_dir_all(&built_in).unwrap();
@@ -275,16 +276,16 @@ fn learning_next_to_a_bundled_skill_flags_it_and_keeps_it_apart() {
     )
     .unwrap();
     let lib = Library::with_bundled(dir.join("bundled"), dir.join("skills"));
-    let learned = learn::Learned {
+    let mut learned = learn::Learned {
         name: "himalaya".into(),
         description: "Read, search, and send IMAP/SMTP email from the CLI.".into(),
-        body: "## When to Use\n\n- searching another account\n".into(),
+        body: "## Another account\n\n- `-a work` before the query\n".into(),
         references: Vec::new(),
         notes: Vec::new(),
         usage: Default::default(),
     };
     let proposal = learn::to_proposal(&learned, &lib, "notes");
-    assert!(matches!(proposal.kind, Kind::Create));
+    assert!(matches!(proposal.kind, Kind::Create), "{:?}", proposal.kind);
     assert_ne!(proposal.name, "himalaya");
     assert_eq!(proposal.overlaps.as_deref(), Some("himalaya"));
     assert!(
@@ -292,6 +293,32 @@ fn learning_next_to_a_bundled_skill_flags_it_and_keeps_it_apart() {
         "{}",
         proposal.description
     );
-    oscar_learn::apply(&proposal, &lib).expect("accepted next to the bundled one");
+    assert!(
+        proposal
+            .rationale
+            .starts_with("Close to the read-only skill `himalaya`")
+    );
+
+    // With reference files: a skill of its own, flagged.
+    learned.references = vec![oscar_learn::ProposalFile {
+        path: "references/flags.md".into(),
+        content: "- `-m`".into(),
+    }];
+    let proposal = learn::to_proposal(&learned, &lib, "notes");
+    assert!(matches!(proposal.kind, Kind::Create));
+    assert_ne!(proposal.name, "himalaya");
+    assert_eq!(proposal.overlaps.as_deref(), Some("himalaya"));
+    // Accepted, the first one is a skill beside the bundled one.
+    let first = learn::to_proposal(
+        &learn::Learned {
+            references: Vec::new(),
+            ..learned.clone()
+        },
+        &lib,
+        "notes",
+    );
+    oscar_learn::apply(&first, &lib).expect("accepted beside the bundled one");
+    assert!(lib.get(&first.name).is_ok());
+    assert!(lib.notes("himalaya").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

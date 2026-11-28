@@ -111,15 +111,13 @@ fn bundled(dir: &std::path::Path, name: &str, description: &str) {
     .unwrap();
 }
 
-/// The duplicate check aims only at skills Oscar may change: a near-duplicate
-/// of a built-in skill is a new skill that waits for the user, saying so; a
-/// changeable one still gets the text when a built-in one is closer; a
-/// locked one stops it.
+/// A lesson merely close to a read-only (built-in) skill, under a name of
+/// its own, is a new skill that waits for the user, flagged; a changeable
+/// skill of the user's still gets the text when the built-in one is closer.
 #[test]
-fn a_near_duplicate_oscar_may_not_change_is_never_patched() {
+fn a_lesson_merely_close_to_a_built_in_skill_waits_as_a_skill_of_its_own() {
     let dir = tmp("dupe-readonly");
     let (built_in, user) = (dir.join("bundled"), dir.join("skills"));
-    // The same words as the review's skill: as close as can be.
     bundled(
         &built_in,
         "runbook-production",
@@ -135,12 +133,17 @@ fn a_near_duplicate_oscar_may_not_change_is_never_patched() {
         ))
         .unwrap()
     };
-
-    // Only the built-in skill is close: a separate skill, flagged.
     let proposal = to_proposal(&review(), &lib).expect("proposal");
     assert!(matches!(proposal.kind, Kind::Create), "{:?}", proposal.kind);
     assert_eq!(proposal.name, "deploy-runbook-production");
     assert_eq!(proposal.overlaps.as_deref(), Some("runbook-production"));
+    assert!(
+        proposal
+            .description
+            .starts_with("More on runbook-production:"),
+        "{}",
+        proposal.description
+    );
     assert!(
         proposal.rationale.starts_with(
             "Close to the read-only skill `runbook-production` (Run the deploy checklist for \
@@ -149,17 +152,10 @@ fn a_near_duplicate_oscar_may_not_change_is_never_patched() {
         "{}",
         proposal.rationale
     );
-    assert!(proposal.rationale.ends_with("recurring deploy procedure"));
-    // Kept with the proposal, and read back.
-    let store = ProposalStore::new(dir.join("proposals"));
-    store.save(&proposal).unwrap();
-    assert_eq!(
-        store.load(&proposal.id).unwrap().overlaps.as_deref(),
-        Some("runbook-production")
-    );
+    assert!(lib.notes("runbook-production").is_none());
 
     // A skill of the user's folder close enough (if less close than the
-    // built-in one) gets the text.
+    // built-in one) gets the text instead.
     lib.create(&skill(
         "deploy-runbook",
         "Run the deploy checklist for staging.",
@@ -171,16 +167,14 @@ fn a_near_duplicate_oscar_may_not_change_is_never_patched() {
     assert!(matches!(proposal.kind, Kind::Patch { .. }));
     assert_eq!(proposal.name, "deploy-runbook");
     assert!(proposal.body.contains("staging deploys") && proposal.body.contains("drain first"));
-    assert_eq!(proposal.overlaps, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A lesson named after a built-in skill (the model meant to extend it) is a
-/// new skill under a name of its own, its description saying what it adds
-/// to, and accepting it works; the list the review reads marks read-only
-/// skills.
+/// A lesson named after a built-in skill, or extending one, is notes on it;
+/// accepting them keeps them beside the skill, which stays as it is, and
+/// they load with it. The review's list marks read-only and locked skills.
 #[test]
-fn a_lesson_named_after_a_built_in_skill_gets_a_name_of_its_own() {
+fn a_lesson_about_a_built_in_skill_is_kept_as_notes_that_load_with_it() {
     let dir = tmp("dupe-same-name");
     let (built_in, user) = (dir.join("bundled"), dir.join("skills"));
     bundled(
@@ -189,6 +183,7 @@ fn a_lesson_named_after_a_built_in_skill_gets_a_name_of_its_own() {
         "Read, search, and send IMAP/SMTP email from the CLI.",
     );
     let lib = Library::with_bundled(&built_in, &user);
+    let shipped = lib.get("himalaya").unwrap().body;
     let review = parse(&review_json(
         (5, 4, 5, 4),
         "himalaya",
@@ -197,27 +192,63 @@ fn a_lesson_named_after_a_built_in_skill_gets_a_name_of_its_own() {
     ))
     .unwrap();
     let proposal = to_proposal(&review, &lib).expect("proposal");
-    assert!(matches!(proposal.kind, Kind::Create));
-    assert_eq!(proposal.name, "himalaya-notes");
-    assert_eq!(proposal.overlaps.as_deref(), Some("himalaya"));
+    assert!(
+        matches!(proposal.kind, Kind::Notes { .. }),
+        "{:?}",
+        proposal.kind
+    );
+    assert_eq!(proposal.name, "himalaya");
+    assert_eq!(proposal.description, "Account and folder selection");
+
+    apply(&proposal, &lib).expect("accepted");
+    assert_eq!(
+        lib.get("himalaya").unwrap().body,
+        shipped,
+        "the skill is untouched"
+    );
+    let loaded = lib.get_enabled("himalaya").unwrap().body;
+    assert!(loaded.contains("## Local notes"), "{loaded}");
+    assert!(loaded.contains("-a and -f go before the query"), "{loaded}");
+    assert!(
+        lib.list()
+            .unwrap()
+            .iter()
+            .all(|s| s.name != "himalaya-notes")
+    );
+
+    // Extending it by name: notes as well, with a support file folded in.
+    let extending = parse(
+        r###"{"scores":{"reusability":5,"generality":4,"verifiability":5,"novelty":4},"skill":{"name":"mail-searching","description":"Search mail by sender.","body":"## Searching\n\n- `envelope search from x`\n","extends":"himalaya","file":{"path":"references/queries.md","content":"- `after 2026-11-01`"}},"rationale":"recurring"}"###,
+    )
+    .unwrap();
+    let proposal = to_proposal(&extending, &lib).expect("proposal");
+    assert!(matches!(proposal.kind, Kind::Notes { .. }));
+    assert_eq!(proposal.name, "himalaya");
     assert!(
         proposal
-            .description
-            .starts_with("More on himalaya: Read, search"),
+            .body
+            .contains("### queries\n\n- `after 2026-11-01`"),
         "{}",
-        proposal.description
+        proposal.body
     );
-    assert!(proposal.description.chars().count() <= oscar_skills::DESCRIPTION_MAX);
-    // Accepting it works (the old proposal, named `himalaya`, never could).
-    let path = apply(&proposal, &lib).expect("accepted");
-    assert!(path.starts_with(&user), "{}", path.display());
-    assert!(lib.get("himalaya-notes").is_ok());
-    // A second one does not take that name either.
-    let again = to_proposal(&review, &lib).expect("proposal");
-    assert!(matches!(again.kind, Kind::Patch { .. }), "{:?}", again.kind);
-    assert_eq!(again.name, "himalaya-notes", "the notes now get the text");
+    assert!(proposal.files.is_empty());
 
-    // The review's list marks what Oscar may not change.
+    // The review's list.
+    lib.create(&skill(
+        "my-mail",
+        "Mail habits of mine.",
+        "# Mine\n\n## When to Use\n- mail\n",
+        Origin::User,
+    ))
+    .unwrap();
+    lib.set_flags(
+        "my-mail",
+        oscar_skills::Flags {
+            locked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let index = oscar_learn::review::mark_read_only(&lib, &lib.index().unwrap());
     assert!(
         index.contains(
@@ -226,51 +257,9 @@ fn a_lesson_named_after_a_built_in_skill_gets_a_name_of_its_own() {
         "{index}"
     );
     assert!(
-        !index.contains(
-            "himalaya-notes: More on himalaya: Read, search, and send IMAP/SMTP email. [read-only]"
-        ),
+        index.contains("- my-mail: Mail habits of mine. [locked]"),
         "{index}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A skill of the user's with the very name the review gives (and another
-/// description) gets the text; a locked one stops it.
-#[test]
-fn a_lesson_named_like_a_skill_of_the_users_goes_to_that_skill() {
-    let dir = tmp("dupe-user-name");
-    let lib = Library::new(dir.join("skills"));
-    lib.create(&skill(
-        "deploy-runbook",
-        "Ship releases to every region in order.",
-        "# Deploy\n\n## When to Use\n- regional releases\n",
-        Origin::User,
-    ))
-    .unwrap();
-    let review = parse(&review_json(
-        (5, 4, 5, 3),
-        "deploy-runbook",
-        "Drain traffic before a database migration.",
-        "## Draining\n\n- drain first\n",
-    ))
-    .unwrap();
-    let proposal = to_proposal(&review, &lib).expect("proposal");
-    assert!(
-        matches!(proposal.kind, Kind::Patch { .. }),
-        "{:?}",
-        proposal.kind
-    );
-    assert_eq!(proposal.name, "deploy-runbook");
-    assert!(proposal.body.contains("regional releases") && proposal.body.contains("drain first"));
-    lib.set_flags(
-        "deploy-runbook",
-        oscar_skills::Flags {
-            locked: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert!(to_proposal(&review, &lib).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -435,8 +424,8 @@ fn patch_refuses_bundled_skills_and_locked_user_skills() {
     .unwrap();
     let lib = Library::with_bundled(&bundled, &user);
 
-    // A review never proposes a bundled name: its skill gets one of its own,
-    // and accepting it leaves the bundled skill as it was.
+    // A review never creates over a bundled skill: its lesson is notes kept
+    // beside it, and accepting them leaves the skill's text as it was.
     let review = parse(&review_json(
         (5, 5, 5, 5),
         "builtin",
@@ -445,16 +434,17 @@ fn patch_refuses_bundled_skills_and_locked_user_skills() {
     ))
     .unwrap();
     let proposal = to_proposal(&review, &lib).unwrap();
-    assert_eq!(proposal.name, "builtin-notes");
+    assert!(matches!(proposal.kind, Kind::Notes { .. }));
+    assert_eq!(proposal.name, "builtin");
     // And a create proposal under a bundled name, however made, is refused.
     let named_so = oscar_learn::Proposal {
-        name: "builtin".into(),
+        kind: Kind::Create,
         ..proposal.clone()
     };
     let err = apply(&named_so, &lib).unwrap_err();
     assert!(err.contains("bundled"), "{err}");
     apply(&proposal, &lib).unwrap();
-    assert!(lib.get("builtin-notes").is_ok());
+    assert!(lib.notes("builtin").is_some());
     assert_eq!(
         lib.get("builtin").unwrap().description,
         "Built-in behaviour for deploys."
@@ -671,4 +661,36 @@ fn a_locked_skill_is_never_extended_and_odd_files_are_dropped() {
     assert!(matches!(proposal.kind, Kind::Create));
     assert!(proposal.files.is_empty());
     assert!(!proposal.body.contains("passwd"));
+}
+
+/// A lesson that extends a skill of the user's goes into it, even when the
+/// reviewer named it after a bundled skill.
+#[test]
+fn a_lesson_that_extends_a_skill_of_yours_goes_there_whatever_its_name() {
+    let dir = tmp("extends-own-named-bundled");
+    let (built_in, user) = (dir.join("bundled"), dir.join("skills"));
+    bundled(&built_in, "himalaya", "Read and send mail from the CLI.");
+    let lib = Library::with_bundled(&built_in, &user);
+    lib.create(&skill(
+        "my-mail-setup",
+        "How mail is set up here.",
+        "# Mail setup\n\n## When to Use\n- mail here\n",
+        Origin::User,
+    ))
+    .unwrap();
+    let review = parse(&extending(
+        Some("my-mail-setup"),
+        "himalaya",
+        "## Accounts\n\n- `-a work` goes before the query",
+        None,
+    ))
+    .unwrap();
+    let proposal = to_proposal(&review, &lib).expect("a proposal");
+    assert!(
+        matches!(proposal.kind, Kind::Patch { .. }),
+        "{:?}",
+        proposal.kind
+    );
+    assert_eq!(proposal.name, "my-mail-setup");
+    let _ = std::fs::remove_dir_all(&*dir);
 }

@@ -2109,7 +2109,8 @@ async fn term_line(
 }
 
 /// After a turn with a goal standing: ask the judge; the next turn toward
-/// the goal, or `None` when it is reached, unclear or out of budget.
+/// the goal, or `None` when it is reached, unclear, blocked or out of
+/// budget.
 async fn goal_step(chat: &mut Line<'_>, agent: &ChatAgent) -> Option<String> {
     let text = chat.goal.as_ref()?.judged_text();
     chat.note("checking the goal…");
@@ -2145,6 +2146,13 @@ async fn goal_step(chat: &mut Line<'_>, agent: &ChatAgent) -> Option<String> {
     if verdict.unclear {
         goal.paused = true;
         chat.note("the goal check could not tell; goal paused, /goal resume carries on");
+        return None;
+    }
+    if verdict.blocked {
+        goal.paused = true;
+        chat.note(&format!(
+            "⏸ goal paused, it cannot go on without you{reason}; answer, then /goal resume carries on"
+        ));
         return None;
     }
     if let Some(why) = goal.over_budget() {

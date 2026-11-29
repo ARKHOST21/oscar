@@ -210,7 +210,8 @@ async fn session(
                     .map_err(|e| e.to_string())
             }
             Some(proxy) => {
-                let tcp = crate::proxy::tunnel(proxy.expose(), &url).await?;
+                let tcp =
+                    oscar_gateway::proxy::tunnel(proxy.expose(), "DISCORD_PROXY", &url).await?;
                 tokio_tungstenite::client_async_tls_with_config(url, tcp, None, Some(connector))
                     .await
                     .map_err(|e| e.to_string())

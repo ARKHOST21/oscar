@@ -1,5 +1,5 @@
 //! One bot token, one gateway: two gateways (two profiles, or a profile
-//! started twice) polling the same Telegram, Discord or Matrix token steal
+//! started twice) polling the same Telegram, Discord, Slack or Matrix token steal
 //! each other's messages and answer twice. Before a platform starts, its
 //! gateway takes a lock named after a hash of the token, in a folder every
 //! profile of the user shares; a second gateway finds it taken and leaves
@@ -103,11 +103,30 @@ pub fn claim(platform: &str, token: &str, home: &Path) -> Result<(), String> {
     }
 }
 
+/// Give back a lock this process took with [`claim_in`] (nothing when it
+/// holds none).
+pub fn release_in(dir: &Path, platform: &str, token: &str) {
+    let path = dir.join(file_name(platform, token));
+    let mut held = held().lock().unwrap_or_else(|e| e.into_inner());
+    // Closing the file ends the lock.
+    held.remove(&path);
+}
+
+/// [`release_in`] in the shared folder.
+pub fn release(platform: &str, token: &str) {
+    if let Some(dir) = default_dir() {
+        release_in(&dir, platform, token);
+    }
+}
+
 /// The variable holding `platform`'s token.
 pub fn token_var(platform: &str) -> Option<&'static str> {
     match platform {
         "telegram" => Some("TELEGRAM_BOT_TOKEN"),
         "discord" => Some("DISCORD_BOT_TOKEN"),
+        // Slack hands each event to one of the app's Socket Mode
+        // connections: two gateways on one app would each miss some.
+        "slack" => Some("SLACK_APP_TOKEN"),
         "matrix" => Some("MATRIX_ACCESS_TOKEN"),
         _ => None,
     }
@@ -150,6 +169,24 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_released_lock_can_be_taken_again() {
+        let dir = oscar_testkit::TempDir::new("oscar-lock-release");
+        let token = "xapp-1-A1-1-releasetoken";
+        claim_in(dir.path(), "slack", token, Path::new("/srv/a")).unwrap();
+        // Another process would be refused now; this one gives it back.
+        release_in(dir.path(), "slack", token);
+        let path = dir.path().join(file_name("slack", token));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(file.try_lock().is_ok(), "free after release");
+        drop(file);
+        release_in(dir.path(), "slack", "never-claimed");
+    }
 
     #[test]
     fn the_file_name_hides_the_token() {

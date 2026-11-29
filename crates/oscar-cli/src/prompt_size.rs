@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct PromptSizeArgs {
-    /// The surface whose tools count: cli, tui, matrix, telegram, discord,
+    /// The surface whose tools count: cli, tui, matrix, telegram, discord, slack,
     /// api, acp or cron.
     #[arg(long, default_value = "tui", value_name = "SURFACE")]
     surface: String,
@@ -143,7 +143,7 @@ fn tool_sizes(cfg: &Cfg, surface: toolsets::Surface) -> Result<Vec<Part>> {
 pub(crate) fn run(cfg: &Cfg, args: PromptSizeArgs) -> Result<()> {
     let surface = toolsets::Surface::parse(&args.surface).ok_or_else(|| {
         anyhow!(
-            "--surface takes cli, tui, matrix, telegram, discord, api, acp or cron (got `{}`)",
+            "--surface takes cli, tui, matrix, telegram, discord, slack, api, acp or cron (got `{}`)",
             args.surface
         )
     })?;

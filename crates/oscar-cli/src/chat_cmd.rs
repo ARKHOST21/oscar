@@ -1,5 +1,5 @@
-//! `oscar telegram …` and `oscar discord …`: check a bot token, and run the
-//! gateway for one platform through [`crate::gateway_cmd`] (which runs every
+//! `oscar telegram …`, `oscar discord …` and `oscar slack …`: check a bot
+//! token, and run the gateway for one platform through [`crate::gateway_cmd`] (which runs every
 //! platform through [`crate::chat_gateway`]).
 //!
 //! Settings come from the environment, then `credentials.env` (the tokens),
@@ -60,6 +60,30 @@ pub(crate) enum DiscordCmd {
     },
 }
 
+#[derive(Subcommand)]
+pub(crate) enum SlackCmd {
+    /// Check the bot token (and the app-level token Socket Mode needs) and
+    /// print the bot's identity.
+    Probe,
+    /// Wait for the first direct message to the bot and say who sent it;
+    /// with --add, put them on the allowed users.
+    Owner {
+        /// Seconds to wait.
+        #[arg(long, default_value_t = 120)]
+        wait: u64,
+        /// Add the sender to slack_allowed_users.
+        #[arg(long)]
+        add: bool,
+    },
+    /// Run the Slack gateway (Socket Mode; no public URL needed).
+    Serve {
+        /// Comma-separated Slack member ids (U…) allowed to talk to Oscar
+        /// (default: SLACK_ALLOWED_USERS).
+        #[arg(long)]
+        allowed: Option<String>,
+    },
+}
+
 /// Comma- or space-separated entries.
 pub(crate) fn list(raw: Option<String>) -> BTreeSet<String> {
     raw.unwrap_or_default()
@@ -102,6 +126,43 @@ pub(crate) fn telegram_users(raw: Option<String>) -> (BTreeSet<String>, BTreeSet
 pub(crate) fn discord_users(raw: Option<String>) -> (BTreeSet<String>, BTreeSet<String>) {
     // The same rule as Telegram: digits are ids, the rest are names.
     telegram_users(raw)
+}
+
+/// Slack's allowed users: member ids (`U…`, `W…`), upper-cased, a leading
+/// `@` dropped. Slack's display names are not unique, so only ids count.
+pub(crate) fn slack_users(raw: Option<String>) -> BTreeSet<String> {
+    list(raw)
+        .into_iter()
+        .map(|entry| entry.trim_start_matches('@').to_ascii_uppercase())
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// `slack_*` settings: where the bot answers in channels.
+pub(crate) fn slack_settings(lookup: &Lookup) -> oscar_slack::SlackSettings {
+    oscar_slack::SlackSettings {
+        require_mention: flag(lookup, "SLACK_REQUIRE_MENTION", true),
+        free_response_channels: list(lookup.get("SLACK_FREE_RESPONSE_CHANNELS")),
+        allowed_channels: list(lookup.get("SLACK_ALLOWED_CHANNELS")),
+        ignored_channels: list(lookup.get("SLACK_IGNORED_CHANNELS")),
+        auto_thread: flag(lookup, "SLACK_AUTO_THREAD", true),
+        no_thread_channels: list(lookup.get("SLACK_NO_THREAD_CHANNELS")),
+        rules: Default::default(),
+        // The gateway sets who is named; the owner listener names anyone.
+        named_users: None,
+    }
+}
+
+/// The Slack Web API client from `SLACK_BOT_TOKEN` (and `SLACK_APP_TOKEN`,
+/// `SLACK_API_URL`, `SLACK_PROXY`), with what to do when it is missing.
+pub(crate) fn slack_api(lookup: &Lookup) -> Result<oscar_slack::SlackApi> {
+    oscar_slack::SlackApi::from_lookup(&lookup.as_fn()).map_err(|e| match e {
+        oscar_slack::SlackError::Missing(_) => anyhow!(
+            "{e}: create a Slack app (docs/slack.md has a manifest), install it, and put its \
+             bot token (xoxb-…) there"
+        ),
+        other => anyhow!("{other}"),
+    })
 }
 
 pub(crate) fn telegram_settings(lookup: &Lookup) -> oscar_telegram::TelegramSettings {
@@ -385,6 +446,131 @@ pub(crate) async fn discord_owner(
     Ok(None)
 }
 
+/// The first direct message the Slack bot gets within `wait`: its sender.
+/// Listening opens a Socket Mode connection, and Slack shares an app's
+/// events between its connections: it takes the gateway's token lock first
+/// (refused while a gateway on this machine holds it) and gives it back.
+pub(crate) async fn slack_owner(
+    api: Arc<oscar_slack::SlackApi>,
+    lookup: &Lookup,
+    wait: std::time::Duration,
+) -> Result<Option<Owner>> {
+    let Some(token) = lookup.get("SLACK_APP_TOKEN") else {
+        anyhow::bail!(
+            "SLACK_APP_TOKEN is not set: Socket Mode needs the app-level token (xapp-…, with \
+             connections:write)"
+        );
+    };
+    let platform = oscar_slack::PLATFORM;
+    crate::token_lock::claim(platform, &token, lookup.home()).map_err(|e| {
+        anyhow!(
+            "{e}\nA running gateway would get half the messages: stop it first (`oscar gateway \
+             stop`), then try again."
+        )
+    })?;
+    let found = slack_listen(api, wait).await;
+    crate::token_lock::release(platform, &token);
+    found
+}
+
+async fn slack_listen(
+    api: Arc<oscar_slack::SlackApi>,
+    wait: std::time::Duration,
+) -> Result<Option<Owner>> {
+    use oscar_gateway::chat::Platform;
+    let me = api.auth_test().await.map_err(|e| anyhow!("{e}"))?;
+    let settings = oscar_slack::SlackSettings {
+        auto_thread: false,
+        ..Default::default()
+    };
+    let platform = oscar_slack::SlackPlatform::connect(api, me, settings);
+    let deadline = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(batch) = tokio::time::timeout(left, platform.next(None)).await else {
+            break;
+        };
+        let batch = batch.map_err(|e| anyhow!("{e}"))?;
+        if let Some(first) = batch.messages.into_iter().find(|m| m.direct) {
+            let id = first.inbound.sender.clone();
+            let name = first
+                .inbound
+                .meta
+                .sender_name
+                .clone()
+                .unwrap_or_else(|| id.clone());
+            // Closed (the connection stops taking events) before the lock
+            // is given back.
+            drop(platform);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            return Ok(Some(Owner { id, name }));
+        }
+    }
+    drop(platform);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    Ok(None)
+}
+
+pub(crate) async fn slack(cfg: &crate::Cfg, cmd: SlackCmd) -> Result<()> {
+    if let SlackCmd::Serve { allowed } = cmd {
+        let over = Overrides {
+            allowed,
+            ..Default::default()
+        };
+        return serve_one(cfg, Which::Slack, over).await;
+    }
+    let lookup = Lookup::load(&cfg.home);
+    let api = Arc::new(slack_api(&lookup)?);
+    let me = api.auth_test().await.map_err(|e| anyhow!("{e}"))?;
+    let all = flag(&lookup, "SLACK_ALLOW_ALL_USERS", false);
+    match cmd {
+        SlackCmd::Probe => {
+            println!(
+                "bot        {} (id {}, workspace {})",
+                me.name, me.user_id, me.team
+            );
+            println!("api        {}", api.base());
+            let socket = if !api.has_app_token() {
+                "FAILED: SLACK_APP_TOKEN is not set (an app-level token, xapp-…, with \
+                 connections:write)"
+                    .to_string()
+            } else {
+                match api.open_connection().await {
+                    // The URL carries a ticket: not printed.
+                    Ok(_) => "ok (the app-level token opens a connection)".to_string(),
+                    Err(e) => format!("FAILED: {e}"),
+                }
+            };
+            println!("socket     {socket}");
+            println!(
+                "allowed    {}",
+                shown(&slack_users(lookup.get("SLACK_ALLOWED_USERS")), all)
+            );
+            Ok(())
+        }
+        SlackCmd::Owner { wait, add } => {
+            eprintln!(
+                "send any direct message to {} in Slack (waiting up to {wait}s)…",
+                me.name
+            );
+            match slack_owner(api.clone(), &lookup, std::time::Duration::from_secs(wait)).await? {
+                None => anyhow::bail!("no direct message arrived in {wait}s"),
+                Some(owner) => {
+                    println!("first message from {} (id {})", owner.name, owner.id);
+                    if add {
+                        let list = add_allowed(&cfg.home, "slack_allowed_users", &owner.id)?;
+                        println!("allowed    {list}");
+                    } else {
+                        println!("add them with: oscar slack owner --add (or slack_allowed_users)");
+                    }
+                    Ok(())
+                }
+            }
+        }
+        SlackCmd::Serve { .. } => unreachable!("served above"),
+    }
+}
+
 /// Add Reactions (the 👀/✅ marks), View Channels, Send Messages, Attach
 /// Files (pictures, voice replies, documents), Read Message History,
 /// Create Public Threads (a thread per mention), Send Messages in Threads.
@@ -561,6 +747,56 @@ pub(crate) fn report(lookup: &Lookup) -> Vec<(String, String)> {
         )
     };
     lines.push(("discord".to_string(), discord));
+
+    let slack = if lookup.get("SLACK_BOT_TOKEN").is_none() {
+        "off: SLACK_BOT_TOKEN not set — create a Slack app (docs/slack.md), then \
+         `oscar slack serve`"
+            .to_string()
+    } else {
+        let users = slack_users(lookup.get("SLACK_ALLOWED_USERS"));
+        let all = flag(lookup, "SLACK_ALLOW_ALL_USERS", false);
+        let s = slack_settings(lookup);
+        let mut channels = if s.require_mention {
+            "channels: when mentioned".to_string()
+        } else {
+            "channels: every message".to_string()
+        };
+        if !s.free_response_channels.is_empty() {
+            channels.push_str(&format!(
+                "; free-response {}",
+                s.free_response_channels
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !s.allowed_channels.is_empty() {
+            channels.push_str(&format!(
+                "; only channels {}",
+                s.allowed_channels
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        format!(
+            "token set; app-level token {}; allowed users: {}; {channels}{}",
+            if lookup.get("SLACK_APP_TOKEN").is_some() {
+                "set"
+            } else {
+                "MISSING (SLACK_APP_TOKEN, for Socket Mode)"
+            },
+            shown(&users, all),
+            if users.is_empty() && !all {
+                " — set SLACK_ALLOWED_USERS before serving"
+            } else {
+                ""
+            }
+        )
+    };
+    lines.push(("slack".to_string(), slack));
     lines
 }
 
@@ -577,5 +813,15 @@ mod tests {
         );
         assert_eq!(names.into_iter().collect::<Vec<_>>(), vec!["alice", "bob"]);
         assert!(telegram_users(None).0.is_empty());
+    }
+
+    #[test]
+    fn slack_users_are_member_ids() {
+        let users = slack_users(Some("u012ab, @U034CD W1 ,,".into()));
+        assert_eq!(
+            users.into_iter().collect::<Vec<_>>(),
+            vec!["U012AB", "U034CD", "W1"]
+        );
+        assert!(slack_users(None).is_empty());
     }
 }

@@ -2346,11 +2346,20 @@ fn start(
 
 /// Pause the standing goal (a stop, a failure), saying why.
 fn pause_goal(chat: &mut Chat, app: &mut App, why: &str) {
+    pause_goal_saying(
+        chat,
+        app,
+        &format!("Goal paused: {why}. /goal resume carries on."),
+    );
+}
+
+/// Pause the goal with `notice`.
+fn pause_goal_saying(chat: &mut Chat, app: &mut App, notice: &str) {
     if let Some(goal) = chat.goal.as_mut()
         && !goal.paused
     {
         goal.paused = true;
-        app.notice(&format!("Goal paused: {why}. /goal resume carries on."));
+        app.notice(notice);
         app.status.goal = Some(goal.status());
     }
 }
@@ -2404,8 +2413,15 @@ fn goal_verdict(
         return None;
     }
     if busy {
-        // The user started something meanwhile; the goal is checked again
-        // after it.
+        // The user started something meanwhile (perhaps the answer a
+        // blocked goal waits for); the goal is checked again after it.
+        return None;
+    }
+    if verdict.blocked {
+        let notice = format!(
+            "Goal paused: it cannot go on without you{reason}. Answer, then /goal resume carries on."
+        );
+        pause_goal_saying(chat, app, &notice);
         return None;
     }
     goal.turns += 1;

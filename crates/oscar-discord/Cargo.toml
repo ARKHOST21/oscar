@@ -20,9 +20,6 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 uuid = { workspace = true }
-# The gateway websocket through a SOCKS5 proxy (DISCORD_PROXY): the same
-# pure-Rust crate reqwest uses for socks5:// proxies.
-tokio-socks = "0.5"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net"] }

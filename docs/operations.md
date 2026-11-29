@@ -549,7 +549,7 @@ oscar logs audit                   # auto-approvals and host commands
 ```
 
 Where logs come from:
-- **gateway** — a gateway (`oscar gateway serve`, `oscar matrix|telegram|discord
+- **gateway** — a gateway (`oscar gateway serve`, `oscar matrix|telegram|discord|slack
   serve`) copies everything it writes to stderr into `logs/gateway.log`, while
   stderr (the terminal, or journald for the service) still gets it unchanged.
   When the gateway service is installed, `oscar logs gateway` reads journald
@@ -711,7 +711,8 @@ skippable: where commands run (host, the workspace sandbox, Docker with its
 image, or SSH with its host, user, port, key file and remote workspace), the
 tools every surface offers (and, if you like, one surface's own list), chat
 gateways (Matrix homeserver and access token, or a password login that saves
-only the token; Telegram and Discord bot tokens; allowed users), voice (text
+only the token; Telegram and Discord bot tokens, Slack's bot and app-level
+tokens; allowed users), voice (text
 to speech and speech to text backends and their keys), web search, the
 browser, the memory provider, and installing the gateway service. Run again,
 it shows what is set (secrets only as "set") and changes only what you

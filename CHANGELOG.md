@@ -7,6 +7,47 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.32] - 2026-11-29
+
+### Added
+- Slack as a chat platform. Oscar connects as a Slack app over Socket Mode
+  (a websocket it opens: no public URL, request URL or open port), with the
+  Web API for everything it sends. Set `SLACK_BOT_TOKEN` (`xoxb-…`),
+  `SLACK_APP_TOKEN` (`xapp-…`, scope `connections:write`) and
+  `SLACK_ALLOWED_USERS` (member ids); [docs/slack.md](docs/slack.md) has an
+  app manifest with the scopes it needs. It works like the other
+  platforms: `oscar gateway serve` runs it beside them, `oscar slack
+  probe|owner|serve` checks the tokens, finds your member id and runs it
+  alone, and `oscar setup gateways` asks for it. In channels it answers
+  when mentioned, in a thread under your message (`slack_auto_thread`),
+  and then follows that thread without a mention; free-response, allowed
+  and ignored channels as on Discord. Approvals and questions come with
+  buttons (a stranger's press gets a reply only they see), replies are
+  turned into Slack's formatting and never unfurl links, 👀/✅ and ⚡/⏳/⏩
+  are reactions, files go both ways (fetched with the bot token only from
+  Slack's file host), and pairing, admins, approvers, home channel,
+  `send_message`, scheduled results (`deliver: slack:<channel id>`),
+  `/handoff slack`, room settings and toolsets (`tools_slack`) all take
+  Slack. `SLACK_PROXY` takes the Web API calls and the websocket through a
+  proxy. One app-level token serves one gateway on a machine: Slack shares
+  an app's events between its open connections.
+
+### Fixed
+- A standing goal (`/goal`) that cannot go on without you now pauses at
+  once. The judge could only say done or not done, so when the work needed
+  your input, a decision or access, or the goal could not be reached as
+  stated, Oscar carried on and spent the whole budget (20 turns or an hour)
+  saying so again. The judge now also says when the goal is blocked; the
+  goal pauses with its reason in the chat, the full-screen chat and the
+  gateways: answer, then `/goal resume` carries on. A message you send
+  while the judge decides comes first, and the goal is checked again after
+  it.
+- Slack's app-level, refresh and older tokens (`xapp-…`, `xoxe-…`,
+  `xoxa-…`) are now masked wherever keys are, like `xoxb-…` and `xoxp-…`
+  already were.
+- The chat gateways page said a standing goal stops after 10 turns by
+  default; the default is 20 (`goal_max_turns`).
+
 ## [0.1.31] - 2026-11-28
 
 ### Added
@@ -1132,7 +1173,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.31...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.32...main
+[0.1.32]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.31...v0.1.32
 [0.1.31]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.30...v0.1.31
 [0.1.30]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.29...v0.1.30
 [0.1.29]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.28...v0.1.29

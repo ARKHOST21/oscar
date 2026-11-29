@@ -198,7 +198,7 @@ offers the setup, then opens the chat with the prompt sent.
   `summary.json`. Running it again resumes. Approvals are `never` unless
   `--approve auto` is given on the command line; dangerous commands are
   always refused. See [batch runs](batch.md).
-- In a terminal chat, `/handoff <telegram|discord|matrix> [chat]` moves the
+- In a terminal chat, `/handoff <telegram|discord|slack|matrix> [chat]` moves the
   session to a chat (a new thread where it can); `!handoff cli` there brings
   it back. See [chat](chat-and-tui.md#handing-a-session-to-a-chat).
 - `oscar sessions` — recent sessions (see below).
@@ -244,7 +244,7 @@ offers the setup, then opens the chat with the prompt sent.
 
 ## Sessions and insights
 Sessions are named by an id (`s-20261123-101500` for the terminal,
-`telegram-…`, `matrix-…`, `discord-…` for chats, `cron-…` for scheduled
+`telegram-…`, `matrix-…`, `discord-…`, `slack-…` for chats, `cron-…` for scheduled
 jobs) and, after their first reply, a short title. Wherever a command takes
 a session, an id, a unique id prefix or a title (or part of one) works; when
 several match, the command lists them.
@@ -254,7 +254,7 @@ several match, the command lists them.
   newest first: id, last activity, messages, origin, title (or the first
   message), and marks (`pinned`, `archived`). `--search` finds words in
   titles, ids and messages; `--origin` keeps one origin (`terminal`,
-  `telegram`, `matrix`, `discord`, `cron`, `kanban`, `api`, `editor`,
+  `telegram`, `matrix`, `discord`, `slack`, `cron`, `kanban`, `api`, `editor`,
   `dashboard`, `other`); `--workspace` the sessions started in a folder
   (`.`: this one); `--since` those active since `7d`, `24h`, `30m`, `2w` or a
   date (`2026-11-01`). Plain `oscar sessions` is `list`.
@@ -353,7 +353,8 @@ In the chats: `/sessions`, `/resume`, `/branch`, `/rewind`, `/title`,
   ask, as without a terminal. Without a terminal: `--sandbox-mode <mode>`,
   `--docker-image`, `--ssh-host`, `--ssh-user`, `--ssh-port`, `--ssh-key`,
   `--ssh-workspace`, `--toolsets <list>`, `--matrix-homeserver <url>`,
-  `--matrix-allowed`, `--telegram-allowed`, `--discord-allowed <users>`,
+  `--matrix-allowed`, `--telegram-allowed`, `--discord-allowed`,
+  `--slack-allowed <users>`,
   `--tts-backend`, `--stt-backend`, `--web-backend`, `--browser <mode>`,
   `--browser-cdp-url <url>`, `--memory-provider <name>`, `--skip-probe`, and
   secrets as `NAME=value` lines on stdin with `--secrets-stdin` (see
@@ -612,7 +613,7 @@ See [operations.md](operations.md) for each in detail.
   first kind found wins).
 
 ## Tools and where they run
-- `oscar tools list [--surface cli|tui|matrix|telegram|discord|api|acp|cron]`
+- `oscar tools list [--surface cli|tui|matrix|telegram|discord|slack|api|acp|cron]`
   — every tool a surface can offer, its group, on or off, and why (which
   setting decided it). Without `--surface`, every surface.
 - `oscar docker clean [--all]` — remove the containers the Docker backend
@@ -724,7 +725,7 @@ See [dashboard.md](dashboard.md).
 
 ## Chat gateways
 - `oscar gateway serve` — every configured platform (Matrix, Telegram,
-  Discord) in one process; a platform that fails is restarted, the others
+  Discord, Slack) in one process; a platform that fails is restarted, the others
   keep running ([chat-gateways](chat-gateways.md)). Chats are answered side
   by side (`max_concurrent_turns`). It also runs scheduled jobs, when
   switched on the board worker, and with `webhook_listen` set the
@@ -743,7 +744,7 @@ See [dashboard.md](dashboard.md).
 - `oscar gateway list [--all]` — the gateway of every profile: service and
   its state, running processes, platforms; `--all` also lists profiles
   without one.
-- `oscar send <matrix|telegram|discord> <target> <text> [--file <path>]` —
+- `oscar send <matrix|telegram|discord|slack> <target> <text> [--file <path>]` —
   post into a chat without the model; `<target>` is a chat id or `home`.
   Only chats `send_message` may reach; the file passes the `send_file`
   checks. Encrypted Matrix rooms are refused here (only the gateway holds
@@ -828,7 +829,7 @@ See [kanban](kanban.md).
 - `oscar matrix serve [--allowed <mxid,...>] [--require-mention]` — run
   Matrix alone ([matrix-gateway](matrix-gateway.md)).
 
-## Telegram and Discord
+## Telegram, Discord and Slack
 - `oscar telegram probe` — the bot's name and id, who is allowed (never the
   token).
 - `oscar telegram owner [--wait <secs>] [--add]` — wait for the first
@@ -845,6 +846,14 @@ See [kanban](kanban.md).
   `discord_allowed_users`.
 - `oscar discord serve [--allowed <id|@name,...>]` — run Discord alone
   ([discord](discord.md)).
+- `oscar slack probe` — the bot's name and id, the workspace, whether the
+  app-level token opens a Socket Mode connection, who is allowed (never the
+  tokens).
+- `oscar slack owner [--wait <secs>] [--add]` — wait for the first direct
+  message to the bot and say who sent it; `--add` puts them on
+  `slack_allowed_users`.
+- `oscar slack serve [--allowed <member id,...>]` — run Slack alone
+  ([slack](slack.md)).
 
 ## Voice
 - `oscar transcribe <file>` — the transcript of an audio file, with the

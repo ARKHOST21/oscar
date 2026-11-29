@@ -727,8 +727,13 @@ enum Command {
         #[command(subcommand)]
         cmd: chat_cmd::DiscordCmd,
     },
-    /// Every configured chat platform (Matrix, Telegram, Discord) in one
-    /// process.
+    /// Slack gateway (Socket Mode): check the tokens, or serve.
+    Slack {
+        #[command(subcommand)]
+        cmd: chat_cmd::SlackCmd,
+    },
+    /// Every configured chat platform (Matrix, Telegram, Discord, Slack) in
+    /// one process.
     Gateway {
         #[command(subcommand)]
         cmd: gateway_cmd::GatewayCmd,
@@ -841,7 +846,7 @@ enum Command {
     /// chats `send_message` may reach (home channels, chats where an
     /// allowed user talked to Oscar, Telegram allowed users' private chats).
     Send {
-        /// matrix, telegram or discord.
+        /// matrix, telegram, discord or slack.
         platform: String,
         /// The chat id (room id, chat id, channel id), or `home` for the
         /// platform's home channel.
@@ -2780,6 +2785,7 @@ async fn main() -> Result<()> {
         Command::Matrix { cmd } => matrix(&cfg, cmd).await,
         Command::Telegram { cmd } => chat_cmd::telegram(&cfg, cmd).await,
         Command::Discord { cmd } => chat_cmd::discord(&cfg, cmd).await,
+        Command::Slack { cmd } => chat_cmd::slack(&cfg, cmd).await,
         Command::Gateway { cmd } => gateway_cmd::run(&cfg, cmd).await,
         Command::Cron { cmd } => cron_cmd::run(&cfg, cmd).await,
         Command::Kanban { cmd } => kanban_cmd::run(&cfg, cmd),

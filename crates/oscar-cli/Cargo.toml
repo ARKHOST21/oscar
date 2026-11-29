@@ -25,6 +25,7 @@ oscar-harness = { workspace = true }
 oscar-matrix = { workspace = true }
 oscar-telegram = { workspace = true }
 oscar-discord = { workspace = true }
+oscar-slack = { workspace = true }
 oscar-lua = { workspace = true }
 oscar-learn = { workspace = true }
 oscar-browser = { workspace = true }

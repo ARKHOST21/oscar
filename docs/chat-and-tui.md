@@ -538,7 +538,11 @@ reached; if not, Oscar carries on with the next step, until it is reached,
 it pauses, or its budget is used up (`goal_max_turns`, default 20 turns, and
 `goal_max_minutes`, default 60). `/goal status` shows it (the status line
 does too), `/goal pause` and `/goal resume` (a fresh budget) and `/goal
-clear` manage it; Ctrl-C pauses it. Approvals follow the approval mode as
+clear` manage it; Ctrl-C pauses it. When the work cannot go on without
+you (it needs your input, a decision or access) or the goal cannot be
+reached as stated, the judge says so and the goal pauses with its reason,
+instead of spending the budget: answer, then `/goal resume` carries on (a
+message you type while the judge decides comes first). Approvals follow the approval mode as
 always: in `ask` mode a goal waits for you like any turn. **`/subgoal
 <text>`** adds a criterion to the active goal: the judge counts the goal as
 reached only when it and every sub-goal are met, and the next turn sees
@@ -845,7 +849,7 @@ recording. A transcript that arrives while a turn runs waits in the input
 box instead of being sent.
 
 ## Handing a session to a chat
-`/handoff <telegram|discord|matrix> [chat id]` moves the conversation you
+`/handoff <telegram|discord|slack|matrix> [chat id]` moves the conversation you
 are having to a chat, and the terminal chat ends saying where it went:
 
 ```

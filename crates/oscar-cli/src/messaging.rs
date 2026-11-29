@@ -68,6 +68,14 @@ impl SendMessage {
                     oscar_discord::CHUNK,
                 )
             }
+            "slack" => {
+                let api =
+                    oscar_slack::SlackApi::from_lookup(&get).map_err(|e| format!("slack: {e}"))?;
+                (
+                    Arc::new(oscar_slack::SlackTransport::new(Arc::new(api))),
+                    oscar_slack::CHUNK,
+                )
+            }
             "matrix" => (
                 Arc::new(oscar_matrix::MatrixTransport::new(
                     matrix_client(lookup).map_err(|e| e.to_string())?,

@@ -416,7 +416,7 @@ pub(crate) enum PairingCmd {
     /// Approve a pairing code: the person who got it may talk to Oscar.
     Approve {
         code: String,
-        /// Only a code from this platform (matrix, telegram, discord).
+        /// Only a code from this platform (matrix, telegram, discord, slack).
         #[arg(long)]
         platform: Option<String>,
     },
@@ -493,7 +493,7 @@ pub(crate) fn run(home: &Path, cmd: PairingCmd) -> Result<()> {
     match cmd {
         PairingCmd::List => {
             println!("{}", listing(&pairing, None, now()));
-            let on: Vec<&str> = ["matrix", "telegram", "discord"]
+            let on: Vec<&str> = ["matrix", "telegram", "discord", "slack"]
                 .into_iter()
                 .filter(|p| enabled(&lookup, p))
                 .collect();

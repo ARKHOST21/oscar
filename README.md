@@ -1,12 +1,12 @@
 # Oscar Agent
 
 A local AI agent in Rust, extensible in Lua: a terminal chat, one-shot
-runs, and chat gateways (Matrix with end-to-end encryption, Telegram and
-Discord, in one process or as a system service), with tools that
+runs, and chat gateways (Matrix with end-to-end encryption, Telegram,
+Discord and Slack, in one process or as a system service), with tools that
 run in a sandbox behind an approval gate, durable sessions, long-term memory,
 and skills that grow from the work you do.
 
-**Status: `0.1.31`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
+**Status: `0.1.32`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
 
 Documentation: [`docs/`](docs/README.md) — start with
 [getting started](docs/getting-started.md).
@@ -122,7 +122,7 @@ timestamp, before execution.
 | MCP client (`mcp_list`, `mcp_call`) | working; servers start lazily from `$OSCAR_HOME/mcp.json` |
 | Read-only sources (`source_query`) | working; `$OSCAR_HOME/sources.json`, typed not-found vs unavailable |
 | Gateway core | access control, chunking (fence-safe), SQLite delivery ledger, room→session mapping; sync seam (`plan`/`commit_for`) and queue worker (`work_one`, `recover`), crash-and-restart property-tested |
-| Chat gateways | Matrix, Telegram and Discord through one handler; chats answered side by side (one turn at a time per chat); `oscar gateway serve` runs them all with per-platform restarts and drains on stop; `oscar gateway install` writes a systemd unit; pictures, voice notes, videos and files both ways; group rooms (mentions, sender names, silence), `oscar send` |
+| Chat gateways | Matrix, Telegram, Discord and Slack through one handler; chats answered side by side (one turn at a time per chat); `oscar gateway serve` runs them all with per-platform restarts and drains on stop; `oscar gateway install` writes a systemd unit; pictures, voice notes, videos and files both ways; group rooms (mentions, sender names, silence), `oscar send` |
 | Chat approvals | reaction-based, bound to the request message, unauthorized/timeout deny |
 | Scheduled jobs | `cronjob` tool, `oscar cron`, `!cron`: cron expressions, intervals, one-time, in your time zone; run in `oscar gateway serve`, delivered to the chat; unattended approvals; at most once per occurrence, missed runs collapsed; injectable-clock tests ([docs/scheduling.md](docs/scheduling.md)) |
 | `send_message` | post into another allowed chat, asking first (one grant per chat); outbox in the gateway, platform API in a terminal |
@@ -244,13 +244,14 @@ except `oscar-agent` — the skill that explains Oscar itself — which is alway
 restored. Bundled skills never change from use: the agent and the curator do
 not edit, archive or reuse them. `oscar skills list` marks them.
 
-## Matrix, Telegram, Discord
+## Matrix, Telegram, Discord, Slack
 
-All three run through the same chat handler: `oscar gateway serve` serves
-every platform whose token is set, `oscar matrix|telegram|discord serve` one
-of them, and `oscar gateway install` makes it a systemd service. Setup:
+All four run through the same chat handler: `oscar gateway serve` serves
+every platform whose token is set, `oscar matrix|telegram|discord|slack serve`
+one of them, and `oscar gateway install` makes it a systemd service. Setup:
 [chat gateways](docs/chat-gateways.md), [Telegram](docs/telegram.md),
-[Discord](docs/discord.md), [voice and images](docs/voice-and-images.md).
+[Discord](docs/discord.md), [Slack](docs/slack.md),
+[voice and images](docs/voice-and-images.md).
 The Matrix specifics:
 
 ```
@@ -363,6 +364,7 @@ crates/oscar-gateway     chat gateway core: access, ledger, approvals, progress
 crates/oscar-matrix      Matrix transport, platform and end-to-end encryption
 crates/oscar-telegram    Telegram Bot API transport and platform
 crates/oscar-discord     Discord Gateway and REST transport and platform
+crates/oscar-slack       Slack Socket Mode and Web API transport and platform
 crates/oscar-tui         full-screen terminal interface
 crates/oscar-skills      skill format, lint, index, curator
 crates/oscar-learn       reviewer, proposals, consolidation

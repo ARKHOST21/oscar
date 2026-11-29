@@ -30,6 +30,7 @@ pub enum Surface {
     Matrix,
     Telegram,
     Discord,
+    Slack,
     /// The OpenAI-compatible HTTP API.
     Api,
     /// Editors over the Agent Client Protocol.
@@ -39,12 +40,13 @@ pub enum Surface {
 }
 
 impl Surface {
-    pub const ALL: [Surface; 8] = [
+    pub const ALL: [Surface; 9] = [
         Surface::Cli,
         Surface::Tui,
         Surface::Matrix,
         Surface::Telegram,
         Surface::Discord,
+        Surface::Slack,
         Surface::Api,
         Surface::Acp,
         Surface::Cron,
@@ -57,6 +59,7 @@ impl Surface {
             Surface::Matrix => "matrix",
             Surface::Telegram => "telegram",
             Surface::Discord => "discord",
+            Surface::Slack => "slack",
             Surface::Api => "api",
             Surface::Acp => "acp",
             Surface::Cron => "cron",
@@ -73,6 +76,7 @@ impl Surface {
         match platform {
             "telegram" => Surface::Telegram,
             "discord" => Surface::Discord,
+            "slack" => Surface::Slack,
             _ => Surface::Matrix,
         }
     }
@@ -85,6 +89,7 @@ impl Surface {
             Surface::Matrix => "OSCAR_TOOLS_MATRIX",
             Surface::Telegram => "OSCAR_TOOLS_TELEGRAM",
             Surface::Discord => "OSCAR_TOOLS_DISCORD",
+            Surface::Slack => "OSCAR_TOOLS_SLACK",
             Surface::Api => "OSCAR_TOOLS_API",
             Surface::Acp => "OSCAR_TOOLS_ACP",
             Surface::Cron => "OSCAR_TOOLS_CRON",
@@ -96,7 +101,12 @@ impl Surface {
     pub fn interactive(self) -> bool {
         matches!(
             self,
-            Surface::Cli | Surface::Tui | Surface::Matrix | Surface::Telegram | Surface::Discord
+            Surface::Cli
+                | Surface::Tui
+                | Surface::Matrix
+                | Surface::Telegram
+                | Surface::Discord
+                | Surface::Slack
         )
     }
 }
@@ -454,7 +464,7 @@ fn layers(cfg: &crate::Cfg, surface: Surface) -> Vec<Layer> {
 pub enum ToolsCmd {
     /// Every tool a surface can offer: on or off, and why.
     List {
-        /// cli, tui, matrix, telegram, discord, api, acp or cron (default:
+        /// cli, tui, matrix, telegram, discord, slack, api, acp or cron (default:
         /// all of them, one after the other).
         #[arg(long)]
         surface: Option<String>,
@@ -491,7 +501,7 @@ fn catalogue(cfg: &crate::Cfg, surface: Surface) -> (Vec<String>, Vec<String>) {
     }
     let extra: &[&str] = match surface {
         Surface::Cli | Surface::Tui => &["clarify", "cronjob", "send_message"],
-        Surface::Matrix | Surface::Telegram | Surface::Discord => {
+        Surface::Matrix | Surface::Telegram | Surface::Discord | Surface::Slack => {
             &["clarify", "send_file", "send_message", "cronjob"]
         }
         Surface::Api | Surface::Acp => &["clarify"],

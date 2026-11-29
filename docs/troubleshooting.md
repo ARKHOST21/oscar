@@ -28,6 +28,9 @@
 | Telegram: "check TELEGRAM_BOT_TOKEN" / 401 | the token was revoked or mistyped; get it again from @BotFather |
 | Discord: "refused a privileged intent (close 4014)" | enable Message Content Intent under Bot in the developer portal, or set `DISCORD_MESSAGE_CONTENT=false` |
 | Discord: no reactions or files from the bot in a server | its role lacks Add Reactions or Attach Files; invite it again with the link from `oscar discord probe` |
+| Slack: "SLACK_APP_TOKEN is not set" or "refused SLACK_APP_TOKEN for Socket Mode" | Socket Mode needs the app-level token (`xapp-…`, Basic Information → App-Level Tokens, scope `connections:write`), not the bot token; `oscar slack probe` checks it |
+| Slack: the bot answers direct messages but not in a channel | invite it to the channel (`/invite @Oscar`) and mention it; for free-response channels it needs the `channels:history` (or `groups:history`) scope and the `message.channels` (`message.groups`) event, then reinstall the app |
+| Slack: "missing_scope (needs …)" | add that scope under OAuth & Permissions and reinstall the app (the manifest in slack.md has them all) |
 | a chat says a file is "too large" | each platform has limits; see voice-and-images.md (`DISCORD_UPLOAD_LIMIT_MB` for boosted servers) |
 | a voice note gets "needs speech-to-text" | set up a backend (voice-and-images.md); `oscar doctor` shows the `stt` line |
 | the gateway service does not start | `oscar gateway status`, then `oscar logs gateway` (or `journalctl -u oscar-gateway`, `--user` for a user unit); environment files must hold `NAME=value` lines. "no chat platform is configured": the gateway runs the scheduled jobs only until you add one (`oscar setup gateways`) |

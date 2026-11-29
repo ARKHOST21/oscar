@@ -1817,18 +1817,26 @@ async fn run_here(
 
 /// When `message_id` (in this chat) is a job's delivered result: that
 /// result, quoted, to go before the user's reply, so the reply continues in
-/// the chat's conversation with the result in view.
+/// the chat's conversation with the result in view. A reply in the thread
+/// that starts at the result (a Slack thread, room `<channel>/<result id>`)
+/// finds the result, which was posted in the channel.
 pub(crate) fn reply_context(
     store: &Arc<Mutex<Store>>,
     platform: &str,
     room: &str,
     message_id: &str,
 ) -> Option<String> {
-    let found = store
-        .lock()
-        .ok()?
-        .job_message(platform, room, message_id)
-        .ok()??;
+    let store_guard = store.lock().ok()?;
+    let found = match store_guard.job_message(platform, room, message_id).ok()? {
+        Some(found) => found,
+        None => {
+            let channel = room.strip_suffix(message_id)?.strip_suffix('/')?;
+            store_guard
+                .job_message(platform, channel, message_id)
+                .ok()??
+        }
+    };
+    drop(store_guard);
     let run = found.run;
     let name = found.job_name.unwrap_or_else(|| run.job_id.clone());
     let output = oscar_cron::scheduler::head_and_tail(run.output.trim(), 4_000);
@@ -2047,6 +2055,57 @@ mod tests {
             session: "cron-j1-x".into(),
             refused: Arc::default(),
         }
+    }
+
+    #[test]
+    fn a_reply_in_the_thread_under_a_result_finds_it() {
+        let store = Store::in_memory().unwrap();
+        store
+            .insert_job(&oscar_state::NewJob {
+                id: "j1".into(),
+                name: "Morning report".into(),
+                prompt: "report".into(),
+                schedule: "every 1d".into(),
+                origin: None,
+                deliver: Some("slack:C1".into()),
+                next_run: Some(100),
+                max_runs: None,
+                catch_up: false,
+                enabled: true,
+                created_session: None,
+            })
+            .unwrap();
+        let run = store
+            .claim_job_run("j1", 100, Some(200), 100, "cron-j1-x")
+            .unwrap()
+            .unwrap();
+        store
+            .finish_job_run(
+                run,
+                "j1",
+                110,
+                &oscar_state::RunFinish {
+                    status: "ok".into(),
+                    output: "all green".into(),
+                    refused: 0,
+                    delivery: "sent".into(),
+                    attachments: None,
+                },
+            )
+            .unwrap();
+        store
+            .record_job_messages(run, "slack", "C1", &["1700.5".to_string()], 120)
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        // A reply to the message itself, and one in its thread.
+        let direct = reply_context(&store, "slack", "C1", "1700.5").unwrap();
+        assert!(direct.contains("Morning report") && direct.contains("> all green"));
+        let threaded = reply_context(&store, "slack", "C1/1700.5", "1700.5").unwrap();
+        assert_eq!(threaded, direct);
+        // Not another thread, chat or platform.
+        assert!(reply_context(&store, "slack", "C1/1700.9", "1700.5").is_none());
+        assert!(reply_context(&store, "slack", "C2/1700.5", "1700.5").is_none());
+        assert!(reply_context(&store, "discord", "C1/1700.5", "1700.5").is_none());
     }
 
     #[tokio::test]

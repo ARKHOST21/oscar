@@ -11,6 +11,7 @@ mod activity;
 pub mod chat;
 pub mod commands;
 pub mod outbox;
+pub mod proxy;
 
 pub use activity::DEFAULT_PREVIEW_LENGTH;
 

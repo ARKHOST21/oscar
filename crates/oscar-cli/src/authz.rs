@@ -39,11 +39,12 @@ pub(crate) struct Roles {
 }
 
 /// A list of user ids in a platform's own form (Telegram: numeric ids and
-/// lower-cased `@names`).
+/// lower-cased `@names`; Slack: upper-cased member ids).
 fn users(platform: &str, raw: Option<String>) -> Option<BTreeSet<String>> {
     raw.filter(|r| !r.trim().is_empty())
         .map(|raw| match platform {
             "telegram" => telegram_users(Some(raw)).0,
+            "slack" => crate::chat_cmd::slack_users(Some(raw)),
             _ => list(Some(raw)),
         })
 }

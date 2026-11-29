@@ -395,11 +395,12 @@ pub fn run(cfg: &Cfg, cmd: Option<SessionsCmd>) -> Result<()> {
 }
 
 /// The origins sessions have (see `oscar_state::origin`).
-const ORIGINS: [&str; 10] = [
+const ORIGINS: [&str; 11] = [
     "terminal",
     "telegram",
     "matrix",
     "discord",
+    "slack",
     "cron",
     "kanban",
     "api",

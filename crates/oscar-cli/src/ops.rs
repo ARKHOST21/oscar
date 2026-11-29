@@ -60,7 +60,7 @@ pub(crate) async fn early(
 /// The commands that run a chat gateway.
 pub(crate) fn is_gateway_serve(command: Option<&Command>) -> bool {
     use crate::MatrixCmd;
-    use crate::chat_cmd::{DiscordCmd, TelegramCmd};
+    use crate::chat_cmd::{DiscordCmd, SlackCmd, TelegramCmd};
     use crate::gateway_cmd::GatewayCmd;
     matches!(
         command,
@@ -72,6 +72,8 @@ pub(crate) fn is_gateway_serve(command: Option<&Command>) -> bool {
             cmd: TelegramCmd::Serve { .. }
         }) | Some(Command::Discord {
             cmd: DiscordCmd::Serve { .. }
+        }) | Some(Command::Slack {
+            cmd: SlackCmd::Serve { .. }
         })
     )
 }
@@ -277,8 +279,10 @@ pub(crate) fn running_gateways(home: &Path) -> Vec<(u32, String)> {
             continue;
         }
         let serving = args.windows(2).find_map(|w| {
-            (matches!(w[0].as_str(), "gateway" | "matrix" | "telegram" | "discord")
-                && w[1] == "serve")
+            (matches!(
+                w[0].as_str(),
+                "gateway" | "matrix" | "telegram" | "discord" | "slack"
+            ) && w[1] == "serve")
                 .then(|| format!("{} serve", w[0]))
         });
         let Some(serving) = serving else { continue };

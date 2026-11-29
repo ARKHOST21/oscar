@@ -1,14 +1,15 @@
-//! The gateway websocket through `DISCORD_PROXY`: a TCP tunnel to Discord
-//! opened by an HTTP proxy (`CONNECT`) or a SOCKS5 proxy, over which TLS
-//! and the websocket run as usual. REST calls use reqwest's own proxy
-//! support. Errors never carry the proxy URL (it may hold a password).
+//! A platform's websocket through its proxy setting (`DISCORD_PROXY`,
+//! `SLACK_PROXY`): a TCP tunnel opened by an HTTP proxy (`CONNECT`) or a
+//! SOCKS5 proxy, over which TLS and the websocket run as usual. REST calls
+//! use reqwest's own proxy support. Errors name the setting, never the
+//! proxy URL (it may hold a password).
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// A proxy URL, taken apart.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ProxyUrl {
+pub struct ProxyUrl {
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -51,8 +52,8 @@ fn host_port(text: &str, default: u16) -> Option<(String, u16)> {
     }
 }
 
-pub(crate) fn parse_proxy(url: &str) -> Result<ProxyUrl, String> {
-    oscar_gateway::check_proxy_url(url)?;
+pub fn parse_proxy(url: &str) -> Result<ProxyUrl, String> {
+    crate::check_proxy_url(url)?;
     let (scheme, rest) = url.trim().split_once("://").unwrap_or(("", url));
     let scheme = scheme.to_ascii_lowercase();
     let rest = rest.split('/').next().unwrap_or("");
@@ -81,14 +82,14 @@ pub(crate) fn parse_proxy(url: &str) -> Result<ProxyUrl, String> {
 fn target_of(url: &str) -> Result<(String, u16), String> {
     let (scheme, rest) = url
         .split_once("://")
-        .ok_or_else(|| "the gateway URL is not a URL".to_string())?;
+        .ok_or_else(|| "the websocket URL is not a URL".to_string())?;
     let default = if scheme.eq_ignore_ascii_case("ws") {
         80
     } else {
         443
     };
     let place = rest.split(['/', '?']).next().unwrap_or("");
-    host_port(place, default).ok_or_else(|| "the gateway URL has a bad port".into())
+    host_port(place, default).ok_or_else(|| "the websocket URL has a bad port".into())
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -114,9 +115,9 @@ fn base64(data: &[u8]) -> String {
 }
 
 /// A TCP connection to the host of `target` (a websocket URL), through the
-/// proxy at `proxy`.
-pub(crate) async fn tunnel(proxy: &str, target: &str) -> Result<TcpStream, String> {
-    let proxy = parse_proxy(proxy).map_err(|why| format!("DISCORD_PROXY: {why}"))?;
+/// proxy at `proxy`; `var` names the setting in errors (`DISCORD_PROXY`).
+pub async fn tunnel(proxy: &str, var: &str, target: &str) -> Result<TcpStream, String> {
+    let proxy = parse_proxy(proxy).map_err(|why| format!("{var}: {why}"))?;
     let (host, port) = target_of(target)?;
     match proxy.scheme.as_str() {
         "socks5" | "socks5h" => {
@@ -133,13 +134,13 @@ pub(crate) async fn tunnel(proxy: &str, target: &str) -> Result<TcpStream, Strin
                 }
                 None => tokio_socks::tcp::Socks5Stream::connect(at, (host.as_str(), port)).await,
             }
-            .map_err(|e| format!("the SOCKS5 proxy (DISCORD_PROXY) refused the tunnel: {e}"))?;
+            .map_err(|e| format!("the SOCKS5 proxy ({var}) refused the tunnel: {e}"))?;
             Ok(stream.into_inner())
         }
         "http" => {
             let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port))
                 .await
-                .map_err(|e| format!("cannot reach the proxy (DISCORD_PROXY): {e}"))?;
+                .map_err(|e| format!("cannot reach the proxy ({var}): {e}"))?;
             let authority = if host.contains(':') {
                 format!("[{host}]:{port}")
             } else {
@@ -156,20 +157,20 @@ pub(crate) async fn tunnel(proxy: &str, target: &str) -> Result<TcpStream, Strin
             stream
                 .write_all(request.as_bytes())
                 .await
-                .map_err(|e| format!("the proxy (DISCORD_PROXY) closed the tunnel: {e}"))?;
+                .map_err(|e| format!("the proxy ({var}) closed the tunnel: {e}"))?;
             let mut head = Vec::new();
             let mut byte = [0u8; 1];
             // Byte by byte, so nothing of the tunnel's own traffic is read.
             while !head.ends_with(b"\r\n\r\n") {
                 if head.len() > 8192 {
-                    return Err("the proxy (DISCORD_PROXY) sent a bad answer".into());
+                    return Err(format!("the proxy ({var}) sent a bad answer"));
                 }
                 let n = stream
                     .read(&mut byte)
                     .await
-                    .map_err(|e| format!("the proxy (DISCORD_PROXY) closed the tunnel: {e}"))?;
+                    .map_err(|e| format!("the proxy ({var}) closed the tunnel: {e}"))?;
                 if n == 0 {
-                    return Err("the proxy (DISCORD_PROXY) closed the tunnel".into());
+                    return Err(format!("the proxy ({var}) closed the tunnel"));
                 }
                 head.push(byte[0]);
             }
@@ -180,16 +181,15 @@ pub(crate) async fn tunnel(proxy: &str, target: &str) -> Result<TcpStream, Strin
                 .unwrap_or_default();
             if status != "200" {
                 return Err(format!(
-                    "the proxy (DISCORD_PROXY) refused the tunnel (HTTP {status})"
+                    "the proxy ({var}) refused the tunnel (HTTP {status})"
                 ));
             }
             Ok(stream)
         }
-        _ => Err(
-            "DISCORD_PROXY: the gateway websocket goes through http:// or socks5:// proxies \
-             (an https:// proxy works for REST calls only)"
-                .into(),
-        ),
+        _ => Err(format!(
+            "{var}: the websocket goes through http:// or socks5:// proxies (an https:// \
+             proxy works for REST calls only)"
+        )),
     }
 }
 
@@ -244,6 +244,7 @@ mod tests {
         });
         let mut tcp = tunnel(
             &format!("http://me:secret@{addr}"),
+            "DISCORD_PROXY",
             "wss://gateway.example:443/?v=10",
         )
         .await
@@ -272,12 +273,16 @@ mod tests {
                 .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
                 .await;
         });
-        let err = tunnel(&format!("http://me:hunter2@{addr}"), "wss://x.example/")
-            .await
-            .unwrap_err();
-        assert!(err.contains("407"), "{err}");
+        let err = tunnel(
+            &format!("http://me:hunter2@{addr}"),
+            "SLACK_PROXY",
+            "wss://x.example/",
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("407") && err.contains("SLACK_PROXY"), "{err}");
         assert!(!err.contains("hunter2"), "{err}");
-        let err = tunnel("https://p.example", "wss://x.example/")
+        let err = tunnel("https://p.example", "DISCORD_PROXY", "wss://x.example/")
             .await
             .unwrap_err();
         assert!(err.contains("REST calls only"), "{err}");

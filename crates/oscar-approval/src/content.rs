@@ -65,7 +65,7 @@ fn is_emoji(c: char) -> bool {
 }
 
 /// Prefixes of known key formats and the shortest believable length.
-const KEY_SHAPES: [(&str, usize); 12] = [
+const KEY_SHAPES: [(&str, usize); 15] = [
     ("sk-", 20),
     ("sk_live_", 20),
     ("rk_live_", 20),
@@ -75,6 +75,9 @@ const KEY_SHAPES: [(&str, usize); 12] = [
     ("github_pat_", 24),
     ("xoxb-", 16),
     ("xoxp-", 16),
+    ("xoxa-", 16),
+    ("xoxe-", 16),
+    ("xapp-", 16),
     ("glpat-", 20),
     ("AKIA", 20),
     ("AIza", 30),
@@ -334,6 +337,16 @@ mod tests {
         assert!(has_key_shape("AKIAABCDEFGHIJKLMNOP"));
         assert!(!has_key_shape("disk-usage sk-short"));
         assert!(!has_key_shape("task-abcdefghijklmnopqrstuvwxyz"));
+        for token in [
+            "xapp-1-A0123ABCDEF-4444444444-abcdef0123456789",
+            "xoxe-1-My0xLTI1NjQ0MzQ0LTQ5NzM0",
+            "xoxe.xoxp-1-Mi0yLTExMTExMTExLTIyMjIy",
+            "xoxa-2-1111111111-2222222222-abcdef0123",
+            "xoxp-1111111111-2222222222-3333-abcdef0123",
+        ] {
+            assert!(has_key_shape(&format!("SLACK={token}")), "{token}");
+        }
+        assert!(!has_key_shape("xapp-1"));
         assert_eq!(
             secret_variable("k=$OPENAI_API_KEY"),
             Some("OPENAI_API_KEY".into())

@@ -164,6 +164,22 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("discord_message_content", "DISCORD_MESSAGE_CONTENT"),
     // Servers with boosts take uploads above the default 10 MB.
     ("discord_upload_limit_mb", "DISCORD_UPLOAD_LIMIT_MB"),
+    // Slack (the bot and app-level tokens are secrets: environment or
+    // credentials.env): who may talk (member ids), channels answered
+    // without a mention, the only channels answered in, channels never
+    // answered in, a thread per mention (on/off) and channels without, and
+    // the largest file uploaded (MB, default 100).
+    ("slack_allowed_users", "SLACK_ALLOWED_USERS"),
+    ("slack_require_mention", "SLACK_REQUIRE_MENTION"),
+    (
+        "slack_free_response_channels",
+        "SLACK_FREE_RESPONSE_CHANNELS",
+    ),
+    ("slack_allowed_channels", "SLACK_ALLOWED_CHANNELS"),
+    ("slack_ignored_channels", "SLACK_IGNORED_CHANNELS"),
+    ("slack_auto_thread", "SLACK_AUTO_THREAD"),
+    ("slack_no_thread_channels", "SLACK_NO_THREAD_CHANNELS"),
+    ("slack_upload_limit_mb", "SLACK_UPLOAD_LIMIT_MB"),
     // Matrix (the homeserver and token are secrets: environment or
     // credentials.env).
     ("matrix_allowed_users", "MATRIX_ALLOWED_USERS"),
@@ -275,6 +291,7 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("matrix_home_channel", "MATRIX_HOME_CHANNEL"),
     ("telegram_home_channel", "TELEGRAM_HOME_CHANNEL"),
     ("discord_home_channel", "DISCORD_HOME_CHANNEL"),
+    ("slack_home_channel", "SLACK_HOME_CHANNEL"),
     // The agent loop (see `tuning`): model calls per turn (0: no limit,
     // the default in chats) and per helper, the output cap, the context
     // window, prompt caching (on/off) and how long cached prompts live
@@ -356,6 +373,7 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("matrix_streaming", "MATRIX_STREAMING"),
     ("telegram_streaming", "TELEGRAM_STREAMING"),
     ("discord_streaming", "DISCORD_STREAMING"),
+    ("slack_streaming", "SLACK_STREAMING"),
     // Chat gateways, every platform (a `<PLATFORM>_<NAME>` variable
     // overrides one platform): conversations answered at once per platform
     // (1-64, default 8); how much tool activity a chat sees (off, new, all,
@@ -371,6 +389,7 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("matrix_progress", "MATRIX_PROGRESS"),
     ("telegram_progress", "TELEGRAM_PROGRESS"),
     ("discord_progress", "DISCORD_PROGRESS"),
+    ("slack_progress", "SLACK_PROGRESS"),
     ("still_working_minutes", "OSCAR_STILL_WORKING_MINUTES"),
     ("cleanup_progress", "OSCAR_CLEANUP_PROGRESS"),
     ("tool_preview_length", "OSCAR_TOOL_PREVIEW_LENGTH"),
@@ -384,6 +403,7 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("matrix_reactions", "MATRIX_REACTIONS"),
     ("telegram_reactions", "TELEGRAM_REACTIONS"),
     ("discord_reactions", "DISCORD_REACTIONS"),
+    ("slack_reactions", "SLACK_REACTIONS"),
     ("matrix_typing", "MATRIX_TYPING"),
     ("telegram_typing", "TELEGRAM_TYPING"),
     ("discord_typing", "DISCORD_TYPING"),
@@ -437,6 +457,7 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("tools_matrix", "OSCAR_TOOLS_MATRIX"),
     ("tools_telegram", "OSCAR_TOOLS_TELEGRAM"),
     ("tools_discord", "OSCAR_TOOLS_DISCORD"),
+    ("tools_slack", "OSCAR_TOOLS_SLACK"),
     ("tools_api", "OSCAR_TOOLS_API"),
     ("tools_acp", "OSCAR_TOOLS_ACP"),
     ("tools_cron", "OSCAR_TOOLS_CRON"),
@@ -599,21 +620,25 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("matrix_group_sessions", "MATRIX_GROUP_SESSIONS"),
     ("telegram_group_sessions", "TELEGRAM_GROUP_SESSIONS"),
     ("discord_group_sessions", "DISCORD_GROUP_SESSIONS"),
+    ("slack_group_sessions", "SLACK_GROUP_SESSIONS"),
     // Strangers who write to the bot privately get a pairing code an admin
     // can approve (on/off; off by default), for every platform or one.
     ("pairing", "OSCAR_PAIRING"),
     ("matrix_pairing", "MATRIX_PAIRING"),
     ("telegram_pairing", "TELEGRAM_PAIRING"),
     ("discord_pairing", "DISCORD_PAIRING"),
+    ("slack_pairing", "SLACK_PAIRING"),
     // Who may use the admin commands (default: the allowed users), and who
     // may answer approval prompts (default: the admins).
     ("matrix_admins", "MATRIX_ADMINS"),
     ("telegram_admins", "TELEGRAM_ADMINS"),
     ("discord_admins", "DISCORD_ADMINS"),
+    ("slack_admins", "SLACK_ADMINS"),
     ("approvers", "OSCAR_APPROVERS"),
     ("matrix_approvers", "MATRIX_APPROVERS"),
     ("telegram_approvers", "TELEGRAM_APPROVERS"),
     ("discord_approvers", "DISCORD_APPROVERS"),
+    ("slack_approvers", "SLACK_APPROVERS"),
     // Answer voice notes with a voice note (off, voice, always); rooms can
     // differ ([rooms.*] voice_replies, `!voice`).
     ("voice_replies", "OSCAR_VOICE_REPLIES"),
@@ -3737,7 +3762,10 @@ mod tests {
         assert_eq!(again.platform_hints, file.platform_hints);
         assert!(known_table("[platform_hints.matrix]"));
         let err = FileConfig::parse("[platform_hints.irc]\nappend = \"x\"\n").unwrap_err();
-        assert!(err.contains("matrix, telegram, discord, cli, tui"), "{err}");
+        assert!(
+            err.contains("matrix, telegram, discord, slack, cli, tui"),
+            "{err}"
+        );
         let err = FileConfig::parse("[platform_hints.discord]\nprepend = \"x\"\n").unwrap_err();
         assert!(err.contains("unknown key `prepend`"), "{err}");
         let err = FileConfig::parse("[platform_hints.discord]\nappend = true\n").unwrap_err();

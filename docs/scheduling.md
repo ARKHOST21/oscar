@@ -180,8 +180,8 @@ several separated by commas:
 |---|---|
 | `origin` | the chat the job was made in (the default for jobs made in a chat) |
 | `none` | nowhere: the result is stored (the default for jobs made in a terminal) |
-| `telegram`, `matrix`, `discord` | that platform's home channel (`sethome`, or `telegram_home_channel` etc. in `config.toml`) |
-| `telegram:<chat id>`, `matrix:<room id>`, `discord:<channel id>` | that chat |
+| `telegram`, `matrix`, `discord`, `slack` | that platform's home channel (`sethome`, or `telegram_home_channel` etc. in `config.toml`) |
+| `telegram:<chat id>`, `matrix:<room id>`, `discord:<channel id>`, `slack:<channel id>` | that chat |
 | `all` | every platform's home channel, worked out when the result is ready |
 
 For example `deliver: "origin,discord"` or `--deliver telegram,matrix`. A chat
@@ -296,7 +296,7 @@ A job never runs more than once for missed time:
   it missed while paused are not run.
 
 ## Managing jobs
-In a chat (`!` on Matrix and Discord, `/` on Telegram):
+In a chat (`!` on Matrix, Discord and Slack, `/` on Telegram):
 
 | Command | Does |
 |---|---|
@@ -347,7 +347,7 @@ conversation.
 | `cron_min_interval` (`OSCAR_CRON_MIN_INTERVAL`) | 1m | shortest gap between two runs of a job (1 minute to 1 day); cron expressions are checked over their coming runs |
 | `cron_timeout` (`OSCAR_CRON_TIMEOUT`) | 10m | a run (or a script, or a check) that takes longer is stopped (1 minute to 6 hours) |
 | `cron_parallel` (`OSCAR_CRON_PARALLEL`) | 1 | runs at the same time (1-4); others wait their turn |
-| `telegram_home_channel`, `matrix_home_channel`, `discord_home_channel` | none | where `deliver: telegram` (etc.) goes |
+| `telegram_home_channel`, `matrix_home_channel`, `discord_home_channel`, `slack_home_channel` | none | where `deliver: telegram` (etc.) goes |
 
 Durations are written `90s`, `10m`, `2h`; a bare number means minutes. A
 value out of range is reported in the log and the default is used. The

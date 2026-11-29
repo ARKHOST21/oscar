@@ -79,6 +79,7 @@ pub fn reserved(name: &str) -> bool {
         || upper.starts_with("MATRIX_")
         || upper.starts_with("TELEGRAM_")
         || upper.starts_with("DISCORD_")
+        || upper.starts_with("SLACK_")
         || upper.starts_with("OP_SESSION_")
         || upper == "BW_SESSION"
         // Bitwarden Secrets Manager's machine-account token (vault_bws):

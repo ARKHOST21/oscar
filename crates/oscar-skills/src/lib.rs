@@ -240,12 +240,13 @@ const SURFACE_NAMES: &[(&str, &[&str])] = &[
     ("matrix", &["matrix"]),
     ("telegram", &["telegram"]),
     ("discord", &["discord"]),
+    ("slack", &["slack"]),
     ("api", &["api"]),
     ("acp", &["acp"]),
     ("cron", &["cron"]),
     ("terminal", &["cli", "tui"]),
-    ("chat", &["matrix", "telegram", "discord"]),
-    ("gateway", &["matrix", "telegram", "discord"]),
+    ("chat", &["matrix", "telegram", "discord", "slack"]),
+    ("gateway", &["matrix", "telegram", "discord", "slack"]),
 ];
 
 /// Toolset words other agents use for the groups Oscar calls otherwise.
@@ -514,7 +515,7 @@ pub fn lint(skill: &Skill) -> Vec<Lint> {
             "platforms",
             format!(
                 "platforms {} name neither an operating system (linux, macos, windows) nor a \
-                 surface (cli, tui, matrix, telegram, discord, api, acp, cron, terminal, chat); \
+                 surface (cli, tui, matrix, telegram, discord, slack, api, acp, cron, terminal, chat); \
                  they are ignored",
                 unknown.join(", ")
             ),

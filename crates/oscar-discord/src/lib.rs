@@ -12,7 +12,6 @@
 #![forbid(unsafe_code)]
 
 pub mod gateway;
-mod proxy;
 pub mod rest;
 
 use async_trait::async_trait;

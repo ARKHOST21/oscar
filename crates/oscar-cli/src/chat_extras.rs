@@ -387,6 +387,13 @@ pub(crate) fn builtin_hint(surface: &str) -> Option<&'static str> {
              characters (longer replies are split). To send a file, put a line `MEDIA: <path>` \
              (a workspace file) in the reply, or use send_file."
         }
+        "slack" => {
+            "You are answering in Slack. Markdown is turned into Slack's formatting (bold, \
+             italics, strikethrough, links, lists, code blocks); tables and headings do not \
+             render (use a code block or a list). A message is cut at about 3900 characters \
+             (longer replies are split). To send a file, put a line `MEDIA: <path>` (a \
+             workspace file) in the reply, or use send_file."
+        }
         "cli" | "tui" => {
             "You are answering in a terminal. Markdown renders (headings, lists, code blocks, \
              tables); keep lines readable at 80-100 columns. The user sees files on this \
@@ -397,7 +404,8 @@ pub(crate) fn builtin_hint(surface: &str) -> Option<&'static str> {
 }
 
 /// The platforms `[platform_hints.<platform>]` may name.
-pub(crate) const HINT_PLATFORMS: [&str; 5] = ["matrix", "telegram", "discord", "cli", "tui"];
+pub(crate) const HINT_PLATFORMS: [&str; 6] =
+    ["matrix", "telegram", "discord", "slack", "cli", "tui"];
 
 /// The hint for `surface`: the built-in one, with `[platform_hints.<surface>]`
 /// `append` added or `replace` instead (an empty `replace` removes it).

@@ -305,7 +305,7 @@ SSH hosts get none):
   passed to the commands that conversation runs, with their values from the
   environment or `credentials.env`. A skill never gets Oscar's own secrets
   this way: provider keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` …),
-  `OSCAR_*`, the chat gateways' `MATRIX_*`, `TELEGRAM_*`, `DISCORD_*`, the
+  `OSCAR_*`, the chat gateways' `MATRIX_*`, `TELEGRAM_*`, `DISCORD_*`, `SLACK_*`, the
   vault's `BW_SESSION` and `OP_SESSION_*`.
 - **`terminal_env_passthrough`**: names you list (comma-separated) are
   always passed — Oscar's own secrets too, if you name them.
@@ -386,7 +386,7 @@ same line in two layers:
   profile install|update|use|import`; `oscar hooks allow`; `oscar plugins
   install|enable|update`; `oscar skills install|update|tap|trust`; `oscar
   auth` (but `status`); `oscar dashboard user …`; `oscar gateway install`;
-  `oscar pairing approve`; `oscar telegram|discord owner`; `oscar proposals
+  `oscar pairing approve`; `oscar telegram|discord|slack owner`; `oscar proposals
   accept`; `oscar setup`; `oscar restore`; `oscar import --apply`. It finds
   them however they are written: a path to the binary, behind `env`,
   `sudo`, `nohup`, `command`, inside `sh -c`, `$( … )`, backticks, `eval`

@@ -162,12 +162,15 @@ pub fn looks_like_secret(text: &str) -> Option<&'static str> {
     if contains_registered_secret(text) {
         return Some("registered secret");
     }
-    const TOKENS: [(&str, usize); 7] = [
+    const TOKENS: [(&str, usize); 10] = [
         ("sk-", 16),
         ("ghp_", 16),
         ("github_pat_", 20),
         ("xoxp-", 16),
         ("xoxb-", 16),
+        ("xoxa-", 16),
+        ("xoxe-", 16),
+        ("xapp-", 16),
         ("glpat-", 16),
         ("AKIA", 16),
     ];
@@ -223,12 +226,17 @@ pub fn looks_like_secret(text: &str) -> Option<&'static str> {
 /// Anchored token shapes. The replacement consumes only the token, never
 /// trailing shell metacharacters: a mask that eats `;rm` hides the dangerous
 /// part of a command from the human approving it.
-const SHAPES: [(&str, usize); 9] = [
+const SHAPES: [(&str, usize); 12] = [
     ("sk-", 16),
     ("ghp_", 16),
     ("github_pat_", 20),
     ("xoxp-", 16),
     ("xoxb-", 16),
+    // Slack: legacy workspace, refresh (also `xoxe.xoxp-…`) and app-level
+    // tokens.
+    ("xoxa-", 16),
+    ("xoxe-", 16),
+    ("xapp-", 16),
     ("glpat-", 16),
     ("AKIA", 16),
     ("Bearer ", 8),
@@ -475,6 +483,28 @@ mod tests {
         let clean = redact(text);
         assert!(!clean.contains("AKIAIOSFODNN7EXAMPLE"));
         assert!(!clean.contains("ghp_abcdefghijklmnop"));
+    }
+
+    #[test]
+    fn redacts_every_slack_token_shape() {
+        for token in [
+            "xoxb-1111111111-2222222222-AbCdEfGhIjKl",
+            "xoxp-1111111111-2222222222-3333-abcdef0123",
+            "xoxa-2-1111111111-2222222222-abcdef0123",
+            "xoxe-1-My0xLTI1NjQ0MzQ0LTQ5NzM0",
+            "xoxe.xoxp-1-Mi0yLTExMTExMTExLTIyMjIy",
+            "xapp-1-A0123ABCDEF-4444444444-abcdef0123456789",
+        ] {
+            let clean = redact(&format!("token: {token} end"));
+            assert!(
+                !clean.contains(&token[token.len() - 10..]),
+                "{token}: {clean}"
+            );
+            assert!(clean.ends_with(" end"), "{clean}");
+            assert!(looks_like_secret(token).is_some(), "{token}");
+        }
+        // Too short to be a token.
+        assert_eq!(looks_like_secret("xapp-1"), None);
     }
 
     #[test]

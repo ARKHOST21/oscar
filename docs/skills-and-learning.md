@@ -31,7 +31,7 @@ the skill index where it does not belong:
 
 ```yaml
 platforms: [linux, macos]          # operating systems: linux, macos, windows
-platforms: [terminal]              # surfaces: cli, tui, matrix, telegram, discord,
+platforms: [terminal]              # surfaces: cli, tui, matrix, telegram, discord, slack,
                                    # api, acp, cron; terminal = cli+tui, chat = the gateways
 requires_tools: [web_search]       # only while these tools are on
 requires_toolsets: [shell]         # only while these tool groups are on

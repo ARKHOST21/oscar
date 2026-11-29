@@ -52,7 +52,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/handoff",
-        args: "<telegram|discord|matrix> [chat]",
+        args: "<telegram|discord|slack|matrix> [chat]",
         help: "move this session to a chat (a new thread where it can); !handoff cli brings it back",
     },
     Command {

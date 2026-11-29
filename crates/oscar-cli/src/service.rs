@@ -370,8 +370,9 @@ pub(crate) fn install(
     // second-guessed.)
     let no_platform = extra.is_empty() && !crate::gateway_cmd::any_platform(&cfg.home);
     const NO_PLATFORM: &str = "no chat platform is configured, so the gateway runs scheduled \
-         jobs only: run `oscar setup gateways` (or set TELEGRAM_BOT_TOKEN, DISCORD_BOT_TOKEN, or \
-         MATRIX_HOMESERVER and MATRIX_ACCESS_TOKEN in credentials.env) to chat with it";
+         jobs only: run `oscar setup gateways` (or set TELEGRAM_BOT_TOKEN, DISCORD_BOT_TOKEN, \
+         SLACK_BOT_TOKEN and SLACK_APP_TOKEN, or MATRIX_HOMESERVER and MATRIX_ACCESS_TOKEN in \
+         credentials.env) to chat with it";
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .context("where is this oscar binary?")?;

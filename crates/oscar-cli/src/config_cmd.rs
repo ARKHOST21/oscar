@@ -254,12 +254,14 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
             }
         }
         "discord_upload_limit_mb" => number(value, 1, 500),
+        "slack_upload_limit_mb" => number(value, 1, 1000),
         "session_archive_after_days" | "session_retention_days" => number(value, 1, 36_500),
         "web_keyless"
         | "browser_headed"
         | "auto_checkpoints"
         | "telegram_require_mention"
         | "discord_require_mention"
+        | "slack_require_mention"
         | "matrix_require_mention"
         | "discord_message_content"
         | "session_titles"
@@ -268,10 +270,12 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         | "matrix_reactions"
         | "telegram_reactions"
         | "discord_reactions"
+        | "slack_reactions"
         | "matrix_typing"
         | "telegram_typing"
         | "discord_typing"
         | "discord_auto_thread"
+        | "slack_auto_thread"
         | "matrix_auto_thread"
         | "sudo_unattended"
         | "discord_history_backfill"
@@ -282,9 +286,8 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "video_max_mb" => number(value, 1, 4096),
         "video_max_seconds" => number(value, 1, 86_400),
         "video_frames" => number(value, 1, oscar_tools::video::MAX_FRAMES as u64),
-        "progress" | "matrix_progress" | "telegram_progress" | "discord_progress" => {
-            one_of(value, &["off", "new", "all", "verbose", "detailed"])
-        }
+        "progress" | "matrix_progress" | "telegram_progress" | "discord_progress"
+        | "slack_progress" => one_of(value, &["off", "new", "all", "verbose", "detailed"]),
         "allow_silence" => one_of(value, &["off", "groups", "on"]),
         "telegram_allow_bots" | "discord_allow_bots" => {
             one_of(value, &["off", "none", "mentions", "all"])

@@ -13,15 +13,16 @@ use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 
 /// Where a session came from, by the shape of its id: `terminal` (the
-/// chats and `oscar run`), `matrix`, `telegram`, `discord`, `cron`,
+/// chats and `oscar run`), `matrix`, `telegram`, `discord`, `slack`, `cron`,
 /// `kanban` (the board worker), `api`, `editor` (ACP), `dashboard`,
 /// `imported` (`oscar sessions import`), else `other`.
 pub fn origin(id: &str) -> &'static str {
-    const PREFIXES: [(&str, &str); 10] = [
+    const PREFIXES: [(&str, &str); 11] = [
         ("s-", "terminal"),
         ("matrix-", "matrix"),
         ("telegram-", "telegram"),
         ("discord-", "discord"),
+        ("slack-", "slack"),
         ("cron-", "cron"),
         ("card-", "kanban"),
         ("api-", "api"),

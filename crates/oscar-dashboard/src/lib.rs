@@ -1271,7 +1271,7 @@ async fn route(state: &Arc<State>, req: Request<Incoming>) -> Response<Body> {
         }
         (Method::GET, ["api", "channels"]) => reply(call(state, |b| b.channels()).await),
         (Method::POST, ["api", "channels", platform])
-            if matches!(*platform, "matrix" | "telegram" | "discord") =>
+            if matches!(*platform, "matrix" | "telegram" | "discord" | "slack") =>
         {
             let platform = platform.to_string();
             match read_json(state, req).await {
@@ -1286,7 +1286,7 @@ async fn route(state: &Arc<State>, req: Request<Incoming>) -> Response<Body> {
             }
         }
         (Method::POST, ["api", "channels", platform, "secret"])
-            if matches!(*platform, "matrix" | "telegram" | "discord") =>
+            if matches!(*platform, "matrix" | "telegram" | "discord" | "slack") =>
         {
             let platform = platform.to_string();
             match read_json(state, req).await {
@@ -1312,7 +1312,7 @@ async fn route(state: &Arc<State>, req: Request<Incoming>) -> Response<Body> {
             match read_json(state, req).await {
                 Ok(body) => {
                     let platform = str_field(&body, "platform")
-                        .filter(|p| matches!(*p, "matrix" | "telegram" | "discord"))
+                        .filter(|p| matches!(*p, "matrix" | "telegram" | "discord" | "slack"))
                         .map(str::to_string);
                     reply(
                         call(state, move |b| {

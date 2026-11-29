@@ -1,4 +1,4 @@
-# Chat gateways: Matrix, Telegram, Discord
+# Chat gateways: Matrix, Telegram, Discord, Slack
 
 Oscar answers in chats the same way on every platform: one conversation per
 private chat (and per person in a group room), the same commands, approvals
@@ -14,6 +14,7 @@ can also start turns from [webhooks](#webhook-triggers).
 | Matrix | [matrix-gateway.md](matrix-gateway.md) | `MATRIX_HOMESERVER` and `MATRIX_ACCESS_TOKEN` |
 | Telegram | [telegram.md](telegram.md) | `TELEGRAM_BOT_TOKEN` |
 | Discord | [discord.md](discord.md) | `DISCORD_BOT_TOKEN` |
+| Slack | [slack.md](slack.md) | `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` |
 
 Tokens go in `$OSCAR_HOME/credentials.env` (mode 0600) or the environment;
 who may talk to Oscar (`*_ALLOWED_USERS`) can also go in `config.toml`.
@@ -25,7 +26,7 @@ oscar gateway serve
 ```
 starts every platform whose token is set. They share the model, the session
 store, the approval settings and the browsers; each chat keeps its own
-conversation (named `matrix-…`, `telegram-…`, `discord-…`). Each platform
+conversation (named `matrix-…`, `telegram-…`, `discord-…`, `slack-…`). Each platform
 runs on its own: when one fails (the network, a revoked token, a refused
 Discord intent) or crashes, the log says why and it is started again after
 5 s, then 10 s, 20 s … up to 5 minutes, while the others keep answering. A
@@ -41,7 +42,7 @@ down waits until it is back. When `session_archive_after_days` or
 (see [session housekeeping](cli-reference.md#session-housekeeping)).
 
 To run one platform alone: `oscar matrix serve`, `oscar telegram serve`,
-`oscar discord serve`. These stop with the error instead of retrying, and do
+`oscar discord serve`, `oscar slack serve`. These stop with the error instead of retrying, and do
 not run scheduled jobs.
 
 One bot token belongs to one gateway: before a platform starts, its gateway
@@ -134,7 +135,7 @@ enable-linger $USER` once. Each profile has its own unit
 several gateways can run side by side.
 
 ## In a chat
-Commands start with `!` on Matrix and Discord and `/` on Telegram (which also
+Commands start with `!` on Matrix, Discord and Slack and `/` on Telegram (which also
 shows them in its `/` menu):
 
 | Command | Does |
@@ -248,8 +249,8 @@ at once, even while a turn runs:
   folded into one turn. A redirect refuses an approval that was still
   waiting (you moved on); `approve`, `approve always`, `deny` and answers to a question are
   never taken as a redirect. Each message sent during a turn is acknowledged
-  — ⚡ redirected, ⏳ queued, ⏩ steered — as a reaction on Matrix and
-  Discord and as a short silent note on Telegram (`busy_ack = "off"` turns
+  — ⚡ redirected, ⏳ queued, ⏩ steered — as a reaction on Matrix,
+  Discord and Slack and as a short silent note on Telegram (`busy_ack = "off"` turns
   that off).
 - **A bare "yes" or "no"** while an approval waits answers it: "yes", "y",
   "ok", "okay", "go", "sure", "approve" allow once; "no", "n", "nope",
@@ -266,8 +267,9 @@ at once, even while a turn runs:
   messages as usual. Quick replies arrive whole, as before. Edits are paced
   per platform (Matrix every 3 s, using `m.replace` and waiting out the
   homeserver's rate limits only for the final edit; Telegram every 1.5 s;
-  Discord every 1.2 s). `<PLATFORM>_STREAMING=off` (`matrix_streaming`,
-  `telegram_streaming`, `discord_streaming`) sends replies whole.
+  Discord every 1.2 s; Slack every 1.5 s). `<PLATFORM>_STREAMING=off`
+  (`matrix_streaming`, `telegram_streaming`, `discord_streaming`,
+  `slack_streaming`) sends replies whole.
 - **Background prompts** (`bg`) use the same tools and approval mode as the
   conversation; approvals are asked here.
 - **Background helpers**: Oscar may hand work to helpers that keep going
@@ -288,8 +290,10 @@ at once, even while a turn runs:
   allowed users can send commands at all.
 - **Goals** (`goal`): after each turn a short judge request decides whether
   the goal is reached; if not, Oscar posts that turn's reply and carries on,
-  within `goal_max_turns` (10) and `goal_max_minutes` (60). A message from
-  you comes first; `stop` and `goal pause` pause it. Approvals still ask.
+  within `goal_max_turns` (20) and `goal_max_minutes` (60). A message from
+  you comes first; `stop` and `goal pause` pause it. When the work cannot
+  go on without you, the goal pauses with the judge's reason: answer, then
+  `goal resume` carries on. Approvals still ask.
 - **Loops and heartbeats** (`loop`, `heartbeat`; setting one is for
   admins): `!loop 10m check the deploy` sends the prompt every ten minutes
   as your message in this conversation (at most 100 runs unless `--times n`
@@ -340,7 +344,7 @@ at once, even while a turn runs:
 - **Reasoning** (`reasoning_effort`) applies here too, but the model's
   reasoning itself is never posted to a chat.
 
-- **Approvals** show the exact command. Telegram and Discord put buttons
+- **Approvals** show the exact command. Telegram, Discord and Slack put buttons
   under it (✅ Allow once, 🔁 Allow for this session, 📌 Always allow, ❌
   Deny); Matrix pre-seeds the same as reaction pills. A command longer
   than a prompt carries (1,500 characters, so it stays one message on
@@ -351,7 +355,7 @@ at once, even while a turn runs:
   when that says more than the command does: a dangerous command's
   warning, the background process that gets the input, a card that gets
   filled in. Nothing in a command can close its code block, also on
-  Discord (whose code blocks are three backticks only). "Always allow" names
+  Discord and Slack (whose code blocks are three backticks only). "Always allow" names
   the exact rule it saves in the message before anyone presses it, and is
   never offered for dangerous commands. Only
   [approvers](#admins-and-approvers) count, for every answer including
@@ -377,7 +381,7 @@ at once, even while a turn runs:
   replying with a number or your own words answers too. They wait 10
   minutes.
 - **While Oscar works** it shows "typing…" (paused while it waits for you),
-  reacts 👀 to your message and ✅ or ❌ when done (on Matrix and Discord;
+  reacts 👀 to your message and ✅ or ❌ when done (on Matrix, Discord and Slack;
   Telegram leaves reactions off unless `telegram_reactions = "on"`), and
   keeps an activity message up to date with the tools it runs
   (`📖 read_file: "src/main.rs" ✓ 0.2s`). How much it shows is `progress`
@@ -430,10 +434,10 @@ at once, even while a turn runs:
 - **Platform hints**: the system prompt ends with a short note on where
   Oscar is answering — what renders (Markdown, tables or not, code blocks),
   how long a message may be, and how to send a file with a `MEDIA:` line —
-  for Matrix, Telegram, Discord and the terminal. It is the same for every
-  conversation of a platform, so prompt caching holds. Change it with
-  `[platform_hints.<platform>]` (`matrix`, `telegram`, `discord`, `cli`,
-  `tui`): `append = "..."` adds to it, `replace = "..."` replaces it (an
+  for Matrix, Telegram, Discord, Slack and the terminal. It is the same for
+  every conversation of a platform, so prompt caching holds. Change it with
+  `[platform_hints.<platform>]` (`matrix`, `telegram`, `discord`, `slack`,
+  `cli`, `tui`): `append = "..."` adds to it, `replace = "..."` replaces it (an
   empty `replace` removes it):
   ```toml
   [platform_hints.telegram]
@@ -487,8 +491,8 @@ web/untrusted content (web_fetch), so the change waits for your yes.
 ✅ accepts it · ❌ rejects it · 📄 shows it first (or type !accept p-20261127-141125-165 / !reject p-20261127-141125-165)
 ```
 
-On Matrix the three are reaction pills under the notice; on Telegram and
-Discord they are buttons ("✅ Accept", "❌ Reject" and "📄 Show it first"
+On Matrix the three are reaction pills under the notice; on Telegram,
+Discord and Slack they are buttons ("✅ Accept", "❌ Reject" and "📄 Show it first"
 under a skill proposal, which may add a skill, an update or notes, or
 trim notes an update overtook; "✅ Save it", "❌ Drop it" and "📄 Show it
 first" under memory changes). A press is the same as typing the command,
@@ -510,7 +514,7 @@ reason, and `!accept <id> --description "…"` accepts it with yours.
 
 ### Tool activity
 While a turn runs, Oscar keeps an activity message (a notice on Matrix, a
-silent message on Telegram and Discord) up to date with the tools it calls,
+silent message on Telegram and Discord, a message on Slack) up to date with the tools it calls,
 each with its status: `…` while it runs, then `✓ 0.3s`, `✗ failed 1.2s` or
 `× refused`. `progress` (per platform `<platform>_progress`, per chat
 `verbose`) decides how much it shows:
@@ -564,9 +568,9 @@ characters are dropped, nothing in a command can close its code block, and
 a path or a query shows as written, never as formatting.
 
 ## Conversations from the terminal (handoff)
-`/handoff telegram` (or `discord`, `matrix`, with a chat id or the home
-channel) in the terminal chat moves that conversation here: in a new forum
-topic, Discord thread or Matrix thread where the chat has them, else in the
+`/handoff telegram` (or `discord`, `slack`, `matrix`, with a chat id or the
+home channel) in the terminal chat moves that conversation here: in a new
+forum topic, Discord, Slack or Matrix thread where the chat has them, else in the
 chat itself. The session, its history and its approval mode stay the same;
 reply in the chat and the gateway carries on. Only chats Oscar may post to
 on its own are accepted (see above). See
@@ -596,8 +600,8 @@ setting existed); `<platform>_group_sessions` or a room's own
 > `group_sessions = "shared"` to keep one conversation per group room.
 > Private chats are unchanged.
 
-**Threads and topics.** A Matrix thread, a Telegram forum topic and a
-Discord thread are rooms of their own: each gets its own conversation (per
+**Threads and topics.** A Matrix thread, a Telegram forum topic, a
+Discord thread and a Slack thread are rooms of their own: each gets its own conversation (per
 person, in a group), and replies go back into the thread. A thread or topic
 uses its room's settings unless it has a table of its own (a Discord thread
 is a channel: give it its own table).
@@ -671,7 +675,8 @@ voice_replies = "voice"
 ```
 The room is named as `send_message` names it: `matrix:!room:server`,
 `telegram:<chat id>` (`telegram:<chat id>/<topic id>` for one forum topic),
-`discord:<channel id>`. The most specific table wins: the room's, then (for
+`discord:<channel id>`, `slack:<channel id>` (`slack:<channel id>/<thread ts>`
+for one thread). The most specific table wins: the room's, then (for
 a thread or topic) its room's, then `<platform>:default`, then `default`,
 then the flat settings. `model` is the room's model unless an admin switched
 it with `model <id>`; `system_prompt` is added to Oscar's own prompt; `tools`
@@ -797,12 +802,12 @@ oscar webhooks test github --payload p.json --event push --send  # signed, to th
 ## Settings
 | Variable (config key) | Meaning |
 |---|---|
-| `MATRIX_ALLOWED_USERS` (`matrix_allowed_users`), `TELEGRAM_ALLOWED_USERS`, `DISCORD_ALLOWED_USERS` | who may talk to Oscar, comma-separated |
-| `MATRIX_ALLOW_ALL_USERS`, `TELEGRAM_ALLOW_ALL_USERS`, `DISCORD_ALLOW_ALL_USERS` | `true`: everyone (careful) |
-| `MATRIX_REQUIRE_MENTION` (`matrix_require_mention`), `TELEGRAM_REQUIRE_MENTION`, `DISCORD_REQUIRE_MENTION` | group rooms and server channels: answer only when addressed (default on; private chats never need it) |
-| `MATRIX_REACTIONS` (`matrix_reactions`), `TELEGRAM_REACTIONS`, `DISCORD_REACTIONS` | the 👀/✅ marks (default on; Telegram off) |
-| `MATRIX_TYPING` (`matrix_typing`), `TELEGRAM_TYPING`, `DISCORD_TYPING` | `false`: no typing indicator |
-| `OSCAR_PROGRESS` (`progress`), `MATRIX_PROGRESS` (`matrix_progress`), `TELEGRAM_PROGRESS`, `DISCORD_PROGRESS` | `off`, `new`, `all`, `verbose` (default `all`; Telegram `new`) |
+| `MATRIX_ALLOWED_USERS` (`matrix_allowed_users`), `TELEGRAM_ALLOWED_USERS`, `DISCORD_ALLOWED_USERS`, `SLACK_ALLOWED_USERS` | who may talk to Oscar, comma-separated |
+| `MATRIX_ALLOW_ALL_USERS`, `TELEGRAM_ALLOW_ALL_USERS`, `DISCORD_ALLOW_ALL_USERS`, `SLACK_ALLOW_ALL_USERS` | `true`: everyone (careful) |
+| `MATRIX_REQUIRE_MENTION` (`matrix_require_mention`), `TELEGRAM_REQUIRE_MENTION`, `DISCORD_REQUIRE_MENTION`, `SLACK_REQUIRE_MENTION` | group rooms and channels: answer only when addressed (default on; private chats never need it) |
+| `MATRIX_REACTIONS` (`matrix_reactions`), `TELEGRAM_REACTIONS`, `DISCORD_REACTIONS`, `SLACK_REACTIONS` | the 👀/✅ marks (default on; Telegram off) |
+| `MATRIX_TYPING` (`matrix_typing`), `TELEGRAM_TYPING`, `DISCORD_TYPING` | `false`: no typing indicator (Slack has none for apps) |
+| `OSCAR_PROGRESS` (`progress`), `MATRIX_PROGRESS` (`matrix_progress`), `TELEGRAM_PROGRESS`, `DISCORD_PROGRESS`, `SLACK_PROGRESS` | `off`, `new`, `all`, `verbose` (default `all`; Telegram `new`) |
 | `OSCAR_MAX_CONCURRENT_TURNS` (`max_concurrent_turns`) | conversations answered at once per platform (default 8) |
 | `OSCAR_STILL_WORKING_MINUTES` (`still_working_minutes`) | "still working" on long turns every N minutes (default 3, 0 off) |
 | `OSCAR_CLEANUP_PROGRESS` (`cleanup_progress`) | `on`: remove the turn's activity messages after the reply |
@@ -812,20 +817,20 @@ oscar webhooks test github --payload p.json --event push --send  # signed, to th
 | `OSCAR_BUSY_ACK` (`busy_ack`) | `off`: no ⚡/⏳/⏩ for messages sent during a turn |
 | `OSCAR_BOT_LOOP_MAX` (`bot_loop_max`) | bot messages answered in a row in one room (default 4) |
 | `OSCAR_DRAIN_TIMEOUT` (`drain_timeout`) | seconds a stop or restart lets running turns finish (default 60) |
-| `MATRIX_STREAMING` (`matrix_streaming`), `TELEGRAM_STREAMING`, `DISCORD_STREAMING` | `off`: send replies whole instead of streaming them (default on) |
+| `MATRIX_STREAMING` (`matrix_streaming`), `TELEGRAM_STREAMING`, `DISCORD_STREAMING`, `SLACK_STREAMING` | `off`: send replies whole instead of streaming them (default on) |
 | `OSCAR_BUSY_INPUT_MODE` (`busy_input_mode`) | what a message sent while Oscar works does: `interrupt` (default), `queue`, `steer` |
 | `OSCAR_GOAL_MAX_TURNS` (`goal_max_turns`), `OSCAR_GOAL_MAX_MINUTES` (`goal_max_minutes`) | how far a goal may go on its own (20 turns, 60 minutes) |
-| `MATRIX_HOME_CHANNEL` (`matrix_home_channel`), `TELEGRAM_HOME_CHANNEL`, `DISCORD_HOME_CHANNEL` | the chat a job or message goes to when only the platform is named |
-| `OSCAR_GROUP_SESSIONS` (`group_sessions`), `MATRIX_GROUP_SESSIONS` (`matrix_group_sessions`), `TELEGRAM_…`, `DISCORD_…` | group rooms: `per_user` (default) or `shared` |
-| `MATRIX_ADMINS` (`matrix_admins`), `TELEGRAM_ADMINS`, `DISCORD_ADMINS` | who may use the admin commands (default: the allowed users) |
-| `OSCAR_APPROVERS` (`approvers`), `MATRIX_APPROVERS` (`matrix_approvers`), `TELEGRAM_…`, `DISCORD_…` | who may answer approval prompts (default: the admins) |
-| `OSCAR_PAIRING` (`pairing`), `MATRIX_PAIRING` (`matrix_pairing`), `TELEGRAM_…`, `DISCORD_…` | `on`: strangers get a pairing code (default off) |
+| `MATRIX_HOME_CHANNEL` (`matrix_home_channel`), `TELEGRAM_HOME_CHANNEL`, `DISCORD_HOME_CHANNEL`, `SLACK_HOME_CHANNEL` | the chat a job or message goes to when only the platform is named |
+| `OSCAR_GROUP_SESSIONS` (`group_sessions`), `MATRIX_GROUP_SESSIONS` (`matrix_group_sessions`), `TELEGRAM_…`, `DISCORD_…`, `SLACK_…` | group rooms: `per_user` (default) or `shared` |
+| `MATRIX_ADMINS` (`matrix_admins`), `TELEGRAM_ADMINS`, `DISCORD_ADMINS`, `SLACK_ADMINS` | who may use the admin commands (default: the allowed users) |
+| `OSCAR_APPROVERS` (`approvers`), `MATRIX_APPROVERS` (`matrix_approvers`), `TELEGRAM_…`, `DISCORD_…`, `SLACK_…` | who may answer approval prompts (default: the admins) |
+| `OSCAR_PAIRING` (`pairing`), `MATRIX_PAIRING` (`matrix_pairing`), `TELEGRAM_…`, `DISCORD_…`, `SLACK_…` | `on`: strangers get a pairing code (default off) |
 | `OSCAR_VOICE_REPLIES` (`voice_replies`) | `off` (default), `voice`, `always` |
 | `OSCAR_WEBHOOK_LISTEN` (`webhook_listen`) | where `oscar gateway serve` listens for [webhooks](#webhook-triggers) (default off) |
 | `OSCAR_CHAT_FOOTER` (`chat_footer`) | `on`: replies end with a line on model, tokens, time and cost (default off; `footer on\|off` per chat) |
 | `OSCAR_CONTEXT_NOTICES` (`context_notices`) | `off`: no notice when a conversation nears compaction or after it (default on) |
 | `OSCAR_DELIVER_NAMED_FILES` (`deliver_named_files`) | `off`: only `MEDIA:` lines and Markdown links send files, not paths standing alone (default on) |
-| `TELEGRAM_PROXY`, `DISCORD_PROXY`, `MATRIX_PROXY` | that platform's connections through a proxy (see [proxies](#proxies)); environment or credentials.env only |
+| `TELEGRAM_PROXY`, `DISCORD_PROXY`, `SLACK_PROXY`, `MATRIX_PROXY` | that platform's connections through a proxy (see [proxies](#proxies)); environment or credentials.env only |
 | `MATRIX_REQUEST_TIMEOUT` (`matrix_request_timeout`) | seconds the homeserver gets to answer one request (default 30, 1-600; uploads, downloads and `/sync` get a multiple) ([matrix](matrix-gateway.md#when-the-homeserver-does-not-answer)) |
 | `[platform_hints.<platform>]` | `append` or `replace` the [platform hint](#in-a-chat) in the system prompt |
 | `OSCAR_UNATTENDED_APPROVE` (`unattended_approve`) | what runs with nobody to ask, also webhook runs without their own `approve`: `never`, `auto` or `smart` (unset: `auto` only with `approve = "auto"`) |
@@ -837,7 +842,7 @@ Platform-specific settings are on each platform's page.
 
 ## Proxies
 Each platform can reach its servers through a proxy of its own:
-`TELEGRAM_PROXY`, `DISCORD_PROXY`, `MATRIX_PROXY` (in the environment or
+`TELEGRAM_PROXY`, `DISCORD_PROXY`, `SLACK_PROXY`, `MATRIX_PROXY` (in the environment or
 `credentials.env`, since a proxy URL may carry a password; never in
 config.toml). The URL is `http://`, `https://`, `socks5://` or `socks5h://`
 (the proxy resolves the name), with `user:password@` when the proxy needs it:
@@ -848,7 +853,8 @@ DISCORD_PROXY=http://user:secret@proxy.lan:3128
 The proxy carries every request of that platform: Telegram's Bot API calls
 and file downloads; Discord's REST calls and its gateway websocket (through
 an `http://` proxy with `CONNECT`, or `socks5://`/`socks5h://`; an
-`https://` proxy works for the REST calls only); every Matrix request,
+`https://` proxy works for the REST calls only); Slack's Web API calls and
+its Socket Mode websocket (the same way); every Matrix request,
 encryption included. Without one, the usual `HTTPS_PROXY` / `ALL_PROXY`
 variables still apply to the HTTP calls. Model providers and tools do not use
 these. A proxy URL that is not one of these stops the platform at start with
@@ -882,7 +888,7 @@ What changed for an existing gateway, and how to keep the old behaviour:
 - Replies longer than 8 messages come as a file with a preview
   (`long_reply_messages = "0"`); a `MEDIA: path` line in a reply sends the
   file and is removed from the text.
-- Link previews (Telegram) and link embeds (Discord) are off for everything
+- Link previews (Telegram), link embeds (Discord) and unfurls (Slack) are off for everything
   Oscar posts or edits: the platform would fetch any URL a reply names with
   nobody clicking it, and a page the model read could have it write an
   address that carries data away. Links stay clickable.

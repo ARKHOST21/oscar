@@ -714,6 +714,7 @@ fn channel_secrets(platform: &str) -> &'static [&'static str] {
         ],
         "telegram" => &["TELEGRAM_BOT_TOKEN"],
         "discord" => &["DISCORD_BOT_TOKEN"],
+        "slack" => &["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"],
         _ => &[],
     }
 }

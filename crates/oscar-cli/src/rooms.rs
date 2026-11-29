@@ -135,6 +135,8 @@ pub(crate) struct Effective {
 pub(crate) fn parent_room<'a>(platform: &str, room: &'a str) -> Option<&'a str> {
     match platform {
         "telegram" => room.split_once('/').map(|(chat, _)| chat),
+        // A thread (`channel/thread_ts`) inherits its channel's settings.
+        "slack" => room.split_once('/').map(|(channel, _)| channel),
         "matrix" => oscar_matrix::split_thread(room)
             .1
             .map(|_| oscar_matrix::split_thread(room).0),

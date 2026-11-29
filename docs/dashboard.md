@@ -172,7 +172,7 @@ OAuth) or a local command; a value that looks like a secret is refused
 (store it under Config → Secrets and write `${NAME}`). Servers that plugins
 bring are listed and managed with their plugin.
 
-**Channels** — for Matrix, Telegram and Discord: whether it is configured,
+**Channels** — for Matrix, Telegram, Discord and Slack: whether it is configured,
 the allowed users, admins, home channel, progress mode and whether a
 mention is needed in groups (the same keys as `config.toml`, e.g.
 `telegram_admins`), with the value in effect when the environment

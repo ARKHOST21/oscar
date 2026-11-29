@@ -23,9 +23,12 @@ say so when it does not tell.";
 
 const JUDGE_SYSTEM: &str = "You decide whether a standing goal has been reached, from the \
 transcript of the work so far. Be strict: done means the goal as stated is achieved and \
-verified where it can be, not merely attempted or planned. Reply with one JSON object and \
-nothing else: {\"done\": true or false, \"reason\": \"one sentence\", \"next\": \"the next \
-concrete step when not done\"}.";
+verified where it can be, not merely attempted or planned. When it is not done, it is \
+blocked if the work cannot go on without the user (it needs their input, a decision, access or \
+something only they can give) or the goal cannot be reached as stated; it is not blocked when \
+there is still a step the work can take on its own. Reply with one JSON object and nothing \
+else: {\"done\": true or false, \"blocked\": true or false, \"reason\": \"one sentence\", \
+\"next\": \"the next concrete step when not done and not blocked\"}.";
 
 /// The end of `messages` as a plain transcript of at most `limit`
 /// characters.
@@ -105,6 +108,10 @@ pub struct Verdict {
     pub reason: String,
     /// The next step, when not done.
     pub next: Option<String>,
+    /// Not done, and the work cannot go on without the user (or the goal
+    /// cannot be reached as stated): the caller pauses instead of carrying
+    /// on.
+    pub blocked: bool,
     /// The answer could not be read: the caller should not carry on blind.
     pub unclear: bool,
 }
@@ -122,18 +129,22 @@ pub fn parse_verdict(text: &str) -> Verdict {
             done: false,
             reason: "the judge's answer could not be read".into(),
             next: None,
+            blocked: false,
             unclear: true,
         };
     };
-    let done = match value.get("done") {
+    let flag = |key: &str, yes: &str| match value.get(key) {
         Some(serde_json::Value::Bool(b)) => Some(*b),
-        Some(serde_json::Value::String(s)) => match s.to_ascii_lowercase().as_str() {
-            "true" | "yes" | "done" => Some(true),
+        Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" => Some(true),
             "false" | "no" => Some(false),
+            word if word == yes => Some(true),
             _ => None,
         },
         _ => None,
     };
+    let done = flag("done", "done");
+    let blocked = done == Some(false) && flag("blocked", "blocked") == Some(true);
     let field = |key: &str| {
         value
             .get(key)
@@ -145,6 +156,7 @@ pub fn parse_verdict(text: &str) -> Verdict {
         done: done.unwrap_or(false),
         reason: field("reason").unwrap_or_default(),
         next: field("next"),
+        blocked,
         unclear: done.is_none(),
     }
 }
@@ -200,6 +212,25 @@ mod tests {
         assert!(!v.done && v.unclear, "no JSON: not done, and unclear");
         let v = parse_verdict("{\"reason\": \"?\"}");
         assert!(v.unclear);
+    }
+
+    #[test]
+    fn a_goal_that_needs_the_user_is_blocked() {
+        let v = parse_verdict(
+            "{\"done\": false, \"blocked\": true, \"reason\": \"it needs the database password\"}",
+        );
+        assert!(!v.done && v.blocked && !v.unclear);
+        assert_eq!(v.reason, "it needs the database password");
+        let v = parse_verdict("{\"done\": \"no\", \"blocked\": \"yes\"}");
+        assert!(v.blocked);
+        // Done wins; an unreadable or missing "blocked" is not blocked.
+        assert!(!parse_verdict("{\"done\": true, \"blocked\": true}").blocked);
+        assert!(!parse_verdict("{\"done\": false, \"blocked\": \"maybe\"}").blocked);
+        assert!(!parse_verdict("{\"done\": false}").blocked);
+        assert!(
+            !parse_verdict("{\"blocked\": true}").blocked,
+            "no verdict: unclear"
+        );
     }
 
     #[test]

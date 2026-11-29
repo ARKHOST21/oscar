@@ -223,7 +223,7 @@ remote workspace. `read_file` results are never saved (they page themselves).
 ## Toolsets
 Every surface starts with every tool it has. `tools` in config.toml applies
 to all surfaces, `tools_<surface>` to one — `cli` (`oscar run` and the line
-chat), `tui`, `matrix`, `telegram`, `discord`, `api`, `acp`, `cron`
+chat), `tui`, `matrix`, `telegram`, `discord`, `slack`, `api`, `acp`, `cron`
 (scheduled jobs and the board worker) — and `--tools` / `--no-tools` to one
 `oscar run` or `oscar chat`. A list holds tool names, groups and prefixes
 ending in `*`, separated by commas or spaces:

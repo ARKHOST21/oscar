@@ -1,7 +1,7 @@
 # Voice, pictures and files
 
-Oscar takes pictures, voice notes and files in Matrix, Telegram and Discord
-chats, and sends spoken replies, pictures and files back. In the terminal,
+Oscar takes pictures, voice notes and files in Matrix, Telegram, Discord and
+Slack chats, and sends spoken replies, pictures and files back. In the terminal,
 `/image <path>` (or a pasted image path) attaches a picture, and in the
 full-screen chat Ctrl+B records what you say. Speech works with nothing to
 configure where it can (a free voice for replies, a local whisper.cpp for
@@ -206,6 +206,7 @@ like every reply.
 | other files | 50 MB | 50 MB |
 | Telegram | 20 MB per file (the public Bot API); 50 MB with a local Bot API server (`TELEGRAM_API_URL`) | 50 MB; photos up to 10 MB, bigger pictures go as documents |
 | Discord | 50 MB, only from Discord's servers | 10 MB, or `DISCORD_UPLOAD_LIMIT_MB` |
+| Slack | 50 MB, only from Slack's file host | 100 MB, or `SLACK_UPLOAD_LIMIT_MB` |
 | Matrix | 100 MB, or `matrix_max_media_mb` (the homeserver may allow less) | 50 MB (the homeserver may allow less) |
 
 Anything bigger is refused with a message saying the limit (before it is

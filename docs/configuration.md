@@ -113,7 +113,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # sudo_unattended = "off"           # on: gateways, jobs and other unattended runs use SUDO_PASSWORD too — they can act as root (see approvals-and-sandbox.md#sudo)
 # Tools (see tools.md):
 # tools = "-browser"                # every surface: names, groups, -name to turn off
-# tools_matrix = "files, shell, web"  # one surface: cli tui matrix telegram discord api acp cron
+# tools_matrix = "files, shell, web"  # one surface: cli tui matrix telegram discord slack api acp cron
 # process_notify_wake = "on"        # background-process reports start a short turn (chats)
 # lsp = "on"                        # diagnostics after edits from language servers
 # lsp_wait_ms = "3000"
@@ -235,6 +235,8 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # telegram_mention_patterns = "\boscar\b"           # wake words in groups (regular expressions)
 # discord_auto_thread = "on"        # a thread per mention in a server channel
 # discord_allowed_roles = "123456789012345678"       # members of these roles are allowed
+# slack_allowed_users = "U012AB3CD" # Slack member ids (the tokens go in credentials.env)
+# slack_auto_thread = "on"          # a mention at the top of a channel is answered in a thread
 
 # `oscar update` (see operations.md):
 # update_channel = "stable"         # stable | beta (pre-releases too)
@@ -526,10 +528,11 @@ and writes it to `credentials.env`, mode 0600.
 | `MATRIX_E2EE=on\|off` | serve encrypted rooms / never |
 | `MATRIX_E2EE_TRUST=cross-signed\|any` | which devices to trust |
 | `MATRIX_CRYPTO_PASSPHRASE` | encrypt the Matrix key store at rest |
-| `MATRIX_PROGRESS`, `TELEGRAM_PROGRESS`, `DISCORD_PROGRESS` | `off`, `new`, `all`, `verbose`: how much tool activity a chat sees (config `progress`, `matrix_progress` …) |
+| `MATRIX_PROGRESS`, `TELEGRAM_PROGRESS`, `DISCORD_PROGRESS`, `SLACK_PROGRESS` | `off`, `new`, `all`, `verbose`: how much tool activity a chat sees (config `progress`, `matrix_progress` …) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_*` | the Telegram bot ([telegram](telegram.md)) |
 | `DISCORD_BOT_TOKEN`, `DISCORD_ALLOWED_USERS`, `DISCORD_*` | the Discord bot ([discord](discord.md)) |
-| `MATRIX_REACTIONS`, `TELEGRAM_REACTIONS`, `DISCORD_REACTIONS` | the 👀/✅ marks (default on; Telegram off) |
+| `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ALLOWED_USERS`, `SLACK_*` | the Slack app: its bot token (`xoxb-…`), its app-level token for Socket Mode (`xapp-…`) ([slack](slack.md)) |
+| `MATRIX_REACTIONS`, `TELEGRAM_REACTIONS`, `DISCORD_REACTIONS`, `SLACK_REACTIONS` | the 👀/✅ marks (default on; Telegram off) |
 | `MATRIX_TYPING`, `TELEGRAM_TYPING`, `DISCORD_TYPING` | `false`: no typing indicator in that platform |
 | `OSCAR_MAX_CONCURRENT_TURNS`, `OSCAR_PROGRESS`, `OSCAR_STILL_WORKING_MINUTES`, `OSCAR_CLEANUP_PROGRESS`, `OSCAR_ALLOW_SILENCE`, `OSCAR_LONG_REPLY_MESSAGES`, `OSCAR_BUSY_ACK`, `OSCAR_BOT_LOOP_MAX`, `OSCAR_DRAIN_TIMEOUT` | chat gateway behaviour, every platform (`<PLATFORM>_<NAME>` for one); see [chat-gateways](chat-gateways.md#settings) |
 | `OSCAR_MODEL_VISION`, `OSCAR_VISION_MODEL`, `OSCAR_STT_*`, `OSCAR_TTS_*`, `GROQ_API_KEY`, `ELEVENLABS_API_KEY` | pictures, speech-to-text, spoken replies ([voice and images](voice-and-images.md)) |
@@ -597,7 +600,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_AUX_MODEL` | the model for side tasks (session titles, the learning reviews); default: the provider's cheaper side model for titles, the chat's model for reviews |
 | `OSCAR_BUSY_INPUT_MODE` | what a message typed while Oscar works does, in every chat: `interrupt` (default; redirect the turn), `queue` (the next turn) or `steer` (join the turn after its next tool result) (config `busy_input_mode`; see [chat-and-tui](chat-and-tui.md#typing-while-oscar-works)) |
 | `OSCAR_GOAL_MAX_TURNS`, `OSCAR_GOAL_MAX_MINUTES` | how far Oscar goes on its own toward a `/goal`: turns (default 20) and minutes (default 60) (config `goal_max_turns`, `goal_max_minutes`) |
-| `MATRIX_STREAMING`, `TELEGRAM_STREAMING`, `DISCORD_STREAMING` | `off`: chat replies are sent whole instead of posted early and edited (config `matrix_streaming` …; default on) |
+| `MATRIX_STREAMING`, `TELEGRAM_STREAMING`, `DISCORD_STREAMING`, `SLACK_STREAMING` | `off`: chat replies are sent whole instead of posted early and edited (config `matrix_streaming` …; default on) |
 | `<KEY_VARIABLE>_2` … `_16`, `<KEY_VARIABLE>S` | more keys for a provider's pool (e.g. `OPENROUTER_API_KEY_2`, `OPENROUTER_API_KEYS=a,b`) |
 | `GITHUB_TOKEN`, `GH_TOKEN` | sent to GitHub only, by `oscar skills install/update` |
 | `OSCAR_GITHUB_API_URL`, `OSCAR_GITHUB_RAW_URL`, `OSCAR_SKILLS_SH_URL`, `OSCAR_CLAWHUB_URL` | where skill sources live (a GitHub Enterprise server, a mirror) |
@@ -608,14 +611,14 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_TIMEZONE` | the time zone schedules are read in and the prompt's local date and time are given in, an IANA name like `Europe/Berlin` (config `timezone`; default the system's) |
 | `OSCAR_CRON` | `off`: `oscar gateway serve` runs no scheduled jobs (config `cron`) |
 | `OSCAR_CRON_MAX_JOBS`, `OSCAR_CRON_MIN_INTERVAL`, `OSCAR_CRON_TIMEOUT`, `OSCAR_CRON_PARALLEL` | job limits: how many jobs (50), shortest gap between runs (5m), longest run (10m), runs at once (1) (config `cron_max_jobs` … `cron_parallel`; see [scheduling](scheduling.md#limits-and-settings)) |
-| `MATRIX_HOME_CHANNEL`, `TELEGRAM_HOME_CHANNEL`, `DISCORD_HOME_CHANNEL` | where a job's result or a message goes when only the platform is named (config `matrix_home_channel` …) |
+| `MATRIX_HOME_CHANNEL`, `TELEGRAM_HOME_CHANNEL`, `DISCORD_HOME_CHANNEL`, `SLACK_HOME_CHANNEL` | where a job's result or a message goes when only the platform is named (config `matrix_home_channel` …) |
 | `OSCAR_KANBAN_WORKER` | `on`: the gateway works through cards assigned to Oscar (config `kanban_worker`; default off; see [kanban](kanban.md#the-board-worker)) |
 | `OSCAR_CRON_POLL` | seconds between the scheduler's (and board worker's) checks when nothing is due sooner, 1-300, default 30 |
 | `OSCAR_DOCKER_IMAGE`, `OSCAR_DOCKER_NETWORK`, `OSCAR_DOCKER_CPUS`, `OSCAR_DOCKER_MEMORY`, `OSCAR_DOCKER_USER`, `OSCAR_DOCKER_MOUNTS`, `OSCAR_DOCKER_IDLE_MINUTES` | the Docker backend (config `docker_*`; see [approvals and sandbox](approvals-and-sandbox.md#docker)) |
 | `OSCAR_DOCKER_PROGRAM` | the program used instead of `docker` (e.g. `podman`) |
 | `OSCAR_SSH_HOST`, `OSCAR_SSH_USER`, `OSCAR_SSH_PORT`, `OSCAR_SSH_KEY`, `OSCAR_SSH_WORKSPACE`, `OSCAR_SSH_HOST_KEY_CHECK` | the SSH backend (config `ssh_*`; see [approvals and sandbox](approvals-and-sandbox.md#ssh)) |
 | `OSCAR_SSH_PROGRAM` | the program used instead of `ssh` |
-| `OSCAR_TOOLS`, `OSCAR_TOOLS_CLI`, `OSCAR_TOOLS_TUI`, `OSCAR_TOOLS_MATRIX`, `OSCAR_TOOLS_TELEGRAM`, `OSCAR_TOOLS_DISCORD`, `OSCAR_TOOLS_API`, `OSCAR_TOOLS_ACP`, `OSCAR_TOOLS_CRON` | which tools are offered, for every surface or one (config `tools`, `tools_<surface>`; see [tools](tools.md#toolsets)) |
+| `OSCAR_TOOLS`, `OSCAR_TOOLS_CLI`, `OSCAR_TOOLS_TUI`, `OSCAR_TOOLS_MATRIX`, `OSCAR_TOOLS_TELEGRAM`, `OSCAR_TOOLS_DISCORD`, `OSCAR_TOOLS_SLACK`, `OSCAR_TOOLS_API`, `OSCAR_TOOLS_ACP`, `OSCAR_TOOLS_CRON` | which tools are offered, for every surface or one (config `tools`, `tools_<surface>`; see [tools](tools.md#toolsets)) |
 | `OSCAR_PROCESS_NOTIFY_WAKE` | `off`: a background-process report does not start a turn of its own (config `process_notify_wake`; default on in the full-screen chat and the chat gateways) |
 | `OSCAR_LSP`, `OSCAR_LSP_WAIT_MS`, `OSCAR_LSP_<LANGUAGE>` | diagnostics after edits: on/off, how long to wait (ms), a server command per language or `off` (config `lsp`, `lsp_wait_ms`, `lsp_rust` …; see [tools](tools.md#files-and-commands)) |
 | `OSCAR_STALE_FILE_GUARD` | `off`: write to files even when they changed since the model read them (config `stale_file_guard`) |
@@ -663,6 +666,11 @@ the file) and is described in full on the page linked.
 | `discord_allowed_mentions` (`DISCORD_ALLOWED_MENTIONS`) | who a reply may ping: `users`, `roles`, `everyone` (comma-separated; default nobody) |
 | `discord_message_content` (`DISCORD_MESSAGE_CONTENT`) | `false`: do not ask for the Message Content intent (direct messages and mentions still work; free-response channels need it) |
 | `discord_upload_limit_mb` (`DISCORD_UPLOAD_LIMIT_MB`) | the largest upload the server takes (default 10; 50 or 100 with boosts) |
+| `slack_allowed_users` (`SLACK_ALLOWED_USERS`) | Slack member ids allowed to talk to Oscar ([slack](slack.md)) |
+| `slack_require_mention`, `slack_free_response_channels`, `slack_allowed_channels`, `slack_ignored_channels` (`SLACK_REQUIRE_MENTION` …) | Slack channels: answer only when mentioned (default `true`), answered without a mention, the only ones answered in, never answered in |
+| `slack_auto_thread`, `slack_no_thread_channels` (`SLACK_AUTO_THREAD` …) | a mention at the top of a channel is answered in a thread under it (default on), except in these channels |
+| `slack_upload_limit_mb` (`SLACK_UPLOAD_LIMIT_MB`) | the largest file uploaded to Slack (default 100, up to 1000) |
+| `slack_home_channel`, `slack_progress`, `slack_reactions`, `slack_streaming`, `slack_group_sessions`, `slack_admins`, `slack_approvers`, `slack_pairing` | as the `discord_` / `matrix_` ones, for Slack |
 | `matrix_max_media_mb` (`MATRIX_MAX_MEDIA_MB`) | the largest file taken from a Matrix room (default 100) ([matrix](matrix-gateway.md#group-rooms)) |
 | `matrix_request_timeout` (`MATRIX_REQUEST_TIMEOUT`) | seconds the Matrix homeserver gets to answer one request (default 30, 1-600) ([matrix](matrix-gateway.md#when-the-homeserver-does-not-answer)) |
 | `discord_home_channel` (`DISCORD_HOME_CHANNEL`) | where a job's result or a message goes when only `discord` is named (also `matrix_home_channel`, `telegram_home_channel`) |
@@ -675,7 +683,7 @@ the file) and is described in full on the page linked.
 | `matrix_pairing`, `telegram_pairing`, `discord_pairing` (`MATRIX_PAIRING` …) | `on`: strangers who write privately get a [pairing code](chat-gateways.md#pairing) (over `pairing`; default off) |
 
 A `[platform_hints.<platform>]` table (`matrix`, `telegram`, `discord`,
-`cli`, …) takes `append` (text added to the built-in platform hint in the
+`slack`, `cli`, …) takes `append` (text added to the built-in platform hint in the
 system prompt) or `replace` (text used instead of it; `""` removes it); see
 [chat gateways](chat-gateways.md#settings).
 
@@ -714,7 +722,7 @@ database's password are secrets: `OSCAR_VAULT_PASSPHRASE` and
 
 **Toolsets per surface** ([tools](tools.md#toolsets)): `tools` holds for
 every surface; `tools_cli`, `tools_tui`, `tools_matrix`, `tools_telegram`,
-`tools_discord`, `tools_api`, `tools_acp` and `tools_cron`
+`tools_discord`, `tools_slack`, `tools_api`, `tools_acp` and `tools_cron`
 (`OSCAR_TOOLS_CLI` …) set one surface: the line chat and `oscar run`, the
 full-screen chat, each chat platform, the API server, editors over ACP, and
 scheduled jobs with the board worker.

@@ -120,6 +120,7 @@ mod tests {
             Surface::Matrix,
             Surface::Telegram,
             Surface::Discord,
+            Surface::Slack,
             Surface::Api,
             Surface::Acp,
             Surface::Cron,

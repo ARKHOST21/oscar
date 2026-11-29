@@ -67,6 +67,9 @@ pub(crate) struct SectionFlags {
     /// Discord users allowed to talk to Oscar (user ids).
     #[arg(long, value_name = "USERS")]
     discord_allowed: Option<String>,
+    /// Slack members allowed to talk to Oscar (member ids, U…).
+    #[arg(long, value_name = "USERS")]
+    slack_allowed: Option<String>,
     /// Text to speech: openai, elevenlabs, piper, espeak, command or off.
     #[arg(long, value_name = "BACKEND")]
     tts_backend: Option<String>,
@@ -131,6 +134,7 @@ impl SectionFlags {
             || self.matrix_allowed.is_some()
             || self.telegram_allowed.is_some()
             || self.discord_allowed.is_some()
+            || self.slack_allowed.is_some()
             || self.tts_backend.is_some()
             || self.stt_backend.is_some()
             || self.web_backend.is_some()
@@ -146,6 +150,8 @@ const STDIN_NAMES: &[&str] = &[
     "MATRIX_ACCESS_TOKEN",
     "TELEGRAM_BOT_TOKEN",
     "DISCORD_BOT_TOKEN",
+    "SLACK_BOT_TOKEN",
+    "SLACK_APP_TOKEN",
     "OPENAI_API_KEY",
     "OSCAR_TTS_API_KEY",
     "OSCAR_STT_API_KEY",
@@ -468,16 +474,24 @@ async fn gateways(s: &mut Session<'_>, f: &SectionFlags) -> Result<()> {
             s.get("discord_allowed_users")
                 .unwrap_or_else(|| "nobody".into())
         ),
+        format!(
+            "Slack:    bot token {}, app token {}, allowed {}",
+            s.cred_state("SLACK_BOT_TOKEN"),
+            s.cred_state("SLACK_APP_TOKEN"),
+            s.get("slack_allowed_users")
+                .unwrap_or_else(|| "nobody".into())
+        ),
     ];
     let configured = [
         "MATRIX_ACCESS_TOKEN",
         "TELEGRAM_BOT_TOKEN",
         "DISCORD_BOT_TOKEN",
+        "SLACK_BOT_TOKEN",
     ]
     .iter()
     .any(|n| s.cred_state(n) != "not set");
     if !s.enter(
-        "Chat gateways (Matrix, Telegram, Discord)",
+        "Chat gateways (Matrix, Telegram, Discord, Slack)",
         &summary,
         configured,
     )? {
@@ -663,6 +677,81 @@ async fn gateways(s: &mut Session<'_>, f: &SectionFlags) -> Result<()> {
         touched |= s.get("discord_allowed_users") != before;
         if touched {
             s.touched_platforms.push("discord");
+        }
+    }
+    // Slack.
+    let slack =
+        !s.interactive || confirm("  Slack?", s.cred_state("SLACK_BOT_TOKEN") != "not set")?;
+    if slack {
+        if s.interactive {
+            eprintln!(
+                "    create the app from the manifest in docs/slack.md (api.slack.com/apps → \
+                 Create New App → From a manifest), install it, then copy the Bot User OAuth \
+                 Token (xoxb-…) and an app-level token (xapp-…, Basic Information → App-Level \
+                 Tokens, scope connections:write)"
+            );
+        }
+        let mut touched = s.ask_secret("Bot token (xoxb-…)", "SLACK_BOT_TOKEN")?;
+        touched |= s.ask_secret("App-level token (xapp-…)", "SLACK_APP_TOKEN")?;
+        let before = s.get("slack_allowed_users");
+        if s.interactive && before.is_none() && f.slack_allowed.is_none() {
+            let lookup = Lookup::load(s.home);
+            match crate::chat_cmd::slack_api(&lookup) {
+                Ok(api) if api.has_app_token() => {
+                    let api = std::sync::Arc::new(api);
+                    match api.auth_test().await {
+                        Ok(me)
+                            if confirm(
+                                "  Find your member id from a direct message you send the bot now?",
+                                true,
+                            )? =>
+                        {
+                            eprintln!(
+                                "    send {} a direct message in Slack (waiting up to 2 minutes)…",
+                                visible_inline(&me.name)
+                            );
+                            match crate::chat_cmd::slack_owner(
+                                api.clone(),
+                                &lookup,
+                                std::time::Duration::from_secs(120),
+                            )
+                            .await
+                            {
+                                Ok(Some(owner)) => {
+                                    if confirm(
+                                        &format!(
+                                            "  Allow {} (id {})?",
+                                            visible_inline(&owner.name),
+                                            owner.id
+                                        ),
+                                        true,
+                                    )? {
+                                        s.set("slack_allowed_users", Some(&owner.id))?;
+                                    }
+                                }
+                                Ok(None) => {
+                                    eprintln!("    no message came; type the id below instead")
+                                }
+                                Err(e) => eprintln!("    could not listen for messages: {e}"),
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => eprintln!("    the bot token was not accepted: {e}"),
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("    {e}"),
+            }
+        }
+        s.ask_key(
+            "Allowed users (member ids, U…)",
+            "slack_allowed_users",
+            &[],
+            f.slack_allowed.as_ref(),
+        )?;
+        touched |= s.get("slack_allowed_users") != before;
+        if touched {
+            s.touched_platforms.push("slack");
         }
     }
     Ok(())
@@ -1013,7 +1102,7 @@ fn section_keys(section: Section) -> Vec<&'static str> {
     };
     match section {
         Section::Provider => vec!["provider", "model", "base_url", "fallback"],
-        Section::Gateways => with(&["matrix_", "telegram_", "discord_"]),
+        Section::Gateways => with(&["matrix_", "telegram_", "discord_", "slack_"]),
         Section::Voice => with(&["tts_", "stt_", "voice_replies"]),
         Section::Web => with(&["web_"]),
         Section::Browser => with(&["browser"]),
@@ -1168,6 +1257,24 @@ async fn probe(home: &Path, platforms: &[&str]) -> Vec<String> {
                         .map_err(|_| anyhow!("no answer in 20s"))?
                         .map_err(|e| anyhow!("{e}"))?;
                     Ok(format!("bot {}", me.username))
+                }
+                .await
+            }
+            "slack" => {
+                async {
+                    let api = crate::chat_cmd::slack_api(&lookup)?;
+                    let me = tokio::time::timeout(limit, api.auth_test())
+                        .await
+                        .map_err(|_| anyhow!("no answer in 20s"))?
+                        .map_err(|e| anyhow!("{e}"))?;
+                    if !api.has_app_token() {
+                        bail!("SLACK_APP_TOKEN is not set (Socket Mode needs it)");
+                    }
+                    tokio::time::timeout(limit, api.open_connection())
+                        .await
+                        .map_err(|_| anyhow!("no answer in 20s"))?
+                        .map_err(|e| anyhow!("app-level token: {e}"))?;
+                    Ok(format!("bot {} in {}", me.name, me.team))
                 }
                 .await
             }

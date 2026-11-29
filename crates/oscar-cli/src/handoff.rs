@@ -36,12 +36,12 @@ use std::sync::{Arc, Mutex};
 pub const SETTING: &str = "handoff";
 
 /// The platforms a session can be handed to.
-pub const PLATFORMS: [&str; 3] = ["telegram", "discord", "matrix"];
+pub const PLATFORMS: [&str; 4] = ["telegram", "discord", "slack", "matrix"];
 
 /// Where a session is, as its `handoff` setting records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
-    /// `telegram`, `discord`, `matrix`, or `cli` (back on a terminal).
+    /// `telegram`, `discord`, `slack`, `matrix`, or `cli` (back on a terminal).
     pub platform: String,
     /// The chat (thread) it continues in; empty for `cli`.
     pub room: String,
@@ -157,7 +157,7 @@ pub fn parse_args(rest: &str) -> Result<(String, Option<String>), String> {
 }
 
 pub fn usage() -> String {
-    "usage: /handoff <telegram|discord|matrix> [chat id] — moves this conversation to the chat \
+    "usage: /handoff <telegram|discord|slack|matrix> [chat id] — moves this conversation to the chat \
      (a new thread where the platform has them; without a chat id, the home channel). The \
      session continues there; `!handoff cli` in the chat brings it back."
         .into()

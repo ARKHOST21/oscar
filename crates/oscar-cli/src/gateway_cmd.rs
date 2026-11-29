@@ -2,14 +2,14 @@
 //! system service that keeps it running.
 //!
 //! - `serve` runs Matrix (when `MATRIX_HOMESERVER` and `MATRIX_ACCESS_TOKEN`
-//!   are set), Telegram (`TELEGRAM_BOT_TOKEN`) and Discord
-//!   (`DISCORD_BOT_TOKEN`) side by side, sharing the model, the session
+//!   are set), Telegram (`TELEGRAM_BOT_TOKEN`), Discord
+//!   (`DISCORD_BOT_TOKEN`) and Slack (`SLACK_BOT_TOKEN`) side by side, sharing the model, the session
 //!   store, approvals policy and browsers. Each platform runs in its own task
 //!   under a supervisor: one that fails or crashes is logged and restarted
 //!   with a growing delay, and the others keep answering. The scheduler for
 //!   scheduled jobs runs beside them (see [`crate::cron_cmd`]).
-//! - `oscar matrix serve`, `oscar telegram serve` and `oscar discord serve`
-//!   run one platform the same way, without the supervisor: a failure ends
+//! - `oscar matrix serve`, `oscar telegram serve`, `oscar discord serve` and
+//!   `oscar slack serve` run one platform the same way, without the supervisor: a failure ends
 //!   the process with its error, as before.
 //! - `install`, `uninstall`, `status`, `start`, `stop`, `restart` manage the
 //!   systemd service (see [`crate::service`]).
@@ -20,7 +20,8 @@
 
 use crate::Cfg;
 use crate::chat_cmd::{
-    discord_settings, discord_users, flag, list, matrix_settings, telegram_settings, telegram_users,
+    discord_settings, discord_users, flag, list, matrix_settings, slack_settings, slack_users,
+    telegram_settings, telegram_users,
 };
 use crate::chat_gateway::{ChatGateway, ChatOptions, Shared, serve};
 use crate::connectors::Lookup;
@@ -37,8 +38,9 @@ use std::time::{Duration, Instant};
 pub(crate) enum GatewayCmd {
     /// Serve every configured chat platform in this one process: Matrix
     /// (MATRIX_HOMESERVER and MATRIX_ACCESS_TOKEN), Telegram
-    /// (TELEGRAM_BOT_TOKEN) and Discord (DISCORD_BOT_TOKEN). A platform that
-    /// fails is restarted; the others keep running.
+    /// (TELEGRAM_BOT_TOKEN), Discord (DISCORD_BOT_TOKEN) and Slack
+    /// (SLACK_BOT_TOKEN and SLACK_APP_TOKEN). A platform that fails is
+    /// restarted; the others keep running.
     Serve,
     /// Install `oscar gateway serve` as a systemd service (a system unit when
     /// run as root, a user unit otherwise) and enable it. Secrets stay in
@@ -233,16 +235,18 @@ pub(crate) enum Which {
     Matrix,
     Telegram,
     Discord,
+    Slack,
 }
 
 impl Which {
-    pub const ALL: [Which; 3] = [Which::Matrix, Which::Telegram, Which::Discord];
+    pub const ALL: [Which; 4] = [Which::Matrix, Which::Telegram, Which::Discord, Which::Slack];
 
     pub fn name(self) -> &'static str {
         match self {
             Which::Matrix => oscar_matrix::platform::PLATFORM,
             Which::Telegram => oscar_telegram::PLATFORM,
             Which::Discord => oscar_discord::PLATFORM,
+            Which::Slack => oscar_slack::PLATFORM,
         }
     }
 
@@ -255,6 +259,9 @@ impl Which {
             }
             Which::Telegram => lookup.get("TELEGRAM_BOT_TOKEN").is_some(),
             Which::Discord => lookup.get("DISCORD_BOT_TOKEN").is_some(),
+            // The app-level token is checked when it starts, with what to
+            // do when it is missing.
+            Which::Slack => lookup.get("SLACK_BOT_TOKEN").is_some(),
         }
     }
 }
@@ -517,6 +524,7 @@ pub(crate) async fn build(
         Which::Matrix => matrix(cfg, &lookup, over, cache).await,
         Which::Telegram => telegram(cfg, &lookup, over).await,
         Which::Discord => discord(cfg, &lookup, over).await,
+        Which::Slack => slack(cfg, &lookup, over).await,
     }
 }
 
@@ -991,7 +999,92 @@ async fn discord(cfg: &Cfg, lookup: &Lookup, over: &Overrides) -> Result<ChatGat
     })
 }
 
-/// `oscar matrix|telegram|discord serve`: only this platform. Any failure
+async fn slack(cfg: &Cfg, lookup: &Lookup, over: &Overrides) -> Result<ChatGateway, StartError> {
+    let api = Arc::new(crate::chat_cmd::slack_api(lookup).map_err(StartError::Config)?);
+    if !api.has_app_token() {
+        return Err(StartError::Config(anyhow!(
+            "SLACK_APP_TOKEN is not set: Oscar talks to Slack over Socket Mode, which needs \
+             the app-level token (Basic Information, App-Level Tokens, scope \
+             connections:write); see docs/slack.md"
+        )));
+    }
+    let me = api.auth_test().await.map_err(|e| {
+        if e.is_unauthorized() {
+            StartError::Config(anyhow!("{e}; check SLACK_BOT_TOKEN"))
+        } else {
+            StartError::Failed(anyhow!("{e}"))
+        }
+    })?;
+    let all = flag(lookup, "SLACK_ALLOW_ALL_USERS", false);
+    let users = slack_users(
+        over.allowed
+            .clone()
+            .or_else(|| lookup.get("SLACK_ALLOWED_USERS")),
+    );
+    check_allowed(
+        lookup,
+        oscar_slack::PLATFORM,
+        &users,
+        all,
+        "no allowed users: set SLACK_ALLOWED_USERS to your Slack member id (your profile, \
+         the ⋮ menu, Copy member ID), or pass --allowed",
+    )?;
+    let access = Access {
+        allowed_users: users,
+        allow_all_users: all,
+        own_user: Some(me.user_id.clone()),
+        extra_users: paired(lookup, oscar_slack::PLATFORM),
+        ..Default::default()
+    };
+    let options = chat_options(cfg, lookup, "SLACK", oscar_slack::PLATFORM);
+    let mut settings = slack_settings(lookup);
+    settings.rules = options.rules.clone();
+    // Display names are looked up only for people who may talk (and those
+    // approved by pairing when it starts; later ones are named by id).
+    if !all {
+        let mut named = access.allowed_users.clone();
+        if crate::pairing::enabled(lookup, oscar_slack::PLATFORM) {
+            named.extend(
+                crate::pairing::Pairing::open(lookup.home()).approved_users(oscar_slack::PLATFORM),
+            );
+        }
+        settings.named_users = Some(named);
+    }
+    // [rooms.*] require_mention: channels answered without a mention; the
+    // platform default unless SLACK_REQUIRE_MENTION says otherwise.
+    let rules = room_rules(lookup, oscar_slack::PLATFORM);
+    settings
+        .free_response_channels
+        .extend(rules.mention_rules().0);
+    if lookup.get("SLACK_REQUIRE_MENTION").is_none()
+        && let Some(default) = rules.default_mention()
+    {
+        settings.require_mention = default;
+    }
+    let label = format!("@{}", me.name);
+    let threads = oscar_slack::OwnThreads::default();
+    let upload_limit = lookup
+        .get("SLACK_UPLOAD_LIMIT_MB")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|mb| (1..=1000).contains(mb))
+        .map(|mb| mb * 1024 * 1024)
+        .unwrap_or(oscar_slack::UPLOAD_LIMIT);
+    let platform = oscar_slack::SlackPlatform::connect(api.clone(), me, settings)
+        .with_own_threads(threads.clone());
+    let transport = oscar_slack::SlackTransport::new(api)
+        .with_upload_limit(upload_limit)
+        .with_own_threads(threads);
+    Ok(ChatGateway {
+        platform: Arc::new(platform),
+        transport: Arc::new(transport),
+        access,
+        chunk: oscar_slack::CHUNK,
+        options,
+        label,
+    })
+}
+
+/// `oscar matrix|telegram|discord|slack serve`: only this platform. Any failure
 /// ends the process with its error; SIGTERM or Ctrl-C drains it.
 pub(crate) async fn serve_one(cfg: &Cfg, which: Which, over: Overrides) -> Result<()> {
     let spec = build(which, cfg, &over, &Cache::default())
@@ -1046,8 +1139,8 @@ async fn serve_all(cfg: &Cfg) -> Result<()> {
         // Like a chat platform that cannot start: the process stays up for
         // the scheduled jobs (and the board worker, webhooks, the curator).
         let why = "no chat platform is configured: set MATRIX_HOMESERVER and \
-             MATRIX_ACCESS_TOKEN, TELEGRAM_BOT_TOKEN, or DISCORD_BOT_TOKEN (environment or \
-             credentials.env; `oscar setup gateways`)";
+             MATRIX_ACCESS_TOKEN, TELEGRAM_BOT_TOKEN, DISCORD_BOT_TOKEN, or SLACK_BOT_TOKEN \
+             and SLACK_APP_TOKEN (environment or credentials.env; `oscar setup gateways`)";
         tracing::warn!("{why}; running scheduled jobs only");
         eprintln!("oscar gateway: {why}");
         eprintln!("oscar gateway: running scheduled jobs only");
@@ -1448,7 +1541,7 @@ mod tests {
         assert!(reactions_on(&lookup, "OSCAR_TEST_NOTHING"));
         assert!(!detailed(&lookup, "OSCAR_TEST_NOTHING"));
         let names: Vec<&str> = Which::ALL.iter().map(|w| w.name()).collect();
-        assert_eq!(names, vec!["matrix", "telegram", "discord"]);
+        assert_eq!(names, vec!["matrix", "telegram", "discord", "slack"]);
     }
 
     #[test]

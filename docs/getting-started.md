@@ -65,7 +65,7 @@ opens the chat it was started for, with its first message and options):
 
 `oscar setup` then offers the optional parts, each skippable: where commands
 run (the sandbox, Docker or SSH), which tools Oscar offers, chat gateways
-(Matrix, Telegram, Discord), voice, web search, the browser, a memory
+(Matrix, Telegram, Discord, Slack), voice, web search, the browser, a memory
 provider and the gateway service. Run it again any time: it shows what is set
 (secrets only as "set") and changes only what you change. `oscar setup
 gateways` (or `sandbox`, `tools`, `voice`, `web`, `browser`, `memory`,

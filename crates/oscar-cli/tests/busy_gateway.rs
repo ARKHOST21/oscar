@@ -43,7 +43,8 @@ fn slow_text() -> String {
 
 /// A model server. A last user message with "slow" streams [`SLOW`]; a
 /// side question answers "aside: the port is 8080"; the goal judge says
-/// "not done" the first time and "done" after; anything else is echoed.
+/// "blocked" for a goal that needs a password, otherwise "not done" the
+/// first time and "done" after; anything else is echoed.
 fn model() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -94,7 +95,9 @@ fn serve(mut stream: std::net::TcpStream, judged: &AtomicUsize) {
         .unwrap_or("")
         .to_string();
     let chunks: Vec<(String, u64)> = if system.contains("standing goal has been reached") {
-        let verdict = if judged.fetch_add(1, Ordering::SeqCst) == 0 {
+        let verdict = if last.contains("needs the password") {
+            json!({"done": false, "blocked": true, "reason": "it needs your password"})
+        } else if judged.fetch_add(1, Ordering::SeqCst) == 0 {
             json!({"done": false, "reason": "only one step done", "next": "do step two"})
         } else {
             json!({"done": true, "reason": "both steps done"})
@@ -441,6 +444,35 @@ fn a_goal_carries_on_until_the_judge_says_it_is_done() {
     assert_eq!(turns.len(), 2, "the first turn and one more: {turns:#?}");
     api.push_text(YURI, YURI, "/goal");
     wait_for_text(&api, &gw, "No goal is set");
+}
+
+#[test]
+fn a_goal_that_cannot_go_on_without_you_pauses_at_once() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("busy-goal-blocked");
+    let gw = start(&api, &dir, &model(), &[]);
+    warm_up(&api, &gw);
+    api.push_text(YURI, YURI, "/goal log in, it needs the password");
+    wait_for_text(
+        &api,
+        &gw,
+        "Goal paused, it cannot go on without you: it needs your password.",
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    let goal_turns: Vec<String> = replies(&api)
+        .into_iter()
+        .map(|s| s.text)
+        .filter(|t| t.contains("Standing goal"))
+        .collect();
+    assert_eq!(
+        goal_turns.len(),
+        1,
+        "the first turn only, none after the judge said blocked: {goal_turns:#?}"
+    );
+    assert!(
+        !replies(&api).iter().any(|s| s.text.contains("carrying on")),
+        "a blocked goal does not carry on"
+    );
 }
 
 #[test]

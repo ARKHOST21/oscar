@@ -13,7 +13,7 @@
 //!
 //! The platform must be configured (its token set).
 
-use crate::chat_cmd::{discord_users, flag, list, telegram_users};
+use crate::chat_cmd::{discord_users, flag, list, slack_users, telegram_users};
 use crate::connectors::Lookup;
 use crate::gateway_cmd::Which;
 use oscar_cron::Target;
@@ -70,6 +70,7 @@ impl ChatTargets {
                 let mut users = match which {
                     Which::Telegram => telegram_users(raw).0,
                     Which::Discord => discord_users(raw).0,
+                    Which::Slack => slack_users(raw),
                     _ => list(raw),
                 };
                 // People approved by pairing count as allowed while it is on.

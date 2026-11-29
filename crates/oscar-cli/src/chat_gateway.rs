@@ -2276,6 +2276,9 @@ impl ChatHandler {
             return None;
         }
         let verdict = oscar_core::side::judge_goal(provider.as_ref(), model, &text, history).await;
+        // A message from the user that came while the judge decided comes
+        // first (for a blocked goal it is likely the answer it waits for).
+        let waiting = !self.queued_here(inbound, &self.lane_of(inbound)).is_empty();
         let p = self.notifier.command_prefix();
         let (note, next) = {
             let mut goals = self.shared.goals.lock().ok()?;
@@ -2308,6 +2311,17 @@ impl ChatHandler {
                             ),
                             None,
                         )
+                    } else if verdict.blocked && waiting {
+                        // Checked again after the user's message.
+                        (String::new(), None)
+                    } else if verdict.blocked {
+                        goal.paused = true;
+                        (
+                            format!(
+                                "⏸ Goal paused, it cannot go on without you{reason}. Answer, then {p}goal resume carries on."
+                            ),
+                            None,
+                        )
                     } else if let Some(why) = goal.over_budget() {
                         goal.paused = true;
                         (
@@ -2330,7 +2344,9 @@ impl ChatHandler {
             }
         };
         self.keep_goal(session);
-        let _ = self.notifier.notice(&inbound.room, &note).await;
+        if !note.is_empty() {
+            let _ = self.notifier.notice(&inbound.room, &note).await;
+        }
         next
     }
 

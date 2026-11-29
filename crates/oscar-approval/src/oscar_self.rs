@@ -81,7 +81,7 @@ enum Action {
 }
 
 /// `(command, actions, what it changes)`.
-const COMMANDS: [(&str, Action, &str); 16] = [
+const COMMANDS: [(&str, Action, &str); 17] = [
     (
         "approvals",
         Action::AllBut(&["list", "ls"]),
@@ -141,6 +141,11 @@ const COMMANDS: [(&str, Action, &str); 16] = [
         "discord",
         Action::Only(&["owner"]),
         "changes who owns the Discord bot",
+    ),
+    (
+        "slack",
+        Action::Only(&["owner"]),
+        "changes who owns the Slack bot",
     ),
     (
         "proposals",

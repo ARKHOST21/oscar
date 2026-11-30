@@ -59,8 +59,18 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme) {
         };
         dock.truncate((area.height as usize / 4).max(1));
         let status_rows = u16::from(!(app.focus || app.status_hidden));
-        let [transcript, palette, input, dock_area, status] = Layout::vertical([
+        // The pet's lane, above the input box, on a screen tall enough.
+        let lane_rows = match &app.pet {
+            Some(pet)
+                if pet.visible() && !app.focus && area.height >= crate::pet::MIN_SCREEN_ROWS =>
+            {
+                crate::pet::LANE_ROWS
+            }
+            _ => 0,
+        };
+        let [transcript, lane, palette, input, dock_area, status] = Layout::vertical([
             Constraint::Min(3),
+            Constraint::Length(lane_rows),
             Constraint::Length(palette_height),
             Constraint::Length(input_height),
             Constraint::Length(dock.len() as u16),
@@ -69,6 +79,11 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme) {
         .areas(area);
 
         render_transcript(frame, app, theme, transcript);
+        if lane_rows > 0
+            && let Some(pet) = &app.pet
+        {
+            frame.render_widget(Paragraph::new(pet.lines(theme, lane.width)), lane);
+        }
         if palette_height > 0 {
             render_palette(frame, app, theme, palette, &suggestions);
         }
@@ -800,6 +815,17 @@ fn render_transcript(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         note = Some(end - 1);
     }
     frame.render_widget(Paragraph::new(visible), area);
+    if app.hyperlinks {
+        crate::hyperlink::mark(
+            frame.buffer_mut(),
+            area,
+            lines,
+            &rows.info,
+            start,
+            end,
+            note,
+        );
+    }
     // The text marked with the mouse, reversed. A finished selection goes
     // when new output (or another width) has moved the text it marked.
     let mut selection = app.selection.get();
@@ -1041,7 +1067,7 @@ fn render_input(
 /// The status line's fields, in their usual order: `status_fields` in
 /// config.toml picks some of them (and their order). `turn` is the running
 /// turn's time beside `working`; `branch` goes with the workspace.
-pub const STATUS_FIELDS: [&str; 15] = [
+pub const STATUS_FIELDS: [&str; 16] = [
     "model",
     "reasoning",
     "fast",
@@ -1051,6 +1077,7 @@ pub const STATUS_FIELDS: [&str; 15] = [
     "approvals",
     "tokens",
     "context",
+    "tasks",
     "session",
     "turn",
     "duration",
@@ -1076,6 +1103,7 @@ fn field_rank(field: &str) -> u8 {
         "duration" => 10,
         "speed" => 11,
         "cache" => 12,
+        "tasks" => 3,
         _ => 13,
     }
 }
@@ -1163,6 +1191,10 @@ fn status_fields(app: &App, theme: &Theme) -> Vec<(&'static str, Vec<Span<'stati
             "compressions" => {
                 (s.compressions > 0).then(|| muted(format!("compressed {}×", s.compressions)))
             }
+            "tasks" => app
+                .tasks
+                .field()
+                .map(|f| vec![Span::styled(f, theme.ask())]),
             _ => None,
         };
         if let Some(spans) = spans {
@@ -1966,6 +1998,10 @@ pub fn dock_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> 
         if !app.queued_preview.is_empty() {
             parts.push(format!("{} queued", app.queued_preview.len()));
         }
+        if let Some(row) = app.tasks.dock_rows(theme, true, 1).into_iter().next() {
+            let text: String = row.iter().map(|s| s.content.as_ref()).collect();
+            parts.insert(0, text.trim().to_string());
+        }
         return vec![fit(
             vec![
                 Span::styled(format!(" {}", parts.join(" · ")), theme.ask()),
@@ -1982,6 +2018,13 @@ pub fn dock_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> 
             Span::raw(goal.clone()),
         ]);
     }
+    // The task list first: what Oscar works through.
+    let task_room = if items.is_empty() && app.queued_preview.is_empty() {
+        DOCK_ROWS - 1
+    } else {
+        3
+    };
+    rows.extend(app.tasks.dock_rows(theme, false, task_room));
     for item in &items {
         rows.push(work_spans(item, theme));
     }

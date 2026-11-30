@@ -351,6 +351,16 @@ pub const COMMANDS: &[Command] = &[
         help: "times beside your messages and Oscar's replies",
     },
     Command {
+        name: "/pet",
+        args: "[on|still|off|blob|cat|bot|ghost]",
+        help: "the pixel pet that shows what Oscar is doing",
+    },
+    Command {
+        name: "/todo",
+        args: "",
+        help: "the conversation's task list",
+    },
+    Command {
         name: "/history",
         args: "[n]",
         help: "the last exchanges of this session (10 by default)",
@@ -683,6 +693,10 @@ impl Completer {
                         "how much tool activity shows",
                     ),
                     "/timestamps" => (vec!["off", "time", "full"], "times on messages"),
+                    "/pet" => (
+                        vec!["on", "still", "off", "blob", "cat", "bot", "ghost"],
+                        "the pet",
+                    ),
                     "/heartbeat" => (
                         vec!["every", "status", "pause", "resume", "clear"],
                         "the session's heartbeat",

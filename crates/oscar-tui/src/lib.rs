@@ -11,9 +11,12 @@ pub mod app;
 pub mod complete;
 pub mod diff;
 pub mod editor;
+pub mod hyperlink;
 pub mod image_view;
 pub mod markdown;
+pub mod pet;
 pub mod select;
+pub mod tasks;
 pub mod theme;
 pub mod view;
 
@@ -27,8 +30,10 @@ pub use app::{
 pub use complete::{
     ALIASES, COMMANDS, Completer, PathSource, ProposalSource, Suggestion, closest, normalize,
 };
+pub use pet::{Mood, Pet, PetMode};
 pub use ratatui;
 pub use select::{Point, RowInfo, Selection};
+pub use tasks::{TaskItem, TaskList, TaskStatus};
 pub use theme::{
     BRANDING_KEYS, Branding, Depth, Role, SKIN_KEYS, Theme, ThemeName, background_is_light,
     colorfgbg_is_light, register_skin, xterm256_of,

@@ -250,7 +250,7 @@ least first (compressions, cache, speed, duration, sandbox …); the model and
 the context stay. `status_fields` in `config.toml` picks the fields and their
 order: `status_fields = "context, model, branch, tokens"` (the names are
 model, reasoning, fast, workspace, branch, sandbox, approvals, tokens,
-context, session, turn, duration, speed, cache, compressions).
+context, tasks, session, turn, duration, speed, cache, compressions).
 
 ## The turn footer
 Under each turn a dim line says what it did: `─ 14.2s · edited src/main.rs
@@ -260,6 +260,43 @@ in `config.toml` keeps the tokens and cost only. When a reply says Oscar
 changed files but no tool wrote any (and no command ran that might have), a
 dim note says so: "no files were changed in this turn". The line chat shows
 the same footer.
+
+## The task list
+When Oscar keeps a task list for multi-step work (the `todo_list` tool), the
+dock shows it while something on it is left to do: a header with the
+progress (`☰ tasks 4/9`), then the items around the one under way (`✓`
+done, `▸` under way, `○` to do, `×` cancelled; subtasks indented). Folded
+(Alt+R) it is one line, `☰ tasks 4/9  Restic scratch restore`. The status
+line's `tasks` field shows `☰ 4/9`, and `/todo` prints the
+whole list. A finished list leaves the dock; it stays with the session.
+
+## The pet
+`pet = "on"` in `config.toml` (or `/pet on`) puts a small pixel pet in a
+lane above the input box, in the theme's colours, that shows what Oscar is
+doing: it blinks and wanders now and then while idle, paces while the
+model thinks, walks back and forth while a tool runs (saying which, and the
+task under way), stops and faces you with a `!` while an approval, a
+question or a secret prompt waits, hops when a turn is done, slumps when it
+ended in an error, and falls asleep after three idle minutes. `pet =
+"still"` shows the same states without moving or blinking, so nothing
+redraws unless Oscar's state changes (kinder to slow SSH links); `"off"`
+(the default) has none. `pet_kind` (or `/pet cat`) picks the pet: `blob`,
+`cat`, `bot` or `ghost`. The lane takes three rows and only shows on a
+screen at least 22 rows tall; `/focus` hides it. An animated pet redraws a
+few cells four times a second, only while the terminal has the focus and
+the pet is awake.
+
+## Clickable links
+Web addresses (`http://`, `https://`) in the transcript are terminal
+hyperlinks (OSC 8), drawn underlined: one that the layout wrapped over
+several rows stays one link to the whole address. The underline shows in
+every terminal; opening one on a click is up to the terminal (foot, for
+one, opens links only from its URL mode, Ctrl+Shift+O). Terminals that know them (kitty, Ghostty,
+WezTerm, foot, iTerm2, Windows Terminal, Alacritty, …) open them on a click;
+while the chat has the mouse, most want a modifier (Ctrl+click or
+Shift+click; Ctrl+Shift+click in Ghostty). Terminals that do not know them show the plain text. Inside
+tmux, `set -as terminal-features ',*:hyperlinks'` passes them through.
+`hyperlinks = "off"` in `config.toml` keeps addresses plain.
 
 ## Notifications
 With `notify = "bell"` (the terminal bell), `"osc"` (a desktop notification
@@ -460,7 +497,8 @@ The chat's tools (see [the chat's tools](#the-chats-tools) below):
 `/status`, `/context`, `/tools [enable|disable <name>]`, `/copy [n]`, `/diff
 [--stat] [path…]`, `/init [notes]`, `/plan <task>`, `/reload`,
 `/reload-mcp` (read `mcp.json` again and reconnect the MCP servers), `/verbose
-[off|brief|normal|full]`, `/timestamps [off|time|full]`, `/loop`,
+[off|brief|normal|full]`, `/timestamps [off|time|full]`, `/pet
+[on|still|off|blob|cat|bot|ghost]`, `/todo`, `/loop`,
 `/heartbeat`, `/subgoal`, `/commands`, and [quick
 commands](#quick-commands) of your own.
 

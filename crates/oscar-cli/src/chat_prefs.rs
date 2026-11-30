@@ -56,6 +56,8 @@ pub struct ChatPrefs {
     /// Dragging over the full screen's transcript selects text and copies
     /// it (on unless `copy_on_select = off`).
     pub copy_on_select: bool,
+    /// The pixel pet and clickable links (see [`crate::tui_extras`]).
+    pub extras: crate::tui_extras::Prefs,
 }
 
 impl Default for ChatPrefs {
@@ -68,6 +70,7 @@ impl Default for ChatPrefs {
             timestamps: oscar_tui::Timestamps::Off,
             exit_transcript: EXIT_TRANSCRIPT_TURNS,
             copy_on_select: true,
+            extras: crate::tui_extras::Prefs::default(),
         }
     }
 }
@@ -131,6 +134,7 @@ impl ChatPrefs {
                 None => warn("copy_on_select", &v),
             }
         }
+        prefs.extras = crate::tui_extras::Prefs::from_lookup(get);
         prefs
     }
 }

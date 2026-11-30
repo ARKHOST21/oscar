@@ -7,6 +7,21 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+### Added
+- The full-screen chat shows the conversation's task list: the dock gives
+  the progress and the items around the one under way while something is
+  left to do (one line when folded), the status line has a `tasks` field
+  (`☰ 4/9`), and `/todo` prints the whole list. See
+  [the task list](docs/chat-and-tui.md#the-task-list).
+- A pixel pet (`pet = "on"`, `/pet`): a small sprite above the input box,
+  in the theme's colours, that shows what Oscar is doing — idle, thinking,
+  running a tool, waiting for you, done, an error, asleep. `pet = "still"`
+  shows the states without animating; `pet_kind` picks a blob, cat, bot or
+  ghost. Off by default. See [the pet](docs/chat-and-tui.md#the-pet).
+- Web addresses in the full-screen transcript are clickable (OSC 8
+  hyperlinks), a wrapped one as one link; `hyperlinks = "off"` keeps them
+  plain. See [clickable links](docs/chat-and-tui.md#clickable-links).
+
 ## [0.1.35] - 2026-12-01
 
 ### Fixed

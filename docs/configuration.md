@@ -196,6 +196,9 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # notify_after = "30"               # seconds a turn must take before its end signals
 # status_fields = "model, context, tokens, session"   # the full-screen status line's fields, in order (default: all)
 # timestamps = "off"                # off | time | full: times beside messages in the full-screen chat
+# pet = "off"                       # off | on | still: a pixel pet above the full-screen chat's input box that shows what Oscar is doing
+# pet_kind = "blob"                 # blob | cat | bot | ghost: which pet
+# hyperlinks = "auto"               # auto | off: web addresses in the full-screen transcript are clickable (OSC 8)
 # theme = "auto"                    # a theme or skin, or auto: light or dark from the terminal's background
 # copy_on_select = "on"             # on | off: dragging over the full-screen transcript copies the text (off: the terminal's Shift+drag only)
 # inline_images = "auto"            # auto | off: images drawn in the full-screen chat's transcript
@@ -564,6 +567,9 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_FOOTER` | `off`: the line under each turn in the terminal chats shows tokens and cost only; on by default (time, files edited with lines added and removed, files read, commands run) (config `footer`) |
 | `OSCAR_NOTIFY`, `OSCAR_NOTIFY_AFTER` | `bell`, `osc` (a desktop notification through the terminal, OSC 9 and 777) or `both`: signal when a turn that took at least `OSCAR_NOTIFY_AFTER` seconds (default 30) ends, or a question waits, while the terminal does not have the focus; `off` by default (config `notify`, `notify_after`) |
 | `OSCAR_STATUS_FIELDS` | the full-screen status line's fields, in order: model, reasoning, fast, workspace, branch, sandbox, approvals, tokens, context, session, turn, duration, speed, cache, compressions (default: all; config `status_fields`) |
+| `OSCAR_PET` | `on`, `still` or `off` (default): the pixel pet in the full-screen chat (config `pet`; `/pet` switches it for the chat) |
+| `OSCAR_PET_KIND` | `blob` (default), `cat`, `bot` or `ghost` (config `pet_kind`) |
+| `OSCAR_HYPERLINKS` | `off` keeps web addresses in the full-screen transcript plain text (config `hyperlinks`, default `auto`) |
 | `OSCAR_TIMESTAMPS` | `time` or `full`: times beside messages in the full-screen chat (config `timestamps`; `/timestamps` switches it for the chat) |
 | `OSCAR_EXIT_TRANSCRIPT` | exchanges printed to the normal scrollback when the full-screen chat closes (default 5; `0`: none) (config `exit_transcript`) |
 | `OSCAR_TERMINAL_STATUS` | the terminal chats and `oscar run` on a terminal tell the terminal what Oscar is doing (idle, working, blocked on an approval, a question or a sign-in, done, error; cleared on leaving) with OSC 7501, the Program Status Protocol: `auto` (default) in a Herdr terminal only (`HC_TERMINAL_ID` set), `on` in any terminal, `off` never; never into a pipe or a file (config `terminal_status`; see [chat-and-tui](chat-and-tui.md#terminal-status-herdr-and-others)) |

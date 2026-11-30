@@ -4,6 +4,8 @@
 #[path = "../../oscar-matrix/tests/fake_homeserver/mod.rs"]
 mod fake_homeserver;
 
+mod chat_support;
+
 use fake_homeserver::FakeHomeserver;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -1046,4 +1048,113 @@ fn text_before_a_call_is_followed_by_the_calls_it_introduces() {
     for kept in [&shown[0].0, &shown[2].0, &shown[4].0] {
         assert!(!hs.redacted(ROOM).contains(kept), "{kept} kept");
     }
+}
+
+/// Schedules a job on "schedule it" (and runs it), answers a job's turn
+/// with "job says hi", and echoes the whole user message otherwise.
+fn jobs_model() -> String {
+    chat_support::scripted(|body| {
+        let user = chat_support::last_user(body);
+        let tools: Vec<String> = body["messages"]
+            .as_array()
+            .map(|m| {
+                m.iter()
+                    .filter(|x| x["role"] == "tool")
+                    .map(|x| x["content"].as_str().unwrap_or("").to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let call = |id: &str, args: serde_json::Value| {
+            serde_json::json!({"tool_calls": [{"index": 0, "id": id, "function": {
+                "name": "cronjob", "arguments": args.to_string()}}]})
+        };
+        if user.starts_with("[Scheduled job") {
+            return serde_json::json!({"content": "job says hi"});
+        }
+        if user.contains("schedule it") {
+            return match tools.len() {
+                0 => call(
+                    "c1",
+                    serde_json::json!({"action": "create", "name": "Greeter",
+                                       "schedule": "every 2h", "prompt": "Say hi."}),
+                ),
+                1 => {
+                    let created: serde_json::Value =
+                        serde_json::from_str(&tools[0]).unwrap_or_default();
+                    let id = created["created"]["id"].as_str().unwrap_or("none");
+                    call("c2", serde_json::json!({"action": "run", "job_id": id}))
+                }
+                _ => serde_json::json!({"content": "scheduled"}),
+            };
+        }
+        serde_json::json!({"content": format!("echo: {user}")})
+    })
+}
+
+/// "Reply in thread" under a job's result (the room becomes
+/// `<room>/<result>`, the reply points at the result): the result goes
+/// with it, as with a plain reply.
+#[test]
+fn a_reply_in_the_thread_under_a_result_carries_it() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = oscar_testkit::TempDir::new("matrix-cmd-job-thread");
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    let token = hs.login(OSCAR, "OSCARDEV");
+    let child = Command::new(env!("CARGO_BIN_EXE_oscar"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &dir)
+        .env("OSCAR_HOME", dir.join("home"))
+        .env("OSCAR_WORKSPACE", dir.join("ws"))
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", jobs_model())
+        .env("OSCAR_MODEL", "fake")
+        .env("OSCAR_REVIEW", "0")
+        .env("MATRIX_HOMESERVER", &hs.url)
+        .env("MATRIX_ACCESS_TOKEN", token)
+        .env("MATRIX_ALLOWED_USERS", YURI)
+        .env("OSCAR_APPROVE", "auto")
+        .args(["gateway", "serve"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            std::fs::File::create(dir.join("serve.log")).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+    let gw = Gateway(child, dir);
+    hs.inject(
+        ROOM,
+        YURI,
+        "m.room.message",
+        serde_json::json!({"msgtype": "m.text", "body": "schedule it"}),
+    );
+    let result = wait_for(&hs, &gw, "the job's result", |e| {
+        e["sender"] == OSCAR
+            && e["content"]["body"]
+                .as_str()
+                .is_some_and(|b| b.contains("job says hi"))
+    });
+    let root = result["event_id"].as_str().unwrap().to_string();
+    hs.inject(
+        ROOM,
+        YURI,
+        "m.room.message",
+        serde_json::json!({"msgtype": "m.text", "body": "why so?", "m.relates_to": {
+            "rel_type": "m.thread", "event_id": root, "is_falling_back": true,
+            "m.in_reply_to": {"event_id": root}}}),
+    );
+    let answer = wait_for(&hs, &gw, "the answer in the thread", |e| {
+        e["sender"] == OSCAR
+            && e["content"]["m.relates_to"]["event_id"] == root.as_str()
+            && e["content"]["body"]
+                .as_str()
+                .is_some_and(|b| b.contains("why so?"))
+    });
+    let body = answer["content"]["body"].as_str().unwrap();
+    assert!(
+        body.contains("replying to the result of the scheduled job")
+            && body.contains("job says hi"),
+        "{body}"
+    );
 }

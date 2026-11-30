@@ -301,6 +301,72 @@ async fn presses_are_deferred_at_once_and_answered_after() {
     assert_eq!(followup.1["flags"], 64, "only the presser sees it");
 }
 
+/// A prompt nobody answered in time: its buttons go and it says what
+/// became of it, without pinging anyone.
+#[tokio::test]
+async fn an_expired_prompt_loses_its_buttons_and_says_so() {
+    let fake = FakeDiscord::start(TOKEN);
+    let transport = DiscordTransport::new(rest(&fake));
+    let offers = Offers {
+        token: "a0123456789abcd".into(),
+        options: vec![Offer {
+            id: "once".into(),
+            label: "✅ Allow once".into(),
+            emoji: None,
+            style: OfferStyle::Success,
+        }],
+    };
+    let text = "Approval needed for bash:\n```\nls -la\n```";
+    let id = transport
+        .send_choices("chan-1", text, &offers)
+        .await
+        .unwrap();
+    let prompt = fake.posted_in("chan-1").pop().unwrap();
+    assert_eq!(prompt.id, id);
+    assert_eq!(prompt.buttons().len(), 1);
+
+    let note = "⌛ Expired: no answer within 5 min, so it was denied.";
+    transport
+        .close_choices("chan-1", &id, text, note)
+        .await
+        .unwrap();
+    let closed = fake.posted_in("chan-1").pop().unwrap();
+    assert_eq!(closed.id, prompt.id, "the prompt itself is edited");
+    assert_eq!(closed.components, serde_json::json!([]), "buttons removed");
+    assert!(closed.buttons().is_empty());
+    assert_eq!(closed.content, format!("{text}\n\n{note}"));
+    assert_eq!(fake.posted_in("chan-1").len(), 1, "nothing new is posted");
+
+    // A prompt split over two messages: the last one carried the buttons
+    // and is the one that changes; the note is never cut off.
+    let long = format!(
+        "{}\n\nthe end of a long prompt",
+        "word ".repeat(700).trim_end()
+    );
+    let id = transport
+        .send_choices("chan-2", &long, &offers)
+        .await
+        .unwrap();
+    let before = fake.posted_in("chan-2");
+    assert!(before.len() >= 2, "{} messages", before.len());
+    assert!(!before.last().unwrap().buttons().is_empty());
+    transport
+        .close_choices("chan-2", &id, &long, note)
+        .await
+        .unwrap();
+    let after = fake.posted_in("chan-2");
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after[0].content, before[0].content);
+    let last = after.last().unwrap();
+    assert!(last.buttons().is_empty());
+    assert!(
+        last.content.contains("the end of a long prompt") && last.content.ends_with(note),
+        "{}",
+        last.content
+    );
+    assert!(last.content.chars().count() <= 2000);
+}
+
 #[tokio::test]
 async fn replies_split_never_ping_and_respect_rate_limits() {
     let fake = FakeDiscord::start(TOKEN);

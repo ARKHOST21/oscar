@@ -495,9 +495,6 @@ pub(crate) struct Guard {
     /// the surface's own approver and `/approvals` use.
     mode: crate::live::LiveMode,
     notice: Option<Notice>,
-    /// How long the surface's approver may take (a person who does not
-    /// answer); `None`: as long as it takes.
-    timeout: Option<Duration>,
     /// Told about each call the judge refused (a job lists them).
     on_refusal: Option<Refusals>,
     /// Write an `approved` audit line when a person allows a call (off for
@@ -540,7 +537,6 @@ impl Guard {
             session: session.to_string(),
             mode: crate::live::LiveMode::new(mode),
             notice: None,
-            timeout: None,
             on_refusal: None,
             person_records: true,
             hooks: crate::hooks::Hooks::load(cfg).filter(|h| {
@@ -574,12 +570,6 @@ impl Guard {
     /// Tell `refusals` about each call the judge refuses.
     pub fn with_refusals(mut self, refusals: Refusals) -> Self {
         self.on_refusal = Some(refusals);
-        self
-    }
-
-    /// No answer from the surface's approver within `timeout` is a refusal.
-    pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
-        self.timeout = timeout;
         self
     }
 
@@ -622,20 +612,43 @@ impl Approver for Guard {
 
     async fn ask_in(&self, prompt: &ApprovalPrompt, ctx: &ToolContext) -> Decision {
         if self.allows.as_ref().is_some_and(|a| a.covers(prompt)) {
+            // What whoever watches approvals (hooks, webhooks) hears of a
+            // call decided here, without a question to anyone.
+            let tell = |decision: &str, why: &str| {
+                if let Some(hooks) = &self.hooks {
+                    hooks.fire_detached(
+                        crate::hooks::Event::ApprovalDecided,
+                        Some(&self.session),
+                        serde_json::json!({
+                            "tool": prompt.tool,
+                            "reason": prompt.phrase,
+                            "detail": crate::hooks::event_text(&prompt.detail),
+                            "dangerous": prompt.dangerous,
+                            "depth": prompt.depth,
+                            "mode": crate::live::mode_name(self.mode.get()),
+                            "decision": decision,
+                            "why": why,
+                        }),
+                    );
+                }
+            };
             // The mode comes first: with approvals at `never`, what needs
             // approval is refused, whatever was allowed for the session
-            // before the mode changed.
+            // before the mode changed. Told like any other refusal (it
+            // was silent while a grant covered the call).
             if self.mode.get() == ApproveMode::Never {
                 self.say(&format!(
                     "[approve:never] refused {}: {}",
                     crate::visible_inline(&prompt.tool),
                     crate::visible_inline(&prompt.phrase)
                 ));
-                return Decision::Deny("approval mode is 'never'".into());
+                let why = "approval mode is 'never'";
+                tell("deny", why);
+                return Decision::Deny(why.into());
             }
             // A dangerous command a person allowed for this session: each
             // further run of it is on record, or it does not run, and
-            // whoever watches approvals (hooks, webhooks) hears of it.
+            // the watchers hear that the grant decided it.
             if prompt.dangerous {
                 let extra = serde_json::json!({"by": "session grant"});
                 if let Err(e) = record(
@@ -645,24 +658,11 @@ impl Approver for Guard {
                     "session_approved",
                     extra,
                 ) {
-                    return Decision::Deny(format!("audit log unavailable: {e}"));
+                    let why = format!("audit log unavailable: {e}");
+                    tell("deny", &why);
+                    return Decision::Deny(why);
                 }
-                if let Some(hooks) = &self.hooks {
-                    hooks.fire_detached(
-                        crate::hooks::Event::ApprovalDecided,
-                        Some(&self.session),
-                        serde_json::json!({
-                            "tool": prompt.tool,
-                            "reason": prompt.phrase,
-                            "detail": crate::hooks::event_text(&prompt.detail),
-                            "dangerous": true,
-                            "depth": prompt.depth,
-                            "mode": crate::live::mode_name(self.mode.get()),
-                            "decision": "allow",
-                            "why": "session grant",
-                        }),
-                    );
-                }
+                tell("allow", "session grant");
             }
             return Decision::Allow;
         }
@@ -758,18 +758,10 @@ impl Guard {
                 )),
             }
         }
-        let decision = match self.timeout {
-            Some(limit) => {
-                match tokio::time::timeout(limit, self.inner.ask_in(prompt, ctx)).await {
-                    Ok(decision) => decision,
-                    Err(_) => {
-                        self.say(&expired_line(limit, &prompt.tool));
-                        return Decision::Deny("approval timed out".into());
-                    }
-                }
-            }
-            None => self.inner.ask_in(prompt, ctx).await,
-        };
+        // How long a person may take is the surface's to keep: it knows
+        // when its prompt is in front of them (a box in the full-screen
+        // chat may wait behind another before it is shown).
+        let decision = self.inner.ask_in(prompt, ctx).await;
         if decision == Decision::Allow && self.person_records && self.answered_by_person(prompt) {
             let extra = serde_json::json!({"by": "person"});
             if let Err(e) = record(&self.audit, &self.session, prompt, "approved", extra) {
@@ -1378,16 +1370,6 @@ mod tests {
         })
     }
 
-    /// Someone who never answers.
-    struct Nobody;
-
-    #[async_trait::async_trait]
-    impl Approver for Nobody {
-        async fn ask(&self, _prompt: &ApprovalPrompt) -> Decision {
-            std::future::pending().await
-        }
-    }
-
     fn plain_guard(
         home: &Path,
         inner: Arc<dyn Approver>,
@@ -1406,31 +1388,22 @@ mod tests {
             notice: Some(Arc::new(move |text: &str| {
                 said.lock().unwrap().push(text.to_string())
             })),
-            timeout: None,
             on_refusal: None,
             person_records: true,
             hooks: None,
         }
     }
 
-    #[tokio::test]
-    async fn an_unanswered_approval_is_refused_and_said_when_its_time_is_up() {
+    /// What the prompts and `oscar doctor` say about the limits (the wait
+    /// itself is each surface's: the gateway's `Approvals`, the line
+    /// chat's reader, the full-screen chat's box).
+    #[test]
+    fn the_time_limits_are_said_the_same_way_everywhere() {
         let home = oscar_testkit::TempDir::new("guard-timeout");
-        let said: Arc<Mutex<Vec<String>>> = Arc::default();
-        let guard = plain_guard(&home, Arc::new(Nobody), Arc::default(), said.clone())
-            .with_timeout(Some(Duration::from_millis(300)));
-        let asked = tokio::time::timeout(
-            Duration::from_secs(10),
-            guard.ask(&prompt("bash", "rm -rf build", true)),
-        )
-        .await
-        .expect("the wait has an end");
-        assert_eq!(asked, Decision::Deny("approval timed out".into()));
         assert_eq!(
-            said.lock().unwrap().as_slice(),
-            ["⌛ No answer within 1 s: bash was not run."]
+            expired_line(Duration::from_millis(300), "bash"),
+            "⌛ No answer within 1 s: bash was not run."
         );
-        // What the prompts and `oscar doctor` say about the limits.
         assert_eq!(
             wait_line(TERMINAL_WAIT),
             "⏳ 30 min to answer, then it counts as denied"
@@ -1556,7 +1529,6 @@ mod tests {
             session: "s1".into(),
             mode: crate::live::LiveMode::new(ApproveMode::Smart),
             notice: None,
-            timeout: None,
             on_refusal: Some(refused_seen.clone()),
             person_records: true,
             hooks: None,
@@ -1642,7 +1614,6 @@ mod tests {
             session: "s".into(),
             mode: live.clone(),
             notice: None,
-            timeout: None,
             on_refusal: None,
             person_records: true,
             hooks: None,

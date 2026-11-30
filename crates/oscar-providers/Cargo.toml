@@ -16,6 +16,8 @@ oscar-core = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 oscar-net = { workspace = true }
 ring = "0.17"
+# Close-on-exec on a sign-in descriptor Oscar inherited (claude_code).
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
@@ -25,3 +27,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 oscar-testkit = { workspace = true }
+# Descriptors of the kinds a runtime opens (an eventfd, an epoll), and a
+# pipe, for the sign-in descriptor tests.
+rustix = { version = "1", default-features = false, features = ["std", "fs", "event", "pipe"] }

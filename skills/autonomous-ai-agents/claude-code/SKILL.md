@@ -1,7 +1,7 @@
 ---
 name: claude-code
 description: Delegate one-shot coding tasks to the Claude Code CLI.
-version: 1.0.0
+version: 1.0.1
 author: Oscar
 license: MIT
 metadata:
@@ -16,8 +16,8 @@ Runs Anthropic's Claude Code CLI non-interactively from Oscar's `bash` (`claude 
 ## Requirements (check first)
 1. **Oscar in host mode.** The system prompt states the mode. **This skill does not work in workspace mode:** the CLI and its login live outside the workspace and it needs network. In workspace mode, say so and use Oscar's own `task` tool or do the work directly.
 2. **CLI installed:** `command -v claude && claude --version` (it is often in `~/.local/bin`).
-3. **Logged in:** `claude auth status --text`, or an `ANTHROPIC_API_KEY` in the environment (check that it is set without printing it: `test -n "$ANTHROPIC_API_KEY" && echo set`). If neither, the user must run `claude` once interactively to log in; Oscar cannot complete a browser login.
-4. **The user agrees to the cost:** runs are billed to the user's Anthropic account or plan. Ask before the first run in a session and propose a budget cap.
+3. **Logged in, and how:** `claude auth status --text` says whether Claude Code uses a Claude plan (Pro, Max, Team, Enterprise) or an API key, and an `ANTHROPIC_API_KEY` in the environment takes precedence over a plan (check that it is set without printing it: `test -n "$ANTHROPIC_API_KEY" && echo set`). Note which it is: it decides what the cost means (step 7). If Claude Code is not logged in at all, the user must run `claude` once interactively; Oscar cannot complete a browser login.
+4. **The user agrees to the cost:** with an API key (or Bedrock, Vertex, Foundry) runs are billed per token; on a Claude plan they count against the plan's usage limits instead. Ask before the first run in a session and propose a budget cap.
 5. **A project directory,** ideally a git repository with a clean or known state, so changes can be reviewed with `git diff`.
 
 Flags change between versions; confirm with `claude --help` when in doubt.
@@ -50,7 +50,7 @@ Prefer doing the work directly, or Oscar's `task` tool, when the user has not as
    ```
    `subtype` is `success` or an error kind (for example a budget or turn limit).
 6. **Verify yourself:** `git status --short`, `git diff --stat`, read the important hunks, run the tests. Do not report success from Claude Code's own summary alone.
-7. **Report** what changed, test results, cost, and the session id for follow-ups.
+7. **Report** what changed, test results, cost, and the session id for follow-ups. Claude Code fills in `total_cost_usd` on every sign-in: with an API key it is what was billed; on a Claude plan it is only what the tokens would have cost at API prices, and nothing is charged. Say which, for example "≈ $1.20 at API prices, counted against your Claude plan", never just "$1.20 spent" on a plan.
 8. **Follow-up** in the same conversation: `claude -p "Now also handle empty emails" --resume <session_id> ...`, or `--continue` for the most recent session in this directory.
 
 ## Quick Reference
@@ -65,7 +65,7 @@ Prefer doing the work directly, or Oscar's `task` tool, when the user has not as
 ## Pitfalls
 - Put the prompt right after `-p`: `--allowedTools` and `--add-dir` take several values and would swallow a prompt placed after them.
 - Permission denials show up in the result text as work not done; widen `--allowedTools` narrowly instead of bypassing permissions.
-- Very low `--max-budget-usd` values fail immediately because the first request already costs something; start around 1-3 USD for small tasks.
+- Very low `--max-budget-usd` values fail immediately because the first request already costs something; start around 1-3 USD for small tasks. On a Claude plan the cap is measured in the same API-price estimate, so it still limits how much of the plan one run uses.
 - Slash commands (like `/review`) are interactive-only; describe the task in words.
 - `--continue` picks the latest session for the current directory; run follow-ups from the same place.
 - A task too large for the timeout gets killed midway; split it into smaller runs.

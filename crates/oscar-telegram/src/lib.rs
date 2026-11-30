@@ -743,6 +743,48 @@ impl Transport for TelegramTransport {
         Ok(ids.last().map(i64::to_string).unwrap_or_default())
     }
 
+    /// A prompt nobody answered: the buttons go and the note is added
+    /// under the text of the message that carried them (the last piece
+    /// when the prompt was split), as after a press. When the text cannot
+    /// be edited, the buttons alone are removed.
+    async fn close_choices(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        note: &str,
+    ) -> Result<(), GatewayError> {
+        let id: i64 = event_id
+            .parse()
+            .map_err(|_| GatewayError::Transport(format!("not a message id: {event_id}")))?;
+        let piece = oscar_gateway::chunk(text, CHUNK)
+            .into_iter()
+            .rfind(|p| !p.trim().is_empty())
+            .unwrap_or_default();
+        // Room for the note: it is the part that must not be cut.
+        let keep = CHUNK.saturating_sub(note.chars().count() + 2);
+        let shown: String = piece.chars().take(keep).collect();
+        // An edit without a keyboard removes the one the message had.
+        if self
+            .edit(room, event_id, &format!("{shown}\n\n{note}"))
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let mut params = chat_params(room);
+        if let Some(map) = params.as_object_mut() {
+            map.remove("message_thread_id");
+        }
+        params["message_id"] = id.into();
+        params["reply_markup"] = json!({ "inline_keyboard": [] });
+        self.client
+            .call("editMessageReplyMarkup", &params)
+            .await
+            .map(|_| ())
+            .map_err(transport_err)
+    }
+
     async fn typing(&self, room: &str) -> Result<(), GatewayError> {
         self.client
             .chat_action(room, "typing")

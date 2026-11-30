@@ -29,23 +29,25 @@ fn next_id() -> String {
 }
 
 fn start(fake: &FakeDiscord, dir: &Path, model: &str) -> Proc {
-    spawn(
-        dir,
-        model,
-        &[
-            ("DISCORD_BOT_TOKEN", TOKEN.to_string()),
-            ("DISCORD_API_URL", fake.api.clone()),
-            ("DISCORD_ALLOWED_USERS", YURI.to_string()),
-            ("DISCORD_FREE_RESPONSE_CHANNELS", FREE.to_string()),
-            // Written for answers in the channel itself (a mention starts a
-            // thread by default; see `a_mention_gets_a_thread_of_its_own`).
-            ("DISCORD_AUTO_THREAD", "off".to_string()),
-            // These tests answer approvals in the channel: `ask` (the
-            // default is `auto`).
-            ("OSCAR_APPROVE", "ask".to_string()),
-        ],
-        &["discord", "serve"],
-    )
+    start_with(fake, dir, model, &[])
+}
+
+/// [`start`] with `extra` settings besides the usual ones.
+fn start_with(fake: &FakeDiscord, dir: &Path, model: &str, extra: &[(&str, &str)]) -> Proc {
+    let mut env = vec![
+        ("DISCORD_BOT_TOKEN", TOKEN.to_string()),
+        ("DISCORD_API_URL", fake.api.clone()),
+        ("DISCORD_ALLOWED_USERS", YURI.to_string()),
+        ("DISCORD_FREE_RESPONSE_CHANNELS", FREE.to_string()),
+        // Written for answers in the channel itself (a mention starts a
+        // thread by default; see `a_mention_gets_a_thread_of_its_own`).
+        ("DISCORD_AUTO_THREAD", "off".to_string()),
+        // These tests answer approvals in the channel: `ask` (the
+        // default is `auto`).
+        ("OSCAR_APPROVE", "ask".to_string()),
+    ];
+    env.extend(extra.iter().map(|(k, v)| (*k, v.to_string())));
+    spawn(dir, model, &env, &["discord", "serve"])
 }
 
 /// Until the gateway has (re)connected `n` times in all and has taken the
@@ -308,6 +310,95 @@ fn approval_buttons_count_only_for_allowed_users() {
         activity[0].content
     );
     assert!(!activity[0].content.contains("content"));
+}
+
+/// A prompt nobody answers: when its time is up the buttons are gone and
+/// the prompt says it expired and was denied; a late press on what a
+/// client still shows approves nothing.
+#[test]
+fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
+    let fake = FakeDiscord::start(TOKEN);
+    let dir = fresh_dir("dc-expired");
+    let gw = start_with(
+        &fake,
+        &dir,
+        &two_writes_model(),
+        &[("OSCAR_APPROVAL_TIMEOUT", "5")],
+    );
+    live(&fake, &gw, 1);
+    let note = "⌛ Expired: no answer within 5 s, so it was denied.";
+
+    say(&fake, DM, false, YURI, "write two files");
+    let prompt = wait_posted(&fake, &gw, "approval prompt", |p| {
+        p.content.starts_with("Approval needed for write_file") && !p.buttons().is_empty()
+    });
+    assert!(
+        prompt.content.contains("⏳ 5 s to answer"),
+        "{}",
+        prompt.content
+    );
+    let allow = prompt.buttons()[0].1.clone();
+
+    // Nobody answers: the prompt itself changes.
+    let expired = wait_posted(&fake, &gw, "the prompt marked as expired", |p| {
+        p.id == prompt.id && p.buttons().is_empty()
+    });
+    assert_eq!(expired.content, format!("{}\n\n{note}", prompt.content));
+    assert_eq!(expired.components, serde_json::json!([]));
+
+    // A client that still shows the old buttons: only the presser hears
+    // that it is over, and nothing is approved by it.
+    let token = fake.press(YURI, &prompt, &allow, false);
+    fake.wait_until("late press answered", WAIT, &|| gw.log(), |f| {
+        f.followups().iter().any(|(t, _)| *t == token)
+    });
+    let (_, late) = fake
+        .followups()
+        .into_iter()
+        .find(|(t, _)| *t == token)
+        .unwrap();
+    assert_eq!(late["flags"], 64, "ephemeral");
+    assert!(
+        late["content"]
+            .as_str()
+            .unwrap()
+            .contains("no longer waiting"),
+        "{late}"
+    );
+
+    // The turn goes on (the second file's prompt runs out the same way)
+    // and ends; nothing was written.
+    wait_posted(&fake, &gw, "final reply", |p| p.content == "done");
+    assert!(!dir.join("ws/a.txt").exists() && !dir.join("ws/b.txt").exists());
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let prompts: Vec<Posted> = fake
+            .posted()
+            .into_iter()
+            .filter(|p| p.content.starts_with("Approval needed"))
+            .collect();
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        if prompts
+            .iter()
+            .all(|p| p.buttons().is_empty() && p.content.ends_with(note))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a prompt kept its buttons: {prompts:?}\nlog:\n{}",
+            gw.log()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The channel is still told in a message of its own, as before.
+    assert_eq!(
+        fake.posted()
+            .iter()
+            .filter(|p| p.content == "⌛ No answer within 5 s: write_file was not run.")
+            .count(),
+        2
+    );
 }
 
 #[test]

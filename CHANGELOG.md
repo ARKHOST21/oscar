@@ -7,6 +7,348 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.33] - 2026-11-30
+
+### Changed
+- Claude Code as the model (`claude-code`) no longer blocks Claude Code's
+  own ways of signing in. Oscar used to start `claude` with an emptied
+  environment, so that an `ANTHROPIC_API_KEY` could not reach it;
+  Anthropic's terms for products that run Claude Code say its built-in
+  authentication methods must not be restricted. What the environment
+  Oscar runs in sets for Claude Code now reaches it as it is:
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` (with `ANTHROPIC_BASE_URL`
+  and the other `ANTHROPIC_*` variables), `CLAUDE_CODE_USE_BEDROCK`,
+  `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY` (each with its
+  cloud's own credentials, and only then), `CLAUDE_CODE_OAUTH_TOKEN` and a
+  client certificate. Everything else still stays out: other providers'
+  keys, chat tokens, the vault. **If you run Oscar with `ANTHROPIC_API_KEY`
+  exported and use `claude-code` on your subscription, Claude Code now
+  signs in with that key and the use is billed to it**, as when you run
+  `claude` yourself in that shell: unset it for Oscar (`env -u
+  ANTHROPIC_API_KEY oscar …`) or keep the key in `credentials.env`, which
+  Oscar reads itself and never passes on, so a key saved there for Oscar's
+  `anthropic` provider leaves a subscription run on the subscription.
+  `oscar doctor` says which sign-in is in play (by the variable's name,
+  never its value), and so do the terminal chats, `oscar run` on a
+  terminal and a gateway, once, when they start with a key in play; costs
+  no longer say "your Claude plan" then,
+  and a sign-in or limit error names the variable instead of `/login`.
+  The gateways still answer only the owner and `oscar api serve` still
+  refuses `claude-code`, whichever way it signs in.
+- The sign-in set up in your own Claude Code settings applies under Oscar
+  too. Oscar starts `claude` without your settings (no hooks, permissions,
+  plugins or model of yours), which also left out an `apiKeyHelper` there.
+  From `~/.claude/settings.json` (or `CLAUDE_CONFIG_DIR`) Oscar now takes
+  the sign-in part alone and hands it to Claude Code as written:
+  `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
+  `gcpAuthRefresh`, and of the `env` block the sign-in variables (a
+  cloud's credentials only with its switch) and the proxy and certificate
+  ones. It goes in a private file (`--settings`, mode 0600), never on a
+  command line, and Oscar never shows or logs a value; `oscar doctor` and
+  the notes name the setting ("the apiKeyHelper in Claude Code's
+  settings.json"). The rest of the file still stays out, and a
+  `.claude/settings.json` in the workspace is not read. A helper that
+  needs a variable of its own gets it when you name it in
+  `OSCAR_CLAUDE_CODE_ENV` (new; names only, from the environment). The
+  private file is deleted as soon as Claude Code has started (it reads
+  `--settings` once; a key helper still runs after that, checked against
+  Claude Code 2.1.323), and when Oscar exits every conversation's private
+  folder goes, also one whose turn is still running. A number or
+  `true`/`false` in the `env` block counts as Claude Code reads it
+  (`"CLAUDE_CODE_USE_BEDROCK": 1`), and `CLAUDE_CODE_SKIP_MANTLE_AUTH`
+  passes like the other clouds' skip switches. When Claude Code stops with
+  an error, the sign-in's helper commands, keys, tokens and headers, and
+  anything shaped like a key, are masked in what Oscar quotes of it.
+- **Claude Code's settings are now guarded like your other credentials.**
+  Because Oscar hands their sign-in part to Claude Code, whoever writes
+  `~/.claude/settings.json` chooses a command that runs (`apiKeyHelper`)
+  and where Claude Code's traffic goes (`env`). No tool of Oscar's writes
+  `~/.claude/settings.json` or `settings.local.json` (nor the same files in
+  `CLAUDE_CONFIG_DIR`) any more: `write_file`, `edit_file` and `patch`
+  refuse, and so does a shell command that writes one by name; edit them
+  yourself. Reading one through the shell asks you every time, in every
+  approval mode, like `~/.claude/.credentials.json` (which is now covered
+  in `CLAUDE_CONFIG_DIR` too), and the file tools do not read them. A
+  project's own `.claude/settings.json` in the workspace is untouched by
+  this, and so is one in a project kept directly under `/home` (say
+  `/home/work`): the guard is for a user's home folder (yours, root's, the
+  homes of the people in the machine's user list; the accounts of
+  services, with homes like `/var/www`, are none).
+  `allow_credential_paths = "on"` turns it off with the rest of the
+  built-in list. A `CLAUDE_CONFIG_DIR` that is not an absolute path is not
+  read for sign-in settings.
+- `oscar usage` and `/usage` say what paid for a session's Claude Code
+  turns by what was recorded when they ran, not by the environment of
+  whoever asks: the sign-in's name (never a value) is kept with the
+  session, so a session run with `ANTHROPIC_API_KEY` no longer reads
+  "included in your Claude plan" in a shell without the key, nor the other
+  way round. A session from before this says it is unknown which paid.
+  `oscar doctor` says that its sign-in and price lines describe the
+  environment it is run in. A chat switched to `claude-code` with `/model`
+  (`!model` in a gateway's chat) now gets the same "signs in with …, not
+  your Claude subscription" note a chat or gateway starting on it gets.
+- `claude-code` passes the rest of Claude Code's own providers too:
+  Claude Platform on AWS (`CLAUDE_CODE_USE_ANTHROPIC_AWS`, with your
+  `AWS_*` variables), Claude Platform on Google Cloud
+  (`CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`, with the Google variables
+  Vertex AI gets) and a cloud gateway (`CLAUDE_CODE_USE_GATEWAY` with
+  `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`), each with its "skip
+  the cloud's own sign-in" switch, from the environment and from the `env`
+  block of your Claude Code settings. A cloud's credentials still pass
+  only while its switch is on. `oscar doctor`, the notes and `oscar usage`
+  name them, Bedrock's Mantle endpoint is named as itself, and where
+  several switches are on Oscar names the one Claude Code picks (its
+  order: the gateway, Bedrock, Foundry, Claude Platform on AWS, on Google
+  Cloud, Mantle, Vertex AI). With Vertex AI the metadata server's address
+  (`GCE_METADATA_HOST` and the like) now passes as well. So do a token or
+  key on an inherited file descriptor
+  (`CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`,
+  `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`,
+  `CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR`; the descriptor must be open
+  in the process that starts Oscar, which keeps it from everything it runs
+  but `claude`: a tool's shell command does not inherit it; a variable
+  left over from another session, naming nothing Oscar was started with,
+  is ignored; a pipe or socket signs in the first `claude` only) and an
+  organisation's own OAuth address and client
+  (`CLAUDE_CODE_CUSTOM_OAUTH_URL`, `CLAUDE_CODE_OAUTH_CLIENT_ID`). An
+  Anthropic profile (`ANTHROPIC_PROFILE`) and workload identity federation
+  (`ANTHROPIC_FEDERATION_RULE_ID` with `ANTHROPIC_ORGANIZATION_ID`), whose
+  variables already passed, are now named by `oscar doctor`, the notes and
+  `oscar usage` instead of being taken for your subscription; a profile's
+  saved sign-in (`~/.config/anthropic/credentials/`) is a secret store for
+  Oscar's tools. The variables the desktop apps use to hand over their own
+  sign-in are not passed: there is no such app under Oscar.
+- Where `claude-code` runs unattended on a subscription, Oscar suggests an
+  API key, since a plan's limits assume ordinary individual use: a gateway
+  says so once when it starts, `oscar run` without a terminal on standard
+  error, `oscar doctor` under "sign-in", and the documentation says where
+  the key goes (the environment, not `credentials.env`).
+- An approval prompt nobody answered now says so itself. On Telegram,
+  Discord and Slack the prompt kept its buttons after its time ran out (a
+  press on them only got "no longer waiting"); the buttons now go and the
+  prompt reads "⌛ Expired: no answer within 5 min, so it was denied." under
+  its text, the way a pressed one reads "✅ Allowed once." On Matrix the same
+  line is added to the prompt (the reaction pills stay: Matrix cannot take
+  them back). The chat is still told in a message of its own. A question
+  (`clarify`) nobody answered is closed the same way, with "⌛ Expired: no
+  answer within 90 s, so Oscar goes on with its own choice and says what it
+  assumed." (what Oscar is then told to do; the wait is `clarify_timeout`).
+- More commands count as dangerous: they ask a person in every approval
+  mode, also behind `sudo`, `ssh`, `docker exec` and the like, where
+  `approve = "auto"` ran them without a question. `rsync` with `--delete`
+  (in any of its forms) or `--remove-source-files`; `docker` and `podman`
+  `rmi -f`; `terraform` and `tofu` `state rm` and `workspace delete`;
+  `crontab -r`; deleting in cloud storage (`aws s3 rb` and `s3 sync
+  --delete`, `gsutil rb`, `rsync -d` and `-m rm`, `az storage …
+  delete-batch`, `rclone delete`, `purge` and `sync`, `mc rb`; a recursive
+  `rm` of these tools asked already); deleting cloud resources (any `aws`
+  call named `delete-…`, `terminate-…` or `purge-…`, `gcloud … delete`, `az
+  … delete` and `purge`); dropping or emptying a database (`dropdb`,
+  `mysqladmin drop`, `redis-cli flushall` and `flushdb`, `mongosh --eval`
+  with `dropDatabase()` or `.drop()`, and `DROP DATABASE`, `DROP SCHEMA`,
+  `DROP TABLE` or `TRUNCATE` given to `psql`, `mysql`, `mariadb`, `sqlite3`
+  or `clickhouse-client` on the command line, in a here-document or a
+  here-string). A dry run (`rsync -n`, `aws s3 sync --dryrun`, `rclone
+  --dry-run`) and the everyday calls of the same tools ask no more than
+  before. `rsync --delete` between two folders of this machine can be
+  allowed for the session, like a recursive delete; the others ask every
+  time. A scheduled job, and any other run with nobody to answer, is now
+  refused these commands where it ran them before: the run's result says
+  which command was refused (`oscar cron list` names the jobs, `oscar cron
+  runs <job>` shows a job's last runs). Put the command in a script file the
+  job runs, or leave out the destructive option.
+- `eval`, `sh -c`, a here-string and a here-document for a shell ask a
+  person when what they run is not in the command: `eval "$x"`, `eval
+  "$(curl …)"`, `sh -c "$cmd"`, `bash -c "$(curl …)"`, `bash <<< "$cmd"`,
+  `ssh host <<EOF` with `$cmd` on a line of its own. They ran without a
+  question under `approve = "auto"`, like a download piped into a shell
+  once did. So does an interpreter that is given no script and is fed by
+  a pipe (`curl … | python3`, `… | perl -`, `node`, `ruby`, `php`, `lua`,
+  `Rscript`, `pwsh`); with a script, code or a module on its command
+  line nothing changes (`cat data | python3 script.py`, `python3 -m
+  json.tool`). A string that is written out is judged as before; a
+  variable that is only an argument changes nothing (`sh -c "cd $dir &&
+  ls"`); and a command kept in a variable the line sets itself, once and
+  at its start, is judged as that command (`CMD='cargo test'; eval
+  "$CMD"`), unless something on the line may change it unseen (`read`,
+  `IFS`, a program the shell works out).
+  `eval` of what `ssh-agent`, `direnv`, `starship`, `pyenv`, `zoxide`,
+  `brew shellenv`, `fnm`, `rbenv`, `mise`, `conda`, `opam`, `minikube
+  docker-env`, `nodenv`, `goenv`, `jenv` and `plenv` print for the shell
+  they are started from stays as it was, in the exact forms listed in
+  [docs/approvals-and-sandbox.md](docs/approvals-and-sandbox.md#policy-tiers-for-shell-commands):
+  whole, with nothing more in the substitution (`eval $(ssh-agent -s;
+  curl …)` passed for such a form and asks now), and not on a line that
+  sets `PATH` or defines a function or an alias, which may make the
+  tool's name mean something else (`export PATH="$HOME/.pyenv/bin:$PATH";
+  eval "$(pyenv init -)"` asks a person).
+
+### Fixed
+- When Oscar hands a task to Claude Code (the `claude-code` skill), it
+  no longer reports Claude Code's `total_cost_usd` as money spent when
+  Claude Code is on a Claude plan: there it is only what the tokens would
+  have cost at API prices, counted against the plan's limits, and Oscar
+  now says so ("≈ $1.20 at API prices, counted against your Claude plan").
+  With an API key or a cloud sign-in it is what was billed.
+- `clarify` with several questions in the line chat and `oscar run`: the
+  questions share `clarify_timeout` instead of each getting the whole time
+  again. A second question used to go on reading the terminal after the
+  tool had given up, so it could take the next line you typed (the answer
+  to an approval, your next message) and keep `oscar run` from ending. The
+  question under way now stops when the time is up or the turn is stopped,
+  and the answers given by then are kept.
+- `oscar run` / `oscar rollback` with `approval_timeout`, and `clarify` in
+  `oscar run`: what you had typed at a prompt without pressing Enter is
+  discarded when the prompt runs out (and said), instead of becoming the
+  start of your answer to the next prompt.
+- Slack: a scheduled job's result is quoted once per conversation in the
+  thread under it. Each person in a channel thread gets it with their first
+  message there, a `!` command sent first does not use it up (not even one
+  that runs a turn), two messages sent quickly do not both carry it, and
+  after a restart a conversation that was already given it does not get it
+  again. Replies to a result on Telegram, Matrix and Discord carry it each
+  time, as before, and so does a Matrix "Reply in thread" under it.
+- Slack: someone approved by pairing while the gateway runs is named by
+  their display name from their next message (they were named by member id
+  until a restart), and someone revoked is no longer looked up.
+- The gateway service's description no longer lists the chat platforms
+  (it left Slack out): it is now "Oscar Agent chat gateway". An installed
+  unit keeps its old description until it is written again with
+  `oscar gateway install`; nothing else in it changed, so that is optional.
+  Help texts and pages that listed the platforms now name Slack too.
+- Full-screen chat: an approval box that waited behind another one lost
+  that wait from its time to be answered, and could be refused ("⌛ No
+  answer within …") before it was ever shown. The time now runs from when
+  the box is on the screen, and the refusal comes a full limit after that.
+- `oscar run` (and `oscar rollback`) with `approval_timeout` set: a prompt
+  that ran out left a read on the terminal behind, which took the next line
+  typed (so the next prompt never got its answer) and kept the program
+  from ending until Enter was pressed. The terminal is now read only when
+  it has a line, so a prompt that ran out is over, and "(press Enter to go
+  on)" is gone. The same for a `clarify` question nobody answered in
+  `oscar run`.
+- A command allowed "for this session" and then refused because approvals
+  were switched to `never` was not told to the `approval_decided` hooks
+  (the refusal of a command without a grant was). It is now, with
+  `"decision": "deny"` and `"why": "approval mode is 'never'"`.
+- Dangerous commands that reach a shell without standing where a command
+  stands ran without asking under `approve = "auto"`. A here-string fed
+  to a shell or an interpreter (`sh <<<"rm -rf x"`, `python3 <<< "…"`
+  with `shutil.rmtree`); a function or an alias of the line that is a
+  shell, or that runs what it is called with (`f() { sh; }; curl … | f`,
+  and `ls() { eval "$1"; }; ls "rm -rf x"`, where the name of a program
+  the check knows hid the call); and a command that an ordinary program
+  runs because an option says so: `ssh -o ProxyCommand=…` and
+  `LocalCommand`, `rsync -e` and `--rsh`, `tar --to-command`,
+  `--checkpoint-action=exec=…` and `-I`, `git rebase -x`, `git submodule
+  foreach`, `git bisect run`, the filters of `git filter-branch`, the
+  program `awk` is given (`system("…")`, `print | "…"`, anything it
+  prints into `"sh"`), `vim -c ':!…'`; or because a variable says so, set
+  in front of the command, with `env` or with `export`: `GIT_SSH_COMMAND`,
+  `GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `PAGER`, `GIT_EDITOR`, `EDITOR`,
+  `VISUAL`, `LESSOPEN`, `RSYNC_RSH`, `SSH_ASKPASS`, `BROWSER`,
+  `PROMPT_COMMAND` and their like, and `BASH_ENV='$(…)'`. Each is judged
+  as the command it is: a dangerous one asks a person every time, and so
+  does one that is not in the command (`rsync -e "$RSH"`, `awk
+  '{system($0)}'`, `GIT_SSH_COMMAND="$x" git fetch`). A harmless one
+  changes nothing: `rsync -e ssh`, `git rebase -x 'cargo test'`, `awk
+  -F'|' '{print $2}'`, `GIT_SSH_COMMAND='ssh -i key' git fetch` and
+  `EDITOR=vim` ask no more than before.
+- A shell at the end of a pipe inside a subshell that closes after a blank
+  (`( curl … | sh )`) ran without asking under `approve = "auto"`; the
+  form without the blank was caught. Both ask now. So does code for an
+  interpreter in a here-document that stands in the lines of another one
+  (`ssh host <<EOF` with `python3 - <<PY` in it).
+- A script from the network that is named as a file ran without asking under
+  `approve = "auto"`: `bash <(curl …)`, `sh <(wget -qO- …)`, `source <(curl
+  …)`. It asks a person like `curl … | sh`, and so does one from a command
+  that is not shown (`source <($cmd)`). `source <(kubectl completion bash)`
+  and other output of programs on this machine ask no more than before. The
+  same for a database client fed from the network or from what is not shown
+  (`curl … | psql`, `psql < <(curl …)`, `echo "$sql" | mysql`), while
+  `pg_dump … | psql`, `ssh host pg_dump … | psql`, `psql < dump.sql` and a
+  client with its statements on the command line (`curl … | psql -c '\copy
+  …'`) are as they were; and for `"$@"` or `$1` run as a command after `set
+  --` on the same line (`set -- rm -rf x; "$@"`).
+- A credential file could be written without naming it: by copying or
+  moving a file of its name into its folder (`cp backup/.netrc ~/`,
+  `install -t ~ .netrc`), by putting anything into a folder that is kept
+  for credentials or in its place (`cp -r dir ~/.kube`, `ln -sfn /tmp/c
+  ~/.kube`), by unpacking an archive there (`tar -C ~/.ssh -xf x.tar`,
+  `unzip -d ~/.aws`), or after `cd` into the folder (`cd ~/.kube && echo …
+  > config`). Each is refused like the same write by name. The folders
+  are `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube` and
+  `~/.config/anthropic/credentials`. `~/.claude` in a user's home (and a
+  `CLAUDE_CONFIG_DIR`) holds ordinary files too, so a file copied into
+  it is judged by the name it gets there (`cp CLAUDE.md ~/.claude/` asks,
+  `cp settings.json ~/.claude/` is refused); a move, a copy of a whole
+  folder, an archive or a name the command does not show is refused.
+  Claude Code's sign-in file (`~/.claude/.credentials.json`) and the
+  Anthropic profiles in `~/.config/anthropic/credentials/` are refused
+  for every write by name as well, like its settings.
+- A long here-document kept in a variable took the approval check up to
+  a minute and then came out dangerous ("commands nested deeper than
+  this policy reads"): `BODY=$(cat <<'EOF' … EOF)` with a megabyte of
+  JSON or code. Its lines were read as commands, and every list in
+  braces in a long quoted word made the whole word be read again. Such a
+  text is now text, read in a fraction of a second per megabyte, as the
+  message of `git commit -m "$(cat <<'EOF' … EOF)"` already was; so is
+  the body `curl -d "$(cat <<'EOF' … EOF)"` sends. Where the line then
+  runs the variable (`eval "$BODY"`, `sh -c "$BODY"`, `$BODY`), its text
+  is judged as that command. A long quoted argument (`echo '…' > file`,
+  a long commit message) is read many times faster for the same reason.
+- A variable set to text that only mentions a command no longer makes
+  the line dangerous (`msg='fix; rm -rf build is gone'; git commit -m
+  "$msg"`), and one set inside a `case` is no longer lost where the line
+  then runs it (`case $x in a) c='rm -rf build'; $c;; esac`).
+- Deleting a file in your home folder was refused as "recursive delete of a
+  home directory": `rm ~/x.txt`, `rm "$HOME/notes/a.md"`. It is a delete
+  like any other now (it asks; `approve = "auto"` runs it), and a recursive
+  delete of a folder named there (`rm -rf ~/projects/app/target`) asks a
+  person every time, like a recursive delete anywhere else. Refused as
+  before: the home folder itself and all there is in it (`rm -rf ~`, `~/`,
+  `"$HOME"`, `~/*`, `~/.*`, `~user`), and now by every spelling: with `..`,
+  `.` or `//` in it (`~/x/../*`, `~/../name`), by its whole path (`rm -rf
+  /home/you`, `/home/you/*`, `/home`, `/root`; so far a person was asked),
+  and with a name that the shell works out and that may be nothing (`rm -rf
+  ~/$DIR`, `"$HOME/$DIR"`, `/$DIR`). `rm -rf /*` is refused like `rm -rf /`.
+  Credential files and secret stores are not deleted either, by `~` as by
+  the whole path: `rm ~/.claude.json`, `rm -rf ~/.kube`, `rm -rf ~/.codex`,
+  `find ~/.ssh -delete` are refused like a write of them (`rm
+  /home/you/.claude.json` asked, and ran under `approve = "auto"`). `find ~
+  -delete` is refused like `rm -rf ~`; with a name to look for it asks a
+  person as before.
+- Output discarded inside a substitution was taken for a file written in
+  `/dev`: `VERSION=$(git describe --tags 2>/dev/null)` was refused, and
+  `x="$(cmd 2>/dev/null)"` or `if [ -n "$(git status --porcelain
+  2>/dev/null)" ]` asked a person in every approval mode. The `)` that
+  closes the substitution was read as part of the file's name. These are
+  ordinary commands again; what a substitution really writes (`x=$(cmd >
+  /etc/passwd)`, `> ~/.netrc`) is refused as before.
+- The file tools check every file they look at against the credential lists
+  much faster. The list of secret stores was made anew for each file (about
+  80 µs a file in `search_files` over a project). It is now kept between
+  checks, and the home folders of the machine's users, in which Claude
+  Code's settings are guarded, are resolved once and looked up by name:
+  about 13 µs a file, on a machine with 2,000 users as on one with none. A
+  link made in place of your home folder, Oscar's or a protected path while
+  Oscar runs is still seen at the next check.
+- The sign-in settings Oscar hands to Claude Code (the `claude-code`
+  provider) lie in a private folder among the temporary files
+  (`oscar-claude-code-<pid>-<random>/sign-in.json`) until Claude Code has
+  read them. That file is now guarded like `~/.claude/settings.json`: a
+  shell command that reads it asks a person every time (also as
+  `$TMPDIR/…`), the file tools do not read it, and no tool writes or deletes
+  it.
+- Reading a process's environment asks a person every time, like any file of
+  keys: `cat /proc/<pid>/environ` (also `self`) holds the variables the
+  process was started with, and ran without a question. So does reading a
+  file by way of a process instead of by its own path (`/proc/<pid>/cwd/…`,
+  `/proc/<pid>/fd/<n>`), and `/proc/<pid>/root/…` is judged as the path
+  behind it (`cat /proc/self/root/home/you/.ssh/id_ed25519` is the key). The
+  file tools do not read these either. `/proc/cpuinfo`, a process's `status`
+  and the like are read as before.
+
 ## [0.1.32] - 2026-11-29
 
 ### Added
@@ -1173,7 +1515,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.32...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.33...main
+[0.1.33]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.32...v0.1.33
 [0.1.32]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.31...v0.1.32
 [0.1.31]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.30...v0.1.31
 [0.1.30]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.29...v0.1.30

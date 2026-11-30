@@ -142,7 +142,7 @@ shows them in its `/` menu):
 |---|---|
 | `new [title]` (or `reset`) | a fresh conversation (the old one is kept), titled when you give a title |
 | `status` | model, conversation, usage, workspace, sandbox, how approvals work |
-| `model [target] [--global] [--reasoning level]` | alone: a list of models to pick from (buttons on Telegram and Discord, number reactions or a number reply on Matrix); with a target (a model id, `provider:model`, an alias, `reset`): switch this conversation (admins; `--global` also saves it to config.toml); `new` starts on config.toml's model again (in a room with a conversation per person the choice is the room's and stays), `reset` goes back to it at once, and `status` says when the model is the chat's own choice |
+| `model [target] [--global] [--reasoning level]` | alone: a list of models to pick from (buttons on Telegram, Discord and Slack, number reactions or a number reply on Matrix); with a target (a model id, `provider:model`, an alias, `reset`): switch this conversation (admins; `--global` also saves it to config.toml); `new` starts on config.toml's model again (in a room with a conversation per person the choice is the room's and stays), `reset` goes back to it at once, and `status` says when the model is the chat's own choice |
 | `model --once <target>` | the next turn in this chat only runs on that model, then the chat's own model again (admins; `status` shows it while it waits) |
 | `fast [on\|off]` | priority processing for this chat where the provider offers it (changing it is for admins) |
 | `undo` / `retry` | remove your last message and the reply / ask it again |
@@ -372,14 +372,23 @@ at once, even while a turn runs:
   Every prompt says how long there is to answer ("⏳ 5 min to answer, then
   it counts as denied"): five minutes, or `approval_timeout`. When nobody
   answers, the chat reads "⌛ No answer within 5 min: bash was not run."
+  and the prompt itself says what became of it: on Telegram, Discord and
+  Slack its buttons go and "⌛ Expired: no answer within 5 min, so it was
+  denied." is added under its text (as "✅ Allowed once." is after a
+  press); on Matrix the line is added and the pills, which cannot be taken
+  back, answer nothing any more.
   A prompt that cannot be posted is a deny too (the platform refuses it, or
   does not take it within 90 seconds): the command does not run, and the
   chat is told so once a message gets through. A `steer` or `queue` sent
   while the turn waits for an approval gets, in place of its ⏩ or ⏳, a
   line saying what the turn waits for and how to answer it.
 - **Questions** (`clarify`) come with numbered buttons (or 1️⃣ 2️⃣ pills);
-  replying with a number or your own words answers too. They wait 10
-  minutes.
+  replying with a number or your own words answers too. They wait as
+  `clarify_timeout` says (90 seconds by default; with `0`, 10 minutes in a
+  chat). When nobody answers, the question closes like an approval that ran
+  out: its buttons go (on Matrix the pills stay) and "⌛ Expired: no answer
+  within 90 s, so Oscar goes on with its own choice and says what it
+  assumed." is added under it, and Oscar does just that.
 - **While Oscar works** it shows "typing…" (paused while it waits for you),
   reacts 👀 to your message and ✅ or ❌ when done (on Matrix, Discord and Slack;
   Telegram leaves reactions off unless `telegram_reactions = "on"`), and
@@ -407,8 +416,9 @@ at once, even while a turn runs:
   is on each platform's page; `mention off` in a room makes Oscar answer
   every message there, `mention on` only when mentioned.
 - **Bots** are not answered unless `<platform>_allow_bots` lets them in
-  (`mentions`: only when they mention Oscar; `all`) — and they must still be
-  allowed users. After `bot_loop_max` (4) bot messages in a row in one room,
+  (`telegram_allow_bots`, `discord_allow_bots`; `mentions`: only when they
+  mention Oscar; `all`) — and they must still be allowed users. Slack never
+  answers other bots. After `bot_loop_max` (4) bot messages in a row in one room,
   the rest are ignored until a person writes, so two bots cannot talk
   forever. Not on Matrix, which has no bot flag: list the bot as a user, or
   ignore it with `matrix_ignore_user_patterns`.
@@ -631,7 +641,12 @@ board, watch it); the
 answers only its owner: the admins (`<platform>_admins`), or the only
 allowed user when there is one. Anyone else is told the model runs on its
 owner's subscription; with several allowed users and no admins, Oscar asks
-you to set `<platform>_admins` to your own id. See
+you to set `<platform>_admins` to your own id. That holds whichever way
+Claude Code signs in. A gateway runs unattended, which a subscription's
+limits (ordinary individual use) are not meant for: set
+`ANTHROPIC_API_KEY` in the environment the gateway runs in (not
+`credentials.env`) and Claude Code uses it; the gateway says so once when
+it starts on a subscription. See
 [providers-and-models.md](providers-and-models.md#claude-code-your-claude-subscription).
 
 ## Pairing

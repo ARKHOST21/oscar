@@ -530,6 +530,20 @@ async fn run(
     .with_provider_label(crate::provider_label(cfg))
     .with_extra_system(&session_skills)
     .with_control(control.clone());
+    // Claude Code as the model (the `claude-code` provider), said on
+    // standard error: from a script on a subscription, that an API key
+    // suits unattended runs better; on a terminal, that a key in the
+    // environment (not the subscription) signs it in.
+    let claude_code = if bare {
+        None
+    } else if crate::session_is_interactive() {
+        crate::claude_code_notes::attended_note(&cfg.settings)
+    } else {
+        crate::claude_code_notes::note_for(&cfg.settings, crate::claude_code_notes::Unattended::Run)
+    };
+    if let Some(note) = claude_code {
+        eprintln!("{note}");
+    }
     // On a terminal someone can step in; from a script nobody can.
     let pace = if crate::session_is_interactive() {
         crate::tuning::Pace::Attended

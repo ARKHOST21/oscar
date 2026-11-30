@@ -84,6 +84,12 @@ pub struct Meta {
     /// the other parts of a Telegram album, folded into one turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more_media: Vec<Media>,
+    /// [`Meta::reply_to`] is the start of the thread the message is in
+    /// (Slack), not a message the person chose to reply to: every message
+    /// in the thread points at it. A job's result there is quoted once per
+    /// conversation, not with every message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thread_reply: bool,
 }
 
 impl Meta {
@@ -1738,6 +1744,21 @@ pub trait Transport: Send + Sync {
         Ok(id)
     }
 
+    /// The prompt `send_choices` posted as `event_id` takes no more
+    /// answers (nobody answered in time): its buttons go, and `note` is
+    /// added under its text. `text` is the prompt as `send_choices` got it.
+    /// A press on a button left standing would only be told it is too
+    /// late. Default: nothing (a platform whose messages cannot change).
+    async fn close_choices(
+        &self,
+        _room: &str,
+        _event_id: &str,
+        _text: &str,
+        _note: &str,
+    ) -> Result<(), GatewayError> {
+        Ok(())
+    }
+
     /// Show that an answer is being written. Platforms with a typing
     /// indicator show it for a few seconds; the default does nothing.
     async fn typing(&self, _room: &str) -> Result<(), GatewayError> {
@@ -1936,6 +1957,15 @@ impl<T: Transport + ?Sized> Transport for Arc<T> {
         offers: &Offers,
     ) -> Result<String, GatewayError> {
         (**self).send_choices(room, text, offers).await
+    }
+    async fn close_choices(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        note: &str,
+    ) -> Result<(), GatewayError> {
+        (**self).close_choices(room, event_id, text, note).await
     }
     async fn typing(&self, room: &str) -> Result<(), GatewayError> {
         (**self).typing(room).await
@@ -2239,6 +2269,28 @@ const PILL_WITHIN: Duration = Duration::from_secs(10);
 /// How long telling a room that a prompt could not be posted, or ran out,
 /// may take.
 const POST_FAILURE_NOTE_WITHIN: Duration = Duration::from_secs(30);
+
+/// What is added under an approval prompt nobody answered within `wait`,
+/// in the words of the notes a pressed button leaves ("✅ Allowed once.",
+/// "❌ Denied."): "⌛ Expired: no answer within 5 min, so it was denied."
+pub fn expired_note(wait: Duration) -> String {
+    format!(
+        "⌛ Expired: no answer within {}, so it was denied.",
+        spoken_wait(wait)
+    )
+}
+
+/// What is added under a question (`clarify`) nobody answered within
+/// `wait`. Oscar is told nobody answered and to decide itself and say what
+/// it assumed: "⌛ Expired: no answer within 90 s, so Oscar goes on with
+/// its own choice and says what it assumed."
+pub fn expired_question_note(wait: Duration) -> String {
+    format!(
+        "⌛ Expired: no answer within {}, so Oscar goes on with its own choice and says what \
+         it assumed.",
+        spoken_wait(wait)
+    )
+}
 
 /// How long an approval waits for its answer, as a prompt says it: "5 min",
 /// "90 s", "1 h 30 min".
@@ -2576,6 +2628,10 @@ impl Approvals {
                 // out without a word.
                 let (transport, room) = (self.transport.clone(), room.to_string());
                 let note = format!("⌛ No answer within {wait}: {name} was not run.");
+                // And on the prompt itself: its buttons go (a press on
+                // them would only be told it is too late) and it says
+                // what became of it, like a prompt someone answered.
+                let closing = expired_note(self.timeout);
                 tokio::spawn(async move {
                     let said = transport.notice(&room, &note);
                     if !matches!(
@@ -2583,6 +2639,13 @@ impl Approvals {
                         Ok(Ok(()))
                     ) {
                         eprintln!("approval {id}: the room could not be told that it ran out");
+                    }
+                    let closed = transport.close_choices(&room, &event_id, &text, &closing);
+                    if !matches!(
+                        tokio::time::timeout(POST_FAILURE_NOTE_WITHIN, closed).await,
+                        Ok(Ok(()))
+                    ) {
+                        eprintln!("approval {id}: its prompt could not be marked as expired");
                     }
                 });
                 Approval::Deny("approval timed out".into())
@@ -2942,6 +3005,16 @@ impl Transport for Counted {
         offers: &Offers,
     ) -> Result<String, GatewayError> {
         self.count(room, self.inner.send_choices(room, text, offers).await)
+    }
+
+    async fn close_choices(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        note: &str,
+    ) -> Result<(), GatewayError> {
+        self.inner.close_choices(room, event_id, text, note).await
     }
 
     async fn typing(&self, room: &str) -> Result<(), GatewayError> {
@@ -4877,6 +4950,23 @@ impl<T: Transport> Transport for RedactingTransport<T> {
         }
         self.inner
             .send_choices(room, &oscar_core::redact(text), &clean)
+            .await
+    }
+
+    async fn close_choices(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        note: &str,
+    ) -> Result<(), GatewayError> {
+        self.inner
+            .close_choices(
+                room,
+                event_id,
+                &oscar_core::redact(text),
+                &oscar_core::redact(note),
+            )
             .await
     }
 

@@ -514,6 +514,11 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
     if let Some(note) = crate::model_switch::auto_note(&cfg.settings) {
         chat.note(&note);
     }
+    // Claude Code signing in with a key from the environment, not the
+    // subscription: said once, so nobody is billed by surprise.
+    if let Some(note) = crate::claude_code_notes::attended_note(&cfg.settings) {
+        chat.note(&note);
+    }
     if let Some(note) = crate::hangup::notice(cfg, &chat.session, fresh) {
         chat.note(&note);
     }
@@ -819,6 +824,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                         target: Some(spec),
                         ..Default::default()
                     };
+                    let before = chat.now().settings.clone();
                     switch_line_model(&mut chat, &mut agent, &mut effort, &store, &args)
                         .await
                         .map(|switch| {
@@ -828,6 +834,13 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                                 "{} for one turn only: then back on {}",
                                 switch.label, back.model
                             ));
+                            // Onto Claude Code: how it signs in, as a chat
+                            // that starts on it says.
+                            if let Some(note) =
+                                crate::claude_code_notes::switch_note(&before, &switch.settings)
+                            {
+                                chat.note(&note);
+                            }
                             chat.model_back = Some(back);
                             if let Some(prompt) = prompt {
                                 literal = true;
@@ -1131,6 +1144,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                     );
                     continue;
                 }
+                let before = chat.now().settings.clone();
                 match switch_line_model(&mut chat, &mut agent, &mut effort, &store, &args).await {
                     Ok(switch) => {
                         // A switch that did not take is not saved either.
@@ -1148,6 +1162,13 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                                 "for this chat"
                             )))
                         );
+                        // Onto Claude Code: how it signs in (a key, not the
+                        // subscription), as a chat that starts on it says.
+                        if let Some(note) =
+                            crate::claude_code_notes::switch_note(&before, &switch.settings)
+                        {
+                            chat.note(&note);
+                        }
                     }
                     Err(why) => eprintln!(
                         "{} {}",

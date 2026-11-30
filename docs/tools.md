@@ -144,7 +144,7 @@ backend on the remote host (stopping one stops it there too).
 `background: true` only:
 - `notify_on_complete` — report when the process exits: its status, how long
   it ran and its last output. On by default in `oscar run` and the chats
-  (terminal, full-screen, Matrix, Telegram, Discord); off by default in the
+  (terminal, full-screen, Matrix, Telegram, Discord, Slack); off by default in the
   API server, editors and scheduled jobs, where the model may still ask for
   it.
 - `watch` — a list of texts (case-sensitive) or `/regular expressions/`
@@ -159,7 +159,7 @@ backend on the remote host (stopping one stops it there too).
 
 People see each report as it happens: a notice in the full-screen chat
 (`⚙ proc_… finished after 42s: npm run build`), in the chat where the
-process was started on Matrix, Telegram and Discord, and on stderr in the
+process was started on Matrix, Telegram, Discord and Slack, and on stderr in the
 line chat. The model gets it with the result of its next tool call while a
 turn is running; when nothing is running, the full-screen chat and the chat
 gateways start a short turn for it (marked as a report, not a message from

@@ -138,9 +138,9 @@ fn every_part_of_a_compound_command_must_be_covered() {
 fn commands_an_allow_rule_cannot_read_completely_still_ask() {
     let r = rules(&["git *", "echo *"], &[]);
     // Was Ask: what runs inside the substitution now counts on its own, and
-    // a recursive delete under the home folder is refused (stricter).
+    // a recursive delete of the home folder is refused (stricter).
     assert!(
-        deny_reason(&bash("git status $(rm -rf ~/x)", &r)).is_some(),
+        deny_reason(&bash("git status $(rm -rf ~/*)", &r)).is_some(),
         "a refused command inside a substitution is refused"
     );
     for command in [

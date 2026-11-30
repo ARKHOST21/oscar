@@ -8,8 +8,8 @@ shell command instead of the model (a *script job*), or run a command first
 that decides whether the model is needed at all (a *check*).
 
 Jobs run inside `oscar gateway serve` (the [chat gateway](chat-gateways.md)
-process). `oscar matrix serve`, `oscar telegram serve` and `oscar discord
-serve` do not run them. Without a chat platform configured, `oscar gateway
+process). `oscar matrix serve`, `oscar telegram serve`, `oscar discord
+serve` and `oscar slack serve` do not run them. Without a chat platform configured, `oscar gateway
 serve` (and its service, `oscar gateway install --start`) says so and runs
 the scheduled jobs only, so jobs made in a terminal run too; their results
 are stored (`oscar cron runs`) or go where `--deliver` says. `oscar cron run
@@ -247,6 +247,12 @@ A run is an agent turn with Oscar's tools in a conversation of its own
 - No `clarify` (nobody can answer), no `cronjob` (jobs do not make jobs) and
   no `send_message` (a job reports to its own chats; it does not message
   others).
+- **With Claude Code as the model** (`claude-code`), jobs run on your
+  Claude subscription unless the environment gives Claude Code something
+  else. A subscription's limits assume ordinary individual use; for jobs
+  that run on their own, set `ANTHROPIC_API_KEY` in the environment the
+  gateway runs in (see
+  [Claude Code](providers-and-models.md#claude-code-your-claude-subscription)).
 - It has the [kanban](kanban.md) board, `send_file`, the browser (when one is
   set up), memory and skills like any conversation — or only the tools its
   `toolsets` allow.

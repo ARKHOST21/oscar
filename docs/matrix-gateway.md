@@ -1,7 +1,7 @@
 # Matrix gateway
 
-Matrix is one of Oscar's chat platforms, beside Telegram and Discord; all
-three share the same commands, approvals and media handling
+Matrix is one of Oscar's chat platforms, beside Telegram, Discord and Slack;
+all four share the same commands, approvals and media handling
 ([chat-gateways.md](chat-gateways.md)).
 
 ## Run it
@@ -14,7 +14,7 @@ oscar matrix serve                        # add MATRIX_E2EE=on for encrypted roo
 The homeserver and token can also live in `$OSCAR_HOME/credentials.env` (or
 a `matrix.env` next to it, loaded by the service); the allowed users also in
 `config.toml` as `matrix_allowed_users`. `oscar matrix serve` runs Matrix
-alone; `oscar gateway serve` runs it together with Telegram and Discord when
+alone; `oscar gateway serve` runs it together with Telegram, Discord and Slack when
 their tokens are set, and `oscar gateway install` makes that a system service
 ([chat-gateways.md](chat-gateways.md)).
 
@@ -129,7 +129,9 @@ asking": the same words in another folder ask again); the
 other dangerous ones get only ✅/❌ and say "I ask for this one every
 time". Every prompt says how long there is to answer ("⏳ 5 min to answer,
 then it counts as denied"), and when nobody does the room reads "⌛ No
-answer within 5 min: bash was not run." With `approve = "auto"` ([approval modes](approvals-and-sandbox.md#approval-modes))
+answer within 5 min: bash was not run." and the prompt is edited to end
+with "⌛ Expired: no answer within 5 min, so it was denied." (its pills
+stay, as reactions cannot be taken back, and answer nothing). With `approve = "auto"` ([approval modes](approvals-and-sandbox.md#approval-modes))
 only dangerous commands are asked; the rest run and are written to the audit
 log. A bare "yes" or "no" in the room answers the waiting approval too.
 While working, an activity message lists each tool call with a short

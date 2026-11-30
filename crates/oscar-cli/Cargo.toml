@@ -52,7 +52,7 @@ regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 oscar-net = { workspace = true }
 rusqlite = { workspace = true }
-rustix = { version = "1", default-features = false, features = ["std", "stdio", "pipe", "process", "event"] }
+rustix = { version = "1", default-features = false, features = ["std", "stdio", "pipe", "process", "event", "termios"] }
 # The line chat's line editor (history, completion, multi-line input,
 # reverse search). Pure Rust; no file-history or clipboard features.
 rustyline = { version = "19", default-features = false, features = ["custom-bindings"] }

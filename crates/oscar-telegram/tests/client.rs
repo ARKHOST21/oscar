@@ -189,6 +189,98 @@ async fn polling_advances_the_cursor_and_presses_are_answered() {
     assert_eq!(api.calls("answerCallbackQuery")[1]["text"], "no");
 }
 
+fn one_button() -> Offers {
+    Offers {
+        token: "a0123456789abcd".into(),
+        options: vec![Offer {
+            id: "once".into(),
+            label: "Allow".into(),
+            emoji: None,
+            style: OfferStyle::Success,
+        }],
+    }
+}
+
+/// A prompt nobody answered in time: its buttons go and it says what
+/// became of it, with its own text and formatting kept.
+#[tokio::test]
+async fn an_expired_prompt_loses_its_buttons_and_says_so() {
+    let api = FakeBotApi::start(TOKEN);
+    let transport = TelegramTransport::new(client(&api));
+    let text = "**Approve?**\n`ls -la`";
+    let id = transport
+        .send_choices("5", text, &one_button())
+        .await
+        .unwrap();
+    let prompt = api.sent_to(5).pop().unwrap();
+    assert_eq!(prompt.id.to_string(), id);
+    assert_eq!(prompt.buttons().len(), 1);
+
+    let note = "⌛ Expired: no answer within 5 min, so it was denied.";
+    transport.close_choices("5", &id, text, note).await.unwrap();
+    let closed = api.sent_to(5).pop().unwrap();
+    assert_eq!(closed.id, prompt.id, "the prompt itself is edited");
+    assert!(closed.markup.is_none(), "buttons removed: {closed:?}");
+    assert!(closed.text.ends_with(note), "{}", closed.text);
+    assert!(closed.html, "still formatted");
+    assert!(
+        closed.text.starts_with("<b>Approve?</b>") && closed.text.contains("<code>ls -la</code>"),
+        "{}",
+        closed.text
+    );
+    // Nothing new was posted for it.
+    assert_eq!(api.sent_to(5).len(), 1);
+
+    // A prompt split over two messages: the last one carried the buttons
+    // and is the one that changes.
+    let long = format!(
+        "{}\n\nthe end of a long prompt",
+        "word ".repeat(1100).trim_end()
+    );
+    let id = transport
+        .send_choices("7", &long, &one_button())
+        .await
+        .unwrap();
+    let before = api.sent_to(7);
+    assert!(before.len() >= 2, "{} messages", before.len());
+    assert!(before.last().unwrap().markup.is_some());
+    transport
+        .close_choices("7", &id, &long, note)
+        .await
+        .unwrap();
+    let after = api.sent_to(7);
+    assert_eq!(after.len(), before.len());
+    assert_eq!(
+        after[0].text, before[0].text,
+        "the first piece is untouched"
+    );
+    let last = after.last().unwrap();
+    assert!(last.markup.is_none());
+    assert!(
+        last.text.contains("the end of a long prompt") && last.text.ends_with(note),
+        "{}",
+        last.text
+    );
+}
+
+/// When Telegram will not take the edited text, the buttons still go.
+#[tokio::test]
+async fn an_expired_prompt_whose_text_cannot_change_still_loses_its_buttons() {
+    let api = FakeBotApi::start(TOKEN);
+    let transport = TelegramTransport::new(client(&api));
+    // The fake refuses the text edit of a message it does not know (as
+    // Telegram refuses one it no longer lets a bot edit): the keyboard is
+    // then taken away on its own.
+    transport
+        .close_choices("5", "99999", "Approve?", "⌛ Expired.")
+        .await
+        .unwrap();
+    let calls = api.calls("editMessageReplyMarkup");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0]["message_id"], 99999);
+    assert_eq!(calls[0]["reply_markup"]["inline_keyboard"], json!([]));
+}
+
 #[tokio::test]
 async fn files_are_downloaded_to_bytes_within_the_limit() {
     let api = FakeBotApi::start(TOKEN);

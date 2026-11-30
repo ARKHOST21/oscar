@@ -1377,6 +1377,21 @@ impl Transport for MatrixTransport {
             .map(|_| ())
     }
 
+    /// A prompt nobody answered: its text gets the note (an `m.replace`
+    /// edit). The reaction pills stay, as Matrix has no way to take
+    /// another's view of them back, but the prompt now says they are of
+    /// no use, and a pill pressed later answers nothing.
+    async fn close_choices(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        note: &str,
+    ) -> Result<(), GatewayError> {
+        self.edit_reply(room, event_id, &format!("{text}\n\n{note}"), true)
+            .await
+    }
+
     async fn react(&self, room: &str, target: &str, key: &str) -> Result<(), GatewayError> {
         let room = split_thread(room).0;
         let txn = self.client.next_txn("react");

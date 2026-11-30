@@ -212,13 +212,35 @@ fn age(catalogue: &Catalogue) -> String {
     }
 }
 
+/// The price line for Claude Code as the model: a plan when it signs in
+/// with the subscription; otherwise whoever the sign-in set in the
+/// environment or in Claude Code's own settings bills (Oscar has no price
+/// for Claude Code's model names there).
+///
+/// `sign_in` is read from the environment of whoever asks (`oscar doctor`,
+/// `oscar model catalogue`), and the line says so: what a session's turns
+/// were billed to is recorded with the session (`oscar usage`).
+fn claude_code_price(sign_in: oscar_providers::claude_code::SignIn) -> String {
+    const FROM_HERE: &str = "as Claude Code signs in when Oscar is started from here";
+    match sign_in.source() {
+        Some(source) if !sign_in.is_subscription() => format!(
+            "billed where {source} points Claude Code, not to your Claude plan: costs show \
+             as unknown, never as free ({FROM_HERE})"
+        ),
+        _ => format!(
+            "none per token: included in your Claude plan, whose usage limits apply \
+             ({FROM_HERE})"
+        ),
+    }
+}
+
 /// One price line: per million tokens, and where it came from.
 pub fn price_line(home: &Path, settings: &Settings, model: &str) -> String {
     if settings
         .provider_id()
         .is_some_and(|p| p.id() == oscar_providers::claude_code::ID)
     {
-        return "none per token: included in your Claude plan, whose usage limits apply".into();
+        return claude_code_price(oscar_providers::claude_code::SignIn::detect());
     }
     let from_catalogue = lookup(home, settings, model)
         .and_then(|(from, entry)| entry.price.map(|p| (format!("models.dev: {from}"), p)));
@@ -314,6 +336,32 @@ pub async fn command(
 mod model_note_tests {
     use super::model_note;
     use oscar_providers::{ApiMode, ModelEntry, ProviderId};
+
+    #[test]
+    fn claude_codes_price_follows_how_it_signs_in() {
+        use oscar_providers::claude_code::{Origin, SignIn};
+        let plan = super::claude_code_price(SignIn::Subscription);
+        assert!(plan.contains("included in your Claude plan"), "{plan}");
+        assert_eq!(
+            super::claude_code_price(SignIn::SubscriptionToken(Origin::Environment)),
+            plan
+        );
+        let key = super::claude_code_price(SignIn::ApiKey(Origin::Environment));
+        assert!(
+            key.contains("ANTHROPIC_API_KEY") && key.contains("not to your Claude plan"),
+            "{key}"
+        );
+        assert!(
+            super::claude_code_price(SignIn::Bedrock(Origin::Environment))
+                .contains("CLAUDE_CODE_USE_BEDROCK")
+        );
+        let helper = super::claude_code_price(SignIn::KeyHelper);
+        assert!(
+            helper.contains("the apiKeyHelper in Claude Code's settings.json")
+                && helper.contains("not to your Claude plan"),
+            "{helper}"
+        );
+    }
 
     fn entry(id: &str, context: Option<u64>) -> ModelEntry {
         ModelEntry {

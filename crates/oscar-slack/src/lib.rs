@@ -312,6 +312,21 @@ fn blocks(mrkdwn: &str, offers: &Offers) -> Value {
     ])
 }
 
+/// A prompt's message once it takes no more answers (decided, or nobody
+/// answered in time): `shown`, the mrkdwn its buttons sat under (one
+/// section's worth when it was sent), and `note` (Markdown) in sections of
+/// their own, so neither is cut; no buttons.
+fn closed(shown: &str, note: &str) -> Value {
+    let note = format::to_mrkdwn(note);
+    json!({
+        "text": truncate(&format!("{shown}\n\n{note}"), HARD_LIMIT),
+        "blocks": [
+            { "type": "section", "text": { "type": "mrkdwn", "text": section_text(shown) } },
+            { "type": "section", "text": { "type": "mrkdwn", "text": section_text(&note) } },
+        ],
+    })
+}
+
 /// mrkdwn for a section: never empty (Slack refuses that), at most
 /// [`SECTION`] characters (the callers split to that; this only guards).
 fn section_text(mrkdwn: &str) -> String {
@@ -375,6 +390,24 @@ impl Transport for SlackTransport {
         }
         // The message carrying the buttons is the one a press names.
         self.post(room, &last, Some(blocks(&last, offers))).await
+    }
+
+    /// A prompt nobody answered: the buttons go and the note is added under
+    /// the message that carried them (the last piece when the prompt was
+    /// split), as after a press.
+    async fn close_choices(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        note: &str,
+    ) -> Result<(), GatewayError> {
+        let shown = pieces(text, SECTION).pop().unwrap_or_default();
+        let (channel, ts) = locate(room, event_id);
+        self.api
+            .update(channel, ts, &closed(&shown, note))
+            .await
+            .map_err(transport_err)
     }
 
     async fn react(&self, room: &str, target: &str, key: &str) -> Result<(), GatewayError> {
@@ -544,10 +577,6 @@ pub struct SlackSettings {
     pub no_thread_channels: BTreeSet<String>,
     /// Per-room `mention` switches.
     pub rules: oscar_gateway::RoomRules,
-    /// Whose display names are looked up (`users.info`) when a message
-    /// does not carry one: the people who may talk (`None`: everyone). A
-    /// stranger costs no lookup.
-    pub named_users: Option<BTreeSet<String>>,
 }
 
 impl Default for SlackSettings {
@@ -560,7 +589,6 @@ impl Default for SlackSettings {
             auto_thread: true,
             no_thread_channels: BTreeSet::new(),
             rules: Default::default(),
-            named_users: None,
         }
     }
 }
@@ -715,11 +743,11 @@ pub fn parse_event(event: &Value, me: &BotUser, settings: &SlackSettings, place:
     let meta = oscar_gateway::Meta {
         group: !direct,
         sender_name,
-        // The first message in a thread under one of Oscar's messages (a
-        // job's result, say) replies to it: that message's ts. Once Oscar
-        // has answered in the thread, it is a conversation of its own and
-        // the result is not quoted again with every message.
-        reply_to: thread.filter(|_| !place.own_thread).map(str::to_string),
+        // A message in a thread points at the thread's start (one of
+        // Oscar's messages: a job's result, say), which the gateway quotes
+        // once per conversation.
+        reply_to: thread.map(str::to_string),
+        thread_reply: thread.is_some(),
         more_media,
         ..Default::default()
     };
@@ -817,6 +845,9 @@ pub struct SlackPlatform {
     /// Display names by member id (`None`: the lookup failed, at that
     /// time).
     names: Mutex<HashMap<String, (Option<String>, Instant)>>,
+    /// Whose display names are looked up: the people who may talk, asked
+    /// on every message (`None`: everyone). A stranger costs no lookup.
+    named: Option<oscar_gateway::UserCheck>,
 }
 
 impl SlackPlatform {
@@ -841,7 +872,16 @@ impl SlackPlatform {
             own_threads: OwnThreads::default(),
             seen: Mutex::new(VecDeque::new()),
             names: Mutex::new(HashMap::new()),
+            named: None,
         }
+    }
+
+    /// Look up display names only for the people `check` admits (asked on
+    /// every message, so someone approved or revoked by pairing meanwhile
+    /// counts at once).
+    pub fn with_named_users(mut self, check: oscar_gateway::UserCheck) -> Self {
+        self.named = Some(check);
+        self
     }
 
     /// Share Oscar's threads with the transport (see [`OwnThreads`]).
@@ -946,10 +986,9 @@ impl SlackPlatform {
             Parsed::Message(mut message) => {
                 // Events do not always carry the sender's profile.
                 let named = self
-                    .settings
-                    .named_users
+                    .named
                     .as_ref()
-                    .is_none_or(|users| users.contains(&message.inbound.sender));
+                    .is_none_or(|check| check(&message.inbound.sender));
                 if message.inbound.meta.sender_name.is_none() && named {
                     message.inbound.meta.sender_name = self.name_of(&message.inbound.sender).await;
                 }
@@ -994,18 +1033,7 @@ impl Platform for SlackPlatform {
         let result = match ack {
             Ack::Applied(note) => {
                 let shown = handle["text"].as_str().unwrap_or("");
-                let note = format::to_mrkdwn(note);
-                let text = truncate(&format!("{shown}\n\n{note}"), HARD_LIMIT);
-                // The prompt (one section's worth when it was sent) and the
-                // decision in sections of their own, so neither is cut.
-                let body = json!({
-                    "text": text,
-                    "blocks": [
-                        { "type": "section", "text": { "type": "mrkdwn", "text": section_text(shown) } },
-                        { "type": "section", "text": { "type": "mrkdwn", "text": section_text(&note) } },
-                    ],
-                });
-                self.api.update(channel, ts, &body).await
+                self.api.update(channel, ts, &closed(shown, note)).await
             }
             Ack::Refused(note) => {
                 self.api
@@ -1095,8 +1123,12 @@ mod tests {
         assert_eq!(m.inbound.room, "C2/1699.1");
         assert_eq!(m.inbound.thread.as_deref(), Some("1699.1"));
         assert_eq!(m.inbound.meta.reply_to.as_deref(), Some("1699.1"));
-        let later = parse_event(&reply, &me(), &free, &Place { own_thread: true });
-        assert_eq!(message(later).inbound.meta.reply_to, None, "quoted once");
+        assert!(
+            m.inbound.meta.thread_reply,
+            "the thread's start, not a chosen reply"
+        );
+        let top = message(parse(&event("C2", "U5", "top", json!({})), &free));
+        assert!(top.inbound.meta.reply_to.is_none() && !top.inbound.meta.thread_reply);
         // Oscar's own threads need no mention either.
         let own = parse_event(
             &event("C1", "U5", "follow-up", json!({"thread_ts": "1699.1"})),

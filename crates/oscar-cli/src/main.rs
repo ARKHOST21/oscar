@@ -22,6 +22,7 @@ mod chat_gateway;
 mod chat_prefs;
 mod checkpoints_cmd;
 mod clarify_ui;
+mod claude_code_notes;
 mod clipboard;
 mod coding_prompt;
 mod config;
@@ -2050,29 +2051,28 @@ struct CliApprover {
     timeout: Option<std::time::Duration>,
 }
 
-/// One answer line from the terminal, waiting at most `timeout` (`None`:
-/// no answer in time). Through the line chat's reader when it runs one,
-/// which gives up cleanly; otherwise a read that times out keeps waiting in
-/// the background and takes the next line typed.
-async fn read_answer(prompt: String, timeout: Option<std::time::Duration>) -> Option<String> {
-    let reader = line_input::hub().is_some();
-    let read = tokio::task::spawn_blocking(move || {
+/// One answer line from the terminal, waiting at most `timeout` (`Err`:
+/// no answer in time). Through the line chat's reader when it runs one;
+/// otherwise from standard input, read only once a line is there. Either
+/// way a wait that ran out is over: no read stays behind to take the next
+/// line typed or to keep the program from ending, and what was typed
+/// without Enter is discarded, not left to start the next answer (see
+/// [`line_input::read_answer_until`]).
+async fn read_answer(
+    prompt: String,
+    timeout: Option<std::time::Duration>,
+) -> Result<String, line_input::NoAnswer> {
+    tokio::task::spawn_blocking(move || {
         use std::io::Write;
         eprint!("{prompt}");
         let _ = std::io::stderr().flush();
-        match (line_input::hub(), timeout) {
-            (Some(hub), Some(limit)) => hub.ask_within(limit).ok().map(Option::unwrap_or_default),
-            _ => Some(line_input::read_answer().unwrap_or_default()),
+        match timeout {
+            Some(limit) => line_input::read_answer_within(limit).map(Option::unwrap_or_default),
+            None => Ok(line_input::read_answer().unwrap_or_default()),
         }
-    });
-    match timeout {
-        Some(limit) if !reader => tokio::time::timeout(limit, read)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten(),
-        _ => read.await.ok().flatten(),
-    }
+    })
+    .await
+    .unwrap_or(Err(line_input::NoAnswer { discarded: false }))
 }
 
 #[async_trait::async_trait]
@@ -2163,10 +2163,9 @@ impl Approver for CliApprover {
         };
         let original = prompt;
         // How long there is to answer: what `approval_timeout` says, and
-        // in the line chat half an hour when it says nothing. Without the
-        // chat's line reader (`oscar run`, `oscar rollback`) a prompt that
-        // ran out would leave a read behind that takes the next line
-        // typed, so there the wait has a limit only when one was set.
+        // in the line chat half an hour when it says nothing. `oscar run`
+        // and `oscar rollback` wait until answered unless a limit was set
+        // (a script's terminal may be left alone for long).
         let timeout = self.timeout.or_else(|| {
             line_input::hub()
                 .is_some()
@@ -2182,17 +2181,18 @@ impl Approver for CliApprover {
             style.ask(&format!("? allow {}", visible_inline(name))),
             style.dim(&format!("({})", visible_inline(&original.phrase))),
         );
-        let Some(answer) = read_answer(prompt, timeout).await else {
-            eprintln!(
-                "\n{}{}",
-                style.bad(&approvals::expired_line(timeout.unwrap_or_default(), name)),
-                if line_input::hub().is_some() {
-                    ""
-                } else {
-                    " (press Enter to go on)"
+        let answer = match read_answer(prompt, timeout).await {
+            Ok(answer) => answer,
+            Err(no) => {
+                eprintln!(
+                    "\n{}",
+                    style.bad(&approvals::expired_line(timeout.unwrap_or_default(), name))
+                );
+                if no.discarded {
+                    eprintln!("{}", style.dim(line_input::DISCARDED_NOTE));
                 }
-            );
-            return Decision::Deny("approval timed out".into());
+                return Decision::Deny("approval timed out".into());
+            }
         };
         let answer = answer.trim().to_ascii_lowercase();
         if answer == "a"
@@ -2209,7 +2209,7 @@ impl Approver for CliApprover {
             );
             let confirmed = read_answer(question, timeout)
                 .await
-                .is_some_and(|a| a.trim().eq_ignore_ascii_case("y"));
+                .is_ok_and(|a| a.trim().eq_ignore_ascii_case("y"));
             if confirmed {
                 match self.rules.add(&rule, false) {
                     Ok(added) => eprintln!(
@@ -2411,8 +2411,24 @@ fn quiet_broken_pipe() {
     }));
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // A token handed to Claude Code on a file descriptor Oscar inherited
+    // stays Claude Code's: closed to every other program Oscar starts
+    // (tools' shell commands, MCP servers), whatever is run. Before
+    // anything else, the async runtime included: nothing is started
+    // before it, and the only descriptors open now are the ones Oscar was
+    // started with, so a number in a stale variable cannot name one Oscar
+    // opened itself (the runtime's would be the first).
+    oscar_providers::claude_code::shield_descriptors();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")?
+        .block_on(run())
+}
+
+/// The program, on the runtime [`main`] built.
+async fn run() -> Result<()> {
     use std::io::IsTerminal;
     // In a tool shell, changes to Oscar's security posture are refused
     // before anything else happens.
@@ -3103,6 +3119,12 @@ fn record_turn(
             let _ = store.record_model_usage(session, Some(&reference), spent, spent_cost);
         }
     }
+    // How Claude Code signed in for the session, when it was started for
+    // it: kept with the session (a name), so the cost is told later by
+    // what paid for it, whoever asks and from where.
+    if let Ok(store) = store.lock() {
+        usage_cmd::remember_sign_in(&store, session);
+    }
     // The rate limits the provider reported, for `oscar usage`.
     usage_cmd::save_limits_now();
     cost
@@ -3171,7 +3193,7 @@ fn slash_command(
             let _ = writeln!(
                 out,
                 "{}",
-                usage_cmd::cost_words(&cfg.settings, cost, unknown)
+                usage_cmd::cost_words_of(&store, session, &cfg.settings, cost, unknown)
             );
             // The split, the duration and the context (see `usage_cmd`):
             // the window the agent works with.
@@ -3181,11 +3203,8 @@ fn slash_command(
                 .model_id()
                 .map(|model| tuning::Tuning::load(cfg, model).context_window);
             let context = Some((oscar_core::estimate_tokens(&history), window));
-            let plan = cfg
-                .settings
-                .provider_id()
-                .is_some_and(|p| p.id() == oscar_providers::claude_code::ID);
-            for line in usage_cmd::session_lines(&store, session, context, plan)? {
+            let paid = usage_cmd::paid_by(&store, session, &cfg.settings);
+            for line in usage_cmd::session_lines(&store, session, context, paid)? {
                 let _ = writeln!(out, "{}", visible_inline(&line));
             }
             out.pop();

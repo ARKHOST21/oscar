@@ -580,6 +580,41 @@ impl Transport for DiscordTransport {
         Ok(ids.into_iter().last().unwrap_or_default())
     }
 
+    /// A prompt nobody answered: the buttons go and the note is added
+    /// under the content of the message that carried them (the last piece
+    /// when the prompt was split), as after a press.
+    async fn close_choices(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        note: &str,
+    ) -> Result<(), GatewayError> {
+        let piece = oscar_gateway::chunk(text, CHUNK)
+            .into_iter()
+            .rfind(|p| !p.trim().is_empty())
+            .unwrap_or_default();
+        // Room for the note: it is the part that must not be cut.
+        let keep = LIMIT.saturating_sub(note.chars().count() + 2);
+        let body = json!({
+            "content": format!("{}\n\n{note}", truncate(&piece, keep)),
+            "components": [],
+            "allowed_mentions": no_pings(),
+        });
+        match self.rest.edit_message(room, event_id, &body).await {
+            Ok(()) => Ok(()),
+            // In a forum the prompt sits in the post it opened.
+            Err(first) => match self.recent_post(room) {
+                Some(post) => self
+                    .rest
+                    .edit_message(&post, event_id, &body)
+                    .await
+                    .map_err(transport_err),
+                None => Err(transport_err(first)),
+            },
+        }
+    }
+
     async fn typing(&self, room: &str) -> Result<(), GatewayError> {
         {
             let mut shown = self.typing.lock().unwrap();

@@ -439,3 +439,106 @@ async fn an_html_attachment_is_a_file_not_the_sign_in_page() {
     let err = refused.fetch_media(&other).await.unwrap_err().to_string();
     assert!(err.contains("files:read"), "{err}");
 }
+
+#[tokio::test]
+async fn names_follow_who_may_talk_as_it_changes() {
+    let fake = FakeSlack::start(BOT, APP);
+    let api = api(&fake);
+    let me = api.auth_test().await.unwrap();
+    let allowed: Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Arc::default();
+    let check = allowed.clone();
+    let platform = SlackPlatform::connect(api, me, SlackSettings::default()).with_named_users(
+        Arc::new(move |user: &str| check.lock().unwrap().contains(user)),
+    );
+    connected(&fake, &platform, 1).await;
+    // A stranger: no lookup.
+    assert_eq!(name_from(&fake, &platform, "hello?").await, None);
+    assert!(fake.lookups().is_empty());
+    // Approved (by pairing, say) while running: named from the next message.
+    allowed.lock().unwrap().insert("U8".into());
+    assert_eq!(
+        name_from(&fake, &platform, "approved now").await.as_deref(),
+        Some("name-U8")
+    );
+    assert_eq!(fake.lookups(), vec!["U8"]);
+    // Revoked: not named any more, and no lookup.
+    allowed.lock().unwrap().clear();
+    assert_eq!(name_from(&fake, &platform, "revoked").await, None);
+    assert_eq!(fake.lookups(), vec!["U8"]);
+}
+
+/// The name a direct message from U8 arrives with.
+async fn name_from(fake: &FakeSlack, platform: &SlackPlatform, text: &str) -> Option<String> {
+    fake.message("D1", "U8", text, None);
+    something(platform)
+        .await
+        .messages
+        .remove(0)
+        .inbound
+        .meta
+        .sender_name
+}
+
+#[tokio::test]
+async fn a_prompt_nobody_answered_loses_its_buttons_and_says_so() {
+    let fake = FakeSlack::start(BOT, APP);
+    let transport = SlackTransport::new(api(&fake));
+    let offers = oscar_gateway::chat::Offers {
+        token: "a9".into(),
+        options: vec![oscar_gateway::chat::Offer {
+            id: "once".into(),
+            label: "✅ Allow once".into(),
+            emoji: None,
+            style: oscar_gateway::chat::OfferStyle::Success,
+        }],
+    };
+    let note = "⌛ Expired: no answer within 5 min, so it was denied.";
+    let text = "Approval needed for `ls`";
+    let id = transport
+        .send_choices("C1/1700.1", text, &offers)
+        .await
+        .unwrap();
+    transport
+        .close_choices("C1/1700.1", &id, text, note)
+        .await
+        .unwrap();
+    let posted = fake.posted();
+    assert_eq!(posted.len(), 1, "nothing new is posted");
+    let closed = &posted[0];
+    assert_eq!(closed.ts, id, "the prompt itself is edited");
+    assert!(closed.buttons().is_empty(), "buttons removed");
+    assert_eq!(closed.text, format!("Approval needed for `ls`\n\n{note}"));
+    assert_eq!(closed.blocks[1]["text"]["text"], note);
+
+    // A prompt split over several messages: the last one carried the
+    // buttons and is the one that changes; the note is never cut off.
+    let long = format!(
+        "{}\n\nthe end of a long prompt",
+        "word ".repeat(1200).trim_end()
+    );
+    let id = transport.send_choices("D2", &long, &offers).await.unwrap();
+    let before = fake.posted_in("D2", None);
+    assert!(before.len() >= 2, "{} messages", before.len());
+    transport
+        .close_choices("D2", &id, &long, note)
+        .await
+        .unwrap();
+    let after = fake.posted_in("D2", None);
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after[0].text, before[0].text);
+    let last = after.last().unwrap();
+    assert_eq!(last.ts, id);
+    assert!(last.buttons().is_empty());
+    assert!(
+        last.text.contains("the end of a long prompt") && last.text.ends_with(note),
+        "{}",
+        last.text
+    );
+    // A prompt that is gone: an error, not a panic.
+    assert!(
+        transport
+            .close_choices("D2", "1.999", "x", note)
+            .await
+            .is_err()
+    );
+}

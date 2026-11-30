@@ -2321,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-acp"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "oscar-core",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-api"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2354,14 +2354,14 @@ dependencies = [
 
 [[package]]
 name = "oscar-approval"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "oscar-browser"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-cli"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-core"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2461,7 +2461,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-cron"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-dashboard"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2501,7 +2501,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-discord"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-gateway"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2535,7 +2535,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-harness"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "oscar-approval",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-learn"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2563,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-lua"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "mlua",
@@ -2576,7 +2576,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-matrix"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-mcp"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2620,7 +2620,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-net"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "oscar-testkit",
  "reqwest",
@@ -2635,7 +2635,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-plugins"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "chrono",
  "oscar-core",
@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-providers"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2666,6 +2666,7 @@ dependencies = [
  "oscar-testkit",
  "reqwest",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -2676,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-skills"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "chrono",
  "flate2",
@@ -2695,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-slack"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2712,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-state"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2729,7 +2730,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-telegram"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "oscar-core",
@@ -2744,11 +2745,11 @@ dependencies = [
 
 [[package]]
 name = "oscar-testkit"
-version = "0.1.32"
+version = "0.1.33"
 
 [[package]]
 name = "oscar-tools"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2788,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-tui"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "crossterm",
  "image",
@@ -2800,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "oscar-vault"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",

@@ -24,6 +24,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -238,8 +239,9 @@ fn take_line(pending: &mut Vec<u8>, len: usize) -> String {
     text
 }
 
-/// Whether standard input has something to read within `wait`.
-fn readable(stdin: &std::io::Stdin, wait: Duration) -> bool {
+/// Whether `stdin` (standard input, or what stands in for it) has
+/// something to read within `wait`.
+fn readable(stdin: &impl std::os::fd::AsFd, wait: Duration) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec};
     let mut fds = [PollFd::new(stdin, PollFlags::IN)];
     let timeout = Timespec {
@@ -386,10 +388,15 @@ impl Hub {
         answer
     }
 
-    /// [`Hub::ask_blocking`], giving up after `limit` (`Err(())`): the
-    /// question stops claiming lines, so nothing typed later is swallowed.
-    pub fn ask_within(&self, limit: std::time::Duration) -> Result<Option<String>, ()> {
-        let deadline = std::time::Instant::now() + limit;
+    /// [`Hub::ask_blocking`], giving up at `deadline` or once `cancelled`
+    /// is set (whoever asked no longer waits): the question stops claiming
+    /// lines, so nothing typed later is swallowed. What is typed without
+    /// Enter stays the chat's (its next message): nothing is discarded.
+    pub fn ask_until(
+        &self,
+        deadline: Instant,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<String>, NoAnswer> {
         let mut state = self.state();
         state.claims += 1;
         state.lines.clear();
@@ -400,11 +407,11 @@ impl Hub {
             if state.eof {
                 break Ok(None);
             }
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                break Err(());
+            let now = Instant::now();
+            if now >= deadline || cancelled.load(Ordering::SeqCst) {
+                break Err(NoAnswer { discarded: false });
             }
-            state = match self.cond.wait_timeout(state, deadline - now) {
+            state = match self.cond.wait_timeout(state, (deadline - now).min(LOOK_UP)) {
                 Ok((state, _)) => state,
                 Err(e) => e.into_inner().0,
             };
@@ -459,6 +466,121 @@ pub fn read_answer() -> Option<String> {
     }
 }
 
+/// No answer line was read: the time ran out, or the wait was called off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoAnswer {
+    /// Something had been typed without Enter, and was thrown away so that
+    /// it cannot become the start of the next answer.
+    pub discarded: bool,
+}
+
+/// What the user is told when [`NoAnswer::discarded`].
+pub const DISCARDED_NOTE: &str = "What you had typed without Enter was discarded.";
+
+/// [`read_answer`], waiting at most `limit` for the line (`Err`: none came
+/// in time). See [`read_answer_until`].
+pub fn read_answer_within(limit: Duration) -> Result<Option<String>, NoAnswer> {
+    read_answer_until(Instant::now() + limit, &AtomicBool::new(false))
+}
+
+/// [`read_answer`], waiting until `deadline` at most, and no longer than
+/// `cancelled` stays unset (`Err`: no line came). Through the reader when
+/// the line chat runs one; otherwise straight from standard input (`oscar
+/// run`, `oscar rollback`), which is read only once it has something to
+/// give. So a question nobody answered leaves no read behind: the next
+/// line typed is not swallowed, and the program can end without anyone
+/// pressing Enter. Several questions asked in a row share one `deadline`,
+/// and whoever stops waiting for them sets `cancelled`.
+pub fn read_answer_until(
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Result<Option<String>, NoAnswer> {
+    if let Some(hub) = hub() {
+        return hub.ask_until(deadline, cancelled);
+    }
+    read_line_until(&std::io::stdin(), deadline, cancelled)
+}
+
+/// One line from `input` by `deadline`: `Ok(None)` at its end, `Err` when
+/// no whole line came in time or `cancelled` was set meanwhile (looked at
+/// every [`LOOK_UP`]). Bytes are taken one at a time, and only when
+/// `input` has some, so nothing after the line's end is read and nothing
+/// is read at all while it has nothing.
+///
+/// Giving up throws away what was typed without Enter ([`discard_typed`]):
+/// a terminal keeps a half-typed line to itself until Enter, and the next
+/// prompt would get it as the start of its answer.
+fn read_line_until(
+    input: &impl std::os::fd::AsFd,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Result<Option<String>, NoAnswer> {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || cancelled.load(Ordering::SeqCst) {
+            let half = !line.is_empty();
+            zeroize::Zeroize::zeroize(&mut line);
+            return Err(NoAnswer {
+                discarded: discard_typed(input) || half,
+            });
+        }
+        if !readable(input, left.min(LOOK_UP)) {
+            continue;
+        }
+        let mut byte = [0u8; 1];
+        match rustix::io::read(input, &mut byte[..]) {
+            // A signal interrupted the read, or the input is non-blocking
+            // and what `poll` saw is gone: look again.
+            Err(e) if e == rustix::io::Errno::INTR || e == rustix::io::Errno::AGAIN => {}
+            Ok(0) | Err(_) if line.is_empty() => return Ok(None),
+            Ok(0) | Err(_) => break,
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) => line.push(byte[0]),
+        }
+    }
+    let len = line.len();
+    Ok(Some(take_line(&mut line, len)))
+}
+
+/// Throw away what was typed into the terminal `input` and not read yet;
+/// whether there was anything. Not a terminal: nothing to do (what a pipe
+/// held of a half line was already taken).
+///
+/// In line mode a terminal does not say how much of a line is typed (it
+/// counts whole lines only), so line mode is switched off for the moment
+/// of the count and put back before the input is flushed.
+fn discard_typed(input: &impl std::os::fd::AsFd) -> bool {
+    use rustix::termios::{
+        LocalModes, OptionalActions, QueueSelector, isatty, tcflush, tcgetattr, tcsetattr,
+    };
+    if !isatty(input) {
+        return false;
+    }
+    // In the background of its own terminal a program that changes the
+    // terminal is stopped: leave it alone there.
+    if rustix::termios::tcgetpgrp(input).is_ok_and(|front| front != rustix::process::getpgrp()) {
+        return false;
+    }
+    let waiting = || rustix::io::ioctl_fionread(input).is_ok_and(|n| n > 0);
+    let typed = match tcgetattr(input) {
+        Ok(modes) if modes.local_modes.contains(LocalModes::ICANON) => {
+            let mut counting = modes.clone();
+            counting.local_modes.remove(LocalModes::ICANON);
+            if tcsetattr(input, OptionalActions::Now, &counting).is_ok() {
+                let typed = waiting();
+                let _ = tcsetattr(input, OptionalActions::Now, &modes);
+                typed
+            } else {
+                false
+            }
+        }
+        _ => waiting(),
+    };
+    let _ = tcflush(input, QueueSelector::IFlush);
+    typed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,6 +593,97 @@ mod tests {
             cond: Condvar::new(),
             notify: tokio::sync::Notify::new(),
         })
+    }
+
+    /// [`read_line_until`] with `limit` from now, never called off.
+    fn read_line_within(
+        input: &impl std::os::fd::AsFd,
+        limit: Duration,
+    ) -> Result<Option<String>, NoAnswer> {
+        read_line_until(input, Instant::now() + limit, &AtomicBool::new(false))
+    }
+
+    /// No answer, and nothing typed was thrown away.
+    const NOTHING: Result<Option<String>, NoAnswer> = Err(NoAnswer { discarded: false });
+    /// No answer; half a line was thrown away.
+    const HALF_A_LINE: Result<Option<String>, NoAnswer> = Err(NoAnswer { discarded: true });
+
+    /// Everything still waiting in `input`, without blocking.
+    fn rest(input: &impl std::os::fd::AsFd) -> String {
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 256];
+        while readable(input, Duration::from_millis(20)) {
+            match rustix::io::read(input, &mut chunk[..]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&chunk[..n]),
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    /// The answer read with a limit (as `oscar run` reads one when
+    /// `approval_timeout` is set) takes its own line and nothing more, and
+    /// when no line comes it gives up having read nothing.
+    #[test]
+    fn a_line_read_with_a_limit_takes_only_its_line_and_gives_up_cleanly() {
+        let (read, write) = rustix::pipe::pipe().unwrap();
+        // Nothing typed: no answer in time, and it is over when it says so
+        // (no read is left behind to take what comes next).
+        let started = std::time::Instant::now();
+        assert_eq!(read_line_within(&read, Duration::from_millis(300)), NOTHING);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(280) && took < Duration::from_secs(5),
+            "{took:?}"
+        );
+        // What is typed after the question ran out is still there, whole,
+        // for whoever reads next.
+        rustix::io::write(&write, b"typed later\n").unwrap();
+        assert_eq!(rest(&read), "typed later\n");
+
+        // An answer and more behind it: only the answer's line is taken.
+        rustix::io::write(&write, b"y\r\nthe next line\n").unwrap();
+        assert_eq!(
+            read_line_within(&read, Duration::from_secs(5)),
+            Ok(Some("y".into()))
+        );
+        assert_eq!(rest(&read), "the next line\n");
+
+        // Half a line when the time is up: no answer, and the half is
+        // gone (said, so the user can be told).
+        rustix::io::write(&write, b"ye").unwrap();
+        assert_eq!(
+            read_line_within(&read, Duration::from_millis(200)),
+            HALF_A_LINE
+        );
+
+        // An answer that arrives while it waits is taken at once.
+        let writer = std::thread::spawn({
+            let write = write.try_clone().unwrap();
+            move || {
+                std::thread::sleep(Duration::from_millis(200));
+                rustix::io::write(&write, b"n\n").unwrap();
+            }
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(
+            read_line_within(&read, Duration::from_secs(20)),
+            Ok(Some("n".into()))
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        writer.join().unwrap();
+
+        // The input ended: no line, and no waiting for the limit; a last
+        // line without its newline still counts.
+        rustix::io::write(&write, b"last").unwrap();
+        drop(write);
+        assert_eq!(
+            read_line_within(&read, Duration::from_secs(20)),
+            Ok(Some("last".into()))
+        );
+        let started = std::time::Instant::now();
+        assert_eq!(read_line_within(&read, Duration::from_secs(20)), Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[tokio::test]
@@ -505,22 +718,123 @@ mod tests {
         let hub = hub();
         let asking = {
             let hub = hub.clone();
-            tokio::task::spawn_blocking(move || hub.ask_within(Duration::from_millis(50)))
+            tokio::task::spawn_blocking(move || {
+                hub.ask_until(
+                    Instant::now() + Duration::from_millis(50),
+                    &AtomicBool::new(false),
+                )
+            })
         };
-        assert_eq!(asking.await.unwrap(), Err(()));
+        assert_eq!(asking.await.unwrap(), NOTHING);
         assert_eq!(hub.state().claims, 0);
         hub.push(Some("a message".into()));
         assert_eq!(hub.next().await.as_deref(), Some("a message"));
         // Answered in time: the line is the answer.
         let asking = {
             let hub = hub.clone();
-            tokio::task::spawn_blocking(move || hub.ask_within(Duration::from_secs(5)))
+            tokio::task::spawn_blocking(move || {
+                hub.ask_until(
+                    Instant::now() + Duration::from_secs(5),
+                    &AtomicBool::new(false),
+                )
+            })
         };
         while hub.state().claims == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         hub.push(Some("a".into()));
         assert_eq!(asking.await.unwrap(), Ok(Some("a".into())));
+    }
+
+    /// A question whose asker stopped waiting (the `clarify` tool's limit
+    /// ran out while a later question was up, the turn was stopped) is
+    /// over at once, long before its own deadline: it claims no more
+    /// lines in the chat, and reads nothing more of standard input.
+    #[tokio::test]
+    async fn a_question_called_off_stops_reading_long_before_its_deadline() {
+        let far = Duration::from_secs(120);
+        // In the line chat.
+        let hub = hub();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let asking = {
+            let (hub, cancelled) = (hub.clone(), cancelled.clone());
+            tokio::task::spawn_blocking(move || hub.ask_until(Instant::now() + far, &cancelled))
+        };
+        while hub.state().claims == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let started = Instant::now();
+        cancelled.store(true, Ordering::SeqCst);
+        assert_eq!(asking.await.unwrap(), NOTHING);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(hub.state().claims, 0);
+        hub.push(Some("the next message".into()));
+        assert_eq!(hub.next().await.as_deref(), Some("the next message"));
+
+        // Straight from standard input (`oscar run`): a pipe stands in.
+        let (read, write) = rustix::pipe::pipe().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let asking = {
+            let (read, cancelled) = (read.try_clone().unwrap(), cancelled.clone());
+            tokio::task::spawn_blocking(move || {
+                read_line_until(&read, Instant::now() + far, &cancelled)
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let started = Instant::now();
+        cancelled.store(true, Ordering::SeqCst);
+        assert_eq!(asking.await.unwrap(), NOTHING);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // The line typed next is whole, for whoever asks next.
+        rustix::io::write(&write, b"y\n").unwrap();
+        assert_eq!(rest(&read), "y\n");
+    }
+
+    /// On a terminal a half-typed line is the terminal's until Enter: a
+    /// read cannot see it, and the next prompt would get it as the start
+    /// of its answer ("ye" typed at a prompt that ran out, then "n" and
+    /// Enter at the next one: "yen"). It is thrown away when the time runs
+    /// out, and the terminal is left as it was.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_typed_without_enter_is_discarded_when_the_time_runs_out() {
+        use rustix::termios::{LocalModes, tcgetattr};
+        use std::io::Write;
+        let (mut pty, pts) = pty_process::blocking::open().unwrap();
+        let before = tcgetattr(&pts).unwrap().local_modes;
+        assert!(
+            before.contains(LocalModes::ICANON),
+            "a terminal in line mode"
+        );
+        // Nothing typed: nothing to throw away.
+        assert_eq!(read_line_within(&pts, Duration::from_millis(200)), NOTHING);
+        // Half an answer, no Enter.
+        pty.write_all(b"ye").unwrap();
+        pty.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            read_line_within(&pts, Duration::from_millis(300)),
+            HALF_A_LINE
+        );
+        assert_eq!(
+            tcgetattr(&pts).unwrap().local_modes,
+            before,
+            "the terminal's modes are as they were"
+        );
+        // The next prompt's answer is what is typed at it, nothing more.
+        pty.write_all(b"n\n").unwrap();
+        pty.flush().unwrap();
+        assert_eq!(
+            read_line_within(&pts, Duration::from_secs(10)),
+            Ok(Some("n".into()))
+        );
+        // A whole line typed too late is discarded as well (it answered a
+        // question that is over), and said.
+        pty.write_all(b"late\n").unwrap();
+        pty.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(read_line_within(&pts, Duration::ZERO), HALF_A_LINE);
+        assert!(!readable(&pts, Duration::from_millis(100)));
     }
 
     #[tokio::test]

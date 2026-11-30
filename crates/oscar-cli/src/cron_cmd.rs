@@ -1818,8 +1818,8 @@ async fn run_here(
 /// When `message_id` (in this chat) is a job's delivered result: that
 /// result, quoted, to go before the user's reply, so the reply continues in
 /// the chat's conversation with the result in view. A reply in the thread
-/// that starts at the result (a Slack thread, room `<channel>/<result id>`)
-/// finds the result, which was posted in the channel.
+/// that starts at the result (room `<room>/<result id>`: a Matrix "Reply in
+/// thread", a Slack thread) finds the result, which was posted in the room.
 pub(crate) fn reply_context(
     store: &Arc<Mutex<Store>>,
     platform: &str,
@@ -1830,9 +1830,9 @@ pub(crate) fn reply_context(
     let found = match store_guard.job_message(platform, room, message_id).ok()? {
         Some(found) => found,
         None => {
-            let channel = room.strip_suffix(message_id)?.strip_suffix('/')?;
+            let parent = room.strip_suffix(message_id)?.strip_suffix('/')?;
             store_guard
-                .job_message(platform, channel, message_id)
+                .job_message(platform, parent, message_id)
                 .ok()??
         }
     };
@@ -2106,6 +2106,14 @@ mod tests {
         assert!(reply_context(&store, "slack", "C1/1700.9", "1700.5").is_none());
         assert!(reply_context(&store, "slack", "C2/1700.5", "1700.5").is_none());
         assert!(reply_context(&store, "discord", "C1/1700.5", "1700.5").is_none());
+        // A Matrix "Reply in thread": the room is `<room>/<root event>`.
+        store
+            .lock()
+            .unwrap()
+            .record_job_messages(run, "matrix", "!r:s", &["$result".to_string()], 130)
+            .unwrap();
+        let matrix = reply_context(&store, "matrix", "!r:s/$result", "$result").unwrap();
+        assert!(matrix.contains("> all green"), "{matrix}");
     }
 
     #[tokio::test]

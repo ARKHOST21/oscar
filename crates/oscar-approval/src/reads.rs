@@ -808,6 +808,13 @@ impl Scan<'_> {
             out.push(Target::OscarRelative(relative_segments(rest)));
         } else if let Some(rest) = var_rest(form, "PWD") {
             self.relative(rest, dirs, code, &mut out);
+        } else if let Some(rest) = crate::paths::temp_rest(form) {
+            // Among the temporary files, wherever those are kept.
+            let kept = self.guard.temp_dirs.iter().map(|dir| dir.to_string_lossy());
+            for dir in kept.chain(std::iter::once("/tmp".into())) {
+                out.push(Target::Absolute(path_segments(&format!("{dir}/{rest}"))));
+            }
+            out.push(Target::Elsewhere(relative_segments(rest)));
         } else if form.starts_with('/') {
             out.push(Target::Absolute(path_segments(form)));
             if code {

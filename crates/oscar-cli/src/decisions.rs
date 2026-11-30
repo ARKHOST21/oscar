@@ -1,6 +1,6 @@
 //! Notices a person decides on in a chat gateway: a skill proposal or
 //! memory changes the learning loop left waiting. The notice carries the
-//! choices (buttons on Telegram and Discord, reaction pills on Matrix), and
+//! choices (buttons on Telegram, Discord and Slack, reaction pills on Matrix), and
 //! what a press on it decides is kept in `gateway.db`, so it still answers
 //! after a restart. A press is the presser's own `accept` / `reject` /
 //! `memory approve|reject` command, with that command's rules (admins

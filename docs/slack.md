@@ -102,8 +102,9 @@ conversation handed over with `/handoff slack`, a scheduled job's result),
 no mention is needed. Not in free-response channels, for `!` commands, or
 in `slack_no_thread_channels`. Oscar remembers the threads under your
 messages while it runs: after a restart, mention it once in such an older
-thread to pick it up again. A reply in the thread under a job's result
-goes to the model with the result quoted before it. Messages from people not on the allowed
+thread to pick it up again. In the thread under a job's result, each
+conversation's first message goes to the model with the result quoted
+before it (once: not with every message, and not again after a restart). Messages from people not on the allowed
 list are ignored in channels and told no in direct messages. A thread
 counts as its channel for the lists below. The model sees who wrote each
 message (`[Yuri|U012AB3CD] …`, the display name and member id).

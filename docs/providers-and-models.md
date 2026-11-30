@@ -65,7 +65,7 @@ the protocol for each model (see [Routing](#routing)).
 | `openai-codex` | ChatGPT / Codex subscription | `oscar auth login openai-codex` | `https://chatgpt.com/backend-api/codex` (`OPENAI_CODEX_BASE_URL`) | responses |
 | `qwen-oauth` | Qwen (Qwen Code sign-in) | `oscar auth login qwen-oauth`, or `QWEN_API_KEY` | `https://portal.qwen.ai/v1` (`QWEN_BASE_URL`) | chat |
 | `minimax-oauth` | MiniMax (sign-in) | `oscar auth login minimax-oauth` | `https://api.minimax.io/anthropic` (`MINIMAX_OAUTH_BASE_URL`) | anthropic |
-| `claude-code` | Claude Code (your Claude subscription) | your own sign-in inside Claude Code (`claude`) | the program `claude` (`OSCAR_CLAUDE_CODE`) | [Claude Code](#claude-code-your-claude-subscription) |
+| `claude-code` | Claude Code (your Claude subscription) | your own sign-in inside Claude Code (`claude`), or what the environment or your Claude Code settings set for it (an API key, a key helper, Bedrock, Vertex) | the program `claude` (`OSCAR_CLAUDE_CODE`) | [Claude Code](#claude-code-your-claude-subscription) |
 
 ### Model APIs
 
@@ -176,6 +176,145 @@ oscar model set claude-code:sonnet    # or opus, haiku, fable; /model and !model
 oscar doctor                          # program, sign-in, window
 ```
 
+**Claude Code's other ways of signing in work too.** Oscar does not
+restrict how Claude Code authenticates (Anthropic's terms for products
+that run Claude Code ask for that): what the environment Oscar runs in
+sets for Claude Code reaches it as it is, so does the sign-in part of your
+own Claude Code settings (further down), and Claude Code picks among them
+in its own order, exactly as when you run `claude` yourself there.
+
+| In the environment | Claude Code signs in with |
+|---|---|
+| nothing of these | its own sign-in (`/login`): your Claude subscription |
+| `ANTHROPIC_API_KEY` | the Claude API, billed per token |
+| `ANTHROPIC_AUTH_TOKEN` (with `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`) | a bearer token, for an LLM gateway or proxy |
+| `CLAUDE_CODE_USE_GATEWAY=1` with `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (or `CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR`) | a cloud gateway (without the address and a token Claude Code ignores the switch) |
+| `CLAUDE_CODE_USE_BEDROCK=1` | Amazon Bedrock; your `AWS_*` variables pass with it |
+| `CLAUDE_CODE_USE_MANTLE=1` | Amazon Bedrock's Mantle endpoint; your `AWS_*` variables pass with it |
+| `CLAUDE_CODE_USE_VERTEX=1` | Google Vertex AI; `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, `CLOUD_ML_REGION`, `VERTEX_REGION_*`, `CLOUDSDK_*` and the metadata server's address (`GCE_METADATA_HOST` and the like) pass with it |
+| `CLAUDE_CODE_USE_FOUNDRY=1` | Microsoft Foundry; `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET` and the other Entra ID variables pass with it |
+| `CLAUDE_CODE_USE_ANTHROPIC_AWS=1` | Claude Platform on AWS (`ANTHROPIC_AWS_WORKSPACE_ID`, `ANTHROPIC_AWS_API_KEY` or AWS credentials); your `AWS_*` variables pass with it |
+| `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD=1` | Claude Platform on Google Cloud (`ANTHROPIC_GOOGLE_CLOUD_PROJECT`, `_LOCATION`, `_WORKSPACE_ID`); the Google variables pass with it as for Vertex AI |
+| `CLAUDE_CODE_OAUTH_TOKEN` | your subscription, through a token from `claude setup-token` |
+| `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=<n>`, `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR=<n>` | the same token, or an API key, read from file descriptor `<n>` (see below) |
+| `ANTHROPIC_PROFILE=<name>` | a profile of Anthropic's command-line tools (`~/.config/anthropic`, or `ANTHROPIC_CONFIG_DIR`) |
+| `ANTHROPIC_FEDERATION_RULE_ID` with `ANTHROPIC_ORGANIZATION_ID` | workload identity federation (the identity token from `ANTHROPIC_IDENTITY_TOKEN` or `ANTHROPIC_IDENTITY_TOKEN_FILE`) |
+
+Every other `ANTHROPIC_*` variable passes as well (the model names a cloud
+needs, `ANTHROPIC_DEFAULT_SONNET_MODEL` and the like; `ANTHROPIC_VERTEX_PROJECT_ID`;
+`ANTHROPIC_FOUNDRY_API_KEY`; a cloud's workspace; an identity token for
+workload federation), and so do the switches that skip a cloud's own
+sign-in (`CLAUDE_CODE_SKIP_BEDROCK_AUTH`, `CLAUDE_CODE_SKIP_MANTLE_AUTH`,
+`CLAUDE_CODE_SKIP_VERTEX_AUTH`, `CLAUDE_CODE_SKIP_FOUNDRY_AUTH`,
+`CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH`,
+`CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH`) and a client
+certificate (`CLAUDE_CODE_CLIENT_CERT`, `CLAUDE_CODE_CLIENT_KEY`,
+`CLAUDE_CODE_CLIENT_KEY_PASSPHRASE`). `oscar doctor` says which sign-in is
+in play, by the variable's name, and when it is not your subscription the
+chats, `oscar run` on a terminal and a gateway say so once as they start
+("claude-code: Claude Code signs in with the Claude API, with
+ANTHROPIC_API_KEY from the environment here, not your Claude
+subscription"); a chat that starts on another model says it when `/model`
+(`!model` in a gateway's chat) switches it to Claude Code. Oscar never
+reads, stores or shows the value. When several switches are on, Claude
+Code picks in its own order (the gateway, Bedrock, Foundry, Claude
+Platform on AWS, on Google Cloud, Mantle, Vertex AI), and Oscar names the
+one it picks; after the clouds come a bearer token, a key, a key helper, a
+subscription token, a profile or federation, and last Claude Code's own
+`/login`. These are the methods of Claude Code 2.1.323.
+
+An organisation's own OAuth address and client (`CLAUDE_CODE_CUSTOM_OAUTH_URL`,
+`CLAUDE_CODE_OAUTH_CLIENT_ID`) pass too: that is still Claude Code's
+`/login`. A token or key on a file descriptor works when the descriptor is
+open (and not close-on-exec) in the process that starts Oscar. Oscar never
+opens, reads or closes it: as it starts it marks the descriptor so that
+nothing it runs inherits it (a tool's shell command, an MCP server, a
+hook), and only the `claude` it starts gets it back. Only a descriptor
+Oscar was started with counts, and only a pipe, a socket or a regular
+file: a variable left over from another session, whose number names
+nothing open, is ignored. Claude Code reads a
+regular file from its start each time; a pipe or socket gives its token
+once, to the first `claude` only, so with those only one conversation
+signs in. The variables Claude's desktop apps use to
+hand their own sign-in to the Claude Code they start
+(`CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`, `CLAUDE_CODE_HOST_AUTH_ENV_VAR`,
+`CLAUDE_CODE_HOST_CREDS_FILE`) are not passed: under Oscar there is no
+such app to answer.
+
+`oscar doctor` reads the environment it is run in, and says so: a gateway
+or a service started elsewhere goes by its own environment. What a
+session's turns were billed to is kept with the session when Claude Code
+runs them (the sign-in's name, such as "ANTHROPIC_API_KEY from the
+environment"; never a value), so `oscar usage` and `/usage` tell it the
+same from any shell: "included in your Claude plan" for the subscription,
+"Claude Code signed in with … for this session, not your Claude plan"
+otherwise. A session from before this was recorded says that it is
+unknown which of the two paid.
+
+Two things to know:
+
+- **The environment, not `credentials.env`.** Oscar reads
+  `credentials.env` itself and never puts it into its environment, so a key
+  kept there is Oscar's alone: an `ANTHROPIC_API_KEY` saved for Oscar's own
+  `anthropic` provider does not reach Claude Code, and a run on your
+  subscription stays on your subscription. To have Claude Code use a key,
+  set it where Claude Code itself would find it: in the shell you start
+  Oscar from, in the environment of the gateway's service (`oscar gateway
+  install --env-file <file>`, or `Environment=` in the unit), or with
+  `docker run -e`. To keep using the subscription while a key is exported
+  for other tools, unset it for Oscar (`env -u ANTHROPIC_API_KEY oscar
+  …`). A value written as one of Oscar's secret-manager references
+  (`op://…`, `cmd:…`) is not passed: Claude Code could not use it.
+- **Unattended use suits an API key.** A subscription's limits assume
+  ordinary individual use. Where nobody is at the keyboard (a chat gateway
+  that runs all day, scheduled jobs, `oscar run` from a script or cron),
+  set `ANTHROPIC_API_KEY` (or Bedrock or Vertex) in that environment
+  instead; the gateway says so once when it starts on a subscription, `oscar
+  run` without a terminal says so on standard error, and `oscar doctor`
+  under "sign-in".
+
+**The sign-in in your Claude Code settings applies too.** Oscar does not
+load your Claude Code settings (no hooks, permissions, plugins, MCP
+servers or model of yours run here), but the sign-in you set up there is
+not left behind. From `~/.claude/settings.json` (or `settings.json` in
+`CLAUDE_CONFIG_DIR`, when that is an absolute path; a relative one is not
+read) Oscar takes these, and only these, and hands them to Claude Code as
+they are written:
+
+| In your Claude Code settings | What it does |
+|---|---|
+| `apiKeyHelper` | a command that prints the API key; Claude Code runs it |
+| `awsAuthRefresh`, `awsCredentialExport` | commands that renew or print AWS credentials, for Bedrock |
+| `gcpAuthRefresh` | a command that renews Google credentials, for Vertex AI |
+| `env` | of the block: the sign-in variables of the table above (a cloud's credentials only with its switch, which the block itself may set) and the proxy and certificate ones; a number or `true`/`false` counts as Claude Code reads it (`"CLAUDE_CODE_USE_BEDROCK": 1` switches Bedrock on) |
+
+They go to Claude Code in a file of its own (`--settings`, mode 0600 in
+the conversation's private folder), so no value is ever on a command
+line. Claude Code reads that file once, when it starts, so Oscar deletes
+it as soon as Claude Code has started (a key helper named in it still
+runs each time Claude Code needs a key); what a stopped run could leave
+goes with the private folder when Oscar exits, also while a turn is still
+running. Oscar does not show, log or keep the values: when Claude Code
+stops with an error, the helper commands, the keys, tokens and headers of
+the sign-in and anything shaped like a key are masked in what Oscar quotes
+of it. `oscar doctor` names the setting in play ("the apiKeyHelper in
+Claude Code's settings.json"), nothing more. Since these settings decide
+which command runs and where Claude Code's traffic goes, Oscar's own tools
+never write `~/.claude/settings.json` and a command that reads it asks
+you first (see [approvals](approvals-and-sandbox.md)). Everything else in the file stays out, as
+before. Admin-managed settings (`managed-settings.json`) need nothing from
+Oscar: Claude Code reads those itself, always. A `.claude/settings.json`
+in the workspace is not read: a repository does not choose how you sign
+in.
+
+A helper runs inside Claude Code, so it starts with the environment
+Claude Code gets from Oscar (`HOME`, `PATH`, the sign-in variables), not
+with the rest of yours. When a helper needs a variable of its own
+(`VAULT_ADDR`, `OP_SERVICE_ACCOUNT_TOKEN`), name it in
+`OSCAR_CLAUDE_CODE_ENV` in the environment Oscar runs in (names, with
+commas or blanks between them), and it passes too: to Claude Code from
+the environment, and from the settings' `env` block.
+
 How it works: Oscar starts `claude` in print mode (stream-json in and out)
 with Claude Code's own tools switched off, no settings, hooks, plugins or
 slash commands, no saved Claude Code sessions, and one MCP server: Oscar
@@ -193,18 +332,27 @@ with any model.
   session starts a new one with the conversation so far as a transcript.
 - **Private:** the system prompt is passed in a file (mode 0600, in a 0700
   folder) and deleted as soon as Claude Code has read it, so it never shows
-  in the process list or stays on disk; the environment is cleared, so
-  none of your keys reach `claude` (an `ANTHROPIC_API_KEY` cannot turn the
-  run into a billed API run).
+  in the process list or stays on disk. The environment `claude` starts
+  with is built, not inherited: where it lives (`HOME`, `PATH`,
+  `CLAUDE_CONFIG_DIR`), the proxy and certificate settings, its own
+  sign-in variables listed above, and what `OSCAR_CLAUDE_CODE_ENV` names.
+  Nothing else of yours reaches it: no
+  other provider's key, no chat token, nothing from `credentials.env`,
+  and a cloud's credentials only while that cloud is switched on for
+  Claude Code.
 - **For your own use only.** Anthropic's plans are for individual use: in
   the chat gateways it answers only you (the platform's admins,
   `<PLATFORM>_ADMINS`, or the only allowed user when there is one); anyone
   else is told it runs on its owner's subscription. With several allowed
   users and no admins it asks you to set `<PLATFORM>_ADMINS`. `oscar api
-  serve`, which can serve other programs and people, refuses it.
-- **Plan limits, not prices.** Costs show no per-token price; your plan's
-  usage limits apply. A reached limit is not retried (it resets in hours):
-  with a [fallback](#fallback-providers) set, the next model takes over.
+  serve`, which can serve other programs and people, refuses it. Both
+  hold whichever way Claude Code signs in, with an API key too.
+- **Plan limits, not prices.** On your subscription, costs show no
+  per-token price; your plan's usage limits apply. A reached limit is not
+  retried (it resets in hours): with a [fallback](#fallback-providers)
+  set, the next model takes over. With an API key or a cloud from the
+  environment the use is billed there; Oscar shows the tokens and, having
+  no price for Claude Code's model names, "cost unknown".
 - **Models:** `sonnet`, `opus`, `haiku`, `fable` (Claude Code's aliases for
   the current models) or a full id; `reasoning_effort` becomes Claude
   Code's `--effort`. `OSCAR_CLAUDE_CODE` names the program when it is not
@@ -377,8 +525,8 @@ doctor` prints the configured model's prices and where they came from.
   limit and prices from the catalogue (see above).
 - `oscar model alias add|remove|list`: see [Model aliases](#model-aliases).
 
-In every chat — the full-screen chat, the line chat, and Matrix, Telegram
-and Discord — `/model` (`!model` in Matrix and Discord) switches the model:
+In every chat — the full-screen chat, the line chat, and Matrix, Telegram,
+Discord and Slack — `/model` (`!model` in Matrix, Discord and Slack) switches the model:
 
 ```
 /model glm-5.3                          a model of the chat's provider
@@ -399,7 +547,7 @@ makes it and its context window where known (`Z.ai · 1000k window`), which
 matters on routers like OpenCode Go and OpenRouter that serve many labs'
 models; typing a lab's name (`moonshot`) narrows the list to its models. The full-screen chat opens a list you
 narrow by typing; the line chat prints a numbered list (`/model 3` picks
-from it); Telegram and Discord put buttons under the list; Matrix adds
+from it); Telegram, Discord and Slack put buttons under the list; Matrix adds
 number reactions to it (react, or reply with the number). Switching a room's
 model in a chat gateway is for admins. A model on another provider brings
 that provider's key, base URL, limits and defaults; the fallback chain stays
@@ -735,7 +883,7 @@ normal speed, with a note, for the rest of the conversation. In the chat
 gateways `/fast on|off` is for admins and holds for the room.
 
 ## Usage and limits
-`/usage` (or `/cost`; `!usage` in Matrix and Discord) and `oscar usage
+`/usage` (or `/cost`; `!usage` in Matrix, Discord and Slack) and `oscar usage
 [--session <name>] [--offline]` show:
 
 - **this session**: how long it has run, how full the context window is

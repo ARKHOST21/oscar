@@ -333,7 +333,7 @@ fn in_text(word: &str, depth: u8) -> Option<String> {
         return known;
     }
     let mut found = None;
-    for segment in crate::parse(word).segments {
+    for segment in crate::parse_words(word).segments {
         if let crate::Segment::Program { program, args } = segment {
             let mut inner = vec![program];
             inner.extend(args);

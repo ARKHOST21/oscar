@@ -2,7 +2,12 @@
 //! Responses API, Anthropic, AWS Bedrock Converse, and a scripted mock; the
 //! provider table, sign-in, and model catalogues.
 
-#![forbid(unsafe_code)]
+// Denied everywhere but in three functions of `claude_code` that handle
+// a file descriptor Oscar inherited (`carries_a_token` asks what it is,
+// `close_on_exec` and `inherit_in` flag it), each allowed by name there:
+// nothing safe turns a descriptor's number into something `fstat` or
+// `fcntl` takes, or runs code between fork and exec.
+#![deny(unsafe_code)]
 
 pub mod affinity;
 mod anthropic;

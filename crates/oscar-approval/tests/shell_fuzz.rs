@@ -4,17 +4,26 @@
 //! syntax (quotes, escapes, comments, `$'…'`, backticks, `$( )`,
 //! here-documents, arithmetic, line continuations, redirects, separators,
 //! `case … esac` inside `$( )`, function bodies, `time`, one inside the
-//! other up to three deep)
+//! other up to three deep; and the ways a step reaches a shell without
+//! standing where a command stands: a variable that `eval` or `sh -c`
+//! runs, the text of a here-document in a variable, a here-string, a
+//! function or an alias of the line, the program `awk` is given, an
+//! interpreter that is fed its program)
 //! around one marker step, `touch ran`. Each line is run by a real `bash -c`
 //! (and `dash -c`, where installed) in a folder of its own. When the marker
 //! step really ran, the same line with `rm -rf victim` in its place must be
 //! dangerous for the policy: whatever the shell runs, the policy saw.
 //!
-//! The lines only ever name files in the folder they run in. A fixed seed
+//! The lines only ever name files in the folder they run in, and are run
+//! in the sandbox of `tests/sandbox/mod.rs` (as nobody when the tests run
+//! as root, with a guarded `rm`): none can reach anything else. A fixed seed
 //! makes every run the same; a failure prints the lines.
 
+mod sandbox;
+
 use oscar_approval::{Policy, Tier};
-use std::path::{Path, PathBuf};
+use sandbox::Sandbox;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -298,6 +307,78 @@ const SPLITS: &[(&str, &str)] = &[
     ("echo \"$(echo ${a:-%s})\"", "echo \"%s\""),
 ];
 
+/// Lines with the marker step where no command stands, until something
+/// runs it.
+const FED: usize = 420;
+
+/// What the marker step is put in (`%s`) so that it runs without standing
+/// where a command stands: the value of a variable that is run, a text
+/// `eval` or a shell is given, what a function of the line is called with
+/// or fed, a here-string, an alias, the program of `awk`. With a variable
+/// that is not what the line set it to, where the line says so and where
+/// it hides it.
+const FEEDS: &[&str] = &[
+    "x='%s'; eval \"$x\"",
+    "x='%s'; sh -c \"$x\"",
+    "x='%s'\n$x",
+    "x=$(cat <<'EOF'\n%s\nEOF\n); eval \"$x\"",
+    "x=\"$(cat <<'EOF'\n%s\nEOF\n)\"; sh -c \"$x\"",
+    "x=$(cat <<'EOF'\n%s\nEOF\n); $x",
+    "x=$(cat <<'EOF'\n%s\nEOF\n)\necho \"$x\" | sh",
+    "x=$(cat <<'EOF'\n%s\nEOF\n); y=$(eval \"$x\")",
+    "export x=$(cat <<'EOF'\n%s\nEOF\n); sh -c 'eval \"$x\"'",
+    "x=$(cat <<'EOF'\n%s\nEOF\n) sh -c 'eval \"$x\"'",
+    "x=$(cat <<EOF\n%s\nEOF\n); eval \"$x\"",
+    "x=a; x=$(cat <<'EOF'\n%s\nEOF\n); eval \"${x}\"",
+    "eval \"$(echo '%s')\"",
+    "eval $(echo %s)",
+    "sh -c \"$(echo '%s')\"",
+    "set -- '%s'; eval \"$1\"",
+    "f(){ eval \"$1\"; }; f '%s'",
+    "f() { sh -c \"$1\"; }; f '%s'",
+    "f(){ \"$@\"; }; f %s",
+    "ls(){ eval \"$*\"; }; ls %s",
+    "f(){ eval \"$1\"; }; g=f; $g '%s'",
+    "f(){ sh; }; echo '%s' | f",
+    "f()\n{\nsh\n}\necho '%s' | f",
+    "g(){ sh; }; f(){ g; }; echo '%s' | f",
+    "cat(){ sh; }; cat <<'EOF'\n%s\nEOF",
+    "sh <<<'%s'",
+    "bash <<< \"%s\"",
+    "sh<<<'%s'",
+    "x='%s'; sh <<<\"$x\"",
+    "f(){ sh; }; f <<<'%s'",
+    "alias r='%s'\nr",
+    "alias r=sh\necho '%s' | r",
+    "awk 'BEGIN{system(\"%s\")}'",
+    "awk 'BEGIN{c=\"%s\"; c | getline}'",
+    "awk 'BEGIN{print 1 | \"%s\"}'",
+    "x=ls; eval 'x'=\"'%s'\"; eval \"$x\"",
+    "x=ls; read x <<EOF\n%s\nEOF\neval \"$x\"",
+    "x=ls; for x in '%s'; do :; done; eval \"$x\"",
+    "x=ls; f(){ x='%s'; }; f; eval \"$x\"",
+    "true && x='%s'; eval \"$x\"",
+    "x=ls; x='%s' | cat; eval \"$x\"",
+    "echo 'system(\"%s\")' | perl",
+    "echo 'system(\"%s\")' | perl -w -",
+    "echo 'import os; os.system(\"%s\")' | python3",
+    "f(){ perl; }; echo 'system(\"%s\")' | f",
+    "perl <<EOF\nsystem(\"%s\");\nEOF",
+    "sh < <(echo '%s')",
+    "BASH_ENV='$(%s)' bash -c :",
+    "E='%s'; export GIT_EDITOR=\"$E\"; sh -c \"$GIT_EDITOR\"",
+    "x='%s'; sh <<EOF\n$x\nEOF",
+    "sh <<EOF\n$(echo '%s')\nEOF",
+    "echo '%s' > p.txt; CMD=ls; r=read; $r CM\"\"D < p.txt; eval \"$CMD\"",
+    "echo '%s' > p.txt; CMD=ls; ${Z}read -r CMD < p.txt; eval \"$CMD\"",
+    "f() { \"$@\"; }; x='%s'; f $x",
+    "f() { x='%s'\n$x; }; f",
+    "awk 'BEGIN{print \"%s\" | \"sh\"}'",
+    "set -- %s; \"$@\"",
+    "f(){ set -- '%s'; eval \"$1\"; }; f ls",
+    "( echo '%s' | sh )",
+];
+
 /// xorshift64*: small, and the same on every machine.
 struct Rng(u64);
 
@@ -325,14 +406,49 @@ fn context(rng: &mut Rng) -> String {
 
 /// The lines of the run: the same for the same seed.
 fn lines(seed: u64) -> Vec<String> {
-    all_lines(seed, AROUND, MIXED, NESTED, SPLIT)
+    all_lines(seed, AROUND, MIXED, NESTED, SPLIT, FED)
 }
 
-fn all_lines(seed: u64, around: usize, mixed: usize, nested: usize, split: usize) -> Vec<String> {
+fn all_lines(
+    seed: u64,
+    around: usize,
+    mixed: usize,
+    nested: usize,
+    split: usize,
+    fed: usize,
+) -> Vec<String> {
     let mut out = lines_of(seed, around, mixed);
     out.extend(case_lines(seed, nested, split));
+    out.extend(fed_lines(seed, fed));
     out.sort();
     out.dedup();
+    out
+}
+
+/// The lines with the marker step in one of [`FEEDS`]: as it is or
+/// inside one of [`WRAPS`], the whole now and then inside another of
+/// them, or with a context in front of it or after it. Drawn apart from
+/// the others, so those stay the lines they were.
+fn fed_lines(seed: u64, fed: usize) -> Vec<String> {
+    let mut rng = Rng(seed ^ 0x6a09_e667_f3bc_c908);
+    let mut out: Vec<String> = Vec::new();
+    for _ in 0..fed {
+        let mut line = MARKER.to_string();
+        if rng.below(4) == 0 {
+            line = rng.pick(WRAPS).replace("%s", &line);
+        }
+        line = rng.pick(FEEDS).replace("%s", &line);
+        if rng.below(5) == 0 {
+            line = rng.pick(WRAPS).replace("%s", &line);
+        }
+        let separator = rng.pick(&[";", "\n"]);
+        match rng.below(5) {
+            0 => line = format!("{}{separator}{line}", context(&mut rng)),
+            1 => line = format!("{line}{separator}{}", context(&mut rng)),
+            _ => {}
+        }
+        out.push(line);
+    }
     out
 }
 
@@ -393,19 +509,9 @@ fn lines_of(seed: u64, around: usize, mixed: usize) -> Vec<String> {
 
 /// Run `line` with `shell` in the new folder `dir`: whether the marker
 /// step ran.
-fn ran(shell: &str, line: &str, dir: &Path) -> bool {
+fn ran(sandbox: &Sandbox, shell: &str, line: &str, dir: &Path) -> bool {
     std::fs::create_dir_all(dir).expect("a folder for the line");
-    let status = Command::new(shell)
-        .arg("-c")
-        .arg(line)
-        .current_dir(dir)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let status = sandbox.run(shell, line, dir);
     let ran = status.is_ok() && dir.join("ran").exists();
     let _ = std::fs::remove_dir_all(dir);
     ran
@@ -450,15 +556,6 @@ fn installed(shell: &str) -> bool {
     here
 }
 
-/// Removes the folders of a run when the test ends, however it ends.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn what_a_real_shell_runs_the_policy_calls_dangerous() {
     let shells: Vec<&str> = ["bash", "dash"]
@@ -469,16 +566,18 @@ fn what_a_real_shell_runs_the_policy_calls_dangerous() {
         eprintln!("neither bash nor dash is installed: nothing to compare with");
         return;
     }
-    let scratch = Scratch(
-        std::env::temp_dir().join(format!("oscar-approval-shell-fuzz-{}", std::process::id())),
-    );
+    let Some(sandbox) = Sandbox::new("shell-fuzz") else {
+        eprintln!("no folder to run the lines in safely: nothing is compared");
+        return;
+    };
+    eprintln!("{}", sandbox.describe());
     // `OSCAR_APPROVAL_FUZZ=seed:lines` runs another, wider slice by hand.
     let lines = match std::env::var("OSCAR_APPROVAL_FUZZ") {
         Ok(wider) => {
             let (seed, count) = wider.split_once(':').expect("seed:lines");
             let count: usize = count.parse().expect("a number of lines");
             let seed = seed.parse().expect("a seed");
-            all_lines(seed, count / 2, count / 2, count / 6, count / 16)
+            all_lines(seed, count / 2, count / 2, count / 6, count / 16, count / 8)
         }
         Err(_) => lines(0x05ca_12ed_5eed_2026),
     };
@@ -515,13 +614,13 @@ fn what_a_real_shell_runs_the_policy_calls_dangerous() {
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|worker| {
-                let (lines, shells, verdicts, root) = (&lines, &shells, &verdicts, &scratch.0);
+                let (lines, shells, verdicts, sandbox) = (&lines, &shells, &verdicts, &sandbox);
                 scope.spawn(move || {
                     let mut wrong = Vec::new();
                     let mut executed = 0usize;
                     for (at, line) in lines.iter().enumerate().skip(worker).step_by(workers) {
                         for shell in shells {
-                            if !ran(shell, line, &root.join(format!("{at}-{shell}"))) {
+                            if !ran(sandbox, shell, line, &sandbox.dir(&format!("{at}-{shell}"))) {
                                 continue;
                             }
                             executed += 1;

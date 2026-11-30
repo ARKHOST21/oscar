@@ -503,6 +503,8 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_JOURNALCTL` | the program `oscar logs gateway` runs instead of `journalctl` (testing, other machines) |
 | `OSCAR_PROVIDER`, `OSCAR_MODEL` | provider and model |
 | `OSCAR_CLAUDE_CODE` | the Claude Code program for the `claude-code` provider, when it is not `claude` on `PATH` |
+| `OSCAR_CLAUDE_CODE_ENV` | names of further variables to hand to Claude Code (commas or blanks between them), for a sign-in helper of yours that needs them (`VAULT_ADDR`); from the environment only (see [Claude Code](providers-and-models.md#claude-code-your-claude-subscription)) |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` (in the environment, with the `claude-code` provider) | Claude Code's own ways of signing in: left in place for it, never read by Oscar; from the environment only, not `credentials.env` (see [Claude Code](providers-and-models.md#claude-code-your-claude-subscription)) |
 | `OSCAR_APPROVE` | approval mode: `auto` (default), `ask`, `smart` or `never` |
 | `OSCAR_APPROVAL_MODEL`, `OSCAR_APPROVAL_TIMEOUT`, `OSCAR_UNATTENDED_APPROVE` | the reviewer model for smart approvals, how long chats and the terminal wait for an answer (seconds), what runs with nobody to ask (config `approval_model`, `approval_timeout`, `unattended_approve`; see [approvals and sandbox](approvals-and-sandbox.md#smart-approvals)) |
 | `OSCAR_HELPER_PROVIDER`, `OSCAR_HELPER_MODEL`, `OSCAR_HELPER_MODEL_MAP`, `OSCAR_HELPER_MODELS` | where helpers (`task`) run: another provider, a default model, models by kind or main model, the models a call may name (config `helper_*`; see [tools](tools.md#working-on-bigger-tasks)) |
@@ -897,7 +899,9 @@ shows each value and where it came from.
   that is not found is skipped with a warning in the log.
 - **`clarify_timeout`** (default 90 s, `0` waits until answered): how long a
   question from the model waits; then it decides itself and says what it
-  assumed. Approval questions are not affected (`approval_timeout`).
+  assumed. Several questions asked at once share the one limit, in every
+  chat and in `oscar run`. Approval questions are not affected
+  (`approval_timeout`).
 
 ## Personalities
 SOUL.md says who Oscar is; a personality says how it talks in one

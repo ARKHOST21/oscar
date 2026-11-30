@@ -193,7 +193,7 @@ fn input_to_a_background_process_is_judged_like_a_command() {
     };
     assert!(!prompt.dangerous && prompt.detail == "yes");
     assert!(
-        matches!(ask("write", "rm -rf ~/projects"), Gate::Deny(_)),
+        matches!(ask("write", "rm -rf ~/"), Gate::Deny(_)),
         "what the policy refuses as a command is refused as input"
     );
     let Gate::Ask(prompt) = ask("write", "git reset --hard HEAD~3") else {

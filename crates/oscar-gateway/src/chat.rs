@@ -1,4 +1,4 @@
-//! Chat platforms that deliver events in batches: Telegram and Discord with
+//! Chat platforms that deliver events in batches: Telegram, Discord and Slack with
 //! buttons, Matrix with reaction pills in their place.
 //!
 //! An adapter turns platform events into [`Incoming`] batches and answers

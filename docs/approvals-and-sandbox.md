@@ -146,18 +146,53 @@ told where its commands run.
 ## Credential files and protected paths
 Some files give whoever writes them a way into your machine or accounts:
 SSH keys and `authorized_keys` (`~/.ssh/`; its `config` and `known_hosts`
-are ordinary files), `~/.aws/`, `~/.kube/config`, `~/.netrc`, `~/.gnupg/`
-and `/etc/sudoers` (with `/etc/sudoers.d/`) — in your home folder and any
-other (`/root`, `/home/<user>`). In every mode and approval mode, whatever
-the rules:
+are ordinary files), `~/.aws/`, `~/.kube/config`, `~/.netrc`, `~/.gnupg/`,
+`/etc/sudoers` (with `/etc/sudoers.d/`), Claude Code's own settings
+(`~/.claude/settings.json` and `settings.local.json`, and the same two in
+`CLAUDE_CONFIG_DIR`), its sign-in file beside them (`.credentials.json`)
+and the Anthropic profiles in `~/.config/anthropic/credentials/` — in
+your home folder and any other (`/root`,
+`/home/<user>`). Claude Code's settings are on the list because of the
+`claude-code` provider: Oscar hands their sign-in part to Claude Code, and
+an `apiKeyHelper` there is a command Claude Code runs when it starts, an
+`env` entry there can send its traffic elsewhere. They are guarded in a
+user's home folder (yours, root's, and the homes of the people in the
+machine's user list: accounts with a shell to sign in to and a number
+from `UID_MIN` on, 1000 where `/etc/login.defs` does not say; the
+accounts of services, with homes like `/var/www`, are none), not under
+any `/home/<name>`: a project kept at `/home/work` has a
+`.claude/settings.json` of its own. The sign-in settings Oscar hands to
+Claude Code as a provider
+(`/tmp/oscar-claude-code-<pid>-<random>/sign-in.json`, or under `TMPDIR`)
+are on the list too while they are there. A project's own
+`.claude/settings.json` in the workspace is an ordinary file; the rest of
+`~/.claude` (`CLAUDE.md`, skills) is too. In every mode and approval mode,
+whatever the rules:
 - **No tool writes them.** `write_file`, `edit_file` and `patch` refuse them
   by their real path (a link leading there is refused too), before anyone is
   asked; `bash` refuses a command that writes one by name — a redirect (`>>
   ~/.ssh/authorized_keys`), `tee`, `cp`/`mv`/`install`/`rsync`/`scp`/`ln` to
-  one, `dd of=`, `rm`, `chmod`, `mkdir`, `sed -i`, `ssh-keygen -f`, also
-  behind `sudo`, `env` or `sh -c` — and a command run in one of those
-  folders (`workdir`). That shell check reads the command's words; it is a
-  guard, not a sandbox.
+  one, into the folder it stands in under its name (`cp .netrc ~/`), or
+  into a folder that is kept for them under any name (`cp notes.txt
+  ~/.kube/`, `ln -sfn /tmp/c ~/.aws`: `~/.ssh`, `~/.aws`, `~/.gnupg`,
+  `~/.kube`, `~/.config/anthropic/credentials`), an archive unpacked
+  there (`tar -C ~/.ssh -xf`, `unzip -d`), `dd of=`, `rm`, `chmod`, `mkdir`, `sed -i`,
+  `ssh-keygen -f`, the same after `cd` into the folder on the same line
+  (`cd ~/.kube && echo … > config`), also behind `sudo`, `env` or `sh -c`
+  — and a command run in one of those folders (`workdir`). `~/.claude`
+  in a user's home (and a `CLAUDE_CONFIG_DIR`) holds ordinary files
+  beside its settings and sign-in, so a file copied into it is judged by
+  the name it gets there: `cp CLAUDE.md ~/.claude/` asks like any copy,
+  `cp settings.json ~/.claude/` is refused; a move, a copy of a whole
+  folder, an archive, a name the command does not show (`cp "$f"
+  ~/.claude/`, `cd ~/.claude && tee "$name"`) and anything put in the
+  folder's place (`ln -sfn x ~/.claude`) are refused. Deleting counts
+  as writing: `rm`, `rmdir`, `unlink`, `truncate` and `find … -delete`
+  are refused for these files and folders (`rm -rf ~/.kube`, `find ~/.ssh
+  -delete`), and for every [secret store](#secret-stores-reading-keys-always-asks)
+  named by its path (`rm ~/.claude.json`, `rm -rf ~/.codex`), by `~` as
+  by the whole path. That shell check reads the command's words; it is
+  a guard, not a sandbox.
 - **The file tools do not read them**, nor a project's environment files
   (`.env`, `.env.<name>`, `.envrc`; templates like `.env.example` stay
   readable): `read_file` and `@` references refuse, `search_files` skips
@@ -187,9 +222,23 @@ The secret stores, in your home folder and any other (`/root`,
 `/home/<user>`, `/Users/<user>`):
 - **Other agents' key files**: the `.env`, `auth.json` and credential files
   in another agent's home folder (for the agents Oscar can import from),
-  `~/.claude/.credentials.json` and `~/.claude.json`, `~/.codex/auth.json`,
+  `~/.claude/.credentials.json` and `~/.claude.json` (in
+  `CLAUDE_CONFIG_DIR` too, when that is set), `~/.codex/auth.json`,
   OpenClaw's (`~/.openclaw/credentials/`, `.env`, `openclaw.json`,
-  `auth-profiles.json`), and the GitHub CLI's `~/.config/gh/hosts.yml`.
+  `auth-profiles.json`), the GitHub CLI's `~/.config/gh/hosts.yml`, and
+  Anthropic profiles' saved sign-ins (`~/.config/anthropic/credentials/`).
+- **Claude Code's settings**: `~/.claude/settings.json` and
+  `settings.local.json` (and the same in `CLAUDE_CONFIG_DIR`), which can
+  hold a key or a token in their `env` block and the command that prints
+  one. The file tools do not read them either, and no tool writes them
+  (see above). A project's `.claude/settings.json` in the workspace is not
+  one of them. The same for the copy of their sign-in part that Oscar
+  hands to Claude Code when it runs it as a provider: it lies in a
+  private folder among the temporary files
+  (`/tmp/oscar-claude-code-<pid>-<random>/sign-in.json`, or under
+  `TMPDIR`, also written as `$TMPDIR/…`) until Claude Code has read it:
+  the seconds it takes Claude Code to start. A search of all of `/tmp`
+  (`grep -r … /tmp`) is not asked about for it.
 - **Your own credentials**: SSH private keys (every file in `~/.ssh` but
   public keys, client configuration — `config`, `config.d/`, `*.conf` —
   `known_hosts` and `authorized_keys`),
@@ -205,6 +254,13 @@ The secret stores, in your home folder and any other (`/root`,
 - **`.env` files outside the workspace** (`.env`, `.env.<name>`, `.envrc`;
   templates like `.env.example` excepted). Inside the workspace they are
   your project's, and reading one through the shell is judged as before.
+- **What a process was given**: `/proc/<pid>/environ` (the variables a
+  process was started with, its keys among them), and a file named by way
+  of a process instead of by its own path (`/proc/<pid>/cwd/…`,
+  `/proc/<pid>/fd/<n>`: which file that is, is not in the command).
+  `/proc/<pid>/root/…` is judged as the path behind it. The rest of
+  `/proc` (`cpuinfo`, a process's `status` or `cmdline`) is read as
+  before.
 - Your `protected_paths`.
 
 What counts as reading: any program that names such a file (`cat`, `less`,
@@ -320,17 +376,124 @@ and keep the list short.
 |---|---|---|
 | allow | `ls`, `cat`, `grep`, `head` | runs |
 | ask | writing files, `git commit`, `cargo build`, unknown programs, pipelines | asks (auto mode approves, smart mode lets the reviewer decide first, an allow rule runs it) |
-| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `dd of=`, `truncate -s`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed that exact command in that folder [for the session](#answers) (only some kinds can be); refused when nobody can answer |
-| deny | `rm -rf /`, writing to block devices, `mkfs`, `shred`, writing a credential file, invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
+| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed that exact command in that folder [for the session](#answers) (only some kinds can be); refused when nobody can answer |
+| deny | `rm -rf /`, `rm -rf ~` (a home folder or all in it, however it is spelled), writing to block devices, `mkfs`, `shred`, writing or deleting a credential file, invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
 
 A command's verdict includes what runs inside it: `sh -c '…'`, `$( … )`,
-backticks, `<( … )` and `eval` are judged by their contents, so a dangerous
-or refused command in one makes the whole line dangerous or refused. So is
-what stands behind an assignment (`FOO=1 rm -rf x`), in a subshell or a
-group, inside `if`, `while`, `for` or `case`, after `time`, `command`,
-`exec`, `nohup`, `nice` and the like, behind `sudo` with its options or
-`su -c`, under an escaped or quoted name (`r\m`, `'rm'`), and git with
-`-C` or `-c` before its subcommand.
+backticks, `<( … )`, `eval` and a here-string that feeds a shell (`sh
+<<<"…"`) are judged by their contents, so a dangerous or refused command
+in one makes the whole line dangerous or refused. So is what stands
+behind an assignment (`FOO=1 rm -rf x`), in a subshell or a group, inside
+`if`, `while`, `for` or `case`, after `time`, `command`, `exec`, `nohup`,
+`nice` and the like, behind `sudo` with its options or `su -c`, under an
+escaped or quoted name (`r\m`, `'rm'`), and git with `-C` or `-c` before
+its subcommand.
+
+**What the command does not show.** A shell runs whatever it is given, so
+a string for one that the line does not spell out is dangerous like a
+shell at the end of a pipe, and asks a person every time: `eval "$x"`,
+`eval "$(curl …)"`, `sh -c "$cmd"`, `bash -c "$(curl …)"`, `bash <<<
+"$cmd"`, `python3 <<< "$code"`, and a here-document with no quoted word
+after `<<` that has such a line in it (`sh <<EOF` or `ssh host <<EOF` with
+`$cmd` or `$(cat script)` on a line, `python3 <<EOF` with `$code`, `psql
+<<EOF` with `$sql`). What is spelled out is judged as the command it is,
+and a variable only as an argument changes nothing (`sh -c "cd $dir &&
+ls"`, `eval "export FOO=$bar"`, `psql <<EOF` with `WHERE id = $ID`).
+
+An interpreter that is given no script takes its program from its input,
+so one at the end of a pipe is the same as a shell there: `curl … |
+python3`, `… | perl -`, `… | node`, also `ruby`, `php`, `lua`, `Rscript`
+and `pwsh`, behind `sudo`, `ssh host` or `docker exec -i`, and with the
+input taken from a command or the network (`python3 < <(curl …)`, `sh <
+/dev/tcp/…`). With a script, code or a module on its command line the
+input is data, and nothing changes: `cat data | python3 script.py`,
+`python3 -c '…'`, `python3 -m json.tool`, `perl -ne '…'`.
+
+A script that a command brings from the network is the same again: `bash
+<(curl …)`, `sh <(wget -qO- …)`, `source <(curl …)`, `. <(ssh host cat
+x.sh)` ask a person, and so does one from a command that is not shown
+(`source <($cmd)`). What a program of this machine prints for the shell
+is judged by that program alone: `source <(kubectl completion bash)`
+asks no more than `kubectl` does. A database client fed from the network
+or from what is not shown asks too (`curl … | psql`, `psql < <(curl …)`,
+`echo "$sql" | mysql`); a dump does not, from this machine or made on
+another (`pg_dump … | psql`, `zcat x.sql.gz | psql`, `psql < dump.sql`,
+`ssh host pg_dump shop | psql`), and neither does a client that has its
+statements on its command line or in a file, for which the input is
+data (`curl … | psql -c '\copy t from stdin'`). And after `set --` on
+the line, `"$@"` or `$1` run as a command ask: what they hold then is
+what the line put there, which is not followed.
+
+A variable the line itself sets is its value where that is certain: set
+once, in a command of its own at the start of the line, to a value that
+is written out, and named nowhere else but where it is used (`CMD='cargo
+test'; echo "$CMD"; eval "$CMD"` is `eval 'cargo test'`). One that
+something else on the line may change is not: `read CMD`, a loop,
+`CMD+=…`, an assignment behind `&&` or in a function, anything after
+another `eval`, `source`, `trap`, `read` or `printf -v`, after a command
+whose program the shell works out (`$r CMD`), after `${!name}`, and
+anywhere on a line that names `IFS`.
+
+`eval` of what a few tools print for the shell they are started from stays
+ask-tier, in exactly these forms and no others: `eval "$(ssh-agent -s)"`
+(also without `-s`, without the quotes, or in backticks), `$(direnv hook
+bash)`, `$(starship init bash)`, `$(zoxide init bash)`, `$(mise activate
+bash)` (each also for `zsh`), `$(pyenv init -)`, `$(pyenv init --path)`,
+`$(pyenv virtualenv-init -)`, `$(brew shellenv)` (also as
+`/opt/homebrew/bin/brew`, `/usr/local/bin/brew` or
+`/home/linuxbrew/.linuxbrew/bin/brew`), `$(fnm env)` (also with
+`--use-on-cd`), `$(rbenv init -)` (also `- bash`, `- zsh`), `$(nodenv init
+-)`, `$(goenv init -)`, `$(jenv init -)`, `$(plenv init -)`, `$(direnv
+export bash)` (also `zsh`), `$(conda shell.bash hook)` (also `shell.zsh`,
+`shell.fish`), `$(opam env)` and `$(opam env --switch=<name>)`,
+`$(minikube docker-env)` and `$(minikube -p <name> docker-env)`; a
+`<name>` is letters, digits, `.`, `_` and `-`, written out. Anything more
+in the substitution (`eval $(ssh-agent -s; …)`), another path
+(`$(/opt/conda/bin/conda shell.bash hook)`), or a name the shell works out
+(`-p "$profile"`) asks. So does a line that may make the tool's name mean
+something else: one that sets `PATH` (`export PATH="$HOME/.pyenv/bin:$PATH";
+eval "$(pyenv init -)"`), defines a function or an alias, or uses `hash -p`
+or `enable -f`.
+
+A function or an alias the line defines is what its name runs from there
+on, `ls` and `cat` included: `f() { sh; }; curl … | f` is a shell fed by a
+pipe, `f() { eval "$1"; }; f "$x"` runs what is not in the command, and
+`run() { "$@"; }; run rm -rf build` is `rm -rf build`. A function that
+only uses what it is given (`log() { echo "$1" >> log.txt; }`) changes
+nothing.
+
+**Commands in options.** Some ordinary programs run a command that one of
+their options names: `ssh -o ProxyCommand=…` and `LocalCommand`, `rsync
+-e` and `--rsh`, `tar --to-command`, `--checkpoint-action=exec=…` and
+`-I`, `git rebase -x`, `git submodule foreach`, `git bisect run`, the
+filters of `git filter-branch`, `git -c core.sshCommand=…` and
+`alias.x=!…`, `sort --compress-program`, `find -exec`, `xargs`, the
+program `awk` is given (`system("…")`, `print | "…"`, `"…" | getline`),
+`vim -c '!…'`. That command is judged like any other: `rsync -e ssh` is
+`ssh` and `git rebase -x 'cargo test'` is `cargo test`; a dangerous one
+asks a person every time, and so does one that is not in the command
+(`rsync -e "$RSH"`, `awk '{system($0)}'`), and what `awk` prints into a
+shell (`print … | "sh"`).
+
+The same for a variable whose value a program runs as a command, set in
+front of the command, with `env` or `sudo`, or with `export` for the rest
+of the line: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_PROXY_COMMAND`,
+`GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `PAGER`, `MANPAGER`, `GIT_EDITOR`,
+`GIT_SEQUENCE_EDITOR`, `EDITOR`, `VISUAL`, `GIT_ASKPASS`, `SSH_ASKPASS`,
+`SUDO_ASKPASS`, `LESSOPEN`, `LESSCLOSE`, `RSYNC_RSH`, `BROWSER` and
+`PROMPT_COMMAND`. `GIT_SSH_COMMAND='ssh -i key' git fetch`, `EDITOR=vim`
+and `PAGER=cat` are what they were; `EDITOR='rm -rf x' crontab -e` and
+`GIT_SSH_COMMAND="$x" git fetch` ask a person. `BASH_ENV` and `ENV` ask
+when the file they name is made on the spot (`BASH_ENV='$(…)'`).
+
+**Text is not a command** where the line only keeps or sends it: the
+lines of a here-document that `cat` or `tee` writes to a file, the message
+of `git commit -m "$(cat <<'EOF' … EOF)"`, the title or body `gh` and
+`glab` post, the body `curl -d "$(cat <<'EOF' … EOF)"` sends, and a
+variable set to one (`BODY=$(cat <<'EOF' … EOF)`), each with a quoted word
+after `<<`. Megabytes of it are read in a fraction of a second. Where the
+line then runs the variable (`eval "$BODY"`, `sh -c "$BODY"`, `$BODY`,
+`echo "$BODY" | sh`), its text is the command that is judged.
 
 A command that runs somewhere else is judged by what it runs there:
 `ssh host '…'`, `ansible … -a "…"` (the `shell`, `command` and `raw`
@@ -346,22 +509,49 @@ dangerous when it is used like a destructive one (`$RM -rf x`, `a=rm; $a
 -rf x`, `{rm,-rf,x}`), and so is an interpreter one-liner that deletes a
 tree or runs a dangerous command (`python3 -c "shutil.rmtree(…)"`,
 `perl -e 'system("rm -rf …")'`). Dangerous as well, here and on the other
-side: a shell fed by a pipe (`… | sh`, `… | bash -s`, `… | ssh host`),
+side: a shell fed by a pipe (`… | sh`, `… | bash -s`, `… | ssh host`), an
+interpreter with no script fed by one (`… | python3`),
 `docker` and `podman` `system prune`, `volume rm` and `prune`, `container
-prune`, `image prune -a`, `rm -f` or `-v`, `compose down -v` or `--rmi`
-and `compose rm -f` or `-v`, `kubectl delete`, `drain` and `replace
---force`, `helm uninstall`, `terraform destroy`. Stopping and restarting
-things (`docker stop`, `kubectl scale` or `rollout`, `systemctl restart`)
-asks like any change.
+prune`, `image prune -a`, `rm -f` or `-v`, `rmi -f`, `compose down -v` or
+`--rmi` and `compose rm -f` or `-v`, `kubectl delete`, `drain` and
+`replace --force`, `helm uninstall`, `terraform destroy`, `state rm` and
+`workspace delete` (`tofu` too), `crontab -r`, and:
+
+- `rsync` with `--delete` (in any of its forms) or `--remove-source-files`,
+  unless `-n` or `--dry-run` only asks what would go (as an option of
+  its own: after `--exclude` it is a pattern);
+- cloud storage: `aws s3 rm --recursive`, `s3 rb` and `s3 sync --delete`,
+  `gsutil rm -r` or `-m rm`, `rb` and `rsync -d`, `gcloud storage rm -r`,
+  `az storage … delete-batch`, `rclone delete`, `purge` and `sync`, `mc rm
+  -r` and `rb`;
+- cloud resources: any `aws` call named `delete-…`, `terminate-…` or
+  `purge-…` (`aws ec2 terminate-instances`, `aws rds delete-db-instance`),
+  `gcloud … delete` (instances, databases, clusters, projects), `az …
+  delete` and `purge` (`az group delete`);
+- databases: `dropdb`, `mysqladmin drop`, `redis-cli flushall` and
+  `flushdb`, SQL with `DROP DATABASE`, `DROP SCHEMA`, `DROP TABLE` or
+  `TRUNCATE` given to `psql -c`, `mysql -e`, `mariadb -e`, `sqlite3` or
+  `clickhouse-client -q`, or fed to one of them by a here-document or a
+  here-string (in any case of letters), and `mongosh --eval` with
+  `dropDatabase()` or `.drop()`.
+
+Stopping and restarting things (`docker stop`, `kubectl scale` or
+`rollout`, `systemctl restart`) asks like any change, and so do the
+everyday calls of the same tools (`aws s3 cp`, `aws s3 rm` of one object,
+`rclone copy`, `psql -c 'select …'`, `crontab -l`).
 
 **What is not looked into.** The check reads the command line, not what
 runs behind it: a script file or a playbook, a script written in one call
-and run in the next, a program Oscar does not know, options of ordinary
-programs that run a command of their own (`ssh -o ProxyCommand=…`, `rsync
--e`, `tar --to-command`, `git rebase -x`), `rsync --delete`, database
-clients (`psql -c 'DROP …'`), cloud command lines (`aws … delete-…`,
-`gcloud … delete`). For work you do not watch, `approve = "ask"` or the
-workspace sandbox is the safer setting.
+and run in the next, a program Oscar does not know, a file of SQL (`psql
+-f`) and a `DELETE` or `UPDATE` whose `WHERE` decides what goes, the calls
+of cloud command lines that change things without deleting them (`aws ec2
+stop-instances`, `gcloud … update`), a command named in a configuration
+file (`~/.ssh/config`, `.gitconfig`), a script a program of this machine
+prints on the spot (`source <(tool completion bash)`, `bash <(./gen.sh)`:
+the program is judged, what it prints is not), a program whose name is
+in a variable (`$TOOL build`) when its arguments do not read like a
+destructive command. For work you do not watch,
+`approve = "ask"` or the workspace sandbox is the safer setting.
 
 Other tools: `write_file`, `edit_file`, `patch`, `skill_manage`, `web_fetch`
 and Lua tools that write ask; reading (`read_file`, `search_files`,
@@ -430,7 +620,7 @@ dangerous commands still ask a person even with approvals "off".
 
 Set it with `approve = "smart"` in `config.toml`, `OSCAR_APPROVE=smart` or
 `--approve smart`. The mode applies to every surface with a person: the
-terminal chats, `oscar run`, the Matrix, Telegram and Discord gateways and
+terminal chats, `oscar run`, the Matrix, Telegram, Discord and Slack gateways and
 editors over ACP (asked in the editor). Surfaces with nobody to ask follow
 `unattended_approve` instead (below). [Hooks](hooks.md) can refuse calls the
 gate allowed, never allow what it refuses. In a gateway, auto mode means only
@@ -559,8 +749,8 @@ shown again and written only when you confirm with `y` (otherwise the call
 is allowed just this once). Full-screen chat: `y` / `s` / `a` / `n` in the
 approval box, which shows the rule before you choose. Matrix: ✅ / 🔁 / 📌 /
 ❌ pills or `!approve`, `!approve session`, `!approve always`, `!deny`.
-Telegram and Discord: buttons, or `/approve` (Telegram) / `!approve`
-(Discord) and the rest. In a chat, a plain message sent while an approval
+Telegram, Discord and Slack: buttons, or `/approve` (Telegram) / `!approve`
+(Discord, Slack) and the rest. In a chat, a plain message sent while an approval
 waits redirects the turn (with the default `busy_input_mode`) and refuses
 the approval; the approve commands never count as a redirect. Only users on
 the allowed list can answer.
@@ -568,8 +758,9 @@ the allowed list can answer.
 **A dangerous command for this session.** A dangerous (confirm-tier) shell
 command still always goes to a person the first time, in every mode. For
 the kinds a task repeats — a recursive delete or permission change,
-`find … -delete`, `truncate`, and git's `reset --hard`, `clean -f`, a force
-push, `branch -D`, `stash drop`, `checkout .` — the prompt also offers
+`find … -delete`, `truncate`, `rsync --delete` between two folders of this
+machine, and git's `reset --hard`, `clean -f`, a force push, `branch -D`,
+`stash drop`, `checkout .` — the prompt also offers
 "allow for this session", and says what that is: **this exact command in
 this folder** ("this exact dangerous command in /srv/app for the rest of
 the session: it then runs again without asking") runs again without asking
@@ -585,16 +776,23 @@ session start without it; it does not count while approvals are `never`
 (the mode comes first); and every run under it is written to the audit
 log (`session_approved`, with the folder, like the person's own
 `approved`) and told to the `approval_decided` hooks
-(`"why": "session grant"`). "Allow always" is never offered for a dangerous
+(`"why": "session grant"`); a granted command refused because approvals
+are `never` is told to them too (`"decision": "deny"`, `"why": "approval
+mode is 'never'"`). "Allow always" is never offered for a dangerous
 command. Everything else that is dangerous asks **every time**, and its
 reason says so ("… a human must approve, every time"): reading a secret
 store, Oscar's own settings, `dd`, a danger behind `sudo`, `su`, `eval` or
 a `$( )`, a command whose target is decided elsewhere (it names a `$`
 variable, a backtick or `<( )`, or it stands behind `xargs`, whose
 targets come from a list: the same words could then delete something
-else), a command on another machine or in a container, a here-document
-fed to a shell, dangerous input to a background process, tools of an
-untrusted MCP server, the vault's `fill_card`. Editors (ACP) are never offered it for a dangerous command:
+else), a command on another machine or in a container (an `rsync
+--delete` with a remote side among them), a here-document or a
+here-string fed to a shell, a string for a shell that is not in the
+command (`eval "$x"`, `sh -c "$cmd"`), a command an option names (`git
+rebase -x`, `ssh -o ProxyCommand=…`), deleting containers, images, cluster
+or cloud resources, buckets and databases, `crontab -r`, dangerous input
+to a background process, tools of an untrusted MCP server, the vault's
+`fill_card`. Editors (ACP) are never offered it for a dangerous command:
 their only kind for it is "always", which an editor may keep.
 
 **No answer in time is a deny, and every prompt says so.** Chats wait five
@@ -604,11 +802,20 @@ nobody comes back to does not keep a prompt open all night.
 `approval_timeout` (seconds, 5 to 86400; `OSCAR_APPROVAL_TIMEOUT`) sets
 both. The prompt carries the limit ("⏳ 5 min to answer, then it counts as
 denied"), and when it runs out the chat or terminal says "⌛ No answer
-within 5 min: bash was not run." The API and editors (ACP) keep their
-clients' own limits. `oscar run` and `oscar rollback` have no line reader
-of their own and wait until you answer, unless `approval_timeout` is set;
-with it set, a prompt that timed out there still takes the next line
-typed, so press Enter to go on.
+within 5 min: bash was not run." In the chats the prompt itself changes
+too: on Telegram, Discord and Slack its buttons go and it reads "⌛ Expired: no
+answer within 5 min, so it was denied." under its text, on Matrix the
+same line is added to it (the reaction pills stay, and a pill pressed
+later answers nothing). In the full-screen chat the time runs from when
+the box is on the screen: a question asked while another box is open
+waits its turn and then has all of its time. The API and editors (ACP)
+keep their clients' own limits. `oscar run` and `oscar rollback` wait
+until you answer, unless `approval_timeout` is set; with it set, a prompt
+that ran out is over: the run goes on, the next line you type goes to the
+next prompt, and the program ends without anyone pressing Enter. What you
+had typed at that prompt without pressing Enter is thrown away with it
+(and said: "What you had typed without Enter was discarded."), so half an
+answer cannot become the start of the next one.
 
 **Changing the mode in a conversation.** `/approvals [ask|auto|smart|never]
 [save]` (`!approvals` in chats) switches this session's mode at once: the

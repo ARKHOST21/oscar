@@ -44,6 +44,20 @@ fn a_wait_is_said_the_way_people_say_it() {
     }
 }
 
+#[test]
+fn an_expired_question_says_what_happens_instead_of_a_denial() {
+    let note = oscar_gateway::expired_question_note(Duration::from_secs(90));
+    assert_eq!(
+        note,
+        "⌛ Expired: no answer within 90 s, so Oscar goes on with its own choice and says \
+         what it assumed."
+    );
+    assert!(!note.contains("denied"));
+    assert!(
+        oscar_gateway::expired_question_note(Duration::from_secs(600)).contains("within 10 min,")
+    );
+}
+
 #[tokio::test]
 async fn a_prompt_says_how_long_there_is_to_answer() {
     let chat = Chat::default();
@@ -135,4 +149,101 @@ async fn an_answered_prompt_says_nothing_more() {
         !said.iter().any(|text| text.contains("No answer within")),
         "{said:#?}"
     );
+}
+
+/// A closed prompt: (room, message, the prompt's text, the note).
+type Closed = (String, String, String, String);
+
+/// A chat with buttons that keeps which prompts were closed, and how.
+#[derive(Clone, Default)]
+struct Buttons {
+    chat: Chat,
+    closed: Arc<Mutex<Vec<Closed>>>,
+}
+
+#[async_trait]
+impl Transport for Buttons {
+    async fn send(&self, room: &str, text: &str) -> Result<String, GatewayError> {
+        self.chat.send(room, text).await
+    }
+
+    fn has_buttons(&self) -> bool {
+        true
+    }
+
+    async fn close_choices(
+        &self,
+        room: &str,
+        event_id: &str,
+        text: &str,
+        note: &str,
+    ) -> Result<(), GatewayError> {
+        self.closed.lock().unwrap().push((
+            room.to_string(),
+            event_id.to_string(),
+            text.to_string(),
+            note.to_string(),
+        ));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_that_runs_out_is_closed_with_a_note_of_what_became_of_it() {
+    let chat = Buttons::default();
+    let approvals = Approvals::new(Arc::new(chat.clone()), Duration::from_secs(2));
+    let asked = tokio::time::timeout(
+        Duration::from_secs(20),
+        approvals.request("!r", "bash", "apt-get upgrade -y"),
+    )
+    .await
+    .expect("the wait ended");
+    assert!(matches!(&asked, Approval::Deny(why) if why == "approval timed out"));
+    for _ in 0..100 {
+        if !chat.closed.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let closed = chat.closed.lock().unwrap().clone();
+    assert_eq!(closed.len(), 1, "{closed:#?}");
+    let (room, message, text, note) = &closed[0];
+    // The prompt itself (the first message posted), with its own text.
+    assert_eq!((room.as_str(), message.as_str()), ("!r", "m1"));
+    assert_eq!(text, &chat.chat.said()[0]);
+    assert!(text.starts_with("Approval needed for bash:"), "{text}");
+    // Expired and denied, in the words of a pressed button's note.
+    assert_eq!(note, "⌛ Expired: no answer within 2 s, so it was denied.");
+    assert_eq!(note, &oscar_gateway::expired_note(Duration::from_secs(2)));
+    // The room still hears it in a message of its own.
+    assert!(
+        chat.chat
+            .said()
+            .iter()
+            .any(|said| said == "⌛ No answer within 2 s: bash was not run.")
+    );
+}
+
+#[tokio::test]
+async fn an_answered_prompt_is_not_closed_as_expired() {
+    let chat = Buttons::default();
+    let approvals = Approvals::new(Arc::new(chat.clone()), Duration::from_secs(2));
+    let asking = {
+        let approvals = approvals.clone();
+        tokio::spawn(async move { approvals.request("!r", "bash", "make test").await })
+    };
+    let mut access = oscar_gateway::Access::default();
+    access.allowed_users.insert("@yuri".into());
+    let mut target = None;
+    for _ in 0..100 {
+        target = approvals.pending_for_room("!r");
+        if target.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    approvals.resolve(&access, "!r", "@yuri", &target.expect("it waits"), false);
+    assert!(matches!(asking.await.unwrap(), Approval::Deny(_)));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(chat.closed.lock().unwrap().is_empty());
 }

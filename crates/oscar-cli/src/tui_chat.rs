@@ -187,8 +187,12 @@ async fn edit_draft(
 /// user typed for Oscar to do instead (`i`).
 type Answer = (oscar_gateway::Choice, Option<String>);
 
+/// Told when an approval box is put on the screen: its time to be answered
+/// starts then, not when it was asked (it may have waited behind another).
+type Shown = tokio::sync::oneshot::Sender<()>;
+
 enum UiRequest {
-    Ask(ApprovalView, tokio::sync::oneshot::Sender<Answer>),
+    Ask(ApprovalView, tokio::sync::oneshot::Sender<Answer>, Shown),
     Notice(String),
     /// Questions from `clarify`; `None` back means dismissed.
     Clarify(
@@ -325,6 +329,28 @@ struct TuiApprover {
     /// joins the turn as the user's message); `None` for a background
     /// prompt, whose denial carries the instruction itself.
     steer: Option<oscar_core::TurnControl>,
+    /// How long a box may stay unanswered once it is on the screen; then
+    /// the call is refused. `None`: as long as it takes.
+    timeout: Option<std::time::Duration>,
+}
+
+/// `answer`, waiting at most `limit` from the moment `shown` fires (the
+/// box is on the screen). `None`: it was shown and nobody answered in
+/// time. While the box waits behind another one there is no limit: that
+/// wait is not the user's time to answer this one.
+async fn answered_within<T>(
+    limit: std::time::Duration,
+    shown: tokio::sync::oneshot::Receiver<()>,
+    answer: tokio::sync::oneshot::Receiver<T>,
+) -> Option<Result<T, tokio::sync::oneshot::error::RecvError>> {
+    tokio::pin!(answer);
+    tokio::select! {
+        biased;
+        got = &mut answer => return Some(got),
+        // Shown, or dropped with the request (then `answer` ends at once).
+        _ = shown => {}
+    }
+    tokio::time::timeout(limit, answer).await.ok()
 }
 
 impl TuiApprover {
@@ -392,13 +418,31 @@ impl Approver for TuiApprover {
                     session_scope: oscar_approval::SessionAllows::scope(prompt),
                     always: always.as_deref().map(visible_inline),
                 };
-                if self.tx.send(UiRequest::Ask(view, reply)).is_err() {
+                let (shown, on_screen) = tokio::sync::oneshot::channel();
+                if self.tx.send(UiRequest::Ask(view, reply, shown)).is_err() {
                     return Decision::Deny("no terminal to ask".into());
                 }
-                match answer.await {
-                    Ok((oscar_gateway::Choice::Deny, Some(text))) => self.deny_with(&text),
-                    Ok((choice, _)) => self.decide(prompt, choice, always),
-                    Err(_) => Decision::Deny("not approved in terminal".into()),
+                // The time to answer runs from when the box is shown: one
+                // asked while another is open keeps all of its time.
+                let answered = match self.timeout {
+                    Some(limit) => answered_within(limit, on_screen, answer).await,
+                    None => Some(answer.await),
+                };
+                match answered {
+                    Some(Ok((oscar_gateway::Choice::Deny, Some(text)))) => self.deny_with(&text),
+                    Some(Ok((choice, _))) => self.decide(prompt, choice, always),
+                    Some(Err(_)) => Decision::Deny("not approved in terminal".into()),
+                    // Dropping `answer` closes the box (the screen sees
+                    // its reply channel closed) and opens the next one.
+                    None => {
+                        let _ = self
+                            .tx
+                            .send(UiRequest::Notice(crate::approvals::expired_line(
+                                self.timeout.unwrap_or_default(),
+                                &prompt.tool,
+                            )));
+                        Decision::Deny("approval timed out".into())
+                    }
                 }
             }
         }
@@ -565,8 +609,8 @@ impl Chat<'_> {
 
     /// An approver for `session` (a background prompt's own), asking on
     /// this screen with the same mode: the rules and (in smart mode) the
-    /// reviewer first, as everywhere; `approval_timeout` bounds the wait
-    /// for the box.
+    /// reviewer first, as everywhere; `approval_timeout` bounds how long
+    /// the box may stay unanswered, counted from when it is shown.
     fn approver_for(
         &self,
         session: &str,
@@ -594,6 +638,10 @@ impl Chat<'_> {
             label,
             rules: crate::approvals::RuleBook::shared(&self.cfg.home),
             steer: steer.then(|| self.control.clone()),
+            // The box keeps the time itself, from when it is shown (the
+            // guard's own limit would run from when it was asked, and a
+            // box waiting behind another would lose that wait).
+            timeout: Some(crate::approvals::terminal_wait(&self.cfg.home)),
         });
         let ui = self.ui.clone();
         crate::approvals::Guard::new(self.cfg, inner, self.approve.get(), session)
@@ -602,7 +650,6 @@ impl Chat<'_> {
             .with_notice(Arc::new(move |text: &str| {
                 let _ = ui.send(UiRequest::Notice(text.to_string()));
             }))
-            .with_timeout(Some(crate::approvals::terminal_wait(&self.cfg.home)))
             .arc()
     }
 
@@ -946,7 +993,7 @@ fn tui_mode(mode: oscar_core::BusyMode) -> oscar_tui::BusyMode {
 /// time.
 #[derive(Default)]
 struct Waiting {
-    asks: std::collections::VecDeque<(ApprovalView, ApprovalReply)>,
+    asks: std::collections::VecDeque<(ApprovalView, ApprovalReply, Shown)>,
     clarify: std::collections::VecDeque<(Vec<oscar_tui::ClarifyQuestion>, ClarifyReply)>,
 }
 
@@ -1071,6 +1118,11 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     // the notes come after it, or the redraw would wipe them.
     chat.redraw(&mut app);
     if let Some(note) = crate::model_switch::auto_note(&cfg.settings) {
+        app.notice(&note);
+    }
+    // Claude Code signing in with a key from the environment, not the
+    // subscription: said once, so nobody is billed by surprise.
+    if let Some(note) = crate::claude_code_notes::attended_note(&cfg.settings) {
         app.notice(&note);
     }
     if let Some(note) = crate::hangup::notice(cfg, &chat.session, fresh) {
@@ -1661,7 +1713,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
             _ = work_tick.tick() => {
                 // An approval nobody answered in time was refused (the
                 // notice says so): its box closes, the next one opens.
-                waiting.asks.retain(|(_, reply)| !reply.is_closed());
+                waiting.asks.retain(|(_, reply, _)| !reply.is_closed());
                 if pending.as_ref().is_some_and(|reply| reply.is_closed()) {
                     pending = None;
                     app.approval = None;
@@ -1697,13 +1749,12 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                 app.status.repeating = chat.repeats.badge();
             }
             Some(request) = ui_rx.recv() => match request {
-                UiRequest::Ask(view, reply) => {
+                UiRequest::Ask(view, reply, shown) => {
                     signal(&chat, &app, crate::chat_prefs::Event::Waiting, &format!("Oscar asks to run {}", view.tool));
                     if app.approval.is_some() || app.clarify.is_some() || app.secret.is_some() {
-                        waiting.asks.push_back((view, reply));
+                        waiting.asks.push_back((view, reply, shown));
                     } else {
-                        app.ask(view);
-                        pending = Some(reply);
+                        show_approval(&mut app, &mut pending, view, reply, shown);
                     }
                 }
                 UiRequest::Quick(output, ok) => {
@@ -2078,7 +2129,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     }
     chat.bg.stop_all();
     chat.voice.stop_all();
-    for (_, reply) in waiting.asks.drain(..) {
+    for (_, reply, _) in waiting.asks.drain(..) {
         let _ = reply.send((oscar_gateway::Choice::Deny, None));
     }
     for (_, reply) in waiting.clarify.drain(..) {
@@ -2146,6 +2197,20 @@ impl Refs {
     }
 }
 
+/// Put an approval box on the screen. Its time to be answered runs from
+/// now: whoever asked is told it is shown (see `answered_within`).
+fn show_approval(
+    app: &mut App,
+    pending: &mut Option<ApprovalReply>,
+    view: ApprovalView,
+    reply: ApprovalReply,
+    shown: Shown,
+) {
+    app.ask(view);
+    *pending = Some(reply);
+    let _ = shown.send(());
+}
+
 /// The next modal waiting for the screen, once one was answered.
 fn next_modal(
     app: &mut App,
@@ -2156,9 +2221,8 @@ fn next_modal(
     if app.approval.is_some() || app.clarify.is_some() || app.secret.is_some() {
         return;
     }
-    if let Some((view, reply)) = waiting.asks.pop_front() {
-        app.ask(view);
-        *pending = Some(reply);
+    if let Some((view, reply, shown)) = waiting.asks.pop_front() {
+        show_approval(app, pending, view, reply, shown);
     } else if let Some((questions, reply)) = waiting.clarify.pop_front() {
         app.ask_questions(questions);
         *pending_clarify = Some(reply);
@@ -2659,6 +2723,11 @@ async fn switch_model(
         saved.as_ref(),
         "for this chat",
     ));
+    // Onto Claude Code: how it signs in (a key, not the subscription), as
+    // a chat that starts on it says.
+    if let Some(note) = crate::claude_code_notes::switch_note(&current, &switch.settings) {
+        app.notice(&note);
+    }
 }
 
 fn command(
@@ -4090,6 +4159,7 @@ mod tests {
             label: None,
             rules: crate::approvals::RuleBook::shared(&dir),
             steer: None,
+            timeout: None,
         };
 
         // Ordinary ask-tier: auto-approved, audited, a notice for the screen.
@@ -4107,7 +4177,7 @@ mod tests {
         // Dangerous: the modal is asked; a "no" denies and nothing is audited.
         let ask = tokio::spawn(async move { approver.ask(&prompt("rm -rf build", true)).await });
         match rx.recv().await {
-            Some(UiRequest::Ask(view, reply)) => {
+            Some(UiRequest::Ask(view, reply, _shown)) => {
                 assert_eq!(view.detail, "rm -rf build");
                 reply.send((oscar_gateway::Choice::Deny, None)).unwrap();
             }
@@ -4136,10 +4206,11 @@ mod tests {
             label: Some("bg #1".into()),
             rules: crate::approvals::RuleBook::shared(&dir),
             steer: Some(oscar_core::TurnControl::new()),
+            timeout: None,
         };
         let ask = tokio::spawn(async move { approver.ask(&prompt("rm -rf build", false)).await });
         match rx.recv().await {
-            Some(UiRequest::Ask(_, reply)) => reply
+            Some(UiRequest::Ask(_, reply, _shown)) => reply
                 .send((
                     oscar_gateway::Choice::Deny,
                     Some("clean with cargo clean instead".into()),
@@ -4154,5 +4225,148 @@ mod tests {
             other => panic!("denied, not {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two approvals asked at once: one box at a time. The second waits
+    /// behind the first, and its time to be answered starts when it is
+    /// shown: the first one's whole limit passing does not use it up, and
+    /// its refusal comes a full limit after it reached the screen.
+    #[tokio::test]
+    async fn a_queued_approval_keeps_its_whole_time_once_it_is_shown() {
+        use std::time::{Duration, Instant};
+        const LIMIT: Duration = Duration::from_secs(4);
+        let dir = oscar_testkit::TempPath::new("tui-queued", "dir");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let approver = Arc::new(TuiApprover {
+            allows: Arc::default(),
+            mode: crate::live::LiveMode::new(ApproveMode::Ask),
+            audit: dir.join("approvals.jsonl"),
+            session: "s".into(),
+            tx,
+            label: None,
+            rules: crate::approvals::RuleBook::shared(&dir),
+            steer: None,
+            timeout: Some(LIMIT),
+        });
+        let asked = Instant::now();
+        let ask = |detail: &'static str| {
+            let approver = approver.clone();
+            tokio::spawn(async move { approver.ask(&prompt(detail, false)).await })
+        };
+        let first = ask("touch first.txt");
+        // The screen, as `run` drives it: the first box opens, the second
+        // waits for it.
+        let mut app = App::new(Status::default(), Completer::default());
+        let mut waiting = Waiting::default();
+        let (mut pending, mut pending_clarify) = (None, None);
+        let mut take =
+            |app: &mut App, waiting: &mut Waiting, pending: &mut Option<_>| match rx.try_recv() {
+                Ok(UiRequest::Ask(view, reply, shown)) => {
+                    if app.approval.is_some() {
+                        waiting.asks.push_back((view, reply, shown));
+                    } else {
+                        show_approval(app, pending, view, reply, shown);
+                    }
+                    None
+                }
+                Ok(UiRequest::Notice(text)) => Some(text),
+                Ok(_) => panic!("only approvals and notices are expected"),
+                Err(_) => None,
+            };
+        while app.approval.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            take(&mut app, &mut waiting, &mut pending);
+        }
+        assert_eq!(app.approval.as_ref().unwrap().detail, "touch first.txt");
+        let second = ask("touch second.txt");
+        while waiting.asks.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            take(&mut app, &mut waiting, &mut pending);
+        }
+
+        // Nobody answers the first: it runs out after its limit, and says so.
+        assert_eq!(
+            first.await.unwrap(),
+            Decision::Deny("approval timed out".into())
+        );
+        assert!(asked.elapsed() >= LIMIT - Duration::from_millis(100));
+        // The second was asked as long ago, but never shown: it still
+        // waits, with all of its time ahead.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !second.is_finished(),
+            "a box behind another must not run out before it is shown"
+        );
+        let mut notices = Vec::new();
+        notices.extend(take(&mut app, &mut waiting, &mut pending));
+        // The screen's tick: the answered-or-expired box closes, the next
+        // one opens (what `run` does on `work_tick`).
+        waiting.asks.retain(|(_, reply, _)| !reply.is_closed());
+        assert!(pending.as_ref().is_some_and(|reply| reply.is_closed()));
+        pending = None;
+        app.approval = None;
+        next_modal(&mut app, &mut waiting, &mut pending, &mut pending_clarify);
+        let shown = Instant::now();
+        assert_eq!(
+            app.approval.as_ref().map(|view| view.detail.as_str()),
+            Some("touch second.txt"),
+            "the second box is on the screen now"
+        );
+
+        // Its limit runs from here.
+        tokio::time::sleep(LIMIT / 4).await;
+        assert!(!second.is_finished(), "most of its time is left");
+        assert_eq!(
+            second.await.unwrap(),
+            Decision::Deny("approval timed out".into())
+        );
+        assert!(
+            shown.elapsed() >= LIMIT - Duration::from_millis(100),
+            "refused {:?} after it was shown, not a full {LIMIT:?}",
+            shown.elapsed()
+        );
+        while let Some(text) = take(&mut app, &mut waiting, &mut pending) {
+            notices.push(text);
+        }
+        assert_eq!(
+            notices,
+            vec!["⌛ No answer within 4 s: bash was not run."; 2],
+            "each refusal is said once"
+        );
+        assert!(pending.as_ref().is_some_and(|reply| reply.is_closed()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A box answered in time is answered, with or without a limit, and a
+    /// box whose asker went away closes without waiting for any limit.
+    #[tokio::test]
+    async fn an_answer_in_time_counts_and_a_dropped_box_ends_at_once() {
+        use std::time::Duration;
+        let limit = Duration::from_secs(30);
+        // Answered before it was even shown (the box was skipped).
+        let (reply, answer) = tokio::sync::oneshot::channel::<u8>();
+        let (_shown, on_screen) = tokio::sync::oneshot::channel();
+        reply.send(7).unwrap();
+        assert_eq!(answered_within(limit, on_screen, answer).await, Some(Ok(7)));
+        // Shown, then answered.
+        let (reply, answer) = tokio::sync::oneshot::channel::<u8>();
+        let (shown, on_screen) = tokio::sync::oneshot::channel();
+        shown.send(()).unwrap();
+        let waiting = tokio::spawn(answered_within(limit, on_screen, answer));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        reply.send(9).unwrap();
+        assert_eq!(waiting.await.unwrap(), Some(Ok(9)));
+        // The screen dropped the request (the chat is closing): over at
+        // once, as "not answered" rather than "ran out".
+        let (reply, answer) = tokio::sync::oneshot::channel::<u8>();
+        let (shown, on_screen) = tokio::sync::oneshot::channel();
+        drop((reply, shown));
+        let got = tokio::time::timeout(
+            Duration::from_secs(5),
+            answered_within(limit, on_screen, answer),
+        )
+        .await
+        .expect("no waiting for the limit");
+        assert!(matches!(got, Some(Err(_))), "{got:?}");
     }
 }

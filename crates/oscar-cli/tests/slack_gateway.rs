@@ -6,7 +6,7 @@ mod fake_slack;
 
 mod chat_support;
 
-use chat_support::{Proc, echo_model, fresh_dir, spawn, two_writes_model};
+use chat_support::{Proc, clarify_model, echo_model, fresh_dir, spawn, two_writes_model};
 use fake_slack::{BOT_USER, FakeSlack, Posted};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -391,34 +391,253 @@ fn jobs_model() -> String {
     })
 }
 
+/// `oscar gateway serve` (it runs the scheduler) on the fake Slack, with
+/// the jobs model; `allowed` may talk.
+fn start_jobs(fake: &FakeSlack, dir: &Path, allowed: &str, extra: &[(&'static str, &str)]) -> Proc {
+    let mut vars = env(fake);
+    vars.push(("SLACK_ALLOWED_USERS", allowed.to_string()));
+    vars.push(("SLACK_FREE_RESPONSE_CHANNELS", FREE.to_string()));
+    vars.push(("OSCAR_APPROVE", "auto".to_string()));
+    for (k, v) in extra {
+        vars.push((k, v.to_string()));
+    }
+    let gw = spawn(dir, &jobs_model(), &vars, &["gateway", "serve"]);
+    fake.wait_until("the gateway taken in", WAIT, &|| gw.log(), |_| {
+        gw.log().contains("cron: scheduler on")
+    });
+    gw
+}
+
+/// Until `n` Slack sessions are taken in, over every start in this folder.
+fn sessions(fake: &FakeSlack, gw: &Proc, n: usize) {
+    fake.wait_until("the Slack session", WAIT, &|| gw.log(), |_| {
+        gw.log().matches("slack: connected as oscar").count() >= n
+    });
+}
+
+const QUOTE: &str = "replying to the result of the scheduled job";
+
+/// A job's result posted at the top of `channel`, scheduled from there by
+/// `user`.
+fn a_result(fake: &FakeSlack, gw: &Proc, channel: &str, user: &str) -> Posted {
+    fake.message(channel, user, "schedule it", None);
+    wait_posted(fake, gw, "the job's result", |p| {
+        p.channel == channel && p.thread_ts.is_none() && p.text.contains("job says hi")
+    })
+}
+
+/// Every echo posted in the thread under `root` so far.
+fn echoes(fake: &FakeSlack, channel: &str, root: &str) -> Vec<String> {
+    fake.posted_in(channel, Some(root))
+        .into_iter()
+        .map(|p| p.text)
+        .filter(|t| t.starts_with("echo:"))
+        .collect()
+}
+
 #[test]
-fn a_reply_under_a_result_quotes_it_once() {
+fn a_result_is_quoted_once_per_conversation_even_after_a_restart() {
     let fake = FakeSlack::start(BOT, APP);
     let dir = fresh_dir("sl-job-reply");
-    let mut vars = env(&fake);
-    vars.push(("SLACK_ALLOWED_USERS", YURI.to_string()));
-    vars.push(("OSCAR_APPROVE", "auto".to_string()));
-    let gw = spawn(&dir, &jobs_model(), &vars, &["gateway", "serve"]);
-    fake.wait_until("the session taken in", WAIT, &|| gw.log(), |_| {
-        gw.log().contains("slack: connected as oscar") && gw.log().contains("cron: scheduler on")
-    });
-    fake.message(DM, YURI, "schedule it", None);
-    let result = wait_posted(&fake, &gw, "the job's result", |p| {
-        p.channel == DM && p.thread_ts.is_none() && p.text.contains("job says hi")
-    });
-    // The first reply in the thread under it carries the result ...
-    let first = ask(&fake, &gw, DM, Some(&result.ts), YURI, "why so?");
+    let queue = [("OSCAR_BUSY_INPUT_MODE", "queue")];
+    let mut gw = start_jobs(&fake, &dir, YURI, &queue);
+    sessions(&fake, &gw, 1);
+    let result = a_result(&fake, &gw, DM, YURI);
+    let root = result.ts.as_str();
+
+    // The first message in the thread under it carries the result.
+    let first = ask(&fake, &gw, DM, Some(root), YURI, "why so?");
     assert!(
-        first.contains("replying to the result of the scheduled job")
-            && first.contains("job says hi")
-            && first.contains("why so?"),
+        first.contains(QUOTE) && first.contains("job says hi") && first.contains("why so?"),
         "{first}"
     );
-    // ... the next one in the same thread does not again.
-    let second = ask(&fake, &gw, DM, Some(&result.ts), YURI, "and then?");
-    assert!(second.contains("and then?"), "{second}");
-    assert!(
-        !second.contains("replying to the result"),
-        "quoted only once: {second}"
+    // Two quick ones after it: neither carries it again.
+    fake.message(DM, YURI, "one more", Some(root));
+    fake.message(DM, YURI, "and another", Some(root));
+    fake.wait_until("both answered", WAIT, &|| gw.log(), |f| {
+        let all = echoes(f, DM, root).join("\n");
+        all.contains("one more") && all.contains("and another")
+    });
+    let all = echoes(&fake, DM, root);
+    assert_eq!(
+        all.iter().filter(|t| t.contains(QUOTE)).count(),
+        1,
+        "quoted once: {all:#?}"
     );
+
+    // After a restart the conversation has history: not quoted again.
+    gw.stop();
+    let gw = start_jobs(&fake, &dir, YURI, &queue);
+    sessions(&fake, &gw, 2);
+    let later = ask(&fake, &gw, DM, Some(root), YURI, "still about that");
+    assert!(later.contains("still about that"), "{later}");
+    assert!(!later.contains(QUOTE), "not again after a restart: {later}");
+}
+
+#[test]
+fn each_person_gets_the_result_once_and_a_command_does_not_use_it_up() {
+    let fake = FakeSlack::start(BOT, APP);
+    let dir = fresh_dir("sl-job-people");
+    let gw = start_jobs(&fake, &dir, "U5,U8", &[]);
+    sessions(&fake, &gw, 1);
+    let result = a_result(&fake, &gw, FREE, YURI);
+    let root = result.ts.as_str();
+    let under = |user: &str, text: &str| {
+        fake.message_with(
+            FREE,
+            user,
+            text,
+            Some(root),
+            serde_json::json!({"parent_user_id": BOT_USER}),
+        );
+    };
+    // A command first: answered, and the result still comes with the
+    // first real message.
+    let before = fake.posted_in(FREE, Some(root)).len();
+    under(YURI, "!status");
+    fake.wait_until("the status", WAIT, &|| gw.log(), |f| {
+        f.posted_in(FREE, Some(root)).len() > before
+    });
+    under(YURI, "why so?");
+    fake.wait_until("Yuri's answer", WAIT, &|| gw.log(), |f| {
+        echoes(f, FREE, root).iter().any(|t| t.contains("why so?"))
+    });
+    let yuri = echoes(&fake, FREE, root).join("\n");
+    assert!(yuri.contains(QUOTE), "{yuri}");
+    // Someone else in the same thread has a conversation of their own:
+    // their first message carries it too.
+    under("U8", "me too?");
+    fake.wait_until("U8's answer", WAIT, &|| gw.log(), |f| {
+        echoes(f, FREE, root).iter().any(|t| t.contains("me too?"))
+    });
+    let theirs = echoes(&fake, FREE, root)
+        .into_iter()
+        .find(|t| t.contains("me too?"))
+        .unwrap();
+    assert!(theirs.contains(QUOTE), "{theirs}");
+    // Yuri's next one does not.
+    under(YURI, "and then?");
+    fake.wait_until("Yuri's next answer", WAIT, &|| gw.log(), |f| {
+        echoes(f, FREE, root)
+            .iter()
+            .any(|t| t.contains("and then?"))
+    });
+    let next = echoes(&fake, FREE, root)
+        .into_iter()
+        .find(|t| t.contains("and then?"))
+        .unwrap();
+    assert!(!next.contains(QUOTE), "{next}");
+}
+
+/// The pairing code in a reply (`ABCD-EFGH`).
+fn code_in(reply: &str) -> String {
+    let at = reply.find("pairing code: ").expect(reply) + "pairing code: ".len();
+    reply[at..at + 9].to_string()
+}
+
+#[test]
+fn someone_approved_by_pairing_while_running_is_named_at_once() {
+    let fake = FakeSlack::start(BOT, APP);
+    let dir = fresh_dir("sl-pairing-names");
+    let gw = start(&fake, &dir, &echo_model(), &[("SLACK_PAIRING", "on")]);
+    let reply = ask(&fake, &gw, "D8", None, "U8", "hi");
+    let code = code_in(&reply);
+    assert!(
+        !fake.lookups().iter().any(|u| u == "U8"),
+        "a stranger: no lookup"
+    );
+    let approved = ask(&fake, &gw, DM, None, YURI, &format!("!pair {code}"));
+    assert!(approved.contains("Approved U8"), "{approved}");
+    // In a channel the name goes with the message.
+    assert_eq!(
+        ask(&fake, &gw, FREE, None, "U8", "hello all"),
+        "echo: [name-U8|U8] hello all"
+    );
+    let (ok, _, err) = chat_support::run(&dir, &env(&fake), &["pairing", "revoke", "U8"]);
+    assert!(ok, "{err}");
+    let again = ask(&fake, &gw, "D8", None, "U8", "still there?");
+    assert!(again.contains("pairing code"), "{again}");
+}
+
+/// A prompt nobody answers: when its time is up the buttons are gone and
+/// the prompt says it expired and was denied; a late press on what a
+/// client still shows approves nothing.
+#[test]
+fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
+    let fake = FakeSlack::start(BOT, APP);
+    let dir = fresh_dir("sl-expired");
+    let gw = start(
+        &fake,
+        &dir,
+        &two_writes_model(),
+        &[("OSCAR_APPROVAL_TIMEOUT", "5")],
+    );
+    let note = "⌛ Expired: no answer within 5 s, so it was denied.";
+    fake.message(DM, YURI, "write two files", None);
+    let prompt = wait_posted(&fake, &gw, "approval prompt", |p| {
+        p.text.contains("Approval needed for write_file") && !p.buttons().is_empty()
+    });
+    let allow = prompt.buttons()[0].1.clone();
+
+    // Nobody answers: the prompt itself changes.
+    let expired = wait_posted(&fake, &gw, "the prompt marked as expired", |p| {
+        p.ts == prompt.ts && p.buttons().is_empty()
+    });
+    assert_eq!(expired.text, format!("{}\n\n{note}", prompt.text));
+
+    // A client that still shows the old buttons: only the presser hears
+    // that it is over, and nothing is approved by it.
+    fake.press(YURI, &prompt, &allow);
+    fake.wait_until("late press answered", WAIT, &|| gw.log(), |f| {
+        !f.ephemeral().is_empty()
+    });
+    let late = fake.ephemeral().remove(0);
+    assert_eq!(late["user"], YURI);
+    assert!(
+        late["text"].as_str().unwrap().contains("no longer waiting"),
+        "{late}"
+    );
+
+    // The turn goes on (the second prompt runs out the same way) and ends;
+    // nothing was written.
+    wait_posted(&fake, &gw, "final reply", |p| p.text == "done");
+    assert!(!dir.join("ws/a.txt").exists() && !dir.join("ws/b.txt").exists());
+    let prompts: Vec<Posted> = fake
+        .posted()
+        .into_iter()
+        .filter(|p| p.text.contains("Approval needed"))
+        .collect();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    for p in &prompts {
+        assert!(p.buttons().is_empty() && p.text.ends_with(note), "{p:?}");
+    }
+}
+
+/// A question nobody answers: when its time is up its buttons go and it
+/// says Oscar goes on with its own choice; the turn goes on, told nobody
+/// answered.
+#[test]
+fn a_question_nobody_answered_loses_its_buttons_and_says_so() {
+    let fake = FakeSlack::start(BOT, APP);
+    let dir = fresh_dir("sl-question-expired");
+    let gw = start(
+        &fake,
+        &dir,
+        &clarify_model(),
+        &[("OSCAR_CLARIFY_TIMEOUT", "3")],
+    );
+    let note = "⌛ Expired: no answer within 3 s, so Oscar goes on with its own choice and says \
+                what it assumed.";
+    fake.message(DM, YURI, "deploy it", None);
+    let question = wait_posted(&fake, &gw, "the question", |p| {
+        p.text.contains("Deploy where?") && !p.buttons().is_empty()
+    });
+    let expired = wait_posted(&fake, &gw, "the question marked as expired", |p| {
+        p.ts == question.ts && p.buttons().is_empty()
+    });
+    assert_eq!(expired.text, format!("{}\n\n{note}", question.text));
+    assert!(!expired.text.contains("denied"));
+    wait_posted(&fake, &gw, "the turn's answer", |p| {
+        p.text == "answer: - (timed_out)"
+    });
 }

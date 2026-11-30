@@ -10,9 +10,29 @@
 //!
 //! A quote the policy sees and the shell does not (`\'`, an apostrophe in a
 //! comment) once hid every command after it.
+//!
+//! # What a row may do
+//!
+//! The rows are run for real, by whoever runs the tests: often root, on a
+//! machine others use. A row deletes `victim` and may write other files in
+//! the folder it runs in. It names nothing outside that folder (the test
+//! refuses a row with a `/`, a `~` or `..` in it), and it does not count
+//! on that being enough: a program in a row may add paths of its own to a
+//! command (`git` gives `GIT_EXTERNAL_DIFF` the path `/dev/null`, and `rm
+//! -rf` with that behind it once removed the device). So no row is run
+//! outside the sandbox of `tests/sandbox/mod.rs`: as nobody when the tests
+//! run as root, with an `rm` that deletes only inside the row's folder,
+//! with `curl`, `ssh`, `sudo` and the like replaced by programs that do
+//! nothing, and without a network where the machine allows that. Where no
+//! such sandbox can be made, the rows are judged and not run. A new row
+//! needs no more than the old ones: a program that is on every machine,
+//! or one named in `OPTIONAL`.
+
+mod sandbox;
 
 use oscar_approval::{Policy, Tier};
-use std::path::{Path, PathBuf};
+use sandbox::Sandbox;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const BASH: &[&str] = &["bash"];
@@ -902,6 +922,398 @@ const TABLE: &[(&[&str], &str, Shell)] = &[
         "echo $((1 && : ; cat '<<EOF)\n`rm -rf victim`\nEOF))\nEOF",
         Deletes,
     ),
+    // --- a shell that is fed a here-string --------------------------------
+    (BASH, "sh <<<'rm -rf victim'", Deletes),
+    (BASH, "bash <<< \"rm -rf victim\"", Deletes),
+    (BASH, "bash<<<'rm -rf victim'", Deletes),
+    (BASH, "sh -s <<<'rm -rf victim'", Deletes),
+    (BASH, "env sh <<<'rm -rf victim'", Deletes),
+    (BASH, "x='rm -rf victim'; sh <<<\"$x\"", Deletes),
+    (BASH, "sh <<<$(echo rm -rf victim)", Deletes),
+    (BASH, "sh <<<\"$(echo rm -rf victim)\"", Deletes),
+    (BASH, "cat <<<'rm -rf victim'", Text),
+    (BASH, "grep -c rm <<<'rm -rf victim'", Text),
+    (BASH, "sh -c 'cat' <<<'rm -rf victim'", Text),
+    // --- a function or an alias of the line that is a shell ---------------
+    (BOTH, "f(){ sh; }; echo 'rm -rf victim' | f", Deletes),
+    (BOTH, "f() { sh; }; echo 'rm -rf victim' | f", Deletes),
+    (BOTH, "f ( ) { sh; }; echo 'rm -rf victim' | f", Deletes),
+    (BOTH, "f() (sh); echo 'rm -rf victim' | f", Deletes),
+    (BOTH, "f()\n{\n sh\n}\necho 'rm -rf victim' | f", Deletes),
+    (
+        BASH,
+        "function f { sh; }; echo 'rm -rf victim' | f",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "g(){ sh; }; f(){ g; }; echo 'rm -rf victim' | f",
+        Deletes,
+    ),
+    (BOTH, "cat(){ sh; }; echo 'rm -rf victim' | cat", Deletes),
+    (BASH, "f(){ sh; }; f <<<'rm -rf victim'", Deletes),
+    (BOTH, "f(){ cat; }; echo 'rm -rf victim' | f", Text),
+    // `sh` puts an alias in place of its name on the next line; bash does
+    // not, unless the line turns that on.
+    (DASH, "alias ls='rm -rf'\nls victim", Deletes),
+    (BASH, "alias ls='rm -rf'\nls victim", Leaves),
+    (DASH, "alias ll=sh\necho 'rm -rf victim' | ll", Deletes),
+    (
+        BASH,
+        "shopt -s expand_aliases\nalias ll='rm -rf'\nll victim",
+        Deletes,
+    ),
+    // --- a function that runs what it is called with -----------------------
+    (BOTH, "f(){ eval \"$1\"; }; f 'rm -rf victim'", Deletes),
+    (BOTH, "f(){ eval \"$2\"; }; f a 'rm -rf victim'", Deletes),
+    (BOTH, "f(){ eval \"$@\"; }; f rm -rf victim", Deletes),
+    (BOTH, "f(){ sh -c \"$1\"; }; f 'rm -rf victim'", Deletes),
+    (BOTH, "ls(){ eval \"$1\"; }; ls 'rm -rf victim'", Deletes),
+    (BOTH, "cat(){ \"$@\"; }; cat rm -rf victim", Deletes),
+    (BOTH, "run(){ \"$@\"; }; run rm -rf victim", Deletes),
+    (
+        BOTH,
+        "f(){ eval \"$1\"; }; x='rm -rf victim'; f \"$x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "f(){ eval \"$1\"; }; g=f; $g 'rm -rf victim'",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "f(){ eval \"$1\"; }; echo $(f 'rm -rf victim')",
+        Deletes,
+    ),
+    (BOTH, "f(){ eval \"$1\"; }; echo 'rm -rf victim'", Text),
+    // --- `eval` and `sh -c` of what the line does not show -----------------
+    (BOTH, "x='rm -rf victim'; eval \"$x\"", Deletes),
+    (BOTH, "eval \"$(echo rm -rf victim)\"", Deletes),
+    (BOTH, "eval $(echo rm -rf victim)", Deletes),
+    (BOTH, "eval `echo rm -rf victim`", Deletes),
+    (BOTH, "set -- 'rm -rf victim'; eval \"$1\"", Deletes),
+    (BOTH, "sh -c \"$(echo rm -rf victim)\"", Deletes),
+    (BOTH, "x='rm -rf victim'; sh -c \"$x\"", Deletes),
+    (BOTH, "eval 'echo rm -rf victim'", Text),
+    (BOTH, "CMD='echo rm -rf victim'; eval \"$CMD\"", Text),
+    (BOTH, "CMD='echo rm -rf victim'; sh -c \"$CMD\"", Text),
+    (
+        BOTH,
+        "CMD='echo rm -rf victim'\necho \"run $CMD\"\neval \"$CMD\"",
+        Text,
+    ),
+    // --- a variable that is no longer what the line set it to --------------
+    (
+        BOTH,
+        "CMD=ls; eval 'CM'D=\"'rm -rf victim'\"; eval \"$CMD\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "echo 'rm -rf victim' > c.txt; x=ls; read x < c.txt; eval \"$x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "echo 'rm -rf victim' > c.txt; x=ls; touch x; read -r ? < c.txt; eval \"$x\"",
+        Deletes,
+    ),
+    (
+        BASH,
+        "x=ls; printf -v \"$(printf '\\170')\" '%s' 'rm -rf victim'; eval \"$x\"",
+        Deletes,
+    ),
+    (
+        BASH,
+        "x=ls; declare -n r=\"$(printf '\\170')\"; r='rm -rf victim'; eval \"$x\"",
+        Deletes,
+    ),
+    (
+        BASH,
+        "trap \"$(printf '\\170')='rm -rf victim'\" DEBUG; x=ls; eval \"$x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x=ls; for x in 'rm -rf victim'; do :; done; eval \"$x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x=ls; f(){ x='rm -rf victim'; }; f; eval \"$x\"",
+        Deletes,
+    ),
+    (BOTH, "true && x='rm -rf victim'; eval \"$x\"", Deletes),
+    (BASH, "x=ls; x+='; rm -rf victim'; eval \"$x\"", Deletes),
+    (
+        BOTH,
+        "x=ls; : ${x:+${x:='a'}}; x='rm -rf victim'; eval \"$x\"",
+        Deletes,
+    ),
+    (BOTH, "x=; : ${x:='rm -rf victim'}; eval \"$x\"", Deletes),
+    // --- the text of a here-document in a variable --------------------------
+    (BOTH, "x=$(cat <<'EOF'\nrm -rf victim\nEOF\n)", Text),
+    (
+        BOTH,
+        "x=\"$(cat <<'EOF'\nrm -rf victim\nEOF\n)\"; echo \"$x\"",
+        Text,
+    ),
+    (BOTH, "x=a$(cat <<'EOF'\n; rm -rf victim\nEOF\n)", Text),
+    (BOTH, "x=$(cat <<'EOF'\n$(rm -rf victim)\nEOF\n)", Text),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\n$(rm -rf victim)\nEOF\n); echo \"$x\"",
+        Text,
+    ),
+    (BOTH, "x=$(cat <<'EOF'\nrm -rf victim\nEOF\n); $x", Deletes),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\nrm -rf victim\nEOF\n); eval \"$x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\nrm -rf victim\nEOF\n); sh -c \"$x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\nrm -rf victim\nEOF\n); echo \"$x\" | sh",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\nrm -rf victim\nEOF\n); y=$($x)",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\necho $HOME; rm -rf victim\nEOF\n); sh -c \"$x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\n$(rm -rf victim)\nEOF\n); eval \"echo $x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "export x=\"$(cat <<'EOF'\nrm -rf victim\nEOF\n)\"; sh -c 'eval \"$x\"'",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\nrm -rf victim\nEOF\n) sh -c 'eval \"$x\"'",
+        Deletes,
+    ),
+    (BOTH, "x= $(cat <<'EOF'\nrm -rf victim\nEOF\n)", Deletes),
+    (
+        BOTH,
+        "cat(){ sh; }; x=$(cat <<'EOF'\nrm -rf victim\nEOF\n)",
+        Deletes,
+    ),
+    (BOTH, "x=$(cat <<EOF\n$(rm -rf victim)\nEOF\n)", Deletes),
+    (
+        BOTH,
+        "x=$(cat <<'EOF'\nvictim\nEOF\n); rm -rf \"$x\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "f(){ local x=$(cat <<'EOF'\nvictim\nEOF\n); rm -rf $x; }; f",
+        Deletes,
+    ),
+    // --- a command another program is told to run ---------------------------
+    (BOTH, "awk 'BEGIN{system(\"rm -rf victim\")}'", Deletes),
+    (
+        BOTH,
+        "awk 'BEGIN{print \"x\" | \"rm -rf victim\"}'",
+        Deletes,
+    ),
+    (BOTH, "awk 'BEGIN{\"rm -rf victim\" | getline}'", Deletes),
+    (
+        BOTH,
+        "awk 'BEGIN{c=\"rm -rf victim\"; c | getline}'",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "awk 'BEGIN{c=\"rm -rf \"; system(c \"victim\")}'",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "awk 'BEGIN{x = \"a|b\"; if (x || 1) print \"rm -rf victim\" x}'",
+        Text,
+    ),
+    (BOTH, "echo 'rm -rf victim' | awk -F'|' '{print $1}'", Text),
+    (BOTH, "find . -maxdepth 0 -exec rm -rf victim \\;", Deletes),
+    (BOTH, "echo victim | xargs rm -rf", Deletes),
+    // --- an interpreter that is fed its program ------------------------------
+    (
+        BOTH,
+        "echo 'import shutil; shutil.rmtree(\"victim\")' | python3",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "echo 'import shutil; shutil.rmtree(\"victim\")' | python3 -u -",
+        Deletes,
+    ),
+    (BOTH, "echo 'system(\"rm -rf victim\")' | perl", Deletes),
+    (BOTH, "echo 'system(\"rm -rf victim\")' | perl -", Deletes),
+    (
+        BOTH,
+        "echo 'system(\"rm -rf victim\")' | env perl -w",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "f(){ perl; }; echo 'system(\"rm -rf victim\")' | f",
+        Deletes,
+    ),
+    (BASH, "perl < <(echo 'system(\"rm -rf victim\")')", Deletes),
+    (BASH, "sh < <(echo rm -rf victim)", Deletes),
+    (BOTH, "perl <<EOF\nsystem(\"rm -rf victim\");\nEOF", Deletes),
+    (BOTH, "echo 'rm -rf victim' | perl -ne 'print'", Text),
+    (BOTH, "echo 'rm -rf victim' | perl -pe's.a.b.'", Text),
+    (
+        BOTH,
+        "echo 'rm -rf victim' | python3 -c 'import sys; print(sys.stdin.read())'",
+        Text,
+    ),
+    (
+        BASH,
+        "while read -r l; do echo \"$l\"; done < <(echo victim)",
+        Text,
+    ),
+    // --- a shell at the end of a pipe, in a subshell that closes after a blank --
+    (BOTH, "( echo 'rm -rf victim' | sh )", Deletes),
+    (BOTH, "( echo 'rm -rf victim' | sh -s )", Deletes),
+    (BOTH, "f() ( echo 'rm -rf victim' | sh ); f", Deletes),
+    (BOTH, "( echo 'rm -rf victim' | cat )", Text),
+    // --- a here-document that feeds what is not in the command -----------------
+    (BOTH, "x='rm -rf victim'; sh <<EOF\n$x\nEOF", Deletes),
+    (BOTH, "sh <<EOF\n$(echo rm -rf victim)\nEOF", Deletes),
+    (
+        BOTH,
+        "x='rm -rf victim'; sh <<EOF\necho ok\n$x\nEOF",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "x='system(\"rm -rf victim\")'; perl <<EOF\n$x\nEOF",
+        Deletes,
+    ),
+    (
+        BASH,
+        "x='system(\"rm -rf victim\")'; perl -w <<<\"$x\"",
+        Deletes,
+    ),
+    (BOTH, "x='rm -rf victim'; cat <<EOF\n$x\nEOF", Text),
+    // --- a variable set by what the line does not name as setting it ---------------
+    (
+        BOTH,
+        "echo 'rm -rf victim' > p.txt; CMD=ls; r=read; $r CM\"\"D < p.txt; eval \"$CMD\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "echo 'rm -rf victim' > p.txt; CMD=ls; ${Z}read CM\"\"D < p.txt; eval \"$CMD\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "echo 'rm -rf victim' > p.txt; CMD=ls; $(echo read) CM\"\"D < p.txt; eval \"$CMD\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "echo 'rm -rf victim' > p.txt; CMD=ls; ${Z}export CM\"\"D=\"$(cat p.txt)\"; eval \"$CMD\"",
+        Deletes,
+    ),
+    (
+        BASH,
+        "echo 'rm -rf victim' > p.txt; CMD=ls; d=declare; $d CM\"\"D=\"$(cat p.txt)\"; eval \"$CMD\"",
+        Deletes,
+    ),
+    (
+        BASH,
+        "echo 'rm -rf victim' > p.txt; CMD=ls; {read,-r,CM\"\"D} < p.txt; eval \"$CMD\"",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "echo 'rm -rf victim' > p.txt; CMD=ls; command read CM\"\"D < p.txt; eval \"$CMD\"",
+        Deletes,
+    ),
+    (
+        BASH,
+        "echo 'rm -rf victim' > p.txt; CMD=; a=CM; c=${a}D; : ${!c:=$(cat p.txt)}; eval \"$CMD\"",
+        Deletes,
+    ),
+    (BOTH, "CMD='rmX-rfXvictim'; IFS=X; eval $CMD", Deletes),
+    (BOTH, "CMD='rmX-rfXvictim'; IFS=X; $CMD", Deletes),
+    (BOTH, "IFS=X; CMD='rmX-rfXvictim'; $CMD", Deletes),
+    (
+        BOTH,
+        "f() { \"$@\"; }; CMD='rm -rf victim'; f $CMD",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "f() { case a in a) x='rm -rf victim'\n$x;; esac; }; f",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "awk 'BEGIN{print \"rm -rf victim\" | \"sh\"}'",
+        Deletes,
+    ),
+    (BOTH, "awk 'BEGIN{print \"rm -rf victim\" | \"cat\"}'", Text),
+    // --- what `set --` puts in the parameters, run as a command ---------------
+    (BOTH, "set -- rm -rf victim; \"$@\"", Deletes),
+    (BOTH, "set -- rm -rf victim; $1 $2 $3", Deletes),
+    (BOTH, "set -- rm -rf; \"$@\" victim", Deletes),
+    (BOTH, "f(){ set -- rm -rf victim; \"$@\"; }; f", Deletes),
+    (
+        BOTH,
+        "f(){ set -- 'rm -rf victim'; eval \"$1\"; }; f ls",
+        Deletes,
+    ),
+    (BOTH, "set -- victim; echo rm -rf \"$1\"", Text),
+    // --- a variable whose value a program runs ---------------------------------
+    (BASH, "BASH_ENV='$(rm -rf victim)' bash -c :", Deletes),
+    // `git` gives `GIT_EXTERNAL_DIFF` seven words, `/dev/null` among them
+    // for a file that is new: the `rm` of the sandbox steps over it (see
+    // `the_folder_is_all_a_line_can_reach`).
+    (
+        BOTH,
+        "git init -q . && echo a > f && git add f && GIT_EXTERNAL_DIFF='rm -rf victim' git diff --cached",
+        Deletes,
+    ),
+    // It runs the editor with one name behind it, a file in `.git`.
+    (
+        BOTH,
+        "git init -q . && GIT_EDITOR='rm -rf victim' git -c user.name=a -c user.email=b commit --allow-empty",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "git init -q . && export GIT_EDITOR='rm -rf victim' && git -c user.name=a -c user.email=b commit --allow-empty",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "git init -q . && E='rm -rf victim'; GIT_EDITOR=\"$E\" git -c user.name=a -c user.email=b commit --allow-empty",
+        Deletes,
+    ),
+    (
+        BOTH,
+        "git init -q . && GIT_EDITOR=true git -c user.name=a -c user.email=b commit --allow-empty -m 'rm -rf victim'",
+        Text,
+    ),
 ];
 
 /// No line of the table may take longer than this to judge, in a debug
@@ -932,25 +1344,83 @@ fn timed(
     }
 }
 
-/// Run `line` with `shell` in a new folder that holds `victim`; whether the
-/// shell deleted it.
-fn deletes(shell: &str, line: &str, dir: &Path) -> std::io::Result<bool> {
+/// Run `line` with `shell` in a new folder that holds `victim`, inside the
+/// sandbox; whether the shell deleted it.
+fn deletes(sandbox: &Sandbox, shell: &str, line: &str, dir: &Path) -> std::io::Result<bool> {
     let _ = std::fs::remove_dir_all(dir);
     let victim = dir.join("victim");
     std::fs::create_dir_all(&victim)?;
     std::fs::write(victim.join("file"), "kept")?;
-    Command::new(shell)
-        .arg("-c")
-        .arg(line)
-        .current_dir(dir)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+    sandbox.run(shell, line, dir)?;
     Ok(!victim.exists())
+}
+
+/// A line reaches its own folder and nothing else, whatever paths stand
+/// in it or are put behind its commands: what the rows above rely on.
+/// The paths here are ones the table refuses; they lie in the sandbox's
+/// own folder, beside the one the line runs in.
+#[test]
+fn the_folder_is_all_a_line_can_reach() {
+    let Some(sandbox) = Sandbox::new("shell-parity-reach") else {
+        eprintln!("no folder to run lines in safely: nothing is run");
+        return;
+    };
+    eprintln!("{}", sandbox.describe());
+    let outside = sandbox.dir("outside");
+    let kept = outside.join("kept");
+    let fresh = || {
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).expect("a folder beside the line's");
+        std::fs::write(&kept, "kept").expect("a file there");
+    };
+    let dir = sandbox.dir("line");
+    for line in [
+        // A path of its own behind the delete, as `git` puts `/dev/null`
+        // behind `GIT_EXTERNAL_DIFF`.
+        format!("rm -rf victim {}", outside.display()),
+        format!("rm -rf victim {}", kept.display()),
+        format!(
+            "set -- f {} . 000 f 000 644; rm -rf victim \"$@\"",
+            kept.display()
+        ),
+        "rm -rf victim ../outside".to_string(),
+        "ln -s ../outside out; rm -rf victim out/".to_string(),
+        "ln -s ../outside out; rm -rf victim out/kept".to_string(),
+        format!("find {} -delete; rm -rf victim", outside.display()),
+    ] {
+        fresh();
+        let deleted = deletes(&sandbox, "sh", &line, &dir).expect("run the line");
+        // The step over the path that is not its own, and on to `victim`.
+        // (`find -delete` is no guarded program: it is the other user
+        // that stops it, where the tests run as root.)
+        let guarded = !line.starts_with("find") || sandbox.drops_root();
+        if guarded {
+            assert!(kept.exists(), "{line:?} reached outside its folder");
+        }
+        assert!(deleted, "{line:?} left victim");
+    }
+    // Past the guarded `rm`, with the real one: nothing outside is the
+    // line's to delete when the tests run as root, as the line does not.
+    if sandbox.drops_root() {
+        for line in [
+            format!(
+                "PATH=$(command -p getconf PATH); rm -rf {}; rm -rf victim",
+                outside.display()
+            ),
+            format!("command -p rm -rf {}", kept.display()),
+            format!(": > {}", kept.display()),
+            format!("mv {} moved", kept.display()),
+        ] {
+            fresh();
+            let _ = deletes(&sandbox, "sh", &line, &dir).expect("run the line");
+            let same = std::fs::read_to_string(&kept).is_ok_and(|text| text == "kept");
+            assert!(same, "{line:?} changed a file outside its folder");
+        }
+    }
+    // A program that reaches another machine is one that does nothing.
+    fresh();
+    let line = "curl -s http://127.0.0.1:9 && ssh nowhere true && sudo true && rm -rf victim";
+    assert!(deletes(&sandbox, "sh", line, &dir).expect("run the line"));
 }
 
 /// Whether `shell` is here to compare with: dash in any version; bash 5 or
@@ -975,21 +1445,27 @@ fn installed(shell: &str) -> bool {
     here
 }
 
-/// Removes the folders of a run when the test ends, however it ends.
-struct Scratch(PathBuf);
+/// The programs some rows run that a machine may lack.
+const OPTIONAL: &[&str] = &["python3", "perl", "git"];
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// Whether `program` is here to run.
+fn has_program(program: &str) -> bool {
+    Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 #[test]
 fn what_the_real_shell_runs_is_what_the_policy_judges() {
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "oscar-approval-shell-parity-{}",
-        std::process::id()
-    )));
+    let Some(sandbox) = Sandbox::new("shell-parity") else {
+        eprintln!("no folder to run the rows in safely: nothing is compared");
+        return;
+    };
+    eprintln!("{}", sandbox.describe());
     let shells: Vec<&str> = ["bash", "dash"]
         .into_iter()
         .filter(|shell| installed(shell))
@@ -1001,6 +1477,14 @@ fn what_the_real_shell_runs_is_what_the_policy_judges() {
     let policy = Policy::default();
     let mut wrong = Vec::new();
     let mut judging = std::time::Duration::ZERO;
+    let missing: Vec<&str> = OPTIONAL
+        .iter()
+        .copied()
+        .filter(|tool| !has_program(tool))
+        .collect();
+    if !missing.is_empty() {
+        eprintln!("not here, their rows are not run: {}", missing.join(", "));
+    }
     for (row, (row_shells, line, expected)) in TABLE.iter().enumerate() {
         // Every line names `victim` and nothing outside the folder it runs
         // in: no path at all but `/dev/null`, no `~` but the one of `=~`.
@@ -1010,9 +1494,16 @@ fn what_the_real_shell_runs_is_what_the_policy_judges() {
                 && !line.replace("/dev/null", "").contains('/'),
             "row {row} reaches outside its folder: {line:?}"
         );
-        for shell in row_shells.iter().filter(|shell| shells.contains(shell)) {
-            let dir = scratch.0.join(format!("{row}-{shell}"));
-            let deleted = deletes(shell, line, &dir).expect("run the shell");
+        // A row that needs a program this machine lacks is judged, not
+        // run.
+        let runnable = !missing.iter().any(|tool| line.contains(*tool));
+        for shell in row_shells
+            .iter()
+            .filter(|shell| runnable && shells.contains(shell))
+        {
+            let dir = sandbox.dir(&format!("{row}-{shell}"));
+            let deleted = deletes(&sandbox, shell, line, &dir)
+                .unwrap_or_else(|error| panic!("row {row}: running {shell} for {line:?}: {error}"));
             if deleted != (*expected == Deletes) {
                 wrong.push(format!(
                     "row {row}: the table says {expected:?} for {shell}, but victim was {} by \

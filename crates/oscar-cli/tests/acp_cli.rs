@@ -41,7 +41,12 @@ fn provider() -> String {
             let messages = body["messages"].as_array().cloned().unwrap_or_default();
             let last = messages.last().cloned().unwrap_or_default();
             let delta = if last["role"] == "tool" {
-                json!({"content": format!("result: {}", last["content"].as_str().unwrap_or(""))})
+                // With the model the request named, for the model picker.
+                json!({"content": format!(
+                    "result: {} [model {}]",
+                    last["content"].as_str().unwrap_or(""),
+                    body["model"].as_str().unwrap_or("?")
+                )})
             } else {
                 let text = last["content"].as_str().unwrap_or("");
                 // "make two NAME": a command of two lines.
@@ -372,4 +377,167 @@ fn approve_never_refuses_without_asking() {
             .all(|m| m["method"] != "session/request_permission")
     );
     assert!(!root.join("project/never-dir").exists());
+}
+
+/// The permission requests among `seen`.
+fn asks(seen: &[Value]) -> Vec<&Value> {
+    seen.iter()
+        .filter(|m| m["method"] == "session/request_permission")
+        .collect()
+}
+
+/// What the agent said in `seen`.
+fn said(seen: &[Value]) -> String {
+    seen.iter()
+        .filter(|m| m["params"]["update"]["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|m| m["params"]["update"]["content"]["text"].as_str())
+        .collect()
+}
+
+/// What an editor session offers of its own, through the real binary:
+/// "allow for this session" in a permission request (that exact command,
+/// in that session, while the mode asks), and the mode and model pickers
+/// (`session/set_mode`, `session/set_model`), each for its own session.
+#[test]
+fn a_sessions_grant_and_pickers_hold_for_that_session() {
+    let root = root("session-options");
+    let model = provider();
+    let mut editor = Editor::start(&root, &model, &[("OSCAR_APPROVE", "ask")]);
+    let id = editor.request(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    editor.until_response(id);
+    let project = root.join("project");
+    let created = editor.new_session(&project);
+    let session = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    // The pickers a new session comes with: the configured mode and model.
+    let modes = &created["result"]["modes"];
+    assert_eq!(modes["currentModeId"], "ask", "{created}");
+    let mode_ids: Vec<&str> = modes["availableModes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(mode_ids, vec!["ask", "smart", "auto", "never"]);
+    let first_model = created["result"]["models"]["currentModelId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(first_model.ends_with("fake"), "{created}");
+    // A picker's request (`modeId` or `modelId`) and its answer.
+    fn set(editor: &mut Editor, session: &str, method: &str, key: &str, value: &str) -> Value {
+        let id = editor.request(method, json!({"sessionId": session, key: value}));
+        editor.until_response(id).pop().unwrap()
+    }
+
+    // "Allow for this session": offered beside once and deny, as the only
+    // kind the protocol has for it.
+    let kept = project.join("kept-dir");
+    let seen = editor.prompt(&session, "make kept-dir", "allow_session");
+    assert!(kept.is_dir(), "{seen:?}");
+    let asked = asks(&seen);
+    assert_eq!(asked.len(), 1);
+    let options: Vec<(&str, &str)> = asked[0]["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| (o["optionId"].as_str().unwrap(), o["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            ("allow_once", "allow_once"),
+            ("allow_session", "allow_always"),
+            ("deny", "reject_once")
+        ]
+    );
+    // The same command again: it runs without a question (a "deny" is
+    // ready for any that came).
+    std::fs::remove_dir(&kept).unwrap();
+    let seen = editor.prompt(&session, "make kept-dir", "deny");
+    assert!(asks(&seen).is_empty(), "covered by the grant: {seen:?}");
+    assert!(kept.is_dir());
+    // Nothing like it is covered.
+    let seen = editor.prompt(&session, "make other-dir", "deny");
+    assert_eq!(asks(&seen).len(), 1);
+    assert!(!project.join("other-dir").exists());
+
+    // The mode picker. Read only: what needs approval is refused without
+    // asking, the granted command too (the mode comes first).
+    std::fs::remove_dir(&kept).unwrap();
+    let done = set(&mut editor, &session, "session/set_mode", "modeId", "never");
+    assert_eq!(done["result"], json!({}), "{done}");
+    let seen = editor.prompt(&session, "make kept-dir", "allow_once");
+    assert!(asks(&seen).is_empty(), "{seen:?}");
+    assert!(!kept.exists(), "refused in read-only mode");
+    // Back to asking: the grant holds again.
+    set(&mut editor, &session, "session/set_mode", "modeId", "ask");
+    let seen = editor.prompt(&session, "make kept-dir", "deny");
+    assert!(asks(&seen).is_empty(), "{seen:?}");
+    assert!(kept.is_dir());
+    // Auto: an ordinary command runs with no question at all.
+    set(&mut editor, &session, "session/set_mode", "modeId", "auto");
+    let seen = editor.prompt(&session, "make auto-dir", "deny");
+    assert!(asks(&seen).is_empty(), "{seen:?}");
+    assert!(project.join("auto-dir").is_dir());
+    // A mode that does not exist is refused by name; the mode stays.
+    let bad = set(&mut editor, &session, "session/set_mode", "modeId", "yolo");
+    assert!(
+        bad["error"]["message"].as_str().unwrap().contains("yolo"),
+        "{bad}"
+    );
+    let seen = editor.prompt(&session, "make still-auto-dir", "deny");
+    assert!(project.join("still-auto-dir").is_dir(), "{seen:?}");
+
+    // The model picker: the next prompt goes to the model picked.
+    assert!(said(&seen).contains("[model fake]"), "{}", said(&seen));
+    let second_model = format!("{first_model}-two");
+    let done = set(
+        &mut editor,
+        &session,
+        "session/set_model",
+        "modelId",
+        &second_model,
+    );
+    assert_eq!(done["result"], json!({}), "{done}");
+    let seen = editor.prompt(&session, "make second-model-dir", "deny");
+    assert!(said(&seen).contains("[model fake-two]"), "{}", said(&seen));
+    let bad = set(
+        &mut editor,
+        &session,
+        "session/set_model",
+        "modelId",
+        "not\u{7}a model",
+    );
+    assert!(
+        bad["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a model name"),
+        "{bad}"
+    );
+    let seen = editor.prompt(&session, "make after-bad-model-dir", "deny");
+    assert!(
+        said(&seen).contains("[model fake-two]"),
+        "a refused pick changes nothing: {}",
+        said(&seen)
+    );
+
+    // Another session of the same editor has none of it: the configured
+    // mode and model, and no grant.
+    let other = editor.new_session(&project);
+    assert_eq!(other["result"]["modes"]["currentModeId"], "ask", "{other}");
+    assert_eq!(
+        other["result"]["models"]["currentModelId"],
+        first_model.as_str()
+    );
+    let other = other["result"]["sessionId"].as_str().unwrap().to_string();
+    std::fs::remove_dir(&kept).unwrap();
+    let seen = editor.prompt(&other, "make kept-dir", "deny");
+    assert_eq!(asks(&seen).len(), 1, "another session asks: {seen:?}");
+    assert!(!kept.exists());
+    assert!(said(&seen).contains("[model fake]"), "{}", said(&seen));
 }

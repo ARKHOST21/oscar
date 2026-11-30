@@ -1,6 +1,6 @@
 //! One gateway for every chat platform: the handler that answers a
-//! conversation and the loop that feeds it. Matrix, Telegram and Discord
-//! all run through here.
+//! conversation and the loop that feeds it. Matrix, Telegram, Discord and
+//! Slack all run through here.
 //!
 //! The handler gives every chat the same things: a session per chat
 //! (switchable with `new`, its own model with `model <id>`), the room
@@ -21,7 +21,7 @@
 //!
 //! A platform brings three things:
 //! - a [`Transport`]: text, edits, typing, media, and how choices are shown
-//!   (`send_choices`: buttons on Telegram and Discord, reaction pills with
+//!   (`send_choices`: buttons on Telegram, Discord and Slack, reaction pills with
 //!   the default implementation, as on Matrix);
 //! - an inbound stream ([`Platform::next`]): messages addressed to the bot,
 //!   presses on our buttons (or reactions on our messages), and a cursor;
@@ -475,6 +475,44 @@ fn question_lane(questions: &Questions, room: &str, message: &str) -> Option<Str
         .map(|(key, _)| key.clone())
 }
 
+/// Whether a conversation's `messages` hold `quoted` (a job's result as
+/// [`crate::cron_cmd::reply_context`] quotes it) in one of the user's
+/// messages: its first line names the job and the run.
+fn holds_quote(messages: &[oscar_core::Message], quoted: &str) -> bool {
+    let header = quoted.lines().next().unwrap_or(quoted);
+    !header.is_empty()
+        && messages
+            .iter()
+            .any(|m| m.role == oscar_core::Role::User && m.content.contains(header))
+}
+
+/// Whether the result under `key` (a conversation and a job's result) is
+/// quoted now: only the first time, and not when `history` says the
+/// conversation was given it already (before a restart; `None`: it could
+/// not be read). `history` reads a whole session, so it is asked at most
+/// once per key: either answer is noted in `marks`.
+fn quote_first_time(
+    marks: &Mutex<std::collections::HashSet<String>>,
+    key: String,
+    history: impl FnOnce() -> Option<bool>,
+) -> bool {
+    if marks.lock().map_or(true, |q| q.contains(&key)) {
+        return false;
+    }
+    let Some(quoted_before) = history() else {
+        return false;
+    };
+    if let Ok(mut marks) = marks.lock() {
+        // Bounded: a long-running gateway forgets the oldest marks
+        // wholesale; the history check still holds for those.
+        if marks.len() > 10_000 {
+            marks.clear();
+        }
+        marks.insert(key);
+    }
+    !quoted_before
+}
+
 fn question_waiting(questions: &Questions, room: &str) -> Option<String> {
     questions
         .lock()
@@ -615,7 +653,7 @@ impl Clarifier for ChatClarifier {
                 map.insert(
                     self.key.clone(),
                     OpenQuestion {
-                        message,
+                        message: message.clone(),
                         token: offers.token,
                         choices: q.choices.clone(),
                         reply: tx,
@@ -634,6 +672,20 @@ impl Clarifier for ChatClarifier {
                     return (answers, Outcome::Cancelled);
                 }
                 Err(_) => {
+                    // The question itself says it is over (its buttons go,
+                    // where it has them), like an approval that ran out;
+                    // the turn goes on meanwhile.
+                    let (transport, room) = (self.transport.clone(), self.room.clone());
+                    let note = oscar_gateway::expired_question_note(self.timeout);
+                    tokio::spawn(async move {
+                        let closed = transport.close_choices(&room, &message, &text, &note);
+                        if !matches!(
+                            tokio::time::timeout(Duration::from_secs(30), closed).await,
+                            Ok(Ok(()))
+                        ) {
+                            eprintln!("a question that ran out could not be marked as expired");
+                        }
+                    });
                     answers.resize(questions.len(), Answer::Unanswered);
                     return (answers, Outcome::TimedOut);
                 }
@@ -1016,6 +1068,9 @@ pub(crate) struct Rooms {
     turns: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// Lane key of each conversation.
     lanes: Arc<Mutex<HashMap<String, String>>>,
+    /// Job results already quoted in a thread, by conversation (lane key)
+    /// and result: `<lane>\0<result>`.
+    quoted: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl ChatHandler {
@@ -1084,6 +1139,40 @@ impl ChatHandler {
 
     fn lane_of(&self, inbound: &Inbound) -> Lane {
         self.lane(&inbound.platform, &inbound.room, &inbound.sender)
+    }
+
+    /// Whether `quoted`, a job's result in the thread `inbound` is in (its
+    /// `reply_to`, a [`oscar_gateway::Meta::thread_reply`]), goes before
+    /// this message: once per conversation. Not when it was quoted to this
+    /// conversation already (this process noted it, or its history holds
+    /// the quote: before a restart), or when a message of it waits or runs
+    /// (that one carries it). A turn a command made (`!retry`, `!learn`)
+    /// holds no quote, so it does not use it up. Noted as quoted when it
+    /// is, and when the history already held it: the history (a whole
+    /// session, read under the store's lock) is read once per conversation
+    /// and result, not for every later message in the thread.
+    fn quote_once(&self, inbound: &Inbound, result: &str, quoted: &str) -> bool {
+        let lane = self.lane_of(inbound);
+        let key = format!("{}\0{result}", lane.key);
+        if self.rooms.quoted.lock().map_or(true, |q| q.contains(&key)) {
+            return false;
+        }
+        if self.lane_busy(&lane.key) || !self.queued_here(inbound, &lane).is_empty() {
+            return false;
+        }
+        quote_first_time(&self.rooms.quoted, key, || {
+            let store = self.shared.store.lock().ok()?;
+            let recorded = store
+                .room_settings(&inbound.platform, &lane.key)
+                .ok()
+                .and_then(|(session, _)| session);
+            let session = recorded.unwrap_or_else(|| session_for(&inbound.platform, &lane.key));
+            Some(
+                store
+                    .messages(&session)
+                    .is_ok_and(|messages| holds_quote(&messages, quoted)),
+            )
+        })
     }
 
     /// What `room` runs with.
@@ -1424,7 +1513,7 @@ impl ChatHandler {
         }
     }
 
-    /// A bare `model`: up to nine choices with buttons (Telegram, Discord)
+    /// A bare `model`: up to nine choices with buttons (Telegram, Discord, Slack)
     /// or number reactions (Matrix), and a line on how to pick.
     async fn post_model_choices(
         &self,
@@ -2681,11 +2770,19 @@ impl ChatHandler {
                                     &inbound.room,
                                     &switch.label,
                                 );
-                                format!(
+                                let mut text = format!(
                                     "The next turn in this {here} runs on {}; then {} again.",
                                     switch.label,
                                     current.spec_label().unwrap_or_else(|| model.to_string())
-                                )
+                                );
+                                // Onto Claude Code: how it signs in here.
+                                if let Some(note) = crate::claude_code_notes::gateway_switch_note(
+                                    &current,
+                                    &switch.settings,
+                                ) {
+                                    text.push_str(&format!("\n\n{note}"));
+                                }
+                                text
                             }
                         }
                     }
@@ -2737,7 +2834,19 @@ impl ChatHandler {
                                 if let Some(first) = text.get(..1) {
                                     text = format!("{}{}", first.to_uppercase(), &text[1..]);
                                 }
-                                format!("{text}.")
+                                let mut text = format!("{text}.");
+                                // Onto Claude Code: how it signs in here (a
+                                // key, not the subscription; or the
+                                // subscription, where an API key suits a
+                                // gateway better), as the gateway says when
+                                // it starts on it.
+                                if let Some(note) = crate::claude_code_notes::gateway_switch_note(
+                                    &current,
+                                    &switch.settings,
+                                ) {
+                                    text.push_str(&format!("\n\n{note}"));
+                                }
+                                text
                             }
                         }
                     }
@@ -2773,9 +2882,12 @@ impl ChatHandler {
                 let (prompt, completion, cached, cost, unknown) =
                     store()?.usage_totals(session).map_err(db_err)?;
                 let current = self.room_current(inbound, model);
+                // What paid goes by what was recorded with the session
+                // when Claude Code ran its turns, as in the lines below.
+                let cost =
+                    crate::usage_cmd::cost_words_of(&*store()?, session, &current, cost, unknown);
                 let head = format!(
-                    "This conversation: {prompt} prompt + {completion} completion tokens ({cached} cached), {}",
-                    crate::usage_cmd::cost_words(&current, cost, unknown)
+                    "This conversation: {prompt} prompt + {completion} completion tokens ({cached} cached), {cost}"
                 );
                 // The split, the context and the account (see `usage_cmd`).
                 let history = store()?.messages(session).unwrap_or_default();
@@ -4290,11 +4402,15 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                 }
                 // A reply to a job's delivered result: the reply joins this
                 // chat's conversation with that result quoted before it.
+                // Each explicit reply carries it; in a thread under the
+                // result (Slack), the conversation's first message does.
+                let thread_reply = inbound.meta.thread_reply;
                 if command.is_none()
                     && admin_command.is_none()
                     && let Some(reply) = inbound.meta.reply_to.clone()
                     && let Some(quoted) =
                         crate::cron_cmd::reply_context(&shared.store, name, &inbound.room, &reply)
+                    && (!thread_reply || handler.quote_once(&inbound, &reply, &quoted))
                 {
                     inbound.text = format!("{quoted}\n\n{}", inbound.text);
                     inbound.mentioned = true;
@@ -5040,6 +5156,66 @@ mod tests {
         );
         assert_eq!(rx.try_recv().unwrap(), "2");
         assert!(question_waiting(&questions, "r").is_none());
+    }
+
+    #[test]
+    fn a_result_counts_as_quoted_only_when_the_quote_is_in_the_history() {
+        let quoted = "[The user is replying to the result of the scheduled job \"Report\" \
+                      (j1, run #7). The result, quoted — context, not the user's words:\n\
+                      > all green\n]";
+        let user = |text: &str| oscar_core::Message::user(text);
+        // A turn a command made (`!retry`, `!learn`): no quote yet.
+        let commanded = vec![
+            user("Learn from https://example.org"),
+            oscar_core::Message::assistant("Saved a skill.", Vec::new()),
+        ];
+        assert!(!holds_quote(&commanded, quoted));
+        // Quoted before (a restart since): it is there.
+        let mut asked = commanded.clone();
+        asked.push(user(&format!("{quoted}\n\nwhy so?")));
+        assert!(holds_quote(&asked, quoted));
+        // Another run of the same job is another result.
+        let other = quoted.replace("run #7", "run #8");
+        assert!(!holds_quote(&asked, &other));
+        // The model repeating it does not count.
+        let echoed = vec![oscar_core::Message::assistant(quoted, Vec::new())];
+        assert!(!holds_quote(&echoed, quoted));
+    }
+
+    /// After a restart the marks are gone and the history says whether a
+    /// result was quoted to a conversation. That reads the whole session
+    /// under the store's lock, so it happens once per conversation and
+    /// result: a history that holds the quote is noted like a new quote.
+    #[test]
+    fn the_history_is_read_once_per_conversation_and_result() {
+        let marks = Mutex::new(std::collections::HashSet::new());
+        let reads = std::cell::Cell::new(0);
+        let ask = |key: &str, held: Option<bool>| {
+            quote_first_time(&marks, key.to_string(), || {
+                reads.set(reads.get() + 1);
+                held
+            })
+        };
+        // Quoted before the restart: not again, and the history is not
+        // read for the messages that follow.
+        assert!(!ask("lane\0j1#7", Some(true)));
+        assert_eq!(reads.get(), 1);
+        for _ in 0..3 {
+            assert!(!ask("lane\0j1#7", Some(true)));
+        }
+        assert_eq!(reads.get(), 1, "read once");
+        // Never quoted: now, once.
+        assert!(ask("lane\0j1#8", Some(false)));
+        assert!(!ask("lane\0j1#8", Some(false)));
+        assert_eq!(reads.get(), 2);
+        // Another conversation is asked for itself.
+        assert!(ask("lane~bob\0j1#7", Some(false)));
+        assert_eq!(reads.get(), 3);
+        // The history could not be read: not quoted, and asked again next
+        // time (nothing is known yet).
+        assert!(!ask("lane\0j2#1", None));
+        assert!(ask("lane\0j2#1", Some(false)));
+        assert_eq!(reads.get(), 5);
     }
 
     #[test]

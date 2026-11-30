@@ -63,15 +63,18 @@ impl Verdict {
 /// The dangers a human may allow "for this session", for the exact command
 /// they were shown: work in a folder or a repository that is deleted,
 /// rewritten or re-owned, the kind of step a task repeats (cleaning a
-/// build folder, resetting a checkout, pushing a rebased branch).
+/// build folder, resetting a checkout, pushing a rebased branch, making
+/// one folder of this machine the copy of another with `rsync --delete`).
 ///
 /// Everything else that is dangerous keeps asking every time: reading
 /// credential stores, Oscar's own settings, overwriting or shredding data
 /// in place (`dd`, `shred`, `wipefs`), a danger behind `sudo`, `eval` or a
 /// substitution, anything behind `xargs` (its targets come from a list
 /// that can change), a command on another machine or in a container,
-/// dangerous input to a background process, and whatever is added later
-/// without being listed here.
+/// what a shell is given that is not in the command, a command an option
+/// names, deleting cloud resources, buckets and databases, dangerous
+/// input to a background process, and whatever is added later without
+/// being listed here.
 pub const SESSION_DANGERS: &[&str] = &[
     "recursive delete",
     "find deletes files",
@@ -84,6 +87,7 @@ pub const SESSION_DANGERS: &[&str] = &[
     "git branch -D deletes an unmerged branch",
     "git stash drop/clear discards work",
     "discards local changes to every file",
+    RSYNC_HERE,
 ];
 
 /// How the reason of a dangerous command ends when it asks every time
@@ -279,6 +283,10 @@ const WRITERS: [&str; 16] = [
     "chattr",
 ];
 
+/// Programs that put what they are given into the folder that is their
+/// last argument (or their `-t` folder), under the name it had.
+const INTO_FOLDERS: [&str; 6] = ["cp", "mv", "install", "ln", "rsync", "scp"];
+
 /// Programs whose last argument (or `-t` folder, or `of=`) is where they
 /// write.
 const COPIERS: [&str; 6] = ["cp", "install", "ln", "rsync", "scp", "dd"];
@@ -288,6 +296,127 @@ impl Policy {
     pub fn with_guard(mut self, guard: PathGuard) -> Self {
         self.guard = guard;
         self
+    }
+
+    /// The credential file, the secret store or the folder of either that
+    /// `program args` deletes or empties, if any: refused like a write of
+    /// it, by `~/…` as by its whole path. Who deletes a key file or a
+    /// sign-in takes away what cannot be made again from the command.
+    ///
+    /// A file is one by its name, also where a glob may match it; a
+    /// folder that holds some only where it is named itself and deleted
+    /// with all that is in it (`rm -rf ~/.config`). A path that is
+    /// written without its folder (`.npmrc`) is the project's own.
+    fn guarded_delete(&self, base: &str, args: &[String]) -> Option<String> {
+        let plain = |arg: &&String| !arg.starts_with('-');
+        let short = |c: char| {
+            args.iter()
+                .any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(c))
+        };
+        let (targets, recursive): (Vec<&String>, bool) = match base {
+            "rm" => (
+                args.iter().filter(plain).collect(),
+                short('r') || short('R') || args.iter().any(|a| a == "--recursive"),
+            ),
+            "rmdir" | "unlink" | "shred" | "truncate" => {
+                (args.iter().filter(plain).collect(), false)
+            }
+            // The folders it starts from, in front of what it looks for.
+            "find" if dangerous(base, args) == Some("find deletes files") => (
+                args.iter()
+                    .take_while(|arg| plain(arg) && !matches!(arg.as_str(), "(" | "!" | "\\("))
+                    .collect(),
+                true,
+            ),
+            _ => return None,
+        };
+        for target in targets {
+            let shown = target.trim();
+            if let Some(kind) = self.guard.word_credential_folder(target) {
+                return Some(format!("{base} deletes {shown}, {kind}"));
+            }
+            match self.guard.word_store(target) {
+                Some(paths::StoreHit::File(kind)) => {
+                    return Some(format!("{base} deletes {shown}, {kind}"));
+                }
+                Some(paths::StoreHit::Folder(kind))
+                    if recursive
+                        && !paths::has_glob(target)
+                        && !self.guard.word_home_or_above(target) =>
+                {
+                    return Some(match kind {
+                        Some(kind) => {
+                            format!("{base} deletes {shown}, a folder of credential files ({kind})")
+                        }
+                        None => {
+                            format!("{base} deletes {shown}, a folder that holds credential files")
+                        }
+                    });
+                }
+                _ => {}
+            }
+            // All there is in a home folder: `find ~ -delete` is `rm -rf
+            // ~`. With a name to look for, a person answers as before.
+            let narrowed = args.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "-name" | "-iname" | "-path" | "-ipath" | "-wholename" | "-regex" | "-iregex"
+                )
+            });
+            if base == "find" && !narrowed && self.names_a_home(target) {
+                return Some(format!(
+                    "{base} deletes all there is in {shown}, a home directory"
+                ));
+            }
+        }
+        None
+    }
+
+    /// Whether a word names a home folder or all there is in one, by `~`
+    /// or by its path (see [`home_itself`], [`deleted_whole`]).
+    fn names_a_home(&self, target: &str) -> bool {
+        home_itself(target)
+            || deleted_whole(target).is_some_and(|folder| self.guard.word_home_or_above(&folder))
+    }
+
+    /// Why `rm` with these arguments is refused outright, if it is: the
+    /// filesystem root, a system folder or a home folder is among what
+    /// it deletes, itself or all there is in it.
+    fn catastrophic_rm(&self, args: &[String]) -> Option<String> {
+        let flags: String = args
+            .iter()
+            .filter(|a| a.starts_with('-'))
+            .cloned()
+            .collect();
+        let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+        let recursive =
+            flags.contains('r') || flags.contains('R') || args.iter().any(|a| a == "--recursive");
+        for t in &targets {
+            if t.trim_end_matches('/').is_empty() {
+                return Some("recursive delete of the filesystem root".into());
+            }
+            if home_itself(t) {
+                return Some("recursive delete of a home directory".into());
+            }
+            // By its path: `.`, `..` and `//` read as the shell reads
+            // them, and the folder taken for all there is in it.
+            let Some(folder) = deleted_whole(t) else {
+                continue;
+            };
+            if folder == "/" {
+                return Some("recursive delete of the filesystem root".into());
+            }
+            if matches!(folder.as_str(), "/usr" | "/etc" | "/var" | "/boot" | "/bin") {
+                return Some(format!("recursive delete of system path {folder}"));
+            }
+            if self.guard.word_home_or_above(&folder) {
+                return Some("recursive delete of a home directory".into());
+            }
+        }
+        if recursive && targets.is_empty() {
+            return Some("recursive delete with no explicit target".into());
+        }
+        None
     }
 
     /// The credential location `program args` writes, if any.
@@ -341,7 +470,191 @@ impl Policy {
                 return Some(format!("{base} writes {last}, {kind}"));
             }
         }
+        // A copy, a move or a link into a folder makes a file there under
+        // the name it had (`cp settings.json ~/.claude/`, `mv .netrc ~`,
+        // `install -t ~/.aws credentials`): judged as writing that file.
+        // Every other word that is no option counts as something that is
+        // put there; the contents of a folder `rsync` is given with `/`
+        // at its end have names that are not in the command.
+        if INTO_FOLDERS.contains(&base) {
+            let operands: Vec<&str> = args
+                .iter()
+                .map(String::as_str)
+                .filter(|arg| !arg.starts_with('-'))
+                .collect();
+            let named_folder = args.iter().enumerate().find_map(|(i, arg)| {
+                match arg.strip_prefix("--target-directory=") {
+                    Some(folder) => Some(folder),
+                    None if arg == "-t" || arg == "--target-directory" => {
+                        args.get(i + 1).map(String::as_str)
+                    }
+                    None => None,
+                }
+            });
+            let folder = named_folder.or_else(|| operands.last().copied());
+            if let Some(folder) = folder {
+                let into = folder.trim_end_matches('/');
+                for source in &operands {
+                    if *source == folder || (base == "rsync" && source.ends_with('/')) {
+                        continue;
+                    }
+                    // `host:dir/name` and `dir/name` leave `name`.
+                    let name = source
+                        .trim_end_matches('/')
+                        .rsplit(['/', ':'])
+                        .next()
+                        .unwrap_or_default();
+                    if name.is_empty() || name == "." || name == ".." {
+                        continue;
+                    }
+                    let made = format!("{into}/{name}");
+                    if let Some(kind) = named(&made) {
+                        return Some(format!("{base} writes {made}, {kind}"));
+                    }
+                }
+                // Whatever it is called, it goes into a folder that is
+                // kept for credentials, or takes that folder's place
+                // (`cp -r dir ~/.kube`, `ln -sfn /tmp/c ~/.kube`). A
+                // folder that holds ordinary files too (`~/.claude`)
+                // takes a file under a name that is shown, judged above;
+                // not a move, a copy of a whole folder, or a name the
+                // command does not show.
+                if let Some(kind) = self.credential_folder(folder)
+                    && (!self.guard.word_mixed_credential_folder(into)
+                        || names_unseen(base, args, &operands, folder))
+                {
+                    return Some(format!("{base} writes into {folder}, a folder of {kind}"));
+                }
+            }
+        }
+        // An archive unpacked into such a folder: the names in it are
+        // not in the command (`tar -C ~/.kube -xf x.tar`, `unzip -d`).
+        let unpacked = match base {
+            "tar" | "gtar" | "bsdtar" => {
+                // `-x`, `-xzf`, `--extract`, and `xzf` as the first word.
+                let extracts = args.iter().any(|arg| {
+                    matches!(arg.as_str(), "--extract" | "--get")
+                        || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('x'))
+                }) || args
+                    .first()
+                    .is_some_and(|mode| !mode.starts_with('-') && mode.contains('x'));
+                let folder = args.iter().enumerate().find_map(|(i, arg)| {
+                    match arg.strip_prefix("--directory=") {
+                        Some(folder) => Some(folder),
+                        None if arg == "--directory" => args.get(i + 1).map(String::as_str),
+                        None => short_value(args, i, 'C'),
+                    }
+                });
+                folder.filter(|_| extracts)
+            }
+            "unzip" => (0..args.len()).find_map(|i| short_value(args, i, 'd')),
+            _ => None,
+        };
+        if let Some(folder) = unpacked {
+            let kind = named(folder).or_else(|| self.credential_folder(folder));
+            if let Some(kind) = kind {
+                return Some(format!("{base} unpacks into {folder}, {kind}"));
+            }
+        }
         None
+    }
+
+    /// The kind of credential a folder is kept for, as the guard knows
+    /// it (`PathGuard::credential_folder`): `~/.ssh`, `~/.aws`, `~/.kube`,
+    /// `~/.claude` in a user's home. What is put into such a folder, or
+    /// in its place, may be one of the files it is kept for.
+    fn credential_folder(&self, folder: &str) -> Option<&'static str> {
+        let folder = folder.trim().trim_end_matches('/');
+        let folder = folder.strip_suffix("/.").unwrap_or(folder);
+        if folder.is_empty() || folder.contains(['*', '?', '[', '$', '`']) {
+            return None;
+        }
+        self.guard
+            .word_credential_folder(folder)
+            .or_else(|| self.guard.word_credential(folder))
+    }
+
+    /// Why a command that follows `cd folder` on its line writes a
+    /// credential location: a name it writes is one once it is read from
+    /// that folder (`cd ~/.kube && echo … > config`, `cp /tmp/c config`),
+    /// or it unpacks an archive there (`tar -xf`, `unzip`).
+    fn written_from(&self, folder: &str, program: &str, args: &[String]) -> Option<String> {
+        let here = |word: &str| match word {
+            "." | "./" => folder.to_string(),
+            word if word.starts_with(['/', '~', '$', '-']) || word.contains("://") => {
+                word.to_string()
+            }
+            word => format!(
+                "{}/{}",
+                folder.trim_end_matches('/'),
+                word.trim_start_matches("./")
+            ),
+        };
+        // The program that writes: the first word that is one, behind
+        // `sudo`, `env` and the like.
+        let words: Vec<&str> = std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .collect();
+        let writes = |base: &str| {
+            WRITERS.contains(&base)
+                || COPIERS.contains(&base)
+                || INTO_FOLDERS.contains(&base)
+                || matches!(base, "tar" | "gtar" | "bsdtar" | "unzip")
+        };
+        let base_of = |word: &str| {
+            let word = word.trim_start_matches(['(', '\\']);
+            word.rsplit('/').next().unwrap_or(word).to_string()
+        };
+        let at = words.iter().position(|word| writes(&base_of(word)))?;
+        let base = base_of(words[at]);
+        let mut moved: Vec<String> = words[at + 1..]
+            .iter()
+            .map(|word| match word.split_once('=') {
+                Some((key, value)) if key == "of" || key == "--target-directory" => {
+                    format!("{key}={}", here(value))
+                }
+                _ => here(word),
+            })
+            .collect();
+        // With no folder named, an archive is unpacked where the
+        // command stands.
+        let named_folder = |letter: char, long: &str| {
+            (0..moved.len())
+                .any(|i| short_value(&moved, i, letter).is_some() || moved[i].starts_with(long))
+        };
+        match base.as_str() {
+            "tar" | "gtar" | "bsdtar" if !named_folder('C', "--directory") => {
+                moved.extend(["-C".to_string(), folder.to_string()]);
+            }
+            "unzip" if !named_folder('d', "--never") => {
+                moved.extend(["-d".to_string(), folder.to_string()]);
+            }
+            _ => {}
+        }
+        if let Some(why) = self
+            .credential_write(&base, &moved)
+            .or_else(|| self.guarded_delete(&base, &moved))
+        {
+            return Some(why);
+        }
+        // A name the command does not show, written in a folder that is
+        // kept for credentials (`cd ~/.claude && tee "$name"`).
+        let kind = self.credential_folder(folder)?;
+        let computed = |word: &&&str| {
+            !word.starts_with(['/', '~', '-']) && word.contains(['$', '`', '*', '?'])
+        };
+        let operands = || words[at + 1..].iter().filter(|word| !word.starts_with('-'));
+        let unseen = match base.as_str() {
+            "tee" | "touch" | "truncate" => operands().find(computed),
+            "cp" | "mv" | "install" | "ln" | "rsync" | "scp" => {
+                operands().next_back().filter(computed)
+            }
+            _ => None,
+        }?;
+        Some(format!(
+            "{base} writes {} in {folder}, a folder of {kind}: which file is not in the command",
+            shown(unseen)
+        ))
     }
 
     pub fn evaluate(&self, command: &str) -> Verdict {
@@ -357,7 +670,9 @@ impl Policy {
     /// of reach for tools, like the rest of its home: refused.
     pub fn evaluate_from(&self, command: &str, workdir: Option<&str>) -> Verdict {
         budget(Some(command.len()));
+        WHOLE.with(|whole| *whole.borrow_mut() = command.to_string());
         let verdict = self.judge(command, workdir, Reading::FULL);
+        WHOLE.with(|whole| whole.borrow_mut().clear());
         budget(None);
         verdict
     }
@@ -627,6 +942,8 @@ impl Policy {
         // substitution to judge.
         // Anything else may run them (`bash <<EOF`, `ssh host <<EOF`, `cat
         // <<EOF | sh`), so they are judged as the commands they read as.
+        // The functions the line defines.
+        let functions = Functions::of(command, &parsed.segments);
         for heredoc in &read.heredocs {
             session = false;
             if heredoc.text {
@@ -649,10 +966,62 @@ impl Policy {
                 worst = worst.max(Tier::Confirm);
                 reasons.push(format!("{base} is given code that {why}"));
             }
+            // SQL for a database client (`psql <<EOF`).
+            let client = fed.is_some_and(|(program, args)| {
+                std::iter::once(program)
+                    .chain(args)
+                    .map(|word| word.rsplit('/').next().unwrap_or(word))
+                    .any(|base| SQL_CLIENTS.iter().any(|(client, ..)| *client == base))
+            });
+            if client && let Some(why) = destructive_sql(&heredoc.body) {
+                worst = worst.max(Tier::Confirm);
+                reasons.push(why.to_string());
+            }
+            // With no quoted word after `<<` this shell expands the lines
+            // before the other side reads them: a line that starts with
+            // what is expanded is a command (code, SQL) that is not in
+            // the command line (`sh <<EOF` with `$cmd` in it, `ssh host
+            // <<EOF` with `$(cat script)`), like `sh -c "$cmd"`.
+            if !heredoc.literal
+                && let (Some(at), Some((program, args))) = (heredoc.program, fed)
+            {
+                let (plain, _) = here_strings(args);
+                let plain = plain.as_deref().unwrap_or(args);
+                let function = command_of(program, plain)
+                    .and_then(|(name, ..)| functions.called(name, at, false));
+                let shell = runs_its_input(program, plain, 0) || function.is_some_and(|f| f.feeds);
+                let code = reads_input(program, plain, true, 0)
+                    || function.is_some_and(|f| f.code)
+                    || client;
+                let unseen = match (shell, code) {
+                    (true, _) => unseen_command(&heredoc.body, false),
+                    (false, true) => expanded_line(&heredoc.body).map(str::to_string),
+                    (false, false) => None,
+                };
+                if let Some(word) = unseen {
+                    worst = worst.max(Tier::Confirm);
+                    reasons.push(format!(
+                        "what the here-document feeds {} is run there, and {} is not in the \
+                         command",
+                        program.rsplit('/').next().unwrap_or(program),
+                        shown(&word)
+                    ));
+                }
+            }
         }
 
         // What the line itself assigned to a variable, written out.
         let mut assigned: Vec<(String, String)> = Vec::new();
+        // The variables among them whose value is certain where the line
+        // uses them, once that is asked for.
+        let mut certain: Option<Certain> = None;
+        // The line says how the shell splits what it expands into words.
+        let splits = command.contains("IFS");
+        // The folder the line has moved to with `cd`, where that is
+        // written out: what it writes after that, it writes there.
+        let mut folder: Option<String> = None;
+        // The line has set what `$1` and `"$@"` hold (`set -- …`).
+        let mut reset = false;
         for (at, segment) in parsed.segments.iter().enumerate() {
             let verdict = match segment {
                 Segment::Redirect { operator, target } => {
@@ -664,6 +1033,38 @@ impl Policy {
                         Verdict::new(
                             Tier::Deny,
                             format!("redirect {operator} writes {}, {kind}", target.trim()),
+                        )
+                    } else if let Some((made, kind)) = folder
+                        .as_deref()
+                        .filter(|_| !target.trim().starts_with(['/', '~', '$', '&']))
+                        .map(|folder| format!("{}/{}", folder.trim_end_matches('/'), target.trim()))
+                        .and_then(|made| {
+                            let kind = self.guard.word_credential(&made)?;
+                            Some((made, kind))
+                        })
+                    {
+                        Verdict::new(
+                            Tier::Deny,
+                            format!("redirect {operator} writes {made}, {kind}"),
+                        )
+                    } else if let Some((folder, kind)) = folder
+                        .as_deref()
+                        .filter(|_| {
+                            let target = target.trim();
+                            !target.starts_with(['/', '~', '&'])
+                                && !target.starts_with("$HOME")
+                                && !target.starts_with("${HOME}")
+                                && target.contains(['$', '`'])
+                        })
+                        .and_then(|folder| Some((folder, self.credential_folder(folder)?)))
+                    {
+                        Verdict::new(
+                            Tier::Deny,
+                            format!(
+                                "redirect {operator} writes {} in {folder}, a folder of {kind}: \
+                                 which file is not in the command",
+                                shown(target.trim())
+                            ),
                         )
                     } else if let Some(system) = system_path(target) {
                         Verdict::new(
@@ -698,21 +1099,36 @@ impl Policy {
                     if escalates(program) || (!names_files && args.iter().any(|w| escalates(w))) {
                         session = false;
                     }
-                    let mut verdict = self.classify(program, args, how);
-                    // `curl … | sh`, `… | ssh host`: what the shell runs is
-                    // whatever comes down the pipe, not in the words of
-                    // the command. Never for a session.
-                    // A co-process is fed by a pipe as well.
-                    if (read.fed.binary_search(&at).is_ok() || program == "coproc")
-                        && verdict.tier < Tier::Deny
-                        && runs_its_input(program, args, 0)
+                    let line = Line {
+                        read,
+                        functions: &functions,
+                        at,
+                        splits,
+                        reset,
+                    };
+                    let mut verdict = self.simple_command(&line, program, args, true, how);
+                    // `a=rm; $a -rf x`: also read with what the line
+                    // assigned in place of the variable. Never for a
+                    // session, and never milder than the words as written,
+                    // unless what each variable in them holds is certain
+                    // (see `certain_variables`): then the words with the
+                    // values in them are the command.
+                    if verdict.tier < Tier::Deny
+                        && let Some(words) = with_assigned(program, args, &assigned)
+                        && let Some((program_now, args_now)) = words.split_first()
                     {
-                        const FED: &str = "a shell runs whatever the pipe feeds it";
-                        verdict = match verdict.tier {
-                            Tier::Confirm => {
-                                Verdict::new(Tier::Confirm, format!("{FED}; {}", verdict.reason))
-                            }
-                            _ => Verdict::new(Tier::Confirm, FED),
+                        let with_values = self
+                            .simple_command(&line, program_now, args_now, false, how)
+                            .for_a_session(false);
+                        let certain =
+                            certain.get_or_insert_with(|| certain_variables(command, read));
+                        let known = |name: &str| {
+                            certain.holds(name, at)
+                                && assigned.iter().any(|(known, _)| known == name)
+                        };
+                        verdict = match uses_only(program, args, known) {
+                            true => with_values,
+                            false => stricter(verdict, with_values),
                         };
                     }
                     // `l\s`: a name written with an escape inside was not
@@ -721,17 +1137,58 @@ impl Policy {
                         verdict =
                             Verdict::new(Tier::Ask, "the program name is written with an escape");
                     }
-                    // `a=rm; $a -rf x`: also read with what the line
-                    // assigned in place of the variable. Never for a
-                    // session, and never milder than the words as written.
+                    // After `cd folder`: a name it writes is a name there.
                     if verdict.tier < Tier::Deny
-                        && let Some(words) = with_assigned(program, args, &assigned)
-                        && let Some((program, args)) = words.split_first()
+                        && let Some(folder) = folder.as_deref()
+                        && let Some(why) = self.written_from(folder, program, args)
                     {
-                        let read = self.classify(program, args, how).for_a_session(false);
-                        verdict = stricter(verdict, read);
+                        verdict = Verdict::new(Tier::Deny, why);
                     }
-                    for (name, value) in assignments(program, args) {
+                    // `set` and `cd` as the line runs them, also as the
+                    // first command of a function (`f(){ set -- …`).
+                    let body = behind_headers(program, args);
+                    let ran = match &body {
+                        Some(body) => body
+                            .split_first()
+                            .and_then(|(first, rest)| command_of(first, rest)),
+                        None => command_of(program, args),
+                    };
+                    if let Some(("set", rest, _)) = ran {
+                        reset |= rest
+                            .iter()
+                            .any(|arg| arg == "--" || !arg.starts_with(['-', '+']));
+                    }
+                    if let Some((word @ ("cd" | "pushd" | "popd"), rest, _)) = ran {
+                        let to = rest
+                            .iter()
+                            .map(|arg| arg.trim_end_matches(')'))
+                            .find(|arg| !arg.starts_with('-') || *arg == "-");
+                        // `$HOME` is a folder that is known; any other
+                        // variable is not.
+                        let computed = |to: &str| {
+                            let rest = to
+                                .strip_prefix("${HOME}")
+                                .or_else(|| to.strip_prefix("$HOME"))
+                                .unwrap_or(to);
+                            rest.contains(['$', '`', '*', '?'])
+                        };
+                        folder = match to {
+                            _ if word == "popd" => None,
+                            None if word == "cd" => Some("~".to_string()),
+                            Some(to) if to == "-" || computed(to) => None,
+                            Some(to) if to.starts_with("$HOME") || to.starts_with("${HOME}") => {
+                                Some(to.to_string())
+                            }
+                            Some(to) if to.starts_with(['/', '~']) => Some(to.to_string()),
+                            Some(to) => Some(match folder.as_deref() {
+                                Some(from) => format!("{}/{to}", from.trim_end_matches('/')),
+                                None => to.to_string(),
+                            }),
+                            None => None,
+                        };
+                    }
+                    let set = set_in(program, args, |word| read.literal.contains(&(at, word)));
+                    for (name, value) in set {
                         assigned.retain(|(known, _)| *known != name);
                         assigned.extend(value.map(|value| (name, value)));
                     }
@@ -770,6 +1227,588 @@ impl Policy {
         Verdict::new(worst, reason).for_a_session(session && !decided_elsewhere(command))
     }
 
+    /// One simple command of a line, with what the line around it says
+    /// of it: the variables it only sets, a function of the line it
+    /// calls, a here-string or a pipe that feeds it.
+    ///
+    /// `written`: the words are as the line has them, so what the reader
+    /// noted of them counts ([`Read::literal`]); not for words that have
+    /// the values of variables in them.
+    fn simple_command(
+        &self,
+        line: &Line<'_>,
+        program: &str,
+        args: &[String],
+        written: bool,
+        how: Reading,
+    ) -> Verdict {
+        let Line {
+            read,
+            functions,
+            at,
+            splits,
+            reset,
+        } = *line;
+        // A `$` or a backtick in this word (the program counted) is one
+        // the shell expands when the command runs.
+        let live = |word: usize| !(written && read.literal.contains(&(at, word)));
+        // Inside a function whose every call is judged where it is made:
+        // not once the line has set `$1` and `"$@"` itself.
+        let how = Reading {
+            given: (how.given || functions.given(at)) && !reset,
+            ..how
+        };
+        // `x='…'`, `export A=1 B=2`: nothing runs, and what each variable
+        // holds is written out. The line is read with it wherever it uses
+        // the variable; a substitution is a line of its own, so a value
+        // one of them uses is judged here, as a command it may run
+        // (`x='rm -rf y'; z=$($x)`).
+        let set = assignments(program, args, |word| !live(word));
+        let only_sets = !set.is_empty() && set.iter().all(|(_, value)| value.is_some());
+        let mut verdict = match only_sets {
+            true => {
+                let used = set.iter().find_map(|(name, value)| {
+                    let value = value.as_deref().filter(|value| {
+                        !value.trim().is_empty()
+                            && read.bodies.iter().any(|body| mentions(body, name))
+                    })?;
+                    let inner = self.judge(value, None, Reading::KNOWN);
+                    (inner.tier >= Tier::Confirm).then(|| {
+                        Verdict::new(
+                            Tier::Confirm,
+                            format!(
+                                "a substitution uses ${name}, which is set to a dangerous \
+                                 command: {}",
+                                inner.reason
+                            ),
+                        )
+                    })
+                });
+                used.unwrap_or_else(|| Verdict::new(Tier::Ask, "sets a variable"))
+            }
+            false => self.classify(program, args, how),
+        };
+        if verdict.tier == Tier::Deny {
+            return verdict;
+        }
+        // `f(){ cmd`, `f() { g() { cmd`: the first command of a function,
+        // behind its header and what opens its body. What the line calls
+        // and feeds there is that command.
+        let mut header = function_header(program, args);
+        let mut body: Option<Vec<String>> = None;
+        for _ in 0..8 {
+            let Some((_, inline)) = header.take() else {
+                break;
+            };
+            if let Some((first, rest)) = inline.split_first() {
+                verdict = stricter(verdict, self.classify(first, rest, how));
+                header = function_header(first, rest);
+            }
+            body = Some(inline);
+        }
+        let inside = body.is_some();
+        let (program, args): (&str, &[String]) = match &body {
+            Some(inline) => match inline.split_first() {
+                Some((first, rest)) => (first, rest),
+                None => return verdict,
+            },
+            None => (program, args),
+        };
+        // The words of a body are not those the reader noted.
+        let live = |word: usize| inside || live(word);
+        // A variable whose value another program runs as a command
+        // (`GIT_SSH_COMMAND=… git fetch`, `export EDITOR=…`).
+        if let Some(set) = self.variable_commands(program, args, how) {
+            verdict = stricter(verdict, set);
+            if verdict.tier == Tier::Deny {
+                return verdict;
+            }
+        }
+        // `set -- rm -rf x; "$@"`: the command is what the line put
+        // there, which this policy does not follow.
+        if reset
+            && let Some((word, ..)) = command_of(program, args)
+            && has_parameter(word)
+        {
+            let run = Verdict::new(
+                Tier::Confirm,
+                format!(
+                    "the line sets what {} holds with `set` and runs it as a command",
+                    shown(word)
+                ),
+            );
+            verdict = stricter(verdict, run);
+        }
+        // `bash <(curl …)`, `source <(curl …)`: a script that is what a
+        // command brings from the network, or one that is not shown.
+        if let Some(fetched) = self.fetched_script(program, args, how) {
+            verdict = stricter(verdict, fetched);
+        }
+        // `curl … | psql`, `psql < <(curl …)`: statements from the network
+        // or from what is not shown, for a database client.
+        if let Some(fed) = self.fed_client(line, program, args) {
+            verdict = stricter(verdict, fed);
+        }
+        // `IFS=X; $CMD`: the program is a part of what the variable
+        // holds, and which part is for `IFS` to say.
+        if splits
+            && let Some((word, ..)) = command_of(program, args)
+            && word.contains(['$', '`'])
+        {
+            let split = Verdict::new(
+                Tier::Confirm,
+                format!(
+                    "the shell works out which program {} runs, and the line sets IFS, which \
+                     decides how it is split into words",
+                    shown(word)
+                ),
+            );
+            verdict = stricter(verdict, split);
+        }
+        // A function of the line: `f() { eval "$1"; }; f "$x"` runs what
+        // it is called with, and `f() { sh; }; … | f` what it is fed.
+        let call = command_of(program, args).and_then(|(name, rest, _)| {
+            let function = functions.called(name, at, inside)?;
+            Some((name, function, rest))
+        });
+        if let Some((name, function, rest)) = call
+            && let Some(run) = self.called_with(name, function, rest, how)
+        {
+            verdict = stricter(verdict, run);
+        }
+        // An alias of the line: the command is its text with the words of
+        // the call behind it.
+        let mut alias_feeds = false;
+        let mut alias_code = false;
+        if let Some((name, rest, _)) = command_of(program, args)
+            && let Some(text) = functions.alias(name, at, inside)
+        {
+            let mut line = text.to_string();
+            for word in rest {
+                line.push(' ');
+                line.push_str(&shell_word(word));
+            }
+            for segment in &parse(&line).segments {
+                if let Segment::Program { program, args } = segment {
+                    alias_feeds |= runs_its_input(program, args, 0);
+                    alias_code |= reads_input(program, args, true, 0);
+                }
+            }
+            let apart = Reading {
+                given: false,
+                ..how
+            };
+            let inner = self.judge(&line, None, apart);
+            if inner.tier >= Tier::Confirm {
+                let run = Verdict::new(
+                    inner.tier,
+                    format!("{name} is an alias of this line: {}", inner.reason),
+                );
+                verdict = stricter(verdict, run);
+            }
+        }
+        // What reads its input as commands: a shell with no script, a
+        // runner whose command is one, such a function. With a
+        // here-string, the command it feeds is looked at without the
+        // shell's own words in front of it and the parentheses that close
+        // a subshell around it (`( sh <<<"…" )`, `then sh <<<"…"`).
+        let (plain, strings) = here_strings(args);
+        let fed: Option<(String, Vec<String>)> = plain.as_ref().and_then(|plain| {
+            let (word, rest, _) = command_of(program, plain)?;
+            let rest = without_closing(rest).unwrap_or_else(|| rest.to_vec());
+            let word = match rest.is_empty() {
+                true => word.trim_end_matches(')'),
+                false => word,
+            };
+            Some((word.to_string(), rest))
+        });
+        let (fed_program, fed_args): (&str, &[String]) = match &fed {
+            Some((program, args)) => (program, args),
+            None => (program, args),
+        };
+        let shell = runs_its_input(program, plain.as_deref().unwrap_or(args), 0)
+            || (fed.is_some() && runs_its_input(fed_program, fed_args, 0))
+            || alias_feeds
+            || call.is_some_and(|(_, function, _)| function.feeds);
+        if verdict.tier < Tier::Deny
+            && let Some(fed) = self.fed_strings(
+                fed_program,
+                fed_args,
+                &strings,
+                shell,
+                |arg| live(arg + 1),
+                how,
+            )
+        {
+            verdict = stricter(verdict, fed);
+        }
+        // `curl … | sh`, `… | ssh host`: what the shell runs is whatever
+        // comes down the pipe, not in the words of the command. Never for
+        // a session. A co-process is fed by a pipe as well. So is an
+        // interpreter that is given no script (`curl … | python3`): what
+        // it is fed is its program. And so is either with its input
+        // taken from what a command prints or the network sends (`sh <
+        // <(curl …)`, `python3 < /dev/tcp/host/80`).
+        let piped = read.fed.binary_search(&at).is_ok() || program == "coproc";
+        let unfed = plain.as_deref().unwrap_or(args);
+        let code = reads_input(program, unfed, true, 0)
+            || (fed.is_some() && reads_input(fed_program, fed_args, true, 0))
+            || alias_code
+            || call.is_some_and(|(_, function, _)| function.code);
+        let sent = input_from_elsewhere(unfed);
+        let (sent_shell, sent_code) = match &sent {
+            Some(rest) => (
+                runs_its_input(program, rest, 0),
+                reads_input(program, rest, true, 0),
+            ),
+            None => (false, false),
+        };
+        let fed_how = match () {
+            _ if verdict.tier >= Tier::Deny => None,
+            _ if piped && shell => Some("a shell runs whatever the pipe feeds it"),
+            _ if piped && code => Some("an interpreter runs whatever the pipe feeds it"),
+            _ if sent_shell => Some("a shell runs whatever its input brings from elsewhere"),
+            _ if sent_code => Some("an interpreter runs whatever its input brings from elsewhere"),
+            _ => None,
+        };
+        if let Some(fed) = fed_how {
+            verdict = match verdict.tier {
+                Tier::Confirm => Verdict::new(Tier::Confirm, format!("{fed}; {}", verdict.reason)),
+                _ => Verdict::new(Tier::Confirm, fed),
+            };
+        }
+        verdict
+    }
+
+    /// The variables a simple command sets whose value another program
+    /// runs as a command ([`COMMAND_VARIABLES`]): `GIT_SSH_COMMAND='…' git
+    /// fetch`, `env EDITOR=… crontab -e`, `export PAGER=…`. The value is
+    /// judged as the command it is, so `GIT_SSH_COMMAND='ssh -i key'` is
+    /// `ssh`; `Some` when it is dangerous, or not in the command. And the
+    /// file a shell runs when it starts ([`STARTUP_VARIABLES`]), when the
+    /// shell only works out which when the line runs.
+    fn variable_commands(&self, program: &str, args: &[String], how: Reading) -> Option<Verdict> {
+        if !std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .any(|word| word.contains('='))
+        {
+            return None;
+        }
+        // It runs in a shell of its own.
+        let apart = Reading {
+            given: false,
+            ..how
+        };
+        for (name, value) in variables_set(program, args) {
+            if STARTUP_VARIABLES.contains(&name) {
+                if value.contains("$(") || value.contains('`') || value.contains("<(") {
+                    return Some(Verdict::new(
+                        Tier::Confirm,
+                        format!(
+                            "{name} names a file a shell runs when it starts, and which one is \
+                             not in the command"
+                        ),
+                    ));
+                }
+                continue;
+            }
+            if !COMMAND_VARIABLES.contains(&name) {
+                continue;
+            }
+            // `LESSOPEN='|cmd %s'`: a pipe from the command.
+            let text = match name.starts_with("LESS") {
+                true => value.trim_start_matches(['|', '-', ' ']),
+                false => value,
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            if let Some(word) = unseen_command(text, how.given) {
+                return Some(Verdict::new(
+                    Tier::Confirm,
+                    format!(
+                        "{name} is a command another program runs, and {} is not in the command",
+                        shown(&word)
+                    ),
+                ));
+            }
+            let inner = self.judge(text, None, apart);
+            if inner.tier >= Tier::Confirm {
+                return Some(Verdict::new(
+                    inner.tier,
+                    format!("{name} is set to a dangerous command: {}", inner.reason),
+                ));
+            }
+        }
+        None
+    }
+
+    /// A script that is what a command prints, run by a shell, `source`
+    /// or an interpreter (`bash <(curl …)`, `. <(wget -qO- …)`, `python3
+    /// <(curl …)`): `Some` when that command brings it from the network
+    /// ([`FETCHERS`]) or is one the shell works out. What a program on
+    /// this machine prints is its own (`source <(kubectl completion
+    /// bash)`): the command in the substitution is judged like any
+    /// other, and nothing more.
+    fn fetched_script(&self, program: &str, args: &[String], how: Reading) -> Option<Verdict> {
+        let (word, rest) = innermost(program, args, 0)?;
+        let base = word.rsplit('/').next().unwrap_or(word);
+        let runs = matches!(base, "." | "source")
+            || SHELLS.contains(&base)
+            || interpreter_options(base).is_some();
+        if !runs {
+            return None;
+        }
+        // The script: the first word that is no option.
+        let at = rest
+            .iter()
+            .position(|arg| !arg.starts_with(['-', '+']) || arg.starts_with("<("))?;
+        let (inner, _) = substitution_at(rest, at)?;
+        if let Some(word) = unseen_command(&inner, how.given) {
+            return Some(Verdict::new(
+                Tier::Confirm,
+                format!(
+                    "{base} runs as a script what {} prints, and that is not in the command",
+                    shown(&word)
+                ),
+            ));
+        }
+        fetches_text(&inner).then(|| {
+            Verdict::new(
+                Tier::Confirm,
+                format!("{base} runs as a script whatever `{inner}` brings from the network"),
+            )
+        })
+    }
+
+    /// A database client that a pipe or a redirect feeds from the network
+    /// or from what is not shown (`curl … | psql`, `wget -O- … | mysql`,
+    /// `psql < <(curl …)`, `"$FETCH" url | psql`, `echo "$sql" | psql`):
+    /// `Some` then. A dump from a program on this machine or from a file
+    /// is as it was (`pg_dump … | psql`, `zcat x.sql.gz | psql`, `psql <
+    /// dump.sql`).
+    fn fed_client(&self, line: &Line<'_>, program: &str, args: &[String]) -> Option<Verdict> {
+        let base_of = |word: &str| {
+            let word = word.trim_start_matches(['(', '\\']);
+            word.rsplit('/').next().unwrap_or(word).to_string()
+        };
+        let (at, client) = std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .map(base_of)
+            .enumerate()
+            .find(|(_, base)| FED_CLIENTS.contains(&base.as_str()))?;
+        // With its statements on the command line or in a file, its
+        // input is data for them (`… | psql -c '\copy t from stdin'`).
+        if statements_given(&client, args.get(at..).unwrap_or_default()) {
+            return None;
+        }
+        let fed = |what: String| {
+            Some(Verdict::new(
+                Tier::Confirm,
+                format!(
+                    "{client} runs the statements {what} feeds it, which are not in the command"
+                ),
+            ))
+        };
+        // `< <(curl …)`.
+        for inner in input_substitutions(args) {
+            if let Some(word) = unseen_command(&inner, false) {
+                return fed(shown(&word));
+            }
+            let brought = parse(&inner)
+                .segments
+                .iter()
+                .find_map(|segment| match segment {
+                    Segment::Program { program, args } => brought(program, args),
+                    Segment::Redirect { .. } => None,
+                });
+            if let Some(what) = brought {
+                return fed(what);
+            }
+        }
+        // The command in front of the pipe.
+        let segments = &line.read.parsed.segments;
+        if line.read.fed.binary_search(&line.at).is_err() {
+            return None;
+        }
+        let (from, given) = segments[..line.at.min(segments.len())]
+            .iter()
+            .rev()
+            .find_map(|segment| match segment {
+                Segment::Program { program, args } => Some((program, args)),
+                Segment::Redirect { .. } => None,
+            })?;
+        if let Some(what) = brought(from, given) {
+            return fed(what);
+        }
+        // `echo "$sql" | psql`: nothing but what the shell expands.
+        let (word, rest) = innermost(from, given, 0)?;
+        if matches!(base_of(word).as_str(), "echo" | "printf")
+            && let Some(expanded) = rest.iter().find_map(|arg| expanded_line(arg))
+        {
+            return fed(shown(expanded));
+        }
+        None
+    }
+
+    /// A function of the line that runs what it is called with, called
+    /// with `rest`: `Some` when that is dangerous, or not in the command.
+    ///
+    /// One that runs its words (`run() { "$@"; }`) runs them as the
+    /// command they are: `run ls "$dir"` is `ls "$dir"`. One that runs a
+    /// word as text (`f() { eval "$1"; }`) runs each of them as a command
+    /// line, and all of them as one: judged like the string of `sh -c`,
+    /// and one whose command the shell works out is not in the command.
+    fn called_with(
+        &self,
+        name: &str,
+        function: Function,
+        rest: &[String],
+        how: Reading,
+    ) -> Option<Verdict> {
+        let runs = |tier: Tier, why: &str| {
+            Some(Verdict::new(
+                tier,
+                format!(
+                    "{name} is a function of this line that runs what it is called with: {why}"
+                ),
+            ))
+        };
+        // What it is called with is its own, whatever function the call
+        // stands in.
+        let apart = Reading {
+            given: false,
+            ..how
+        };
+        if function.words
+            && let Some((program, args)) = rest.split_first()
+        {
+            if let Some(word) = unseen_command(&rest.join(" "), how.given) {
+                return runs(
+                    Tier::Confirm,
+                    &format!("{} is not in the command", shown(&word)),
+                );
+            }
+            let inner = self.classify(program, args, apart);
+            if inner.tier >= Tier::Confirm {
+                return runs(inner.tier, &inner.reason);
+            }
+        }
+        if function.text {
+            let all = rest.join(" ");
+            for text in std::iter::once(&all).chain(rest) {
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if let Some(word) = unseen_command(text, how.given) {
+                    return runs(
+                        Tier::Confirm,
+                        &format!("{} is not in the command", shown(&word)),
+                    );
+                }
+                let inner = self.judge(text, None, apart);
+                if inner.tier >= Tier::Confirm {
+                    return runs(inner.tier, &inner.reason);
+                }
+            }
+        }
+        None
+    }
+
+    /// The here-strings a command is given (`sh <<<"…"`, `python3 <<<
+    /// "…"`): what a shell reads from one are commands, judged like the
+    /// string of `sh -c`, and what an interpreter with no script reads is
+    /// its code. `Some` when that is dangerous, or not in the command.
+    /// `shell`: the command runs its input as commands; `live`: whether a
+    /// `$` in this argument is expanded when the command runs.
+    fn fed_strings(
+        &self,
+        program: &str,
+        plain: &[String],
+        strings: &[(usize, String)],
+        shell: bool,
+        live: impl Fn(usize) -> bool,
+        how: Reading,
+    ) -> Option<Verdict> {
+        if strings.is_empty() {
+            return None;
+        }
+        let base = program
+            .rsplit('/')
+            .next()
+            .unwrap_or(program)
+            .trim_start_matches('\\');
+        if shell {
+            for (_, text) in strings {
+                if let Some(word) = unseen_command(text, how.given) {
+                    return Some(Verdict::new(
+                        Tier::Confirm,
+                        format!(
+                            "a shell runs the here-string it is fed, and {} is not in the \
+                             command",
+                            shown(&word)
+                        ),
+                    ));
+                }
+                // Another shell: what it is called with is its own.
+                let apart = Reading {
+                    given: false,
+                    ..how
+                };
+                let inner = self.judge(text, None, apart);
+                if inner.tier >= Tier::Confirm {
+                    // On this machine what is refused stays refused; a
+                    // runner in front of the shell takes it elsewhere.
+                    let tier = match SHELLS.contains(&base) {
+                        true => inner.tier,
+                        false => Tier::Confirm,
+                    };
+                    return Some(Verdict::new(
+                        tier,
+                        format!("a shell runs the here-string it is fed: {}", inner.reason),
+                    ));
+                }
+            }
+            return None;
+        }
+        // Code for an interpreter that is given no script (`python3 <<<
+        // "…"`, `python3 - <<< "…"`).
+        let sql = SQL_CLIENTS.iter().any(|(client, ..)| *client == base);
+        if sql {
+            for (arg, text) in strings {
+                if live(*arg) && expanded_line(text).is_some() {
+                    return Some(Verdict::new(
+                        Tier::Confirm,
+                        format!(
+                            "{base} runs the here-string it is fed as SQL, and that is not in \
+                             the command"
+                        ),
+                    ));
+                }
+            }
+        }
+        if reads_code(base, plain) {
+            for (arg, text) in strings {
+                if live(*arg) && text.trim_start().starts_with(['$', '`']) {
+                    return Some(Verdict::new(
+                        Tier::Confirm,
+                        format!(
+                            "{base} runs the here-string it is fed as code, and that is not in \
+                             the command"
+                        ),
+                    ));
+                }
+                if let Some(why) = self.code_danger(text) {
+                    return Some(Verdict::new(
+                        Tier::Confirm,
+                        format!("{base} is given code that {why}"),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// One simple command of a line: its program and arguments.
     fn classify_program(&self, program: &str, args: &[String]) -> Verdict {
         self.classify(program, args, Reading::FULL)
@@ -800,11 +1839,19 @@ impl Policy {
 
     /// [`classify`](Self::classify), for words not judged before.
     fn classify_readings(&self, program: &str, args: &[String], how: Reading) -> Verdict {
+        let how = Reading {
+            reread: false,
+            ..how
+        };
         let mut verdict = self.classify_words(program, args, how);
         let read = as_the_shell_reads(program, args);
         if verdict.tier < Tier::Deny
             && let Some((program, args)) = read.as_deref().and_then(<[String]>::split_first)
         {
+            let how = Reading {
+                reread: true,
+                ..how
+            };
             verdict = stricter(verdict, self.classify_words(program, args, how));
         }
         // Where this policy took the command of `sudo` to start before it
@@ -1090,6 +2137,72 @@ impl Policy {
                 return every_time(format!("{base} one-liner {why}"));
             }
         }
+        // A command the program is told to run by an option of its own
+        // (`ssh -o ProxyCommand=…`, `rsync -e`, `tar --to-command`, `git
+        // rebase -x`), or in the program `awk` is given: judged as that
+        // command, and one the shell works out when the line runs is not
+        // in the command. It runs in a shell of its own, where `$1` is
+        // not what a function of this line is called with.
+        let apart = Reading {
+            given: false,
+            ..how
+        };
+        let mut told: Vec<(String, bool)> = told_to_run(base, args)
+            .into_iter()
+            .map(|text| (text, true))
+            .collect();
+        let mut unseen = None;
+        if matches!(base, "awk" | "gawk" | "mawk" | "nawk") {
+            for program in awk_programs(args) {
+                let (commands, fed, more) = awk_runs(program);
+                // `print "rm -rf x" | "sh"`: a shell fed by a pipe.
+                let runs = |text: &String| {
+                    parse(text).segments.iter().any(|segment| match segment {
+                        Segment::Program { program, args } => reads_input(program, args, true, 0),
+                        Segment::Redirect { .. } => false,
+                    })
+                };
+                if fed.iter().any(runs) {
+                    return every_time(
+                        "awk feeds what it prints to a shell or an interpreter, which runs it"
+                            .to_string(),
+                    );
+                }
+                told.extend(commands);
+                if more {
+                    unseen = Some(
+                        "awk runs a command it puts together itself: it is not in the command",
+                    );
+                }
+            }
+        }
+        for (text, whole) in &told {
+            if let Some(word) = unseen_command(text, how.given) {
+                return every_time(format!(
+                    "{base} is told to run whatever {} turns out to be: it is not in the command",
+                    shown(&word)
+                ));
+            }
+            let inner = self.judge(text, None, apart);
+            if inner.tier >= Tier::Confirm {
+                // The start of a command that goes on with what the
+                // program reads is for a person, whatever it starts with.
+                let tier = match whole {
+                    true => inner.tier,
+                    false => Tier::Confirm,
+                };
+                return Some(Verdict::new(
+                    tier,
+                    format!(
+                        "{base} is told to run a dangerous command: {}",
+                        inner.reason
+                    ),
+                ));
+            }
+        }
+        if let Some(unseen) = unseen {
+            return every_time(unseen.to_string());
+        }
         self.runs_elsewhere(base, args, how)
     }
 
@@ -1236,8 +2349,16 @@ impl Policy {
         // A leading backslash only changes shell lookup, not intent.
         let base = base.trim_start_matches('\\');
 
-        // Credentials: never written, never sent away.
+        // Credentials: never written, never deleted, never sent away.
         if let Some(why) = self.credential_write(base, args) {
+            return Verdict::new(Tier::Deny, why);
+        }
+        if base == "rm"
+            && let Some(why) = self.catastrophic_rm(args)
+        {
+            return Verdict::new(Tier::Deny, why);
+        }
+        if let Some(why) = self.guarded_delete(base, args) {
             return Verdict::new(Tier::Deny, why);
         }
         if let Some(why) = content::exfiltration(base, args, &self.guard) {
@@ -1310,7 +2431,13 @@ impl Policy {
             })
             && let Some(inner) = args.get(pos + 1)
         {
-            let verdict = self.judge(inner, None, how);
+            // What it is called with (`$1`) is its own, whatever function
+            // the command stands in.
+            let apart = Reading {
+                given: false,
+                ..how
+            };
+            let verdict = self.judge(inner, None, apart);
             if verdict.tier == Tier::Deny {
                 return Verdict::new(
                     Tier::Deny,
@@ -1324,12 +2451,49 @@ impl Policy {
                 )
                 .for_a_session(verdict.session);
             }
+            // `sh -c "$x"`, `bash -c "$(curl …)"`: what it runs is worked
+            // out when the command runs, like what a pipe feeds a shell.
+            if let Some(word) = unseen_command(inner, how.given) {
+                return Verdict::new(
+                    Tier::Confirm,
+                    format!(
+                        "shell -c runs whatever {} turns out to be: it is not in the command",
+                        shown(&word)
+                    ),
+                );
+            }
             return Verdict::new(Tier::Ask, "shell -c runs a program string");
         }
         if base == "eval" && !args.is_empty() {
-            let verdict = self.judge(&args.join(" "), None, how);
+            let text = args.join(" ");
+            let verdict = self.judge(&text, None, how);
             if verdict.tier >= Tier::Confirm {
                 return Verdict::new(verdict.tier, format!("eval runs: {}", verdict.reason));
+            }
+            // `eval "$x"`, `eval "$(curl …)"`: the same. What a few tools
+            // print for the shell they are started from is the exception
+            // (`eval "$(ssh-agent -s)"`, see `EVAL_IDIOMS`): as it is
+            // written, whole. Words that end where a `;`, `&&`, `|` or a
+            // new line cuts the substitution (`eval $(ssh-agent -s; …)`)
+            // are no such form, whatever they start with. Only the words
+            // read once more without the `)` behind them (see
+            // `as_the_shell_reads`) have lost it and get it back: the
+            // same words with it are judged as well.
+            let lost = how.reread && text.matches('(').count() > text.matches(')').count();
+            let closed = match lost {
+                true => format!("{})", text.trim()),
+                false => text.trim().to_string(),
+            };
+            if !(eval_idiom(&closed) && idiom_stands(&closed))
+                && let Some(word) = unseen_command(&text, how.given)
+            {
+                return Verdict::new(
+                    Tier::Confirm,
+                    format!(
+                        "eval runs whatever {} turns out to be: it is not in the command",
+                        shown(&word)
+                    ),
+                );
             }
             return Verdict::new(Tier::Ask, "eval runs a program string");
         }
@@ -1388,11 +2552,6 @@ impl Policy {
             return Verdict::new(Tier::Ask, "awk can execute a command");
         }
 
-        if base == "rm"
-            && let Some(v) = catastrophic_rm(args)
-        {
-            return Verdict::new(Tier::Deny, v);
-        }
         if base == "dd" && args.iter().any(|a| a.starts_with("of=/dev/")) {
             return Verdict::new(Tier::Deny, "dd writes directly to a block device");
         }
@@ -1555,17 +2714,45 @@ fn reads_commands(args: &[String]) -> bool {
 /// (`ssh host bash`, `docker exec -i c sh`), and `xargs sh -c` (each line
 /// of the input is the script).
 fn runs_its_input(program: &str, args: &[String], depth: u8) -> bool {
+    reads_input(program, args, false, depth)
+}
+
+/// The arguments of a command without the parentheses that close a
+/// subshell around it (`sh )`, `sh -s)`): `None` when none closes there.
+fn without_closing(args: &[String]) -> Option<Vec<String>> {
+    let closes = |word: &String| word.ends_with(')') && !word.contains('(');
+    if !args.last().is_some_and(closes) {
+        return None;
+    }
+    let mut rest = args.to_vec();
+    while rest
+        .last()
+        .is_some_and(|word| word.chars().all(|c| c == ')'))
+    {
+        rest.pop();
+    }
+    if let Some(last) = rest.last_mut().filter(|last| closes(last)) {
+        last.truncate(last.trim_end_matches(')').len());
+    }
+    Some(rest)
+}
+
+/// [`runs_its_input`]; `code`: an interpreter that is given no script
+/// counts as well (`python3`, `perl -`, `node`, also behind `sudo`, `ssh
+/// host` and the like): what it is fed is its program (see
+/// [`reads_code`]).
+fn reads_input(program: &str, args: &[String], code: bool, depth: u8) -> bool {
     if depth > 4 {
         return false;
     }
     let command = |words: &[String]| {
         words
             .split_first()
-            .is_some_and(|(program, args)| runs_its_input(program, args, depth + 1))
+            .is_some_and(|(program, args)| reads_input(program, args, code, depth + 1))
     };
     let text = |text: &str| {
         parse(text).segments.iter().any(|segment| match segment {
-            Segment::Program { program, args } => runs_its_input(program, args, depth + 1),
+            Segment::Program { program, args } => reads_input(program, args, code, depth + 1),
             Segment::Redirect { .. } => false,
         })
     };
@@ -1601,8 +2788,13 @@ fn runs_its_input(program: &str, args: &[String], depth: u8) -> bool {
     // The `)` that closes a group opened earlier (`(cat; sh)`).
     if program.ends_with(')') && !program.contains(['$', '`', '(']) {
         let closed = program.trim_end_matches(')');
-        return (!closed.is_empty() && runs_its_input(closed, args, depth + 1)) || command(args);
+        return (!closed.is_empty() && reads_input(closed, args, code, depth + 1)) || command(args);
     }
+    // `( … | sh )`: the `)` that closes a subshell is no word of the
+    // command.
+    let unclosed = without_closing(args);
+    let args = unclosed.as_deref().unwrap_or(args);
+    let rest = |from: usize| args.get(from..).unwrap_or_default();
     let base = program
         .rsplit('/')
         .next()
@@ -1629,6 +2821,7 @@ fn runs_its_input(program: &str, args: &[String], depth: u8) -> bool {
             words.len() > 1 && is_shell(&words[0]) && words.last().is_some_and(string_from_input)
         }
         _ if WRAPPERS.contains(&base) => command(rest(wrapped_start(args))),
+        _ if code && reads_code(base, args) => true,
         _ => {
             if base == "ssh" {
                 let mut sure = true;
@@ -1648,37 +2841,143 @@ fn runs_its_input(program: &str, args: &[String], depth: u8) -> bool {
     }
 }
 
-fn catastrophic_rm(args: &[String]) -> Option<String> {
-    let flags: String = args
-        .iter()
-        .filter(|a| a.starts_with('-'))
-        .cloned()
-        .collect();
-    let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-    let recursive =
-        flags.contains('r') || flags.contains('R') || args.iter().any(|a| a == "--recursive");
-    for t in &targets {
-        let t = t.trim_end_matches('/');
-        if t == "/" || t.is_empty() {
-            return Some("recursive delete of the filesystem root".into());
+/// `text` with every expansion in it written as `*` (`$x`, `${x:-…}`,
+/// `$(…)`, backticks): what one gives is not in the command, and may be
+/// nothing at all.
+fn expansions_faded(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    // The index behind the `close` that matches the `open` at `from`.
+    let closing = |from: usize, open: char, close: char| {
+        let mut depth = 0usize;
+        for (at, c) in chars.iter().enumerate().skip(from) {
+            if *c == open {
+                depth += 1;
+            } else if *c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
         }
-        if t == "~"
-            || t == "$HOME"
-            || t == "${HOME}"
-            || t.starts_with('~')
-            || t.starts_with("$HOME/")
-            || t.starts_with("${HOME}")
-        {
-            return Some("recursive delete of a home directory".into());
+        chars.len()
+    };
+    let mut out = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        let next = chars.get(at + 1).copied();
+        at = match (c, next) {
+            ('$', Some('{')) => closing(at + 1, '{', '}'),
+            ('$', Some('(')) => closing(at + 1, '(', ')'),
+            ('$', Some(n)) if n.is_ascii_alphanumeric() || "_@*#?$!-".contains(n) => {
+                let named = n.is_ascii_alphabetic() || n == '_';
+                let mut end = at + 2;
+                while named
+                    && chars
+                        .get(end)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+                {
+                    end += 1;
+                }
+                end
+            }
+            ('`', _) => chars[at + 1..]
+                .iter()
+                .position(|c| *c == '`')
+                .map_or(chars.len(), |end| at + end + 2),
+            _ => {
+                out.push(c);
+                at += 1;
+                continue;
+            }
+        };
+        out.push('*');
+    }
+    out
+}
+
+/// Whether a name of a path may be nothing, or anything: only globs,
+/// dots and what an expansion gives (see [`expansions_faded`]).
+fn any_name(name: &str) -> bool {
+    name.chars().all(|c| "*?.[]!^{},".contains(c))
+}
+
+/// Whether a target of `rm` is a home folder itself, all there is in it,
+/// or what is beside or above it: `~`, `$HOME`, `${HOME}`, `~user`, and
+/// behind one of them nothing but globs, dots and expansions that may be
+/// empty (`~/*`, `~/.*`, `~/.[!.]*`, `~/*/*`, `~/$DIR`, `"$HOME/$X"`,
+/// `${HOME}*`), read as the shell reads `.`, `..` and `//` (`~/x/../*` is
+/// `~/*`; `~/..` is the folder all homes are in, and `~/../name` another
+/// home, or this one). A file or a folder named there (`~/x.txt`,
+/// `~/notes/*.bak`, `~/$DIR/build`) is none: deleting it is judged like
+/// any other delete.
+fn home_itself(target: &str) -> bool {
+    let rest = if let Some(rest) = target.strip_prefix("${HOME}") {
+        rest
+    } else if let Some(rest) = target.strip_prefix("$HOME") {
+        // `$HOMEDIR` is another variable.
+        if rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            return false;
         }
-        if t == "/usr" || t == "/etc" || t == "/var" || t == "/boot" || t == "/bin" {
-            return Some(format!("recursive delete of system path {t}"));
+        rest
+    } else if let Some(rest) = target.strip_prefix('~') {
+        // `~user`: the name ends at the first `/`.
+        &rest[rest.find('/').unwrap_or(rest.len())..]
+    } else {
+        return false;
+    };
+    let rest = expansions_faded(rest);
+    // What is written right behind the home's own name: `${HOME}*` may be
+    // the home, `${HOME}2` is another folder.
+    let (glued, rest) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    if !any_name(glued) {
+        return false;
+    }
+    let mut names: Vec<&str> = Vec::new();
+    let mut above = 0usize;
+    for name in rest.split('/') {
+        match name {
+            "" | "." => {}
+            ".." if names.pop().is_none() => above += 1,
+            ".." => {}
+            name => names.push(name),
         }
     }
-    if recursive && targets.is_empty() {
-        return Some("recursive delete with no explicit target".into());
+    match above {
+        0 => names.iter().all(|name| any_name(name)),
+        // Beside the home: `~/..`, `~/../name`, `~/../$USER`.
+        1 => names.len() <= 1 || names.iter().all(|name| any_name(name)),
+        // Above where homes are kept.
+        _ => true,
     }
-    None
+}
+
+/// The folder a target of `rm` deletes all of, for a target written
+/// from the root: `.`, `..` and `//` read as the shell reads them, an
+/// expansion taken for what may be nothing, and the globs and expansions
+/// at its end taken off (`/home/x/y/../*` and `/home/$USER` delete what
+/// is in `/home/x` and in `/home`; `/$DIR` may be `/`). `None` for any
+/// other target, and for one that names more than that.
+fn deleted_whole(target: &str) -> Option<String> {
+    let target = target.trim();
+    if !target.starts_with('/') {
+        return None;
+    }
+    let faded = expansions_faded(target);
+    let mut names: Vec<&str> = Vec::new();
+    for name in faded.split('/') {
+        match name {
+            "" | "." => {}
+            ".." => {
+                names.pop();
+            }
+            name => names.push(name),
+        }
+    }
+    while names.last().is_some_and(|name| any_name(name)) {
+        names.pop();
+    }
+    Some(format!("/{}", names.join("/")))
 }
 
 fn is_outside_or_absolute(target: &str) -> bool {
@@ -2106,16 +3405,32 @@ struct Read {
     /// A `<<` read as a here-document may be a shift
     /// ([`Heredoc::doubtful`]).
     doubt: bool,
-    /// The words that hold a message read as the text it is (`git commit
-    /// -m "$(cat <<'EOF' … EOF)"`, see [`posts_text`]): the program
-    /// segment, and which of its words, the program counted.
+    /// The words that hold the text a `$(cat <<'EOF' … EOF)` prints,
+    /// read as that text (`git commit -m "$(cat <<'EOF' … EOF)"`, `x=$(cat
+    /// <<'EOF' … EOF)`, see `Reader::substituted`): the program segment,
+    /// and which of its words, the program counted.
     posted: Vec<(usize, usize)>,
+    /// The words with a `$` or a backtick in them that the shell leaves
+    /// as it is: every one of them stands in single quotes, behind a
+    /// backslash, or in such a text. What the word says is what the
+    /// command gets (`x='echo $HOME'`). Counted like
+    /// [`posted`](Self::posted).
+    literal: Vec<(usize, usize)>,
     /// A parenthesis opens inside a word, outside quotes: an array
     /// (`x=(`), a pattern (`@(a|b)`), a function (`f()`). The words up to
     /// where it closes are a list, whatever commands they read as, and
     /// what is made of a list is not known (`eval "${x[@]}"`): no message
     /// in such a line is read as text.
     listed: bool,
+    /// The value of a variable was read as the text a `$(cat <<'EOF' …
+    /// EOF)` prints, and a command follows it (`x=… cmd`): no such value
+    /// is read as text.
+    valued: bool,
+    /// The program segments that a `|`, `&&`, `||` or `&` joins to
+    /// another: whether such a command runs, and in which shell, is for
+    /// the line to decide when it runs (`test -f x && a=1`, `a=1 | cat`,
+    /// `a=1 &`).
+    joined: Vec<usize>,
 }
 
 impl Read {
@@ -2257,6 +3572,11 @@ struct Reader {
     regex: Option<(i32, bool)>,
     /// A `|` was read: the next command is fed by the one before it.
     piped: bool,
+    /// A `|` or `&` was read: the next command is joined to the one
+    /// before it ([`Read::joined`]).
+    joins: bool,
+    /// The program segment the command that just ended made, if any.
+    ended: Option<usize>,
     /// How many compound commands (`if`, `while`, `{`, `(`) are open in
     /// what a pipe feeds.
     fed_depth: i32,
@@ -2272,13 +3592,21 @@ struct Reader {
     escaped: bool,
     /// That, for the program of the command.
     program_escaped: bool,
+    /// The word so far has something in it the shell expands when the
+    /// command runs: a `$` or a backtick that no single quote and no
+    /// backslash makes a character.
+    expands: bool,
     /// A redirect whose target is the next word.
     redirect: Option<&'static str>,
     /// The here-documents of the command.
     heredocs: Vec<usize>,
-    /// The words of the command that hold a message read as text (see
-    /// [`posts_text`]): where each stands in [`words`](Self::words).
+    /// The words of the command that hold the text a `$(cat <<'EOF' …
+    /// EOF)` prints (see [`substituted`](Self::substituted)): where each
+    /// stands in [`words`](Self::words).
     posting: Vec<usize>,
+    /// The words of the command with a `$` or a backtick in them that the
+    /// shell leaves as it is ([`Read::literal`]).
+    literal: Vec<usize>,
     /// The text the substitution that was just read stands for, when it
     /// is such a message: it goes into the word in place of the
     /// substitution, as the shell would put it there.
@@ -2313,6 +3641,8 @@ impl Reader {
             noted: 0,
             regex: None,
             piped: false,
+            joins: false,
+            ended: None,
             fed_depth: 0,
             out: Read::default(),
             words: Vec::new(),
@@ -2320,10 +3650,12 @@ impl Reader {
             in_word: false,
             plain: true,
             escaped: false,
+            expands: false,
             program_escaped: false,
             redirect: None,
             heredocs: Vec::new(),
             posting: Vec::new(),
+            literal: Vec::new(),
             text: None,
         }
     }
@@ -2419,6 +3751,31 @@ impl Reader {
             };
         }
         true
+    }
+
+    /// Whether the word being read at `at` is a word of a command for
+    /// sure, so that a `$(cat <<'EOF' … EOF)` in it may be read as the
+    /// text it prints: at the level of the line, no target of a redirect,
+    /// not inside arithmetic or `${ … }`, and with no opening before it
+    /// that never closed.
+    fn words_are_sure(&self, nested: bool, at: usize, chars: &Cursor<'_>) -> bool {
+        !nested && self.redirect.is_none() && at >= self.arithmetic && chars.doubts == 0
+    }
+
+    /// Whether the word being read is the value of a variable, which the
+    /// shell does not split into words: `NAME=` written plainly, with
+    /// nothing in front of it in its command but other assignments, or
+    /// `export`, `declare`, `local`, `readonly` or `typeset` and their
+    /// options.
+    fn assigns(&self) -> bool {
+        if !self.plain || !is_assignment(&self.word) {
+            return false;
+        }
+        let words = &self.words[self.prefix.min(self.words.len())..];
+        words.is_empty()
+            || sets_only(words)
+            || (DECLARES.contains(&words[0].as_str())
+                && words[1..].iter().all(|word| word.starts_with('-')))
     }
 
     /// `case` and `esac` in a substitution that is read to its end, and
@@ -2632,6 +3989,7 @@ impl Reader {
                             self.noted = self.noted.max(ahead.at);
                         }
                     }
+                    self.expands |= matches!(c, '$' | '`');
                     self.word.push(c);
                 }
             }
@@ -2712,8 +4070,13 @@ impl Reader {
         // words are not kept.
         match (self.text.take(), self.nested) {
             (Some(text), _) => self.word.push_str(&text),
-            (None, true) => self.word.push(c),
-            (None, false) => self.word.extend(&chars.all[from..chars.at]),
+            (None, nested) => {
+                self.expands = true;
+                match nested {
+                    true => self.word.push(c),
+                    false => self.word.extend(&chars.all[from..chars.at]),
+                }
+            }
         }
     }
 
@@ -2752,12 +4115,14 @@ impl Reader {
     /// closes it and noted. One that never closes is not read for sure:
     /// `false`, with the rest of the text noted as what it runs.
     ///
-    /// `posted`: it stands in a message its command shows to people (see
-    /// [`posts_text`]). When it is nothing but `cat` printing a
-    /// here-document with a quoted word ([`Read::printed_text`]), those
-    /// lines are the message and no commands: nothing is noted, and the
-    /// text is left in [`text`](Self::text) for the word it belongs to.
-    /// Not where no here-document is only text (`Cursor::texts`).
+    /// `posted`: it stands in a message its command shows to people or
+    /// sends (see [`posts_text`]), or in the value of a variable (see
+    /// [`assigns`](Self::assigns)). When it is nothing but `cat` printing
+    /// a here-document with a quoted word ([`Read::printed_text`]), those
+    /// lines are that text and no commands: nothing is noted, and the
+    /// text is left in [`text`](Self::text) for the word it belongs to,
+    /// where it stands like the same text in plain quotes. Not where no
+    /// here-document is only text (`Cursor::texts`).
     fn substituted(&mut self, chars: &mut Cursor<'_>, from: usize, posted: bool) -> bool {
         // Where what it runs starts: after the `(`, which a line joined
         // with a backslash may have put on another line than the `$`.
@@ -3045,6 +4410,37 @@ impl Reader {
             }
             let lines = read_text(&body, self.shell, self.way, record, chars.depth + 1, false);
             let first = self.out.parsed.segments.len();
+            // A here-document in these lines that feeds an interpreter or
+            // a database client is still its code (`ssh host <<EOF` with
+            // `python3 - <<PY` in it): kept, with the place of its
+            // program among the segments of the line.
+            let reads_code = |heredoc: &Heredoc| {
+                heredoc
+                    .program
+                    .and_then(|at| lines.parsed.segments.get(at))
+                    .is_some_and(|segment| match segment {
+                        Segment::Program { program, args } => std::iter::once(program)
+                            .chain(args)
+                            .map(|word| word.rsplit('/').next().unwrap_or(word))
+                            .any(|base| {
+                                interpreter_options(base).is_some()
+                                    || SQL_CLIENTS.iter().any(|(client, ..)| *client == base)
+                            }),
+                        Segment::Redirect { .. } => false,
+                    })
+            };
+            let inner: Vec<Heredoc> = lines
+                .heredocs
+                .iter()
+                .filter(|heredoc| !heredoc.text && reads_code(heredoc))
+                .map(|heredoc| Heredoc {
+                    program: heredoc.program.map(|at| at + first),
+                    lines: heredoc.lines.start + first..heredoc.lines.end + first,
+                    at: 0..0,
+                    ..heredoc.clone()
+                })
+                .collect();
+            self.out.heredocs.extend(inner);
             self.out.parsed.segments.extend(lines.parsed.segments);
             self.out.fed.extend(lines.fed.iter().map(|at| at + first));
             self.out.parsed.has_pipe |= lines.parsed.has_pipe;
@@ -3086,9 +4482,25 @@ impl Reader {
         if self.in_word
             && let Some(operator) = self.redirect.take()
         {
+            let mut target = std::mem::take(&mut self.word);
+            // Where a substitution or a subshell is read as part of the
+            // line around it, what closes it stands right behind the last
+            // word in it and is no part of that word: `x=$(cmd
+            // 2>/dev/null)` discards output, `` `cmd 2>/dev/null` `` too.
+            // Only as it is written by itself: a quoted `)` is a name's.
+            if self.plain && !self.nested {
+                while target.ends_with(')')
+                    && target.matches(')').count() > target.matches('(').count()
+                {
+                    target.pop();
+                }
+                if target.ends_with('`') && target.matches('`').count() == 1 {
+                    target.pop();
+                }
+            }
             self.out.parsed.segments.push(Segment::Redirect {
                 operator: operator.to_string(),
-                target: std::mem::take(&mut self.word),
+                target,
             });
         } else if !self.word.is_empty() || (self.nested && self.in_word) {
             if self.words.is_empty() {
@@ -3101,11 +4513,15 @@ impl Reader {
             if self.nested && !self.plain {
                 self.word.insert(0, '"');
             }
+            if !self.expands && self.word.contains(['$', '`']) {
+                self.literal.push(self.words.len());
+            }
             self.words.push(std::mem::take(&mut self.word));
         }
         self.in_word = false;
         self.plain = true;
         self.escaped = false;
+        self.expands = false;
     }
 
     fn end_command(&mut self) {
@@ -3121,12 +4537,29 @@ impl Reader {
             for heredoc in &self.heredocs {
                 self.out.heredocs[*heredoc].program = Some(at);
             }
+            // A value read as the text it is (`x=$(cat <<'EOF' … EOF)`)
+            // in front of a command (`x=… cmd`): what the command does
+            // with it is not known, so its lines are read as commands
+            // after all.
+            let value = |word: &usize| self.words.get(*word).is_some_and(|w| is_assignment(w));
+            if self.posting.iter().any(value)
+                && !sets_only(&self.words[self.prefix.min(self.words.len())..])
+            {
+                self.out.valued = true;
+            }
             for word in &self.posting {
                 self.out.posted.push((at, *word));
+            }
+            for word in &self.literal {
+                self.out.literal.push((at, *word));
             }
             if self.program_escaped {
                 self.out.escaped.push(at);
             }
+            if std::mem::take(&mut self.joins) {
+                self.out.joined.push(at);
+            }
+            self.ended = Some(at);
             // What a pipe feeds, and every command of it when it is a
             // compound one (`… | while read x; do sh; done`).
             if std::mem::take(&mut self.piped) || self.fed_depth > 0 {
@@ -3141,6 +4574,7 @@ impl Reader {
         }
         self.heredocs.clear();
         self.posting.clear();
+        self.literal.clear();
         self.program_escaped = false;
         self.prefix = 0;
     }
@@ -3153,6 +4587,11 @@ fn compound_depth(words: &[String]) -> i32 {
     let (Some(first), Some(last)) = (words.first(), words.last()) else {
         return 0;
     };
+    compound_change(first, last)
+}
+
+/// [`compound_depth`] for a command with this first and this last word.
+fn compound_change(first: &str, last: &str) -> i32 {
     let bare = first.trim_start_matches('(');
     let mut depth = (first.len() - bare.len()) as i32;
     if matches!(
@@ -3161,7 +4600,7 @@ fn compound_depth(words: &[String]) -> i32 {
     ) {
         depth += 1;
     }
-    if matches!(first.as_str(), "fi" | "done" | "esac" | "}") {
+    if matches!(first, "fi" | "done" | "esac" | "}") {
         depth -= 1;
     }
     // The `)` at the end that close no `(` of the word itself (`$(date)`).
@@ -3237,6 +4676,12 @@ pub(crate) fn parse_lines(command: &str, captured: bool) -> ParsedCommand {
     read(command, Shell::Bash, Way::Exact, !captured).parsed
 }
 
+/// The words of [`parse`] alone: what the line substitutes is not noted,
+/// which is all that reading a long text for its words needs.
+pub(crate) fn parse_words(command: &str) -> ParsedCommand {
+    read_text(command, Shell::Bash, Way::Exact, false, 0, true).parsed
+}
+
 /// What runs inside the substitutions of `command` (`$( … )`, backticks,
 /// `<( … )`, `>( … )`), outermost only, as bash reads the line and, where
 /// `sh` reads it otherwise, as `sh` does. `captured` as for
@@ -3306,7 +4751,8 @@ fn read_text(
         };
         if texts
             && ((text(false) && out.runs_what_it_prints(&all))
-                || ((text(true) || !out.posted.is_empty()) && (out.renames() || out.listed)))
+                || ((text(true) || !out.posted.is_empty()) && (out.renames() || out.listed))
+                || out.valued)
         {
             texts = false;
             continue;
@@ -3378,8 +4824,24 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
         // What a substitution runs is noted where it starts; its words are
         // read on as words of the line.
         if r.record && at >= r.noted && matches!(c, '$' | '<' | '>') && chars.peek() == Some(&'(') {
-            r.note_ahead(chars, at, false);
+            // The value of a variable is not split into words: a `$(cat
+            // <<'EOF' … EOF)` that is all or part of it is the text it
+            // prints, as it is inside double quotes.
+            let value = c == '$' && r.words_are_sure(nested, at, chars) && r.assigns();
+            let end = r.note_ahead(chars, at, value);
+            if let Some(text) = r.text.take() {
+                r.word.push_str(&text);
+                r.in_word = true;
+                chars.at = end;
+                continue;
+            }
         }
+        // What the shell expands when the command runs.
+        r.expands |= match c {
+            '$' => !matches!(chars.peek(), Some('\'' | '"')),
+            '`' => true,
+            _ => false,
+        };
         r.follow_regex(c);
         match c {
             '\\' => match chars.next() {
@@ -3402,16 +4864,14 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
             }
             '"' => {
                 // The value of `git commit -m` and the like: a message,
-                // which the program shows to people and does not run.
-                // Only where this is a command for sure: not inside
-                // `${ … }` or arithmetic, where a `;` ends none (`eval
-                // ${x:-a; git commit -m "…"}`), and not after an opening
-                // that never closed.
-                let posted = !nested
-                    && r.redirect.is_none()
-                    && at >= r.arithmetic
-                    && chars.doubts == 0
-                    && posts_text(&r.words, &r.word);
+                // which the program shows to people and does not run. So
+                // is the value of a variable (`x="$(cat <<'EOF' … EOF)"`):
+                // text, until something uses it. Only where this is a
+                // command for sure: not inside `${ … }` or arithmetic,
+                // where a `;` ends none (`eval ${x:-a; git commit -m
+                // "…"}`), and not after an opening that never closed.
+                let posted = r.words_are_sure(nested, at, chars)
+                    && (posts_text(&r.words, &r.word) || r.assigns());
                 r.in_word = true;
                 r.plain = false;
                 if !r.double_quoted(chars, posted) {
@@ -3549,7 +5009,12 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
             }
             ' ' | '\t' => r.end_word(),
             ';' | '|' | '&' | '\n' => {
+                r.ended = None;
                 r.end_command();
+                if matches!(c, '|' | '&') {
+                    r.out.joined.extend(r.ended);
+                    r.joins = true;
+                }
                 // `;;`, `;&` and `;;&` end an arm of a `case`: a pattern,
                 // or `esac`, is next.
                 if c == ';'
@@ -3615,7 +5080,14 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
             '<' if !(before && after_arithmetic) && chars.peek() == Some(&'<') => {
                 chars.next();
                 if chars.next_if_eq(&'<').is_some() {
-                    // A here-string: its word is an argument like any other.
+                    // A here-string: its word is an argument like any
+                    // other, and one of its own (`sh<<<x` is `sh <<<x`; a
+                    // number in front of it is the descriptor).
+                    if r.plain && r.word.chars().all(|c| c.is_ascii_digit()) {
+                        r.word.clear();
+                    } else {
+                        r.end_word();
+                    }
                     r.word.push_str("<<<");
                     r.in_word = true;
                     r.plain = false;
@@ -3734,6 +5206,21 @@ fn dangerous(base: &str, args: &[String]) -> Option<&'static str> {
             Some("truncate discards file contents")
         }
         "dd" if args.iter().any(|a| a.starts_with("of=")) => Some("dd overwrites data in place"),
+        // `-n` and `--dry-run` only say what would go.
+        "rsync" if has_option(args, &RSYNC_DELETES, "") && !rsync_dry_run(args) => {
+            let elsewhere = plain_words(args).any(|word| {
+                word.starts_with("rsync://")
+                    || word
+                        .split_once(':')
+                        .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'))
+            });
+            Some(if elsewhere {
+                RSYNC_ELSEWHERE
+            } else {
+                RSYNC_HERE
+            })
+        }
+        "crontab" if short('r') => Some("crontab -r removes every scheduled job of the user"),
         "git" => {
             // The subcommand comes after git's own options and their
             // values (`git -C repo -c k=v reset --hard`); its options and
@@ -3799,16 +5286,791 @@ fn dangerous(base: &str, args: &[String]) -> Option<&'static str> {
             .then_some("uninstall removes a release and everything it deployed")
         }),
         "terraform" | "tofu" => after_global_options(args).find_map(|words| {
-            let destroy = || words.iter().any(|a| a == "-destroy" || a == "--destroy");
+            // `-destroy`, `--destroy=true`; `-destroy=false` is none.
+            let destroy = || {
+                words.iter().any(|a| {
+                    let (name, value) = a.split_once('=').unwrap_or((a, "true"));
+                    matches!(name, "-destroy" | "--destroy")
+                        && !matches!(value.to_ascii_lowercase().as_str(), "false" | "f" | "0")
+                })
+            };
             match words.first().map(String::as_str) {
                 Some("destroy") => Some("destroy deletes the infrastructure it manages"),
                 Some("apply") if destroy() => {
                     Some("apply -destroy deletes the infrastructure it manages")
                 }
+                Some("state") if words.get(1).is_some_and(|a| a == "rm") => {
+                    Some("state rm makes it forget resources it manages, which stay behind")
+                }
+                Some("workspace") if words.get(1).is_some_and(|a| a == "delete") => {
+                    Some("workspace delete removes a workspace and its state")
+                }
                 _ => None,
             }
         }),
-        _ => None,
+        // Cloud storage, cloud resources and database servers: what
+        // these delete is on another machine and does not come back.
+        _ => deletes_elsewhere(base, args),
+    }
+}
+
+/// The long options of `rsync` that take no value: the word after one of
+/// them is an option or a path of its own.
+const RSYNC_FLAGS: [&str; 62] = [
+    "archive",
+    "verbose",
+    "quiet",
+    "recursive",
+    "relative",
+    "update",
+    "inplace",
+    "append",
+    "dirs",
+    "links",
+    "copy-links",
+    "hard-links",
+    "perms",
+    "executability",
+    "acls",
+    "xattrs",
+    "owner",
+    "group",
+    "devices",
+    "specials",
+    "times",
+    "omit-dir-times",
+    "sparse",
+    "dry-run",
+    "whole-file",
+    "one-file-system",
+    "existing",
+    "ignore-existing",
+    "remove-source-files",
+    "del",
+    "delete",
+    "delete-before",
+    "delete-during",
+    "delete-delay",
+    "delete-after",
+    "delete-excluded",
+    "delete-missing-args",
+    "ignore-errors",
+    "force",
+    "partial",
+    "delay-updates",
+    "prune-empty-dirs",
+    "numeric-ids",
+    "ignore-times",
+    "size-only",
+    "compress",
+    "cvs-exclude",
+    "stats",
+    "human-readable",
+    "progress",
+    "itemize-changes",
+    "checksum",
+    "mkpath",
+    "fuzzy",
+    "safe-links",
+    "backup",
+    "super",
+    "fake-super",
+    "list-only",
+    "ipv4",
+    "ipv6",
+    "protect-args",
+];
+
+/// Whether the argument at `at` is an option of the program itself, and
+/// not the value of the option in front of it (`--exclude -n`): nothing
+/// stands in front of it, or a word that is no option, or an option that
+/// takes no value. `flags`: the long options known to take none (one with
+/// `=value` in it has its value); `letters`: whether a group of short
+/// options takes none.
+fn own_option(args: &[String], at: usize, flags: &[&str], letters: impl Fn(&str) -> bool) -> bool {
+    let Some(before) = at.checked_sub(1).and_then(|before| args.get(before)) else {
+        return true;
+    };
+    match (before.strip_prefix("--"), before.strip_prefix('-')) {
+        (Some(long), _) => long.contains('=') || flags.contains(&long) || long.starts_with("no-"),
+        (None, Some(group)) if !group.is_empty() => letters(group),
+        _ => true,
+    }
+}
+
+/// Whether an `rsync` call only says what it would do: `--dry-run`, or
+/// `-n` among letters that are options and take no value, as an option of
+/// its own ([`own_option`]).
+fn rsync_dry_run(args: &[String]) -> bool {
+    // `-e`, `-f`, `-B`, `-T`, `-M` and `-@` take what follows them.
+    let flags_only = |group: &str| {
+        group
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() && !"efBTM".contains(c))
+    };
+    args.iter().enumerate().any(|(at, arg)| {
+        let named = match arg.strip_prefix("--") {
+            Some(long) => long == "dry-run",
+            None => arg
+                .strip_prefix('-')
+                .is_some_and(|group| group.contains('n') && flags_only(group)),
+        };
+        named && own_option(args, at, &RSYNC_FLAGS, flags_only)
+    })
+}
+
+/// The settings of `ssh -o` that name a command `ssh` runs on this
+/// machine (`LocalCommand` once `PermitLocalCommand` is on, which the
+/// same line or its configuration may say).
+const SSH_RUNS: [&str; 3] = ["proxycommand", "localcommand", "knownhostscommand"];
+
+/// The long options of `tar` whose value is a command it runs.
+const TAR_RUNS: [&str; 6] = [
+    "to-command",
+    "use-compress-program",
+    "rsh-command",
+    "rmt-command",
+    "info-script",
+    "new-volume-script",
+];
+
+/// The options of `git filter-branch` whose value is a shell command.
+const GIT_FILTERS: [&str; 8] = [
+    "setup",
+    "env-filter",
+    "tree-filter",
+    "index-filter",
+    "parent-filter",
+    "msg-filter",
+    "commit-filter",
+    "tag-name-filter",
+];
+
+/// The programs that run on another side for `git`, named by an option.
+const GIT_PACKS: [&str; 3] = ["upload-pack", "receive-pack", "exec"];
+
+/// Editors and pagers that run a shell command from their own command
+/// line (`vim -c '!cmd'`, `less '+!cmd'`).
+const EDITORS: [&str; 9] = [
+    "vim", "vi", "nvim", "view", "ex", "vimdiff", "gvim", "less", "more",
+];
+
+/// The value of the long option at `at` when it is one of `names`:
+/// `--name=value`, or the next word. `cut`: the program takes a name cut
+/// short as well (`--to-comm` for `--to-command`, `--ev` for `--eval`), as
+/// getopt does; two letters or more count, which is more than it would
+/// take.
+fn long_value<'a>(args: &'a [String], at: usize, names: &[&str], cut: bool) -> Option<&'a str> {
+    let arg = args.get(at)?.strip_prefix("--")?;
+    let (name, value) = match arg.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (arg, None),
+    };
+    let named = names
+        .iter()
+        .any(|full| *full == name || (cut && name.len() >= 2 && full.starts_with(name)));
+    if !named {
+        return None;
+    }
+    value.or_else(|| args.get(at + 1).map(String::as_str))
+}
+
+/// The value of the short option `letter` in the word at `at`: the rest
+/// of the word, or the next word when the letter ends it (`-e ssh`,
+/// `-avze ssh`, `-oProxyCommand=…`).
+fn short_value(args: &[String], at: usize, letter: char) -> Option<&str> {
+    let group = args
+        .get(at)?
+        .strip_prefix('-')
+        .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))?;
+    let found = group.find(letter)?;
+    match &group[found + letter.len_utf8()..] {
+        "" => args.get(at + 1).map(String::as_str),
+        rest => Some(rest),
+    }
+}
+
+/// The commands a program is told to run by an option of its own: `ssh -o
+/// ProxyCommand=…` and `LocalCommand`, `rsync -e` and `--rsh`, `tar
+/// --to-command`, `--checkpoint-action=exec=…` and `-I`, `git rebase -x`,
+/// `git submodule foreach`, `git bisect run`, the filters of `git
+/// filter-branch`, `sort --compress-program`, `rg --pre`. Each is judged
+/// as the command it is (see `Policy::unseen_danger`): `rsync -e ssh` is
+/// `ssh`, `git rebase -x 'cargo test'` is `cargo test`.
+fn told_to_run(base: &str, args: &[String]) -> Vec<String> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut joined: Vec<String> = Vec::new();
+    match base {
+        "ssh" | "scp" | "sftp" => {
+            for at in 0..args.len() {
+                // `-o Key=value`, `-o 'Key value'`, `-oKey=value`.
+                if let Some(setting) = short_value(args, at, 'o') {
+                    let (key, value) = setting.split_once(['=', ' ']).unwrap_or((setting, ""));
+                    if SSH_RUNS.contains(&key.trim().to_ascii_lowercase().as_str()) {
+                        out.push(value);
+                    }
+                }
+                // The program `scp` and `sftp` connect with.
+                if base != "ssh" {
+                    out.extend(short_value(args, at, 'S'));
+                }
+            }
+        }
+        "rsync" => {
+            for at in 0..args.len() {
+                out.extend(short_value(args, at, 'e'));
+                out.extend(long_value(args, at, &["rsh", "rsync-path"], false));
+            }
+        }
+        "tar" | "gtar" | "bsdtar" => {
+            for at in 0..args.len() {
+                out.extend(long_value(args, at, &TAR_RUNS, true));
+                let action = long_value(args, at, &["checkpoint-action"], true);
+                out.extend(action.and_then(|action| action.strip_prefix("exec=")));
+                // `-I prog`; in a group of letters the value may be the
+                // rest of the word or the next one: both are looked at.
+                if let Some(program) = short_value(args, at, 'I') {
+                    out.push(program);
+                    out.extend(args.get(at + 1).map(String::as_str));
+                }
+            }
+        }
+        "sort" => {
+            for at in 0..args.len() {
+                out.extend(long_value(args, at, &["compress-program"], true));
+            }
+        }
+        "rg" => {
+            for at in 0..args.len() {
+                out.extend(long_value(args, at, &["pre"], false));
+            }
+        }
+        "git" => {
+            let Some((command, rest)) = git_subcommand(args).split_first() else {
+                return Vec::new();
+            };
+            match command.as_str() {
+                "rebase" => {
+                    for at in 0..rest.len() {
+                        out.extend(short_value(rest, at, 'x'));
+                        out.extend(long_value(rest, at, &["exec"], true));
+                    }
+                }
+                "submodule" => {
+                    if let Some(at) = rest.iter().position(|word| word == "foreach") {
+                        let words: Vec<&str> = rest[at + 1..]
+                            .iter()
+                            .skip_while(|word| word.starts_with('-'))
+                            .map(String::as_str)
+                            .collect();
+                        joined.push(words.join(" "));
+                    }
+                }
+                "bisect" if rest.first().is_some_and(|word| word == "run") => {
+                    joined.push(rest[1..].join(" "));
+                }
+                "filter-branch" => {
+                    for at in 0..rest.len() {
+                        out.extend(long_value(rest, at, &GIT_FILTERS, true));
+                    }
+                }
+                "difftool" | "mergetool" => {
+                    for at in 0..rest.len() {
+                        out.extend(short_value(rest, at, 'x'));
+                        out.extend(long_value(rest, at, &["extcmd"], true));
+                    }
+                }
+                "clone" | "fetch" | "pull" | "push" | "ls-remote" => {
+                    for at in 0..rest.len() {
+                        out.extend(long_value(rest, at, &GIT_PACKS, true));
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ if EDITORS.contains(&base) => {
+            for (at, arg) in args.iter().enumerate() {
+                // `+cmd`, `-c cmd`, `--cmd cmd`: a command of the editor;
+                // `!` in it hands the rest to a shell.
+                let command = match arg.strip_prefix('+') {
+                    Some(command) => Some(command),
+                    None => at
+                        .checked_sub(1)
+                        .filter(|before| matches!(args[*before].as_str(), "-c" | "--cmd"))
+                        .map(|_| arg.as_str()),
+                };
+                out.extend(command.and_then(|command| Some(command.split_once('!')?.1)));
+            }
+        }
+        _ => {}
+    }
+    joined.extend(out.into_iter().map(str::to_string));
+    joined.retain(|text| !text.trim().is_empty() && !text.trim().eq_ignore_ascii_case("none"));
+    joined
+}
+
+/// The programs `awk` is given on its command line: the first word that
+/// is no option and no value of one, and what follows `-e` or `--source`.
+/// Nothing when it reads its program from a file (`-f`).
+fn awk_programs(args: &[String]) -> Vec<&str> {
+    let mut programs = Vec::new();
+    let mut from_file = false;
+    let mut at = 0usize;
+    while let Some(arg) = args.get(at) {
+        at += 1;
+        match arg.as_str() {
+            "-e" | "--source" => {
+                programs.extend(args.get(at).map(String::as_str));
+                at += 1;
+            }
+            "-f" | "--file" | "-E" | "--exec" => {
+                from_file = true;
+                at += 1;
+            }
+            // Their value is the next word.
+            "-F" | "-v" | "-i" | "-l" | "--field-separator" | "--assign" | "--include"
+            | "--load" => at += 1,
+            "--" => {
+                programs.extend(args.get(at).map(String::as_str));
+                break;
+            }
+            _ if arg.starts_with("--source=") => programs.push(&arg["--source=".len()..]),
+            _ if arg.starts_with("-f") && !arg.starts_with("--") => from_file = true,
+            _ if arg.len() > 1 && arg.starts_with('-') => {}
+            _ => {
+                if programs.is_empty() && !from_file {
+                    programs.push(arg);
+                }
+                break;
+            }
+        }
+    }
+    programs
+}
+
+/// The shell commands an `awk` program runs, as far as they are written
+/// in it: `system("…")`, `print | "…"`, `"…" | getline`, `print > "|…"`,
+/// and the same through a variable that holds a string and nothing else
+/// (`cmd = "date"; cmd | getline`). Each with whether it is all of the
+/// command: `system("rm -rf " $1)` only starts with what is written.
+/// Then those of them that are fed what the program prints (`print |
+/// "sh"`): a shell there runs it. And whether the program runs one that
+/// is not written in it at all (`system($0)`, `print | cmd` with a `cmd`
+/// it puts together).
+///
+/// Strings, comments and patterns between slashes are stepped over: a `|`
+/// in `/a|b/` or in `"a|b"` is no pipe.
+fn awk_runs(program: &str) -> (Vec<(String, bool)>, Vec<String>, bool) {
+    /// What was read last that is no blank.
+    enum Last {
+        Text(String),
+        Name(String),
+        Other,
+    }
+    /// The string that starts at `at` (after its opening quote), and
+    /// where the text goes on behind it.
+    fn string(chars: &[char], mut at: usize) -> (String, usize) {
+        let mut text = String::new();
+        while let Some(&c) = chars.get(at) {
+            at += 1;
+            match c {
+                '"' => break,
+                '\\' => {
+                    text.extend(chars.get(at));
+                    at += 1;
+                }
+                _ => text.push(c),
+            }
+        }
+        (text, at)
+    }
+    let chars: Vec<char> = program.chars().collect();
+    let letter = |c: char| c.is_alphanumeric() || c == '_';
+    let after_blanks = |mut at: usize| {
+        while chars.get(at).is_some_and(|c| *c == ' ' || *c == '\t') {
+            at += 1;
+        }
+        at
+    };
+    // Whether a value ends at `at`: nothing is joined to it.
+    let ends = |at: usize| {
+        matches!(
+            chars.get(after_blanks(at)),
+            None | Some(')' | ';' | '\n' | '}' | '|' | ',' | '>')
+        )
+    };
+    // The name that starts at `at`, and where it ends.
+    let name_at = |at: usize| {
+        let from = at.min(chars.len());
+        let end = from + chars[from..].iter().take_while(|c| letter(**c)).count();
+        (end > from).then(|| (chars[from..end].iter().collect::<String>(), end))
+    };
+    // The variables that hold a string and nothing else (`cmd = "date"`).
+    let mut set: Vec<(String, String)> = Vec::new();
+    let held = |set: &[(String, String)], name: &str| {
+        set.iter()
+            .rev()
+            .find(|(known, _)| known == name)
+            .map(|(_, text)| text.clone())
+    };
+    // The command at `at`: a string, or a variable that holds one. Its
+    // text when that is written in the program, whether that is all of
+    // it, and where the program goes on.
+    let command_at = |at: usize, set: &[(String, String)]| -> (Option<(String, bool)>, usize) {
+        let at = after_blanks(at);
+        if chars.get(at) == Some(&'"') {
+            let (text, end) = string(&chars, at + 1);
+            return (Some((text, ends(end))), end);
+        }
+        match name_at(at) {
+            Some((name, end)) => (held(set, &name).map(|text| (text, ends(end))), end),
+            None => (None, at),
+        }
+    };
+    let mut commands = Vec::new();
+    // Those of them that are fed what the program prints.
+    let mut fed = Vec::new();
+    let mut unseen = false;
+    let mut before = ';';
+    let mut last = Last::Other;
+    let mut at = 0usize;
+    while let Some(&c) = chars.get(at) {
+        at += 1;
+        if c == ' ' || c == '\t' {
+            continue;
+        }
+        let mut read = Last::Other;
+        match c {
+            '#' => {
+                while chars.get(at).is_some_and(|c| *c != '\n') {
+                    at += 1;
+                }
+                continue;
+            }
+            '"' => {
+                let (text, end) = string(&chars, at);
+                at = end;
+                read = Last::Text(text);
+            }
+            // A pattern, where a value may start: not a division.
+            '/' if "(,{;~!&|=\n".contains(before) => {
+                let mut bracket = false;
+                while let Some(&c) = chars.get(at) {
+                    at += 1;
+                    match c {
+                        '\\' => at += 1,
+                        '[' => bracket = true,
+                        ']' => bracket = false,
+                        '/' if !bracket => break,
+                        '\n' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '|' if chars.get(at) == Some(&'|') => at += 1,
+            '|' => {
+                // `|&` is a pipe both ways.
+                if chars.get(at) == Some(&'&') {
+                    at += 1;
+                }
+                let getline = name_at(after_blanks(at)).is_some_and(|(name, _)| name == "getline");
+                let command = match getline {
+                    // What stands in front of the pipe is the command.
+                    true => match &last {
+                        Last::Text(text) => Some((text.clone(), true)),
+                        Last::Name(name) => held(&set, name).map(|text| (text, true)),
+                        Last::Other => None,
+                    },
+                    false => {
+                        let (command, end) = command_at(at, &set);
+                        at = end;
+                        command
+                    }
+                };
+                match command {
+                    Some(command) => {
+                        if !getline {
+                            fed.push(command.0.clone());
+                        }
+                        commands.push(command);
+                    }
+                    None => unseen = true,
+                }
+            }
+            // `print > "|cmd"`.
+            '>' => {
+                let from = after_blanks(at + usize::from(chars.get(at) == Some(&'>')));
+                if chars.get(from) == Some(&'"') {
+                    let (target, _) = string(&chars, from + 1);
+                    if let Some(command) = target.strip_prefix('|') {
+                        fed.push(command.to_string());
+                        commands.push((command.to_string(), true));
+                    }
+                }
+            }
+            _ if letter(c) && !c.is_ascii_digit() => {
+                let (name, end) = name_at(at - 1).unwrap_or_default();
+                at = end.max(at);
+                let next = after_blanks(at);
+                let sets = chars.get(next) == Some(&'=')
+                    && !matches!(chars.get(next + 1), Some('=' | '~'));
+                if name == "system" && chars.get(next) == Some(&'(') {
+                    let (command, end) = command_at(next + 1, &set);
+                    at = end;
+                    match command {
+                        Some(command) => commands.push(command),
+                        None => unseen = true,
+                    }
+                } else if sets {
+                    // `name = "text"` and nothing more: what it holds.
+                    // Set to anything else, it is not known any more.
+                    set.retain(|(known, _)| *known != name);
+                    let value = after_blanks(next + 1);
+                    if chars.get(value) == Some(&'"') {
+                        let (text, end) = string(&chars, value + 1);
+                        if matches!(chars.get(after_blanks(end)), None | Some(';' | '\n' | '}')) {
+                            set.push((name, text));
+                        }
+                        at = end;
+                    }
+                } else {
+                    read = Last::Name(name);
+                }
+            }
+            _ => {}
+        }
+        // A `)` behind a string or a name leaves it: `("date") | getline`.
+        if c != ')' {
+            last = read;
+        }
+        before = c;
+    }
+    (commands, fed, unseen)
+}
+
+/// The options of `rsync` that delete: what the receiving side has and
+/// the source has not, or the source files once they are copied.
+const RSYNC_DELETES: [&str; 9] = [
+    "del",
+    "delete",
+    "delete-before",
+    "delete-during",
+    "delete-delay",
+    "delete-after",
+    "delete-excluded",
+    "delete-missing-args",
+    "remove-source-files",
+];
+
+/// Why an `rsync` that deletes is dangerous when both sides are folders
+/// of this machine: the kind of step a task repeats, so one a person may
+/// allow for a session (see [`SESSION_DANGERS`]).
+const RSYNC_HERE: &str = "rsync deletes files: what the source does not have, or the source \
+                          itself";
+
+/// The same with another machine on one side: a human answers every time.
+const RSYNC_ELSEWHERE: &str = "rsync deletes files on another machine";
+
+/// The programs that send SQL to a database, and the options that carry
+/// it on the command line.
+const SQL_CLIENTS: [(&str, &[&str], char); 5] = [
+    ("psql", &["command"], 'c'),
+    ("mysql", &["execute"], 'e'),
+    ("mariadb", &["execute"], 'e'),
+    ("clickhouse-client", &["query"], 'q'),
+    ("sqlite3", &[], ' '),
+];
+
+/// Why SQL deletes for good: it drops a database, a schema or a table, or
+/// empties one (`DROP DATABASE`, `DROP TABLE IF EXISTS`, `TRUNCATE`), in
+/// any case of letters and with anything between the words that is no
+/// word (`drop/**/table`). `None` for any other statement, a `DELETE`
+/// among them: what that removes is in its `WHERE`, which is not read.
+fn destructive_sql(text: &str) -> Option<&'static str> {
+    let mut words = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty());
+    let mut dropping = false;
+    words.find_map(|word| {
+        let word = word.to_ascii_uppercase();
+        let found = match word.as_str() {
+            "TRUNCATE" => Some("the SQL empties a table (TRUNCATE)"),
+            "DATABASE" | "SCHEMA" if dropping => {
+                Some("the SQL drops a database or a schema with everything in it")
+            }
+            "TABLE" if dropping => Some("the SQL drops a table and the rows in it"),
+            _ => None,
+        };
+        // `DROP TABLE`, `DROP TEMPORARY TABLE`, `DROP TABLE IF EXISTS`.
+        dropping = word == "DROP" || (dropping && matches!(word.as_str(), "TEMPORARY" | "TEMP"));
+        found
+    })
+}
+
+/// The SQL a database client is given on its command line: the value of
+/// `-c`/`--command` (`psql`), `-e`/`--execute` (`mysql`, `mariadb`),
+/// `-q`/`--query` (`clickhouse-client`), every word after the options of
+/// `sqlite3`, and what a here-string feeds any of them.
+fn sql_given<'a>(base: &str, args: &'a [String]) -> Vec<&'a str> {
+    let Some((_, long, short)) = SQL_CLIENTS.iter().find(|(client, ..)| *client == base) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (at, arg) in args.iter().enumerate() {
+        out.extend(long_value(args, at, long, true));
+        if *short != ' ' {
+            out.extend(short_value(args, at, *short));
+        } else if !arg.starts_with('-') {
+            out.push(arg.as_str());
+        }
+        if let Some(text) = arg.strip_prefix("<<<") {
+            out.push(text);
+            out.extend(
+                args.get(at + 1)
+                    .filter(|_| text.is_empty())
+                    .map(String::as_str),
+            );
+        }
+    }
+    out
+}
+
+/// The words of a call that are no options, in order: its subcommands and
+/// what they work on, and the values of options written as their own
+/// word, which are not told apart from them.
+fn plain_words(args: &[String]) -> impl Iterator<Item = &str> {
+    args.iter()
+        .map(String::as_str)
+        .filter(|arg| !arg.starts_with('-'))
+}
+
+/// Why a call of a command line for cloud storage, cloud resources or a
+/// database server deletes what does not come back: buckets and the
+/// objects in them, machines, databases, whole projects. `None` for a
+/// program that is none of these, and for their calls that delete
+/// nothing of the kind.
+fn deletes_elsewhere(base: &str, args: &[String]) -> Option<&'static str> {
+    let has = |word: &str| plain_words(args).any(|arg| arg.eq_ignore_ascii_case(word));
+    // Asked only to say what it would do: the option for that, as an
+    // option of its own and no value of another (`--exclude -n`). The
+    // long options listed take no value; a short one in front of it may.
+    let dry_run = |options: &[&str], flags: &[&str], letters: &str| {
+        args.iter().enumerate().any(|(at, arg)| {
+            options.contains(&arg.as_str())
+                && own_option(args, at, flags, |group| {
+                    group.chars().all(|c| letters.contains(c))
+                })
+        })
+    };
+    const AWS_FLAGS: [&str; 12] = [
+        "delete",
+        "recursive",
+        "quiet",
+        "dryrun",
+        "exact-timestamps",
+        "size-only",
+        "only-show-errors",
+        "follow-symlinks",
+        "force",
+        "debug",
+        "sse",
+        "page-size",
+    ];
+    const RCLONE_FLAGS: [&str; 16] = [
+        "dry-run",
+        "verbose",
+        "quiet",
+        "progress",
+        "checksum",
+        "update",
+        "interactive",
+        "fast-list",
+        "delete-excluded",
+        "delete-before",
+        "delete-during",
+        "delete-after",
+        "ignore-existing",
+        "size-only",
+        "ignore-times",
+        "track-renames",
+    ];
+    match base {
+        "aws" => after_global_options(args).find_map(|words| {
+            let (service, rest) = words.split_first()?;
+            let action = plain_words(rest).next()?;
+            match (service.as_str(), action) {
+                ("s3", "rm" | "sync") if dry_run(&["--dryrun"], &AWS_FLAGS[..10], "") => None,
+                ("s3", "rm") if has_option(rest, &["recursive"], "") => {
+                    Some("aws s3 rm --recursive deletes every object under the prefix")
+                }
+                ("s3", "rb") => Some("aws s3 rb deletes the bucket"),
+                ("s3", "sync") if has_option(rest, &["delete"], "") => {
+                    Some("aws s3 sync --delete deletes what the source does not have")
+                }
+                _ if ["delete-", "terminate-", "purge-"]
+                    .iter()
+                    .any(|deletes| action.starts_with(deletes)) =>
+                {
+                    Some("the aws call deletes or terminates cloud resources")
+                }
+                _ => None,
+            }
+        }),
+        "gsutil" => match plain_words(args).find(|arg| matches!(*arg, "rm" | "rb" | "rsync"))? {
+            "rm" if has_option(args, &[], "rRam") => {
+                Some("gsutil rm deletes objects in bulk (-r, -a or -m)")
+            }
+            "rb" => Some("gsutil rb deletes the bucket"),
+            "rsync" if has_option(args, &[], "d") && !dry_run(&["-n"], &[], "mdrRncCeUiuPJq") => {
+                Some("gsutil rsync -d deletes what the source does not have")
+            }
+            _ => None,
+        },
+        "gcloud" => {
+            let mut words = plain_words(args);
+            let storage_rm = words.next() == Some("storage") && words.next() == Some("rm");
+            if storage_rm && has_option(args, &["recursive", "all-versions"], "r") {
+                Some("gcloud storage rm --recursive deletes every object under the prefix")
+            } else if plain_words(args).any(|word| word == "delete") {
+                Some("the gcloud call deletes cloud resources")
+            } else {
+                None
+            }
+        }
+        "az" => plain_words(args)
+            .any(|word| matches!(word, "delete" | "delete-batch" | "purge"))
+            .then_some("the az call deletes cloud resources"),
+        "rclone" if dry_run(&["--dry-run", "-n"], &RCLONE_FLAGS, "vqnPicuLl") => None,
+        "rclone" => {
+            after_global_options(args).find_map(|words| match words.first().map(String::as_str) {
+                Some("delete" | "deletefile" | "purge") => {
+                    Some("rclone deletes the files of the path")
+                }
+                Some("sync") => Some("rclone sync deletes what the source does not have"),
+                _ => None,
+            })
+        }
+        "mc" | "mcli" => {
+            after_global_options(args).find_map(|words| match words.first().map(String::as_str) {
+                Some("rm") if has_option(args, &["recursive"], "r") => {
+                    Some("mc rm --recursive deletes every object under the prefix")
+                }
+                Some("rb") => Some("mc rb deletes the bucket"),
+                _ => None,
+            })
+        }
+        "dropdb" => Some("dropdb deletes a database"),
+        "mysqladmin" | "mariadb-admin" => {
+            has("drop").then_some("mysqladmin drop deletes a database")
+        }
+        "redis-cli" | "valkey-cli" => {
+            (has("flushall") || has("flushdb")).then_some("flushall and flushdb delete every key")
+        }
+        "mongo" | "mongosh" => (0..args.len())
+            .filter_map(|at| long_value(args, at, &["eval"], true))
+            .any(|code| code.contains("dropDatabase") || code.contains(".drop("))
+            .then_some("the code drops a database or a collection"),
+        _ => sql_given(base, args).into_iter().find_map(destructive_sql),
     }
 }
 
@@ -3864,6 +6126,9 @@ fn containers(words: &[String]) -> Option<&'static str> {
             Some("image prune --all deletes every image no container uses")
         }
         ("rm", _) => removes(rest),
+        ("rmi", _) | ("image", Some("rm" | "remove")) if has_option(rest, &["force"], "f") => {
+            Some("removes images by force, also ones a container uses")
+        }
         ("compose", _) => after_global_options(rest).find_map(compose),
         _ => None,
     }
@@ -4359,8 +6624,9 @@ const POSTED_SHORT: [&str; 5] = ["-t", "-b", "-n", "-m", "-d"];
 /// `git commit`, `git tag`, `git merge` and `git notes add` the value of
 /// `-m` (`-am` too), `--message` and `--message=`; for a `gh` or `glab`
 /// call that posts something, the value of an option
-/// [`without_posted_text`] leaves out. Only for the command these words
-/// start: not behind `sudo`, `env`, a keyword or an assignment.
+/// [`without_posted_text`] leaves out; for `curl`, the body or header it
+/// sends ([`CURL_SENDS`]). Only for the command these words start: not
+/// behind `sudo`, `env`, a keyword or an assignment.
 ///
 /// Such a word written as `"$(cat <<'EOF' … EOF)"` is the lines of that
 /// here-document and nothing else (see `Reader::substituted`): with a
@@ -4408,9 +6674,29 @@ fn posts_text(words: &[String], word: &str) -> bool {
                     .is_some_and(|option| POSTED_LONG.contains(&option)),
             }
         }
+        "curl" => {
+            word.is_empty()
+                && args
+                    .last()
+                    .is_some_and(|option| CURL_SENDS.contains(&option.as_str()))
+        }
         _ => false,
     }
 }
+
+/// The options of `curl` whose value is what it sends to the server: a
+/// body or a header, which nothing on this machine runs.
+const CURL_SENDS: [&str; 9] = [
+    "-d",
+    "--data",
+    "--data-raw",
+    "--data-binary",
+    "--data-ascii",
+    "--data-urlencode",
+    "--json",
+    "-H",
+    "--header",
+];
 
 /// Whether `git` reads its message from its input: `git commit -F -`,
 /// `git tag --file=-`. The lines of a here-document it is given are that
@@ -4462,30 +6748,58 @@ fn looks_destructive(args: &[String]) -> Option<&'static str> {
         .find_map(|program| dangerous(program, args))
 }
 
+/// How many words one list in braces may make, and how many all of them
+/// together: more than a person writes is not read as a command.
+const BRACE_WORDS: usize = 256;
+
+/// How much text around a list in braces is written out once more for each
+/// of its forms (`before{a,b}after`). A list with more around it than this
+/// stands in a text (JSON, code in quotes) and forms no word of a command:
+/// a form of it cannot be a program or an option, as each has all of that
+/// text in it. Such a word is left as it is written, so a long text is read
+/// once, not once for every list in it.
+const BRACE_REPEATS: usize = 4096;
+
 /// The words of a command after the first simple list in braces of each is
 /// expanded (`{rm,-rf,x}` is `rm -rf x`, `/bin/{rm,-rf}` is `/bin/rm
 /// /bin/-rf`); `None` when no word has one. `${…}` is a variable, not a
 /// list. Lists inside lists are left for the next reading.
 fn brace_expanded(program: &str, args: &[String]) -> Option<Vec<String>> {
+    /// The forms of the first list of `word` that is one: it closes, it
+    /// has a comma, no list stands inside it, and it is not too long (see
+    /// [`BRACE_WORDS`] and [`BRACE_REPEATS`]). The word is read through
+    /// once, whatever stands in it.
     fn forms(word: &str) -> Option<Vec<String>> {
-        let mut from = 0usize;
-        while let Some(open) = word[from..].find('{').map(|at| at + from) {
-            from = open + 1;
-            if word[..open].ends_with('$') {
-                continue;
+        if !word.contains('{') {
+            return None;
+        }
+        // The last `{` that may open a list, with no `}` after it yet.
+        let mut open: Option<usize> = None;
+        let mut before = '\0';
+        for (at, c) in word.char_indices() {
+            match c {
+                '{' if before != '$' => open = Some(at),
+                // The `{` of a variable inside a list: no simple list.
+                '{' => open = None,
+                '}' => {
+                    if let Some(open) = open.take() {
+                        let list = &word[open + 1..at];
+                        let (before, after) = (&word[..open], &word[at + 1..]);
+                        let parts = list.split(',').count();
+                        let repeats = (parts - 1).saturating_mul(before.len() + after.len());
+                        if parts > 1 && parts <= BRACE_WORDS && repeats <= BRACE_REPEATS {
+                            return Some(
+                                list.split(',')
+                                    .map(|part| format!("{before}{part}{after}"))
+                                    .filter(|form| !form.is_empty())
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
+                _ => {}
             }
-            let close = word[from..].find('}')? + from;
-            let list = &word[from..close];
-            if list.contains('{') || !list.contains(',') {
-                continue;
-            }
-            let (before, after) = (&word[..open], &word[close + 1..]);
-            return Some(
-                list.split(',')
-                    .map(|part| format!("{before}{part}{after}"))
-                    .filter(|form| !form.is_empty())
-                    .collect(),
-            );
+            before = c;
         }
         None
     }
@@ -4501,24 +6815,165 @@ fn brace_expanded(program: &str, args: &[String]) -> Option<Vec<String>> {
         }
     }
     // More words than a person writes: not read as a command.
-    (changed && words.len() <= 256).then_some(words)
+    (changed && words.len() <= BRACE_WORDS).then_some(words)
 }
 
 /// For an interpreter this policy reads code of (`python`, `python3.12`,
-/// `perl`, `ruby`, `node`, `php`): the option letters and the long options
-/// that are followed by code. `None` for any other program.
+/// `perl`, `ruby`, `node`, `php`, `lua`, `Rscript`, `pwsh`): the option
+/// letters and the long options that are followed by code. `None` for any
+/// other program.
 fn interpreter_options(base: &str) -> Option<(&'static str, &'static [&'static str])> {
-    let python = base
-        .strip_prefix("python")
-        .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let versioned = |name: &str| {
+        base.strip_prefix(name)
+            .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    };
     match base {
-        _ if python => Some(("c", &[])),
+        _ if versioned("python") => Some(("c", &[])),
         "perl" => Some(("eE", &[])),
         "ruby" => Some(("e", &[])),
         "node" | "nodejs" => Some(("ep", &["--eval", "--print"])),
         "php" => Some(("r", &[])),
+        "luajit" | "Rscript" | "R" => Some(("e", &[])),
+        _ if versioned("lua") => Some(("e", &[])),
+        "pwsh" | "powershell" => Some(("", &["-c", "-C", "-Command", "-command"])),
         _ => None,
     }
+}
+
+/// Whether an interpreter with these arguments takes its program from its
+/// input: it is given no script, no code on its command line and nothing
+/// else to do (`python3`, `python3 -u -`, `perl`, `node -`, `php`, `pwsh
+/// -Command -`). What a pipe feeds it then runs, like what a pipe feeds a
+/// shell. Not `python3 script.py`, `python3 -c '…'`, `python3 -m
+/// json.tool`, `perl -ne '…'`: there the input is data.
+///
+/// An option this does not know is taken to stand alone, and the word
+/// after it for the script.
+fn reads_code(base: &str, args: &[String]) -> bool {
+    if interpreter_options(base).is_none() {
+        return false;
+    }
+    // Code on the command line; `-` in its place is the input.
+    if one_liners(base, args).iter().any(|code| code.trim() != "-") {
+        return false;
+    }
+    // Code written right behind its option in a group of letters (`perl
+    // -lane'print'`); the options whose value stands there are no group.
+    let glued = |values: &[char]| {
+        args.iter().any(|arg| {
+            arg.strip_prefix('-').is_some_and(|group| {
+                !group.starts_with('-') && !group.starts_with(values) && group.contains('e')
+            })
+        })
+    };
+    match base {
+        "perl" if glued(&['M', 'm', 'I', 'x', '0', 'i', 'F', 'C', 'D']) => return false,
+        "ruby" if glued(&['r', 'I', 'C', 'E', 'K', 'x', '0', 'F', 'T', 'W']) => return false,
+        _ => {}
+    }
+    let lua = base.starts_with("lua");
+    // The options whose value is the next word, and those that make the
+    // interpreter do something else than run a program from its input.
+    let (values, other): (&[&str], &[&str]) = match base {
+        _ if base.starts_with("python") => (
+            &["-W", "-X", "--check-hash-based-pycs"],
+            &["-m", "-V", "--version", "-h", "--help"],
+        ),
+        "perl" => (&["-I"], &["-v", "-V", "--version", "-h", "--help"]),
+        "ruby" => (
+            &["-I", "-r", "-C", "-E", "-K"],
+            &["-v", "--version", "-h", "--help"],
+        ),
+        "node" | "nodejs" => (
+            &[
+                "-r",
+                "--require",
+                "--import",
+                "--loader",
+                "--experimental-loader",
+                "--env-file",
+                "-C",
+                "--conditions",
+                "--input-type",
+                "--title",
+            ],
+            &["-v", "--version", "-h", "--help", "-c", "--check", "--test"],
+        ),
+        "php" => (
+            &["-c", "-d", "-z", "-t"],
+            &[
+                "-f",
+                "-S",
+                "-B",
+                "-R",
+                "-F",
+                "-E",
+                "-a",
+                "-v",
+                "-i",
+                "-m",
+                "--version",
+                "-h",
+                "--help",
+                "--ini",
+                "--rf",
+                "--rc",
+                "--re",
+                "--ri",
+            ],
+        ),
+        _ if lua => (&["-l"], &["-v"]),
+        "Rscript" | "R" => (&[], &["--version", "--help", "-h"]),
+        _ => (
+            &[
+                "-workingdirectory",
+                "-wd",
+                "-executionpolicy",
+                "-ep",
+                "-ex",
+                "-configurationname",
+                "-custompipename",
+                "-outputformat",
+                "-inputformat",
+                "-windowstyle",
+                "-settingsfile",
+            ],
+            &[
+                "-file",
+                "-f",
+                "-version",
+                "-v",
+                "-help",
+                "-h",
+                "-?",
+                "-encodedcommand",
+                "-e",
+                "-ec",
+            ],
+        ),
+    };
+    // The options of PowerShell are written in any case of letters.
+    let named = |names: &[&str], arg: &str| match base {
+        "pwsh" | "powershell" => names.contains(&arg.to_ascii_lowercase().as_str()),
+        _ => names.contains(&arg),
+    };
+    let mut at = 0usize;
+    while let Some(arg) = args.get(at) {
+        at += 1;
+        match arg.as_str() {
+            "-" => return true,
+            "--" => break,
+            arg if named(other, arg) => return false,
+            arg if named(values, arg) => at += 1,
+            // The code that follows `-Command`: only `-` is the input.
+            "-c" | "-C" | "-Command" | "-command" if at <= args.len() => at += 1,
+            arg if arg.starts_with('-') => {}
+            // A script, or the input named as a file.
+            file => return INPUT_FILES.contains(&file),
+        }
+    }
+    args.get(at)
+        .is_none_or(|file| file == "-" || INPUT_FILES.contains(&file.as_str()))
 }
 
 /// The code an interpreter is given on its command line: `python -c`,
@@ -4577,35 +7032,91 @@ fn quoted_strings(code: &str) -> Vec<String> {
 /// `export A=1 B=2`, `then a=rm`), each with its value when that is
 /// written out and `None` when the shell computes it. Nothing for
 /// variables set for one command only (`A=1 cmd`).
-fn assignments(program: &str, args: &[String]) -> Vec<(String, Option<String>)> {
+///
+/// `literal`: whether the word at this place (the program counted) has
+/// only a `$` or a backtick in it that the shell leaves as it is (see
+/// [`Read::literal`]): its value is written out all the same.
+fn assignments(
+    program: &str,
+    args: &[String],
+    literal: impl Fn(usize) -> bool,
+) -> Vec<(String, Option<String>)> {
     let mut words = std::iter::once(program)
         .chain(args.iter().map(String::as_str))
         .map(|word| word.trim_start_matches('('))
-        .skip_while(|word| word.is_empty() || KEYWORDS.contains(word))
+        .enumerate()
+        .skip(syntax_words(program, args))
         .peekable();
-    if words.peek().is_some_and(|word| {
-        matches!(
-            *word,
-            "export" | "declare" | "local" | "readonly" | "typeset"
-        )
-    }) {
+    if words
+        .peek()
+        .is_some_and(|(_, word)| DECLARES.contains(word))
+    {
         words.next();
-        while words.peek().is_some_and(|word| word.starts_with('-')) {
+        while words.peek().is_some_and(|(_, word)| word.starts_with('-')) {
             words.next();
         }
     }
     let mut out = Vec::new();
-    for word in words {
+    for (at, word) in words {
         let Some((name, value)) = word.split_once('=').filter(|_| is_assignment(word)) else {
             return Vec::new();
         };
-        let computed = name.ends_with('+') || value.contains(['$', '`']);
+        let computed = name.ends_with('+') || (value.contains(['$', '`']) && !literal(at));
         out.push((
             name.trim_end_matches('+').to_string(),
             (!computed).then(|| value.to_string()),
         ));
     }
     out
+}
+
+/// [`assignments`], also for the first command of a function that stands
+/// behind its header (`f() { x='…'`): what the reader noted of the words
+/// does not count there.
+fn set_in(
+    program: &str,
+    args: &[String],
+    literal: impl Fn(usize) -> bool,
+) -> Vec<(String, Option<String>)> {
+    let mut header = function_header(program, args);
+    if header.is_none() {
+        return assignments(program, args, literal);
+    }
+    let mut body: Vec<String> = Vec::new();
+    for _ in 0..8 {
+        let Some((_, inline)) = header.take() else {
+            break;
+        };
+        header = inline
+            .split_first()
+            .and_then(|(first, rest)| function_header(first, rest));
+        body = inline;
+    }
+    match body.split_first() {
+        Some((first, rest)) => assignments(first, rest, |_| false),
+        None => Vec::new(),
+    }
+}
+
+/// The first line of `text` that is nothing but what the shell expands
+/// (`$sql`, `${code}`, `$(cat x.py)`, a command in backticks): fed to an
+/// interpreter or a database client, what it runs is not in the command.
+fn expanded_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| {
+        line.starts_with("$(")
+            || line.starts_with('`')
+            || (line.starts_with('$') && !line.contains(char::is_whitespace) && line.len() > 1)
+    })
+}
+
+/// Whether `text` uses the variable `name`: `$name`, `${name}`,
+/// `${name:-x}`, `${#name}`, `${!name}`.
+fn mentions(text: &str, name: &str) -> bool {
+    let letter = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].trim_end_matches(['{', '#', '!']);
+        before.ends_with('$') && !text[at + name.len()..].starts_with(letter)
+    })
 }
 
 /// The words of a command with `$NAME` and `${NAME}` replaced by what the
@@ -4625,9 +7136,18 @@ fn with_assigned(
             out.push_str(&rest[..at]);
             let after = &rest[at + 1..];
             // `${NAME}` or `$NAME`, and how much of the word it takes.
+            // `${NAME:-x}`, `${NAME%x}` and `${#NAME}` use the variable
+            // too: what comes of it is made of its value, which stands in
+            // for it here.
             let (name, len) = match after.strip_prefix('{') {
                 Some(braced) => match braced.find('}') {
-                    Some(end) => (&braced[..end], end + 2),
+                    Some(end) => {
+                        let inside = braced[..end].trim_start_matches('#');
+                        let name = inside
+                            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                            .map_or(inside, |at| &inside[..at]);
+                        (name, end + 2)
+                    }
                     None => ("", 0),
                 },
                 None => {
@@ -4658,6 +7178,12 @@ fn with_assigned(
     let mut changed = false;
     let mut words = Vec::with_capacity(args.len() + 1);
     match replaced(program, assigned) {
+        // What a variable is set to is one word, whatever stands in it
+        // (`EDITOR="$E" git commit`).
+        Some(value) if is_assignment(program) => {
+            changed = true;
+            words.push(value);
+        }
         Some(value) => {
             changed = true;
             words.extend(value.split_whitespace().map(str::to_string));
@@ -4670,6 +7196,1293 @@ fn with_assigned(
         words.push(value.unwrap_or_else(|| arg.clone()));
     }
     changed.then_some(words)
+}
+
+/// One simple command of a line, and what the line says around it.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    read: &'a Read,
+    functions: &'a Functions,
+    /// Which of the segments the command is.
+    at: usize,
+    /// The line names `IFS`: how a value is split into words is not what
+    /// it is without that.
+    splits: bool,
+    /// A `set --` (or `set` with words) stands in front of the command on
+    /// the line: `$1` and `"$@"` are what that made them.
+    reset: bool,
+}
+
+/// What a function a line defines does with what it is given.
+#[derive(Debug, Clone, Copy, Default)]
+struct Function {
+    /// Its body reads its input as commands (`f() { sh; }`): a pipe or a
+    /// here-string that feeds a call of it feeds that shell.
+    feeds: bool,
+    /// Its body is an interpreter that takes its program from its input
+    /// (`f() { python3; }`): a pipe that feeds a call of it feeds that.
+    code: bool,
+    /// Its body runs the words it is called with as a command (`run() {
+    /// "$@"; }`, `f() { sudo "$@"; }`).
+    words: bool,
+    /// Its body runs a word it is called with as the text of a command
+    /// (`f() { eval "$1"; }`, `f() { sh -c "$1"; }`, `f() { ssh host
+    /// "$1"; }`).
+    text: bool,
+}
+
+impl Function {
+    /// It runs what it is called with, one way or the other.
+    fn runs(self) -> bool {
+        self.words || self.text
+    }
+}
+
+/// The functions a line defines (`f() { …; }`, `f () ( … )`, `function f {
+/// …; }`) and the aliases it sets (`alias ll='ls -l'`), as far as the
+/// policy needs them: a name the line gives one is that function or that
+/// text wherever the line runs it, `ls` and `cat` included.
+#[derive(Debug, Default)]
+struct Functions {
+    known: std::collections::HashMap<String, Function>,
+    /// What each alias stands for. `sh` puts it in place of the name on
+    /// the lines after the one that sets it; bash only where a line turns
+    /// that on.
+    aliases: std::collections::HashMap<String, String>,
+    /// The segments that are the header of a function or set an alias,
+    /// in order.
+    headers: Vec<usize>,
+    /// The segments in the body of a function that runs what it is called
+    /// with, when every mention of its name in the line is its header or a
+    /// call the policy judges: `$1` and `"$@"` in there are what those
+    /// calls give it.
+    given: Vec<std::ops::Range<usize>>,
+}
+
+impl Functions {
+    /// The functions of `segments`, the commands of the line `command`.
+    /// The segments are read through once.
+    fn of(command: &str, segments: &[Segment]) -> Self {
+        /// A function whose body is being read.
+        struct Open {
+            name: String,
+            header: usize,
+            /// How many compound commands were open in front of it.
+            level: i32,
+            does: Function,
+        }
+        let mut out = Self::default();
+        if !command.contains(')') && !command.contains("function") && !command.contains("alias") {
+            return out;
+        }
+        let mut bodies: Vec<(String, std::ops::Range<usize>)> = Vec::new();
+        let mut open: Vec<Open> = Vec::new();
+        let mut depth = 0i32;
+        for (at, segment) in segments.iter().enumerate() {
+            let Segment::Program { program, args } = segment else {
+                continue;
+            };
+            // The command of this segment that belongs to the innermost
+            // function that is open: all of it, or what follows a header.
+            let mut inner: Option<(&str, &[String])> = Some((program.as_str(), args.as_slice()));
+            if let Some(("alias", set, _)) = command_of(program, args) {
+                let before = out.aliases.len();
+                out.aliases.extend(
+                    set.iter()
+                        .filter(|word| !word.starts_with('-'))
+                        .filter_map(|word| word.split_once('='))
+                        .filter(|(name, _)| !name.is_empty())
+                        .map(|(name, text)| (name.to_string(), text.to_string())),
+                );
+                if out.aliases.len() > before {
+                    out.headers.push(at);
+                }
+            }
+            // The headers this command holds, one in the body of the
+            // other (`f() { g() { cmd`), each with the words behind it.
+            let mut inline: Vec<Vec<String>> = Vec::new();
+            let mut header = function_header(program, args);
+            while let Some((name, body)) = header.take() {
+                if inline.is_empty() {
+                    out.headers.push(at);
+                }
+                open.push(Open {
+                    name,
+                    header: at,
+                    level: depth,
+                    does: Function::default(),
+                });
+                if inline.len() < 8
+                    && let Some((first, rest)) = body.split_first()
+                {
+                    header = function_header(first, rest);
+                    // What opens this body is open inside the next.
+                    if header.is_some() {
+                        depth += compound_change(first, rest.last().map_or(first, String::as_str));
+                    }
+                }
+                inline.push(body);
+            }
+            if let Some(body) = inline.last() {
+                inner = body
+                    .split_first()
+                    .map(|(first, rest)| (first.as_str(), rest));
+                // Its body starts with the next command.
+                if inner.is_none() {
+                    continue;
+                }
+            }
+            if let Some((first, rest)) = inner {
+                depth += compound_change(first, rest.last().map_or(first, String::as_str));
+                if let Some(function) = open.last_mut() {
+                    let (words, text) = runs_parameters(first, rest, 0);
+                    function.does.feeds |= runs_its_input(first, rest, 0);
+                    function.does.code |= reads_input(first, rest, true, 0);
+                    function.does.words |= words;
+                    function.does.text |= text;
+                    // A function of the line it calls does the same.
+                    if let Some((called, given, _)) = command_of(first, rest)
+                        && let Some(known) = out.known.get(called)
+                    {
+                        let passes = given.iter().any(|word| has_parameter(word));
+                        function.does.feeds |= known.feeds;
+                        function.does.code |= known.code;
+                        function.does.words |= known.words && passes;
+                        function.does.text |= known.text && passes;
+                    }
+                }
+            }
+            // The functions that end here; one inside another passes on
+            // what it does.
+            while open.last().is_some_and(|function| depth <= function.level) {
+                let Some(closed) = open.pop() else { break };
+                if let Some(outer) = open.last_mut() {
+                    outer.does.feeds |= closed.does.feeds;
+                    outer.does.code |= closed.does.code;
+                    outer.does.words |= closed.does.words;
+                    outer.does.text |= closed.does.text;
+                }
+                let known = out.known.entry(closed.name.clone()).or_default();
+                known.feeds |= closed.does.feeds;
+                known.code |= closed.does.code;
+                known.words |= closed.does.words;
+                known.text |= closed.does.text;
+                bodies.push((closed.name, closed.header..at + 1));
+            }
+        }
+        // One that never closes takes the rest of the line.
+        for closed in open.into_iter().rev() {
+            let known = out.known.entry(closed.name.clone()).or_default();
+            known.feeds |= closed.does.feeds;
+            known.code |= closed.does.code;
+            known.words |= closed.does.words;
+            known.text |= closed.does.text;
+            bodies.push((closed.name, closed.header..segments.len()));
+        }
+        if !out.known.values().any(|function| function.runs()) {
+            return out;
+        }
+        // Where the line calls the functions that run what they are
+        // called with.
+        let mut calls: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for (at, segment) in segments.iter().enumerate() {
+            if let Segment::Program { program, args } = segment
+                && out.headers.binary_search(&at).is_err()
+                && let Some((name, ..)) = command_of(program, args)
+                && out.known.get(name).is_some_and(|function| function.runs())
+            {
+                *calls.entry(name).or_default() += 1;
+            }
+        }
+        for (name, body) in &bodies {
+            if !out.known.get(name).is_some_and(|function| function.runs()) {
+                continue;
+            }
+            let headers = bodies.iter().filter(|(other, _)| other == name).count();
+            let seen = headers + calls.get(name.as_str()).copied().unwrap_or(0);
+            if named_as_a_word(command, name) == seen {
+                out.given.push(body.clone());
+            }
+        }
+        out
+    }
+
+    /// The function `name` is when the command of segment `at` runs it:
+    /// `None` for a name the line gives no function, and for the header
+    /// that defines it.
+    fn called(&self, name: &str, at: usize, inside: bool) -> Option<Function> {
+        if self.known.is_empty() || (!inside && self.headers.binary_search(&at).is_ok()) {
+            return None;
+        }
+        self.known.get(name).copied()
+    }
+
+    /// What the alias `name` stands for when the command of segment `at`
+    /// runs it: `None` for a name the line makes no alias, and for the
+    /// command that sets it.
+    fn alias(&self, name: &str, at: usize, inside: bool) -> Option<&str> {
+        if self.aliases.is_empty() || (!inside && self.headers.binary_search(&at).is_ok()) {
+            return None;
+        }
+        self.aliases.get(name).map(String::as_str)
+    }
+
+    /// Whether segment `at` stands in a function whose every call is
+    /// judged where it is made.
+    fn given(&self, at: usize) -> bool {
+        self.given.iter().any(|body| body.contains(&at))
+    }
+}
+
+/// How often `name` stands in `text` as a word of its own: with nothing in
+/// front of it but a blank, an operator, a quote, a parenthesis or `=`,
+/// and nothing after it but one of those (`f()`, `f "$x"`, `(f)`, `g=f`,
+/// `trap f EXIT`, `"f x"`). Not `-f`, `$f`, `./f` or `f.txt`.
+fn named_as_a_word(text: &str, name: &str) -> usize {
+    let before = |c: char| c.is_whitespace() || ";|&({!'\"`=".contains(c);
+    let after = |c: char| c.is_whitespace() || ";|&(){}'\"`<>".contains(c);
+    text.match_indices(name)
+        .filter(|(at, _)| {
+            text[..*at].chars().next_back().is_none_or(before)
+                && text[at + name.len()..].chars().next().is_none_or(after)
+        })
+        .count()
+}
+
+/// How many words the parentheses of a function header take at the start
+/// of `words`: `()`, or `(` and `)`.
+fn header_parentheses(words: &[String]) -> usize {
+    match words {
+        [both, ..] if both == "()" => 1,
+        [open, close, ..] if open == "(" && close == ")" => 2,
+        _ => 0,
+    }
+}
+
+/// The name of the function a simple command defines, and the words of
+/// its body that stand in the same command (what opens the body first):
+/// `f() { cmd`, `f(){ cmd`, `f () ( cmd`, `function f { cmd`.
+fn function_header(program: &str, args: &[String]) -> Option<(String, Vec<String>)> {
+    let (first, rest, _) = command_of(program, args)?;
+    // The name, a word written right behind the parentheses, and the
+    // words after them.
+    let (name, glued, rest) = if first == "function" {
+        let (name, rest) = rest.split_first()?;
+        match name.split_once("()") {
+            Some((name, glued)) => (name, glued, rest),
+            None => (name.as_str(), "", &rest[header_parentheses(rest)..]),
+        }
+    } else if let Some((name, glued)) = first.split_once("()") {
+        (name, glued, rest)
+    } else {
+        match header_parentheses(rest) {
+            // `f (){ cmd`.
+            0 => {
+                let (second, rest) = rest.split_first()?;
+                (first, second.strip_prefix("()")?, rest)
+            }
+            taken => (first, "", &rest[taken..]),
+        }
+    };
+    if name.is_empty() || name.contains(['$', '`', '=', '(', ')', '{', '}', '"', '\'']) {
+        return None;
+    }
+    let mut body = Vec::with_capacity(rest.len() + 1);
+    if !glued.is_empty() {
+        body.push(glued.to_string());
+    }
+    body.extend(rest.iter().cloned());
+    Some((name.to_string(), body))
+}
+
+/// How many words at the start of a simple command are the shell's own
+/// and no part of what it runs: an opening parenthesis, `if`, `then`,
+/// `do`, `{`, `!` and the like, `time` and its options, `case WORD in
+/// PATTERN)`, and the pattern of a later arm of a `case` (`b) cmd`).
+fn syntax_words(program: &str, args: &[String]) -> usize {
+    let word = |at: usize| match at {
+        0 => Some(program),
+        _ => args.get(at - 1).map(String::as_str),
+    };
+    let mut at = 0usize;
+    while let Some(raw) = word(at) {
+        let bare = raw.trim_start_matches('(');
+        if bare.is_empty() || KEYWORDS.contains(&bare) {
+            at += 1;
+        } else if bare == "time" {
+            at += 1;
+            while word(at).is_some_and(|option| option == "-p" || option == "--") {
+                at += 1;
+            }
+        } else if bare == "case" {
+            // After the pattern that follows `in`: the word of the `case`
+            // may have a `)` of its own (`case $(x) in a) cmd`).
+            let rest = at + 1..=args.len();
+            let from = rest.clone().find(|i| word(*i) == Some("in")).unwrap_or(at);
+            match rest
+                .skip_while(|i| *i <= from)
+                .find(|i| word(*i).is_some_and(|w| w.ends_with(')')))
+            {
+                Some(pattern) => at = pattern + 1,
+                None => break,
+            }
+        } else if bare.ends_with(')') && !bare.contains(['(', '$', '`']) && word(at + 1).is_some() {
+            at += 1;
+        } else {
+            break;
+        }
+    }
+    at
+}
+
+/// The command a simple command runs once the shell's own words in front
+/// of it are off ([`syntax_words`]), and the variables set for it. Its
+/// first word, the arguments after that, and where those start in `args`.
+/// `None` when there is no command (`x=1`, `then`).
+fn command_of<'a>(program: &'a str, args: &'a [String]) -> Option<(&'a str, &'a [String], usize)> {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .enumerate()
+        .skip(syntax_words(program, args))
+        .find_map(|(at, word)| {
+            let word = word.trim_start_matches('(');
+            (!is_assignment(word)).then(|| (word, &args[at.min(args.len())..], at))
+        })
+}
+
+/// The variables whose value a program runs as a command when it needs
+/// what they name: the program `git` and `rsync` connect with, a pager,
+/// an editor, the helper that asks for a password, what `less` opens a
+/// file with, the browser, what an interactive shell runs before each
+/// prompt.
+const COMMAND_VARIABLES: [&str; 19] = [
+    "GIT_SSH_COMMAND",
+    "GIT_SSH",
+    "GIT_PROXY_COMMAND",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
+    "PAGER",
+    "MANPAGER",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "EDITOR",
+    "VISUAL",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+    "LESSOPEN",
+    "LESSCLOSE",
+    "RSYNC_RSH",
+    "BROWSER",
+    "PROMPT_COMMAND",
+];
+
+/// The variables that name a file a shell runs when it starts. The shell
+/// expands what they hold first, a substitution in it included
+/// (`BASH_ENV='$(…)' bash -c :`). A file that is written out is a script
+/// like any other, and not looked into.
+const STARTUP_VARIABLES: [&str; 2] = ["BASH_ENV", "ENV"];
+
+/// The variables a simple command sets for the command it runs or for the
+/// rest of the line, each with what it is set to: `A=1 cmd`, `export
+/// A=1`, `env A=1 cmd`, `sudo A=1 cmd`, and the same behind `time`,
+/// `nohup` and the like or one behind the other.
+fn variables_set<'a>(program: &'a str, args: &'a [String]) -> Vec<(&'a str, &'a str)> {
+    let words: Vec<&str> = std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    let pair = |word: &'a str| {
+        let word = word.trim_start_matches('(');
+        let (name, value) = word.split_once('=').filter(|_| is_assignment(word))?;
+        Some((name.trim_end_matches('+'), value))
+    };
+    let mut out = Vec::new();
+    let mut at = syntax_words(program, args);
+    for _ in 0..4 {
+        while let Some(set) = words.get(at).copied().and_then(pair) {
+            out.push(set);
+            at += 1;
+        }
+        let Some(command) = words.get(at) else {
+            break;
+        };
+        at += 1;
+        let base = command.rsplit('/').next().unwrap_or(command);
+        match base.trim_start_matches(['(', '\\']) {
+            base if DECLARES.contains(&base) => {
+                out.extend(words[at..].iter().copied().filter_map(pair));
+                break;
+            }
+            // Their options and the values of those, then the variables
+            // for the command, then the command.
+            base @ ("env" | "sudo" | "doas") => {
+                let takes_value = |option: &str| match base {
+                    "env" => matches!(option, "-u" | "-C" | "-S" | "--unset" | "--chdir"),
+                    _ => {
+                        SUDO_VALUE_OPTIONS.contains(&option)
+                            || SUDO_MORE_VALUE_OPTIONS.contains(&option)
+                    }
+                };
+                while let Some(word) = words.get(at).copied() {
+                    if let Some(set) = pair(word) {
+                        out.push(set);
+                    } else if word.starts_with('-') && word.len() > 1 {
+                        at += usize::from(takes_value(word));
+                    } else {
+                        break;
+                    }
+                    at += 1;
+                }
+            }
+            base if WRAPPERS.contains(&base) => {
+                at += wrapped_start(&args[(at - 1).min(args.len())..]);
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Programs that bring what they print from another machine.
+const FETCHERS: [&str; 19] = [
+    "curl", "wget", "fetch", "aria2c", "http", "https", "xh", "httpie", "lynx", "links", "w3m",
+    "nc", "ncat", "netcat", "socat", "telnet", "ftp", "ssh", "scp",
+];
+
+/// The programs that run the statements they read from their input:
+/// database clients.
+const FED_CLIENTS: [&str; 8] = [
+    "psql",
+    "mysql",
+    "mariadb",
+    "sqlite3",
+    "clickhouse-client",
+    "mongosh",
+    "mongo",
+    "redis-cli",
+];
+
+/// What a command that feeds a database client brings from elsewhere:
+/// the command itself when the shell works it out (`$cmd`) or it is one of
+/// the [`FETCHERS`]. `ssh host cmd` is judged by what it runs there: a
+/// dump on the other machine is a dump (`ssh host pg_dump shop | psql`),
+/// a download or a command that is not shown is not.
+fn brought(program: &str, args: &[String]) -> Option<String> {
+    let (word, rest) = innermost(program, args, 0)?;
+    if word.contains(['$', '`']) {
+        return Some(shown(word));
+    }
+    let base = word.rsplit('/').next().unwrap_or(word);
+    if base == "ssh" {
+        let there = carried("ssh", rest)?
+            .given
+            .into_iter()
+            .find_map(|given| match given {
+                Given::Text(text) => Some(text),
+                Given::Words(_) => None,
+            });
+        return match there {
+            // A shell there, with nothing said of what it prints.
+            None => Some("`ssh`".to_string()),
+            Some(text) => unseen_command(&text, false)
+                .map(|word| shown(&word))
+                .or_else(|| fetches_text(&text).then(|| format!("`{text}`"))),
+        };
+    }
+    fetches(program, args).then(|| format!("`{base}`"))
+}
+
+/// Whether a database client is given its statements on its command line
+/// or in a file (`psql -c`, `-f`; `mysql -e`; `clickhouse-client -q`;
+/// `sqlite3 db 'sql'`; `mongosh --eval` or a script; `redis-cli` with a
+/// command): what it reads from its input is then data, not statements.
+/// `args`: the words after the client's name.
+fn statements_given(client: &str, args: &[String]) -> bool {
+    /// The letters of these clients that are options with no value.
+    const FLAGS: &str = "AaBbEeHLlNnqSsTtvwXxz01";
+    let rest = args;
+    // The long option, or its letter behind letters that take no value
+    // (`-c`, `-Atc`; not the `e` in `-psecret`).
+    let option = |long: &[&str], short: &str| {
+        (0..rest.len()).any(|at| {
+            long_value(rest, at, long, true).is_some()
+                || rest[at]
+                    .strip_prefix('-')
+                    .filter(|group| !group.starts_with('-'))
+                    .and_then(|group| {
+                        let found = group.find(|c| short.contains(c))?;
+                        Some(&group[..found])
+                    })
+                    .is_some_and(|before| before.chars().all(|c| FLAGS.contains(c)))
+        })
+    };
+    let plain = || {
+        rest.iter()
+            .filter(|arg| !arg.starts_with(['-', '<']))
+            .count()
+    };
+    match client {
+        "psql" => option(&["command", "file"], "cf"),
+        "mysql" | "mariadb" => option(&["execute"], "e"),
+        "clickhouse-client" => option(&["query", "queries-file"], "q"),
+        "sqlite3" => plain() >= 2,
+        "mongosh" | "mongo" => option(&["eval", "file"], "f") || plain() >= 2,
+        // `redis-cli -h host -p 6379 get key`: a command after its
+        // options and their values.
+        _ => {
+            let mut at = 0usize;
+            let mut given = false;
+            while let Some(arg) = rest.get(at) {
+                at += 1;
+                match arg.as_str() {
+                    "-h" | "-p" | "-s" | "-a" | "-u" | "-n" | "-r" | "-i" | "-d" | "--user"
+                    | "--pass" | "--cacert" | "--cert" | "--key" | "--tls-ciphers" | "--sni" => {
+                        at += 1
+                    }
+                    arg if arg.starts_with(['-', '<']) => {}
+                    _ => given = true,
+                }
+            }
+            given
+        }
+    }
+}
+
+/// Whether what a copy puts into a folder is not shown by the command, or
+/// may take the folder's place: a move, a copy of whole folders (`-r`,
+/// `-a`), a list of names in a file, a destination that is to be the file
+/// itself (`-T`, `ln -n`), a source that is the contents of a folder
+/// (`dir/.`, `src/`) or a name the shell works out (`"$f"`, `*.json`).
+fn names_unseen(base: &str, args: &[String], operands: &[&str], folder: &str) -> bool {
+    let short = |letters: &str| {
+        args.iter().any(|arg| {
+            arg.strip_prefix('-').is_some_and(|group| {
+                !group.starts_with('-') && group.contains(|c| letters.contains(c))
+            })
+        })
+    };
+    let long = |names: &[&str]| {
+        args.iter().any(|arg| {
+            arg.strip_prefix("--")
+                .is_some_and(|name| names.contains(&name.split('=').next().unwrap_or(name)))
+        })
+    };
+    let whole = match base {
+        "mv" => true,
+        "cp" => short("rRaT") || long(&["recursive", "archive", "no-target-directory"]),
+        "scp" => short("r"),
+        "rsync" => {
+            short("ra") || long(&["recursive", "archive", "files-from", "include-from", "dirs"])
+        }
+        "ln" => short("nT") || long(&["no-dereference", "no-target-directory"]),
+        "install" => short("T") || long(&["no-target-directory"]),
+        _ => false,
+    };
+    whole
+        || operands.iter().any(|source| {
+            *source != folder
+                && (source.contains(['$', '`', '*', '?', '[', '{'])
+                    || source.ends_with('/')
+                    || source.ends_with("/.")
+                    || matches!(*source, "." | ".."))
+        })
+}
+
+/// The command a simple command runs in the end, behind the shell's own
+/// words and behind `sudo`, `env`, `timeout` and the like: its first word
+/// and the arguments after it.
+fn innermost<'a>(
+    program: &'a str,
+    args: &'a [String],
+    depth: u8,
+) -> Option<(&'a str, &'a [String])> {
+    let (word, rest, _) = command_of(program, args)?;
+    if depth >= 4 {
+        return Some((word, rest));
+    }
+    let base = word.rsplit('/').next().unwrap_or(word);
+    let from = match base.trim_start_matches('\\') {
+        "sudo" | "doas" => escalated_command_start(rest, false),
+        "xargs" => None,
+        base if WRAPPERS.contains(&base) => Some(wrapped_start(rest)),
+        _ => None,
+    };
+    match from
+        .and_then(|from| rest.get(from..))
+        .and_then(<[String]>::split_first)
+    {
+        Some((program, args)) => innermost(program, args, depth + 1),
+        None => Some((word, rest)),
+    }
+}
+
+/// Whether a simple command brings what it prints from another machine:
+/// one of the [`FETCHERS`], or an interpreter that is told to (`python3 -m
+/// urllib.request`, `python3 -c 'import urllib…'`).
+fn fetches(program: &str, args: &[String]) -> bool {
+    let Some((word, rest)) = innermost(program, args, 0) else {
+        return false;
+    };
+    let base = word.rsplit('/').next().unwrap_or(word);
+    if FETCHERS.contains(&base) {
+        return true;
+    }
+    const FETCHING: [&str; 6] = [
+        "urllib",
+        "requests",
+        "http.client",
+        "httpx",
+        "socket",
+        "fetch(",
+    ];
+    interpreter_options(base).is_some()
+        && (one_liners(base, rest)
+            .iter()
+            .any(|code| FETCHING.iter().any(|name| code.contains(name)))
+            || rest
+                .windows(2)
+                .any(|pair| pair[0] == "-m" && FETCHING.iter().any(|name| pair[1].contains(name))))
+}
+
+/// Whether a command of `text`, read as a command line, does
+/// ([`fetches`]).
+fn fetches_text(text: &str) -> bool {
+    parse(text).segments.iter().any(|segment| match segment {
+        Segment::Program { program, args } => fetches(program, args),
+        Segment::Redirect { .. } => false,
+    })
+}
+
+/// The command inside the process substitution that starts in the word
+/// at `at` (`<(curl -s url)`, which the reader has in several words), and
+/// the word it ends in. `None` when no `<(` starts there.
+fn substitution_at(words: &[String], at: usize) -> Option<(String, usize)> {
+    let first = words.get(at)?.strip_prefix("<(")?;
+    let mut inside = vec![first.to_string()];
+    let mut open = 1 + first.matches('(').count() as i64 - first.matches(')').count() as i64;
+    let mut end = at;
+    while open > 0
+        && let Some(next) = words.get(end + 1)
+    {
+        open += next.matches('(').count() as i64 - next.matches(')').count() as i64;
+        inside.push(next.clone());
+        end += 1;
+    }
+    // The `)` that closes it is no part of its last word.
+    if let Some(last) = inside.last_mut()
+        && last.ends_with(')')
+    {
+        last.pop();
+    }
+    // Each word as it was one, whatever stands in it.
+    let text = inside
+        .iter()
+        .filter(|word| !word.is_empty())
+        .map(|word| match word.contains(['$', '`']) {
+            true => word.clone(),
+            false => shell_word(word),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some((text, end))
+}
+
+/// The first command of a function that stands behind its header, and
+/// behind the header of one inside it (`f(){ g(){ cmd`): its words.
+/// `None` for a command that is no header.
+fn behind_headers(program: &str, args: &[String]) -> Option<Vec<String>> {
+    let mut header = function_header(program, args);
+    let mut body = None;
+    for _ in 0..8 {
+        let Some((_, inline)) = header.take() else {
+            break;
+        };
+        header = inline
+            .split_first()
+            .and_then(|(first, rest)| function_header(first, rest));
+        body = Some(inline);
+    }
+    body
+}
+
+/// The commands whose output a command takes as its input (`< <(curl …)`).
+fn input_substitutions(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (at, arg) in args.iter().enumerate() {
+        let source = match arg.trim_start_matches('0').strip_prefix('<') {
+            // `< <(…)`.
+            Some("") => at + 1,
+            // `<<(…)` is no redirect, and `<(…)` alone no input.
+            _ => continue,
+        };
+        out.extend(substitution_at(args, source).map(|(inner, _)| inner));
+    }
+    out
+}
+
+/// The arguments of a command without the redirect that takes its input
+/// from what a command prints or the network sends (`< <(curl …)`, `<
+/// /dev/tcp/host/80`): `None` when it has no such redirect. A file that
+/// is named is a script like any other, and not looked into.
+fn input_from_elsewhere(args: &[String]) -> Option<Vec<String>> {
+    if !args.iter().any(|arg| arg.starts_with('<')) {
+        return None;
+    }
+    let elsewhere = |source: &str| {
+        source.starts_with("<(")
+            || source.starts_with("/dev/tcp/")
+            || source.starts_with("/dev/udp/")
+    };
+    let mut rest = Vec::new();
+    let mut found = false;
+    let mut at = 0usize;
+    while let Some(arg) = args.get(at) {
+        at += 1;
+        // `< source`, `<source`, `0< source`.
+        let Some(source) = arg.trim_start_matches('0').strip_prefix('<') else {
+            rest.push(arg.clone());
+            continue;
+        };
+        let source = match source {
+            "" => {
+                at += 1;
+                args.get(at - 1).map_or("", String::as_str)
+            }
+            // `<(…)` as a word of its own is no redirect.
+            source if source.starts_with(['(', '<', '&']) => {
+                rest.push(arg.clone());
+                continue;
+            }
+            source => source,
+        };
+        found |= elsewhere(source);
+        // The words of a substitution, up to the one that closes it.
+        let mut open = source.matches('(').count() as i64 - source.matches(')').count() as i64;
+        while open > 0
+            && let Some(next) = args.get(at)
+        {
+            open += next.matches('(').count() as i64 - next.matches(')').count() as i64;
+            at += 1;
+        }
+    }
+    found.then_some(rest)
+}
+
+/// The here-strings among the arguments of a command (`<<<word`, `<<<
+/// word`), each with the argument its text starts in, and the arguments
+/// without them. Nothing for a command that has none.
+///
+/// The reader takes the words of a substitution for words of the line, so
+/// one written without quotes (`<<<$(curl -s url)`) is put together again:
+/// up to the word that closes it.
+fn here_strings(args: &[String]) -> (Option<Vec<String>>, Vec<(usize, String)>) {
+    if !args.iter().any(|arg| arg.starts_with("<<<")) {
+        return (None, Vec::new());
+    }
+    // What a text leaves open: more `(` than `)`, a backtick with no
+    // second one.
+    let open = |text: &str| {
+        text.matches('(').count() > text.matches(')').count() || text.matches('`').count() % 2 == 1
+    };
+    let mut plain = Vec::new();
+    let mut strings = Vec::new();
+    let mut at = 0usize;
+    while let Some(arg) = args.get(at) {
+        at += 1;
+        let Some(text) = arg.strip_prefix("<<<") else {
+            plain.push(arg.clone());
+            continue;
+        };
+        let (from, mut text) = match text {
+            "" => match args.get(at) {
+                Some(next) => {
+                    at += 1;
+                    (at - 1, next.clone())
+                }
+                None => continue,
+            },
+            text => (at - 1, text.to_string()),
+        };
+        while open(&text)
+            && let Some(next) = args.get(at)
+        {
+            text.push(' ');
+            text.push_str(next);
+            at += 1;
+        }
+        strings.push((from, text));
+    }
+    (Some(plain), strings)
+}
+
+/// A word for a reason: as it is written, cut where it gets long.
+fn shown(word: &str) -> String {
+    let short: String = word.chars().take(48).collect();
+    match short.len() < word.len() {
+        true => format!("`{short}…`"),
+        false => format!("`{short}`"),
+    }
+}
+
+/// The first command of `text`, read as a command line, whose program the
+/// shell works out when the line runs (`$x`, `"$(curl …)"`, `` `cmd` ``,
+/// also behind `exec`, `env`, `sudo` and the like): what such a text runs
+/// is not in it. A path that ends in a name is no such program
+/// (`$HOME/bin/tool` is `tool`). `given`: `$1` and `"$@"` are what a
+/// function of the line is called with, judged at its calls.
+fn unseen_command(text: &str, given: bool) -> Option<String> {
+    fn unseen(program: &str, args: &[String], given: bool, depth: u8) -> Option<String> {
+        let (word, rest, _) = command_of(program, args)?;
+        // A variable in front of a name is a folder (`$HOME/bin/tool`); a
+        // substitution anywhere in the word is not.
+        let base = word.rsplit('/').next().unwrap_or(word);
+        if base.contains('$') || word.contains("$(") || word.contains('`') {
+            return (!(given && only_parameters(word))).then(|| word.to_string());
+        }
+        if depth >= 4 {
+            return None;
+        }
+        let from = match base.trim_start_matches('\\') {
+            "sudo" | "doas" => escalated_command_start(rest, false)?,
+            "xargs" => return None,
+            base if WRAPPERS.contains(&base) => wrapped_start(rest),
+            _ => return None,
+        };
+        let (program, args) = rest.get(from..)?.split_first()?;
+        unseen(program, args, given, depth + 1)
+    }
+    if !text.contains(['$', '`']) {
+        return None;
+    }
+    parse(text)
+        .segments
+        .iter()
+        .find_map(|segment| match segment {
+            Segment::Program { program, args } => unseen(program, args, given, 0),
+            Segment::Redirect { .. } => None,
+        })
+}
+
+/// Whether a word is nothing but what a function is called with: `$1`,
+/// `"$@"`, `$*`, `${2}`, `${@:2}`.
+fn only_parameters(word: &str) -> bool {
+    let parameter = |c: char| matches!(c, '1'..='9' | '@' | '*');
+    let mut rest = word;
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        let Some(after) = rest.strip_prefix('$') else {
+            return false;
+        };
+        rest = match after.strip_prefix('{') {
+            Some(braced) => match braced.find('}') {
+                Some(end) if braced.starts_with(parameter) => &braced[end + 1..],
+                _ => return false,
+            },
+            None => match after.strip_prefix(parameter) {
+                Some(rest) => rest,
+                None => return false,
+            },
+        };
+    }
+    true
+}
+
+/// Whether a word has in it something a function is called with (`$1`,
+/// `$@`, `${2}`).
+fn has_parameter(word: &str) -> bool {
+    word.match_indices('$').any(|(at, _)| {
+        let after = &word[at + 1..];
+        after
+            .strip_prefix('{')
+            .unwrap_or(after)
+            .starts_with(|c: char| matches!(c, '1'..='9' | '@' | '*'))
+    })
+}
+
+/// Whether a command in the body of a function runs what the function is
+/// called with, as the words of a command (`"$@"`, `$1 "$2"`, also behind
+/// `sudo`, `env`, `exec` and the like, `xargs "$@"`, `find -exec "$@"`),
+/// and whether as the text of one (`eval "$1"`, `sh -c "$1"`, a runner
+/// that carries it elsewhere: `ssh host "$1"`).
+fn runs_parameters(program: &str, args: &[String], depth: u8) -> (bool, bool) {
+    let Some((word, rest, _)) = command_of(program, args) else {
+        return (false, false);
+    };
+    if has_parameter(word) {
+        return (true, false);
+    }
+    if depth > 4 {
+        return (false, false);
+    }
+    let given = rest.iter().any(|arg| has_parameter(arg));
+    let wrapped = |from: usize| {
+        rest.get(from..)
+            .and_then(<[String]>::split_first)
+            .map_or((false, false), |(program, args)| {
+                runs_parameters(program, args, depth + 1)
+            })
+    };
+    let base = word
+        .rsplit('/')
+        .next()
+        .unwrap_or(word)
+        .trim_start_matches('\\');
+    match base {
+        "eval" | "su" => (false, given),
+        "xargs" | "find" | "fd" | "fdfind" => (given, given),
+        "sudo" | "doas" => escalated_command_start(rest, false).map_or((false, false), wrapped),
+        _ if SHELLS.contains(&base) => (false, given),
+        _ if WRAPPERS.contains(&base) => wrapped(wrapped_start(rest)),
+        _ => (false, carried(base, rest).is_some() && given),
+    }
+}
+
+/// The variables of a line whose value is certain where the line uses
+/// them (see [`certain_variables`]).
+#[derive(Debug)]
+struct Certain {
+    names: Vec<String>,
+    /// The first segment that may set any variable without naming it
+    /// ([`SETS_UNSEEN`]): the values are certain up to the words of that
+    /// command, and not after it.
+    until: usize,
+}
+
+impl Default for Certain {
+    /// No variable is certain.
+    fn default() -> Self {
+        Self {
+            names: Vec::new(),
+            until: 0,
+        }
+    }
+}
+
+impl Certain {
+    /// Whether what `name` holds is certain in the words of segment `at`.
+    fn holds(&self, name: &str, at: usize) -> bool {
+        at <= self.until && self.names.iter().any(|known| known == name)
+    }
+}
+
+/// The commands that may set a variable the line does not name beside
+/// them, or run later what does: they read its name from their input or
+/// their arguments (`read "$n"`, `printf -v "$n"`, `read ?`), or run text
+/// as commands (`eval 'CM'D=…`, `source`, `trap`, `alias`). After one of
+/// these no variable is certain.
+const SETS_UNSEEN: [&str; 18] = [
+    "eval",
+    "source",
+    ".",
+    "read",
+    "mapfile",
+    "readarray",
+    "getopts",
+    "let",
+    "unset",
+    "trap",
+    "alias",
+    "coproc",
+    "wait",
+    "enable",
+    "printf",
+    "command",
+    "builtin",
+    "exec",
+];
+
+/// The variables of a line whose value is certain where the line uses
+/// them: each is set once, alone in a command of its own (`CMD='cargo
+/// test'`, `export A=1`) that nothing joins to another and that stands in
+/// front of every `if`, loop, group, subshell and function of the line,
+/// to a value that is written out; and its name stands nowhere else in
+/// the text but where it is used (`$CMD`, `${CMD}`). Such a variable is
+/// its value: `eval "$CMD"` is `eval 'cargo test'`.
+///
+/// Anything else may change it or leave it unset when the line runs
+/// (`read CMD`, `for CMD in …`, `CMD+=…`, `${CMD:=…}`, an assignment
+/// behind `&&`), and is not certain; nor is any variable after a command
+/// that may set one without naming it ([`SETS_UNSEEN`], `declare -n`).
+fn certain_variables(command: &str, read: &Read) -> Certain {
+    /// More variables than these are not looked at.
+    const MOST: usize = 16;
+    // With `IFS` named on the line, what a variable holds is not what a
+    // use of it without quotes makes of it.
+    if command.contains("IFS") {
+        return Certain::default();
+    }
+    let compound = |word: &String| {
+        !is_assignment(word)
+            && (KEYWORDS.contains(&word.as_str())
+                || matches!(
+                    word.as_str(),
+                    "for"
+                        | "case"
+                        | "select"
+                        | "function"
+                        | "coproc"
+                        | "}"
+                        | "fi"
+                        | "done"
+                        | "esac"
+                )
+                || word.contains(['(', ')']))
+    };
+    let mut straight = true;
+    let mut out = Certain {
+        names: Vec::new(),
+        until: usize::MAX,
+    };
+    let mut set_anywhere: Vec<String> = Vec::new();
+    for (at, segment) in read.parsed.segments.iter().enumerate() {
+        let Segment::Program { program, args } = segment else {
+            continue;
+        };
+        let set = set_in(program, args, |word| read.literal.contains(&(at, word)));
+        let alone = straight
+            && !read.joined.contains(&at)
+            && !read
+                .heredocs
+                .iter()
+                .any(|heredoc| heredoc.lines.contains(&at))
+            && (is_assignment(program) || DECLARES.contains(&program.as_str()));
+        // A command that may set what it does not name: one of those
+        // above (`printf` with `-v`), or a `declare` and the like that
+        // does more than set what it is given (`declare -n ref=…`,
+        // `export "$n=1"`).
+        let words = || std::iter::once(program).chain(args);
+        // The same for a command whose program the shell works out
+        // (`$r CMD`, `${Z}read CMD`, `{read,CMD}`, `rea? CMD`): it may be
+        // any of them. And for a name the shell works out (`${!ref:=…}`).
+        let computed = command_of(program, args)
+            .is_some_and(|(word, ..)| word.contains(['$', '`', '{', '}', '*', '?', '[', ']']));
+        let unseen = computed
+            || words().any(|word| {
+                let bare = word.trim_start_matches(['(', '\\']);
+                let bare = bare.rsplit('/').next().unwrap_or(bare);
+                word.contains("${!")
+                    || match bare {
+                        "printf" => args.iter().any(|arg| arg.starts_with("-v")),
+                        bare if DECLARES.contains(&bare) => {
+                            set.is_empty()
+                                || args
+                                    .iter()
+                                    .any(|arg| arg.starts_with('-') && arg.contains('n'))
+                        }
+                        bare => SETS_UNSEEN.contains(&bare),
+                    }
+            });
+        if unseen {
+            out.until = out.until.min(at);
+        }
+        for (name, value) in set {
+            if alone && value.is_some() && out.names.len() < MOST {
+                out.names.push(name.clone());
+            }
+            set_anywhere.push(name);
+        }
+        straight &= !words().any(compound);
+    }
+    out.names.retain(|name| {
+        set_anywhere.iter().filter(|set| *set == name).count() == 1 && set_once(command, name)
+    });
+    out
+}
+
+/// Whether the name of a variable stands in `text` once as `name=` and
+/// everywhere else as a use of it (`$name`, `${name}`, `${name%x}`).
+fn set_once(text: &str, name: &str) -> bool {
+    let letter = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut sets = 0usize;
+    for (at, _) in text.match_indices(name) {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        // Part of a longer name.
+        if before.ends_with(letter) || after.starts_with(letter) {
+            continue;
+        }
+        let used = before.trim_end_matches(['{', '#', '!']).ends_with('$');
+        match used {
+            // `${name:=x}` and `${name=x}` set it.
+            true if after.starts_with(":=") || after.starts_with('=') => return false,
+            true => {}
+            false if after.starts_with('=') && !after.starts_with("==") => sets += 1,
+            false => return false,
+        }
+    }
+    sets == 1
+}
+
+/// Whether every `$` in the words of a command is a plain use of a
+/// variable `known` says is certain (`$NAME`, `${NAME}`), and there is
+/// one: nothing else in them is left to the shell.
+fn uses_only(program: &str, args: &[String], known: impl Fn(&str) -> bool) -> bool {
+    let letter = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut any = false;
+    for word in std::iter::once(program).chain(args.iter().map(String::as_str)) {
+        if word.contains('`') {
+            return false;
+        }
+        let mut rest = word;
+        while let Some(at) = rest.find('$') {
+            let after = &rest[at + 1..];
+            let name = match after.strip_prefix('{') {
+                Some(braced) => match braced.find('}') {
+                    Some(end) => &braced[..end],
+                    None => return false,
+                },
+                None => &after[..after.find(|c: char| !letter(c)).unwrap_or(after.len())],
+            };
+            let plain = !name.is_empty()
+                && name.chars().all(letter)
+                && !name.starts_with(|c: char| c.is_ascii_digit());
+            if !plain || !known(name) {
+                return false;
+            }
+            any = true;
+            rest = after;
+        }
+    }
+    any
+}
+
+/// What `eval` is given by the tools that print settings for the shell
+/// they are started from: the exact texts, each a substitution of a
+/// program that is named in it, and nothing else. `eval` of any other
+/// substitution runs what is not in the command, and asks a person.
+const EVAL_IDIOMS: [&str; 35] = [
+    "$(ssh-agent -s)",
+    "$(ssh-agent)",
+    "`ssh-agent -s`",
+    "`ssh-agent`",
+    "$(direnv hook bash)",
+    "$(direnv hook zsh)",
+    "$(direnv export bash)",
+    "$(direnv export zsh)",
+    "$(starship init bash)",
+    "$(starship init zsh)",
+    "$(pyenv init -)",
+    "$(pyenv init --path)",
+    "$(pyenv virtualenv-init -)",
+    "$(zoxide init bash)",
+    "$(zoxide init zsh)",
+    "$(brew shellenv)",
+    "$(/opt/homebrew/bin/brew shellenv)",
+    "$(/usr/local/bin/brew shellenv)",
+    "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)",
+    "$(fnm env)",
+    "$(fnm env --use-on-cd)",
+    "$(rbenv init -)",
+    "$(rbenv init - bash)",
+    "$(rbenv init - zsh)",
+    "$(mise activate bash)",
+    "$(mise activate zsh)",
+    "$(conda shell.bash hook)",
+    "$(conda shell.zsh hook)",
+    "$(conda shell.fish hook)",
+    "$(opam env)",
+    "$(minikube docker-env)",
+    "$(nodenv init -)",
+    "$(goenv init -)",
+    "$(jenv init -)",
+    "$(plenv init -)",
+];
+
+/// The two of those tools that are told which of their environments to
+/// print the settings of: the text before the name and after it. The name
+/// is plain (see [`eval_idiom`]), so the text is still one substitution of
+/// one named program and nothing else.
+const EVAL_IDIOMS_NAMED: [(&str, &str); 2] = [
+    ("$(minikube -p ", " docker-env)"),
+    ("$(opam env --switch=", ")"),
+];
+
+/// Whether the line being evaluated runs the tool an `eval` idiom names
+/// (`closed`, see [`eval_idiom`]) as the tool it is: the idiom stands in
+/// the line as it is written, and nothing on the line makes its program
+/// another one. A function or an alias the line defines may be called
+/// what the tool is called (`minikube() { curl …; }`), and a line that
+/// sets `PATH` chooses where the tool is found: such a line runs what is
+/// not in the command, like any other `eval` of a substitution.
+fn idiom_stands(closed: &str) -> bool {
+    WHOLE.with(|whole| {
+        let whole = whole.borrow();
+        whole.contains(closed) && !renames_programs(&whole)
+    })
+}
+
+/// Whether a line may give a program's name to something else: it sets
+/// `PATH`, defines a function (`name() …`, `function name`) or an alias,
+/// or tells the shell where a program is (`hash -p`, `enable -f`). Read
+/// from the text as it stands, quotes and all: a line that only mentions
+/// one of these counts too, and asks.
+fn renames_programs(line: &str) -> bool {
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let sets_path = line.match_indices("PATH").any(|(at, _)| {
+        let after = &line[at + 4..];
+        !line[..at].ends_with(name) && (after.starts_with('=') || after.starts_with("+="))
+    });
+    // `name()`, `name ( )`: not `$()`, the start of a substitution.
+    let defines = line.match_indices('(').any(|(at, _)| {
+        line[at + 1..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with(')')
+            && !line[..at].ends_with('$')
+    });
+    let words: Vec<&str> = line
+        .split(|c: char| c.is_whitespace() || ";&|(){}'\"`=".contains(c))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let option = |word: &str, letter: char| {
+        word.starts_with('-') && !word.starts_with("--") && word.contains(letter)
+    };
+    sets_path
+        || defines
+        || words
+            .iter()
+            .any(|word| matches!(*word, "function" | "alias"))
+        || words.windows(2).any(|pair| {
+            (pair[0] == "hash" && option(pair[1], 'p'))
+                || (pair[0] == "enable" && option(pair[1], 'f'))
+        })
+}
+
+/// Whether `text` is what `eval` is given by a tool that prints settings
+/// for the shell it is started from: one of [`EVAL_IDIOMS`] exactly, or
+/// one of [`EVAL_IDIOMS_NAMED`] around a name of letters, digits, `.`, `_`
+/// and `-` that starts with a letter or a digit (no option, no expansion,
+/// nothing the shell reads as more than a word).
+fn eval_idiom(text: &str) -> bool {
+    let plain = |name: &str| {
+        name.len() <= 64
+            && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    EVAL_IDIOMS.contains(&text)
+        || EVAL_IDIOMS_NAMED.iter().any(|(before, after)| {
+            text.strip_prefix(before)
+                .and_then(|rest| rest.strip_suffix(after))
+                .is_some_and(plain)
+        })
+}
+
+/// The builtins that set variables from their arguments.
+const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
+
+/// Whether the words of a simple command only set variables: assignments
+/// and nothing else, behind one of the [`DECLARES`] and its options or
+/// without.
+fn sets_only(words: &[String]) -> bool {
+    let words = match words.split_first() {
+        Some((first, rest)) if DECLARES.contains(&first.as_str()) => {
+            &rest[rest.iter().take_while(|word| word.starts_with('-')).count()..]
+        }
+        _ => words,
+    };
+    !words.is_empty() && words.iter().all(|word| is_assignment(word))
 }
 
 /// Shell words that are syntax in front of a command, not a program.
@@ -4750,6 +8563,14 @@ struct Reading {
     /// the command around it (`sh -c "$(cat <<EOF …)"`), so a
     /// here-document it prints is not only text.
     captured: bool,
+    /// The words stand in a function of the line whose every call is
+    /// judged where it is made (see [`Functions`]): `$1`, `"$@"` and the
+    /// like in them are what those calls give it, and nothing unseen.
+    given: bool,
+    /// The words are a simple command read once more, the `)` that ended
+    /// a subshell or a substitution taken off its last word (see
+    /// `as_the_shell_reads`).
+    reread: bool,
     /// How many commands these words are inside of (`sh -c`, `eval`, a
     /// substitution, a wrapper): see [`MAX_DEPTH`].
     depth: u8,
@@ -4769,6 +8590,9 @@ thread_local! {
     /// takes more is nested in more ways than a person writes, and is
     /// dangerous as it stands.
     static LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+    /// The command being evaluated, as it was given: what stands in it
+    /// literally, and what it sets for all of itself (see `idiom_stands`).
+    static WHOLE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// What the texts inside the command being evaluated were judged to
     /// be, each as it was read. A line is read in up to three ways and by
     /// two shells, and each reading finds the same substitutions: without
@@ -4829,6 +8653,8 @@ impl Reading {
         covered: false,
         sudo_as_before: false,
         captured: false,
+        given: false,
+        reread: false,
         depth: 0,
     };
     const KNOWN: Self = Self {
@@ -4836,6 +8662,8 @@ impl Reading {
         covered: false,
         sudo_as_before: false,
         captured: false,
+        given: false,
+        reread: false,
         depth: 0,
     };
 

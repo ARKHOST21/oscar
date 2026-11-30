@@ -155,6 +155,18 @@ oscar update                 # verified update, only when run; --rollback undoes
   thinks; Oscar's tools, approvals, sandbox and memory stay Oscar's. For the
   owner only: gateways answer only the admins (or the only allowed user),
   `oscar api serve` refuses it. No per-token cost; the plan's limits apply.
+  Claude Code's other sign-ins work too, from the environment Oscar runs
+  in only (never `credentials.env`): `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`
+  and Claude Code's other provider switches (`_USE_FOUNDRY`, `_USE_MANTLE`,
+  `_USE_ANTHROPIC_AWS`, `_USE_ANTHROPIC_GOOGLE_CLOUD`, `_USE_GATEWAY`);
+  and the sign-in part of the user's `~/.claude/settings.json`
+  (`apiKeyHelper`, the AWS and Google credential helpers, the sign-in
+  entries of `env`; nothing else of it), with `OSCAR_CLAUDE_CODE_ENV`
+  naming variables a helper needs;
+  `oscar doctor` says which is in play. For unattended use (a gateway,
+  scheduled jobs, scripts) suggest an API key: plan limits assume ordinary
+  individual use.
   Handing coding work to Claude Code with `claude -p` (the `claude-code`
   skill) is a separate thing and unaffected.
 - **Harness** (`oscar serve --jsonl`): a JSON-lines protocol other programs

@@ -63,8 +63,20 @@ impl Session for FakeSession {
         if input.contains("fail") {
             return Ended::Failed("the provider is down".into());
         }
-        if input.contains("run") {
-            let answer = self.client.ask(&bash("mkdir build", false), true).await;
+        // "run …": an ordinary command, "for this session" on offer.
+        // "wipe …": a dangerous one, where the backend would offer it.
+        // "once only …": an ordinary one the backend offers no grant for.
+        let asked = if input.contains("wipe") {
+            Some((bash("rm -rf build", true), true))
+        } else if input.contains("once only") {
+            Some((bash("mkdir build", false), false))
+        } else if input.contains("run") {
+            Some((bash("mkdir build", false), true))
+        } else {
+            None
+        };
+        if let Some((prompt, offer_session)) = asked {
+            let answer = self.client.ask(&prompt, offer_session).await;
             self.log.answers.lock().unwrap().push(answer.clone());
             match answer {
                 Answer::Deny(_) => {
@@ -386,6 +398,73 @@ async fn a_prompt_streams_text_and_an_approved_call_is_one_item() {
         log.inputs.lock().unwrap()[0],
         ("run the build".to_string(), 1)
     );
+}
+
+/// "Allow for this session" is the one option a session's permission
+/// request adds. It goes out only where a grant may be given (never for a
+/// dangerous command: the protocol's only kind for it is "always"), and
+/// an editor that sends it back where it was not offered approves nothing.
+#[tokio::test]
+async fn the_session_option_is_offered_only_where_it_may_be_and_never_taken_unoffered() {
+    let log = Arc::new(Log::default());
+    let mut editor = Editor::start(log.clone());
+    let session = editor.new_session().await;
+    let mut statuses = Vec::new();
+    for (text, offered) in [("run it", true), ("wipe it", false), ("once only", false)] {
+        let prompt = editor
+            .request(
+                "session/prompt",
+                json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}),
+            )
+            .await;
+        let ask = loop {
+            let m = editor.read().await;
+            if m["method"] == "session/request_permission" {
+                break m;
+            }
+        };
+        let options = ask["params"]["options"].as_array().unwrap();
+        let ids: Vec<&str> = options
+            .iter()
+            .map(|o| o["optionId"].as_str().unwrap())
+            .collect();
+        if offered {
+            assert_eq!(ids, vec!["allow_once", "allow_session", "deny"], "{text}");
+            assert_eq!(
+                options[1],
+                json!({"optionId": "allow_session", "name": "Allow for this session",
+                    "kind": "allow_always"}),
+                "{text}"
+            );
+        } else {
+            assert_eq!(ids, vec!["allow_once", "deny"], "{text}");
+            assert!(
+                options.iter().all(|o| o["kind"] != "allow_always"),
+                "nothing an editor could keep for good: {options:?}"
+            );
+        }
+        // The editor picks "for this session" every time, offered or not.
+        let item = ask["params"]["toolCall"]["toolCallId"].clone();
+        editor
+            .send(json!({"jsonrpc": "2.0", "id": ask["id"],
+                "result": {"outcome": {"outcome": "selected", "optionId": "allow_session"}}}))
+            .await;
+        let after = editor.until_response(prompt).await;
+        let last = updates(&after)
+            .into_iter()
+            .rfind(|u| u["toolCallId"] == item)
+            .unwrap_or_else(|| panic!("{text}: no update for the call: {after:?}"));
+        statuses.push(last["status"].as_str().unwrap().to_string());
+    }
+    let answers = log.answers.lock().unwrap().clone();
+    assert_eq!(answers[0], Answer::AllowSession);
+    for refused in &answers[1..] {
+        assert!(
+            matches!(refused, Answer::Deny(why) if why.contains("no answer Oscar understands")),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(statuses, vec!["completed", "failed", "failed"]);
 }
 
 #[tokio::test]

@@ -269,7 +269,7 @@ fn render(spec: &UnitSpec) -> Result<String> {
          # that hold them. Change settings there or in config.toml, then run\n\
          # `{restart}`.\n\
          [Unit]\n\
-         Description=Oscar Agent chat gateway (Matrix, Telegram, Discord){described}\n\
+         Description=Oscar Agent chat gateway{described}\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
          # A restart loop ends: after {} starts in {}s the unit is failed.\n\
@@ -698,9 +698,7 @@ mod tests {
         let mut named = spec("/w");
         named.profile = Some("work".into());
         let unit = render(&named).unwrap();
-        assert!(unit.contains(
-            "Description=Oscar Agent chat gateway (Matrix, Telegram, Discord) — profile work\n"
-        ));
+        assert!(unit.contains("Description=Oscar Agent chat gateway — profile work\n"));
         assert!(unit.contains("`oscar -p work gateway restart`"));
     }
 

@@ -148,8 +148,6 @@ pub(crate) fn slack_settings(lookup: &Lookup) -> oscar_slack::SlackSettings {
         auto_thread: flag(lookup, "SLACK_AUTO_THREAD", true),
         no_thread_channels: list(lookup.get("SLACK_NO_THREAD_CHANNELS")),
         rules: Default::default(),
-        // The gateway sets who is named; the owner listener names anyone.
-        named_users: None,
     }
 }
 

@@ -211,7 +211,7 @@ exit 0
 ## When the session and tool events run
 
 - `turn_start` / `turn_end`: around every turn, in every surface (chats,
-  `oscar run`, the Matrix, Telegram and Discord gateways, the harness, the API
+  `oscar run`, the Matrix, Telegram, Discord and Slack gateways, the harness, the API
   server, editors). A turn that fails still ends (`ok: false`).
 - `session_start`: before the first turn of a new conversation (also in the
   gateways and the API).

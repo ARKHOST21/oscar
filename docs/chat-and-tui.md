@@ -392,8 +392,10 @@ box says "dangerous: asks every time". An unanswered question counts as
 denied after half an hour (`approval_timeout` changes it): the box and the
 line chat's prompt say so ("⏳ 30 min to answer, then it counts as
 denied"), and when the time is up the box closes and a notice says "⌛ No
-answer within 30 min: bash was not run." In smart mode the reviewer's
-decisions show as notices.
+answer within 30 min: bash was not run." The time runs from when the box
+is on the screen: one asked while another is open (two calls at once, a
+background prompt) waits its turn and then has all of its time. In smart
+mode the reviewer's decisions show as notices.
 
 When Oscar needs a decision it asks with `clarify`: a box shows the question
 and up to four choices (its recommendation first). A digit picks (or toggles,
@@ -579,7 +581,10 @@ and approvals work in the worktree; your checkout is not touched.
 (by its folder name, its branch, or a unique start of either),
 `/worktree switch main` back to the checkout, and `/worktree` (or `list`)
 lists them with what each holds, the chat's own marked with `*`. A switch
-waits for a running turn to finish. When the chat ends, the worktrees it
+waits for a running turn to finish. Whatever was allowed "for this
+session" stays behind at every move: it was allowed for commands in the
+folder the chat worked in then, so the same command asks again in the new
+folder, and again when the chat comes back. When the chat ends, the worktrees it
 made are tidied exactly like `oscar run --worktree`'s: an unchanged one is
 removed with its branch, one with changes is kept and its branch named;
 `oscar worktree list | prune | restore` manages them later. Worktrees need
@@ -641,8 +646,14 @@ the end; at the limit it stops and says what it did and what is left. Reply
 "continue" to carry on.
 
 **Questions from Oscar** (`clarify`) wait 90 seconds for an answer
-(`clarify_timeout`; `0` waits until you answer); then Oscar decides itself,
-carries on and says what it assumed. Approval questions are separate (they
+(`clarify_timeout`; `0` waits until you answer, or 10 minutes in a chat
+gateway); then Oscar decides itself, carries on and says what it assumed.
+Questions asked together share that time: in the line chat and `oscar
+run` the second one has what the first left, the answers given by then are
+kept, and when the time is up nothing goes on reading the terminal for
+them (the next line you type is your next message, or the next prompt's
+answer).
+In a chat the question then loses its buttons and says so. Approval questions are separate (they
 wait as `approval_timeout` says).
 
 **`/rollback`** (or `/rollback list`) lists the recent checkpoints, newest
@@ -858,7 +869,7 @@ are having to a chat, and the terminal chat ends saying where it went:
 ```
 
 - Where the platform has threads, a new one is opened for it: a forum topic
-  in a Telegram group, a thread in a Discord channel, a Matrix thread. In a
+  in a Telegram group, a thread in a Discord or Slack channel, a Matrix thread. In a
   private chat (the usual Telegram setup with the bot) the conversation
   continues there directly.
 - The session id stays the same: the chat's conversation is bound to it, so

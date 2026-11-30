@@ -609,8 +609,7 @@ fn the_line_chat_allows_a_dangerous_command_for_the_session() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `oscar run` has no line reader of its own, so a prompt that ran out
-/// would leave a read behind that takes the next line typed: there the
+/// In `oscar run` (a script's terminal may be left alone for long) the
 /// wait has a limit only when `approval_timeout` is set. Unset, the prompt
 /// names none and waits, as before.
 #[test]
@@ -790,4 +789,671 @@ fn a_grant_given_in_a_helpers_worktree_does_not_cover_the_checkout() {
     screen.send(b"\x04");
     wait_exit(&mut child, &screen);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- `oscar run` with a limit, hooks under a grant, `/worktree` -------------
+
+/// "make both" asks for `mkdir made-dir`, then (whatever became of it) for
+/// `mkdir second-dir`, then says it tried both.
+fn two_steps_model() -> String {
+    scripted(|body| {
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        let tried = messages.iter().filter(|m| m["role"] == "tool").count();
+        let mkdir = |name: &str| {
+            json!({"tool_calls":[{"index":0, "id": format!("m{}", messages.len()),
+                "function":{"name":"bash",
+                    "arguments": json!({"command": format!("mkdir {name}")}).to_string()}}]})
+        };
+        match tried {
+            0 => mkdir("made-dir"),
+            1 => mkdir("second-dir"),
+            _ => json!({"content": "tried both"}),
+        }
+    })
+}
+
+/// How often a prompt for `bash` was shown.
+fn prompts(screen: &Screen) -> usize {
+    let squeezed: String = screen
+        .text()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    squeezed.matches("?allowbash").count()
+}
+
+fn wait_prompts(screen: &Screen, n: usize) {
+    let deadline = Instant::now() + WAIT;
+    while prompts(screen) < n {
+        assert!(
+            Instant::now() < deadline,
+            "prompt {n} never showed:\n{}",
+            screen.text()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `oscar run` with `approval_timeout` set: a prompt nobody answered is
+/// over when it says so. Nothing keeps reading the terminal for it, so the
+/// next prompt gets the next line typed, and the run ends by itself:
+/// nobody has to press Enter.
+#[test]
+fn oscar_run_with_a_limit_gives_up_cleanly_and_ends_by_itself() {
+    // One prompt, never answered: the run goes on and ends, with nothing
+    // typed at all.
+    let dir = fresh_dir("approval-run-limit");
+    let (screen, mut child) = start(
+        &dir,
+        &model(),
+        &[("OSCAR_APPROVAL_TIMEOUT", "5")],
+        &["run", "make it"],
+    );
+    screen.wait_for("? allow bash");
+    screen.wait_for("⏳ 5 s to answer, then it counts as denied");
+    screen.wait_for("⌛ No answer within 5 s: bash was not run.");
+    let status = wait_end(&mut child, &screen);
+    assert!(
+        !screen.text().contains("press Enter"),
+        "nothing waits for an Enter any more:\n{}",
+        screen.text()
+    );
+    assert!(screen.text().contains("tool said: finished"), "{status}");
+    assert!(!dir.join("ws/made-dir").exists(), "it was not run");
+
+    // Two prompts: the first runs out, the second is answered with the
+    // first line typed since. A read left behind by the first would have
+    // taken that line (and the second prompt would have run out too).
+    let dir = fresh_dir("approval-run-limit-two");
+    let (mut screen, mut child) = start(
+        &dir,
+        &two_steps_model(),
+        &[("OSCAR_APPROVAL_TIMEOUT", "5")],
+        &["run", "make both"],
+    );
+    wait_prompts(&screen, 1);
+    screen.wait_for("⌛ No answer within 5 s: bash was not run.");
+    wait_prompts(&screen, 2);
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"y\r");
+    wait_end(&mut child, &screen);
+    assert!(screen.text().contains("tried both"), "{}", screen.text());
+    assert!(!dir.join("ws/made-dir").exists(), "the first ran out");
+    assert!(
+        dir.join("ws/second-dir").exists(),
+        "the answer reached the second prompt:\n{}",
+        screen.text()
+    );
+    assert_eq!(
+        screen
+            .text()
+            .matches("No answer within 5 s: bash was not run.")
+            .count(),
+        1,
+        "only the first ran out:\n{}",
+        screen.text()
+    );
+}
+
+/// What is typed at a prompt and never sent (no Enter) is the terminal's
+/// until Enter, so when the prompt ran out it was still there, and the
+/// next prompt got it as the start of its answer: "ye" typed at the first,
+/// "y" and Enter at the second made "yey", which is no "y". It is thrown
+/// away when the time runs out, and the user is told.
+#[test]
+fn oscar_run_discards_a_half_typed_answer_when_its_prompt_runs_out() {
+    let dir = fresh_dir("approval-run-half-typed");
+    let (mut screen, mut child) = start(
+        &dir,
+        &two_steps_model(),
+        &[("OSCAR_APPROVAL_TIMEOUT", "5")],
+        &["run", "make both"],
+    );
+    wait_prompts(&screen, 1);
+    screen.typed("ye");
+    screen.wait_for("⌛ No answer within 5 s: bash was not run.");
+    screen.wait_for("What you had typed without Enter was discarded.");
+    wait_prompts(&screen, 2);
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"y\r");
+    wait_end(&mut child, &screen);
+    assert!(screen.text().contains("tried both"), "{}", screen.text());
+    assert!(!dir.join("ws/made-dir").exists(), "the first ran out");
+    assert!(
+        dir.join("ws/second-dir").exists(),
+        "the second prompt got `y`, not what was typed at the first:\n{}",
+        screen.text()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Nothing typed: nothing is said to have been discarded.
+    let dir = fresh_dir("approval-run-nothing-typed");
+    let (screen, mut child) = start(
+        &dir,
+        &model(),
+        &[("OSCAR_APPROVAL_TIMEOUT", "5")],
+        &["run", "make it"],
+    );
+    screen.wait_for("⌛ No answer within 5 s: bash was not run.");
+    wait_end(&mut child, &screen);
+    assert!(
+        !screen.text().contains("was discarded"),
+        "{}",
+        screen.text()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Asks two questions with `clarify`, then runs `mkdir made-dir` (an
+/// approval), then says how the questions ended.
+fn two_questions_model() -> String {
+    scripted(|body| {
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        let results: Vec<&serde_json::Value> =
+            messages.iter().filter(|m| m["role"] == "tool").collect();
+        match results.len() {
+            0 => json!({"tool_calls":[{"index":0, "id": "c1", "function":{"name":"clarify",
+                "arguments": json!({"questions": [
+                    {"question": "Deploy where?", "choices": ["staging", "production"]},
+                    {"question": "And when?"},
+                ]}).to_string()}}]}),
+            1 => json!({"tool_calls":[{"index":0, "id": "m2",
+                "function":{"name":"bash","arguments":"{\"command\":\"mkdir made-dir\"}"}}]}),
+            _ => {
+                let asked: serde_json::Value =
+                    serde_json::from_str(results[0]["content"].as_str().unwrap_or("{}"))
+                        .unwrap_or_default();
+                let statuses: Vec<String> = asked["responses"]
+                    .as_array()
+                    .map(|r| {
+                        r.iter()
+                            .map(|a| {
+                                format!(
+                                    "{}={}",
+                                    a["status"].as_str().unwrap_or("?"),
+                                    a["user_response"].as_str().unwrap_or("-")
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                json!({"content": format!(
+                    "questions: {} [{}]",
+                    asked["outcome"].as_str().unwrap_or("?"),
+                    statuses.join(" ")
+                )})
+            }
+        }
+    })
+}
+
+/// `clarify_timeout` is one limit for all the questions of a call. The
+/// second question used to get the whole time again while the tool gave
+/// up at its own limit: the read for it stayed on the terminal, could
+/// take the next line typed (the answer to an approval) and kept `oscar
+/// run` from ending. Now the questions share the limit, the one under way
+/// when it runs out says so, the answer given before it is kept, and the
+/// next line typed is the next prompt's.
+#[test]
+fn oscar_run_gives_two_questions_one_limit_and_leaves_no_read_behind() {
+    let dir = fresh_dir("clarify-run-two");
+    let (mut screen, mut child) = start(
+        &dir,
+        &two_questions_model(),
+        &[("OSCAR_CLARIFY_TIMEOUT", "8")],
+        &["run", "ask me"],
+    );
+    screen.wait_for("? question (1/2)");
+    let asked = Instant::now();
+    // Most of the time goes by before the first answer.
+    std::thread::sleep(Duration::from_secs(5));
+    screen.send(b"1\r");
+    screen.wait_for("? question (2/2)");
+    // Half an answer to the second, never sent.
+    screen.typed("to");
+    screen.wait_for("[clarify] no answer in time; Oscar decides");
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_secs(11),
+        "the second question had what the first left of 8 s, not 8 s again: {took:?}"
+    );
+    screen.wait_for("What you had typed without Enter was discarded.");
+    // The approval that follows gets the next line typed, at once: no
+    // read of the second question is left to take it.
+    screen.wait_for("? allow bash");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"y\r");
+    wait_exit(&mut child, &screen);
+    assert!(
+        dir.join("ws/made-dir").exists(),
+        "the approval got its `y`:\n{}",
+        screen.text()
+    );
+    // The first answer was kept; the second is the one nobody gave.
+    screen.wait_for("questions: timed_out [answered=staging unanswered=-]");
+    assert_eq!(
+        screen.text().matches("no answer in time").count(),
+        1,
+        "{}",
+        screen.text()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The lines of a file the hooks append to, as JSON.
+fn events(path: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}")))
+        .collect()
+}
+
+fn wait_events(path: &std::path::Path, n: usize, screen: &Screen) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let seen = events(path);
+        if seen.len() >= n {
+            return seen;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{n} event(s) never came: {seen:?}\n{}",
+            screen.text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A dangerous command allowed "for this session" and run again in the
+/// same folder: nobody is asked the second time, and those who watch
+/// approvals are told the grant decided it (`approval_decided`, `"why":
+/// "session grant"`), as the audit log is (`session_approved`). With
+/// approvals at `never` the same command is refused, and that is told too.
+#[test]
+fn a_run_under_a_session_grant_is_told_to_the_approval_hooks() {
+    let dir = fresh_dir("approval-grant-hooks");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let decided = dir.join("decided.jsonl");
+    let requested = dir.join("requested.jsonl");
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[[hooks]]\nevent = \"approval_requested\"\ncommand = \"(cat; echo) >> {}\"\n\
+             [[hooks]]\nevent = \"approval_decided\"\ncommand = \"(cat; echo) >> {}\"\n",
+            requested.display(),
+            decided.display()
+        ),
+    )
+    .unwrap();
+    let model = model();
+    let (mut screen, mut child) = start(&dir, &model, &[], &["--line", "chat"]);
+    screen.wait_for("you ›");
+    let made = dir.join("ws/made-dir");
+    let ws = dir.join("ws").display().to_string();
+
+    // Asked once; the person allows it for the session.
+    std::fs::create_dir_all(&made).unwrap();
+    screen.typed("wipe it");
+    screen.send(b"\r");
+    wait_prompts(&screen, 1);
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"s\r");
+    screen.wait_for("tool said: finished");
+    assert!(!made.exists());
+    let first = wait_events(&decided, 1, &screen);
+    assert_eq!(first[0]["event"], "approval_decided");
+    assert_eq!(first[0]["decision"], "allow", "{}", first[0]);
+    assert!(first[0]["why"].is_null(), "a person decided: {}", first[0]);
+    wait_events(&requested, 1, &screen);
+    screen.wait_for("you ›");
+
+    // Again, in the same folder: no question, and the event says why.
+    std::fs::create_dir_all(&made).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    screen.typed("wipe it again");
+    screen.send(b"\r");
+    let second = wait_events(&decided, 2, &screen);
+    let granted = &second[1];
+    assert_eq!(granted["event"], "approval_decided");
+    assert_eq!(granted["decision"], "allow", "{granted}");
+    assert_eq!(granted["why"], "session grant", "{granted}");
+    assert_eq!(granted["tool"], "bash", "{granted}");
+    assert_eq!(granted["dangerous"], true, "{granted}");
+    assert_eq!(granted["mode"], "ask", "{granted}");
+    assert!(
+        granted["detail"]
+            .as_str()
+            .unwrap()
+            .contains("rm -rf made-dir"),
+        "{granted}"
+    );
+    assert_eq!(granted["session"], first[0]["session"], "{granted}");
+    let deadline = Instant::now() + WAIT;
+    while made.exists() {
+        assert!(Instant::now() < deadline, "{}", screen.text());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(prompts(&screen), 1, "not asked again:\n{}", screen.text());
+    assert_eq!(
+        events(&requested).len(),
+        1,
+        "nobody was asked, so nothing was requested"
+    );
+    // The audit log says the same, with the folder the grant is for.
+    let audit = std::fs::read_to_string(home.join("audit/approvals.jsonl")).unwrap();
+    let on_record: Vec<serde_json::Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &serde_json::Value| line["event"] == "session_approved")
+        .collect();
+    assert_eq!(on_record.len(), 1, "{audit}");
+    assert_eq!(on_record[0]["by"], "session grant", "{audit}");
+    assert_eq!(on_record[0]["workspace"], ws.as_str(), "{audit}");
+    assert_eq!(on_record[0]["dangerous"], true, "{audit}");
+    screen.wait_for("you ›");
+
+    // Approvals at `never`: the granted command is refused, and told.
+    std::fs::create_dir_all(&made).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    screen.typed("/approvals never");
+    screen.send(b"\r");
+    screen.wait_for("approvals never for this session");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.typed("wipe it a third time");
+    screen.send(b"\r");
+    let third = wait_events(&decided, 3, &screen);
+    let refused = &third[2];
+    assert_eq!(refused["decision"], "deny", "{refused}");
+    assert_eq!(refused["why"], "approval mode is 'never'", "{refused}");
+    assert_eq!(refused["mode"], "never", "{refused}");
+    screen.wait_for("[approve:never] refused bash");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(made.exists(), "refused: {}", screen.text());
+    screen.wait_for("you ›");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
+}
+
+/// "wipe it" runs `rm -rf made-dir` (dangerous) and then says where the
+/// prompt puts the workspace; anything else is echoed with it.
+fn where_model() -> String {
+    scripted(|body| {
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        let system = messages
+            .first()
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("");
+        let workspace = system
+            .lines()
+            .find_map(|l| l.strip_prefix("Workspace: "))
+            .unwrap_or("?");
+        match messages.last() {
+            Some(last) if last["role"] == "tool" => {
+                json!({"content": format!("tool said: finished in <{workspace}>")})
+            }
+            _ if last_user(body).contains("wipe it") => json!({"tool_calls":[{"index":0,
+                "id": format!("m{}", messages.len()),
+                "function":{"name":"bash","arguments":"{\"command\":\"rm -rf made-dir\"}"}}]}),
+            _ => json!({"content": format!("echo: {} in <{workspace}>", last_user(body))}),
+        }
+    })
+}
+
+/// A git checkout in `dir/ws` with one commit; its canonical path.
+fn checkout(dir: &std::path::Path) -> std::path::PathBuf {
+    let ws = dir.join("ws");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&ws)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {done:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(ws.join("tracked.txt"), "x\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    ws.canonicalize().unwrap()
+}
+
+/// The worktree `/worktree new demo` made in the checkout `ws`.
+fn demo_worktree(ws: &std::path::Path, screen: &Screen) -> std::path::PathBuf {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let found = std::fs::read_dir(ws.join(".oscar/worktrees"))
+            .ok()
+            .and_then(|entries| {
+                entries.flatten().map(|e| e.path()).find(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with("demo-"))
+                })
+            });
+        if let Some(path) = found {
+            return path.canonicalize().unwrap();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no worktree was made:\n{}",
+            screen.text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The folders of the approvals a person gave, as the audit log has them,
+/// in order.
+fn approved_in(audit: &str) -> Vec<String> {
+    audit
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|line| line["event"] == "approved")
+        .map(|line| line["workspace"].as_str().unwrap_or("?").to_string())
+        .collect()
+}
+
+fn folders(paths: &[&std::path::Path]) -> Vec<String> {
+    paths.iter().map(|p| p.display().to_string()).collect()
+}
+
+/// `/worktree new` and `/worktree switch` in the line chat move all of
+/// the chat: the tools work in the new folder, the prompt names it, the
+/// approval prompt is for it, and what was allowed "for this session" is
+/// dropped (it was allowed for commands in the folder before), also when
+/// the chat comes back to a folder it had a grant in.
+#[test]
+fn worktree_switch_moves_tools_prompt_and_approvals_and_drops_the_grants() {
+    let dir = fresh_dir("worktree-switch-line");
+    let ws = checkout(&dir);
+    let (mut screen, mut child) = start(&dir, &where_model(), &[], &["--line", "chat"]);
+    screen.wait_for("you ›");
+    let scope = |folder: &std::path::Path| {
+        format!(
+            "s = allow this exact dangerous command in {} for the rest of the session",
+            folder.display()
+        )
+    };
+    let say = |screen: &mut Screen, text: &str| {
+        std::thread::sleep(Duration::from_millis(300));
+        screen.typed(text);
+        screen.send(b"\r");
+    };
+    let audit =
+        || std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap_or_default();
+
+    // Into a new worktree.
+    say(&mut screen, "/worktree new demo");
+    screen.wait_for("This chat now works in the worktree");
+    let wt = demo_worktree(&ws, &screen);
+    let (in_ws, in_wt) = (ws.join("made-dir"), wt.join("made-dir"));
+    std::fs::create_dir_all(&in_ws).unwrap();
+    std::fs::create_dir_all(&in_wt).unwrap();
+    say(&mut screen, "wipe it");
+    wait_prompts(&screen, 1);
+    // The approval is for the worktree, and so is its grant.
+    screen.wait_for(&scope(&wt));
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"s\r");
+    // The prompt names the worktree, and the tool ran there, not in the
+    // checkout.
+    screen.wait_for(&format!("tool said: finished in <{}>", wt.display()));
+    assert!(!in_wt.exists(), "the command ran in the worktree");
+    assert!(in_ws.exists(), "the checkout is not touched");
+    screen.wait_for("you ›");
+
+    // Back to the checkout: everything follows, and it asks for itself.
+    say(&mut screen, "/worktree switch main");
+    screen.wait_for(&format!("This chat now works in {}", ws.display()));
+    std::fs::create_dir_all(&in_wt).unwrap();
+    say(&mut screen, "wipe it");
+    wait_prompts(&screen, 2);
+    screen.wait_for(&scope(&ws));
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"s\r");
+    screen.wait_for(&format!("tool said: finished in <{}>", ws.display()));
+    assert!(!in_ws.exists(), "the command ran in the checkout");
+    assert!(
+        in_wt.exists(),
+        "the worktree is not touched from the checkout"
+    );
+    screen.wait_for("you ›");
+
+    // Into the worktree again, by a start of its name: the grant given
+    // there before the chat left is gone, so the same command asks.
+    std::fs::create_dir_all(&in_ws).unwrap();
+    say(&mut screen, "/worktree switch demo");
+    screen.wait_for(&format!("This chat now works in {}", wt.display()));
+    say(&mut screen, "where");
+    screen.wait_for(&format!("echo: where in <{}>", wt.display()));
+    screen.wait_for("you ›");
+    say(&mut screen, "wipe it");
+    wait_prompts(&screen, 3);
+    std::thread::sleep(Duration::from_millis(500));
+    let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let shown = squeeze(&screen.text());
+    let last = &shown[shown.rfind("?allowbash").unwrap()..];
+    assert!(last.contains(&squeeze(&scope(&wt))), "{last}");
+    screen.send(b"n\r");
+    screen.wait_for(&format!("tool said: finished in <{}>", wt.display()));
+    assert!(in_wt.exists() && in_ws.exists(), "denied: nothing ran");
+    screen.wait_for("you ›");
+
+    // And the checkout again: its grant is gone too.
+    say(&mut screen, "/worktree switch main");
+    screen.wait_for("you ›");
+    say(&mut screen, "wipe it");
+    wait_prompts(&screen, 4);
+    std::thread::sleep(Duration::from_millis(500));
+    screen.send(b"n\r");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(in_ws.exists(), "denied: nothing ran");
+
+    // On record: two approvals by a person, each for its folder, and no
+    // run under a grant.
+    let audit = audit();
+    assert_eq!(approved_in(&audit), folders(&[&wt, &ws]), "{audit}");
+    assert_eq!(
+        audit.matches("\"event\":\"session_approved\"").count(),
+        0,
+        "{audit}"
+    );
+    // A switch to a worktree that does not exist changes nothing.
+    screen.wait_for("you ›");
+    say(&mut screen, "/worktree switch nosuch");
+    screen.wait_for("Not switched: no worktree `nosuch`");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
+}
+
+/// The same in the full-screen chat: after `/worktree new` and `/worktree
+/// switch main` the tools, the status line and the approval box are for
+/// the folder the chat moved to, and a grant does not come along.
+#[test]
+fn the_full_screen_chat_follows_a_worktree_switch_too() {
+    let dir = fresh_dir("worktree-switch-tui");
+    let ws = checkout(&dir);
+    let (mut screen, mut child) = start(&dir, &where_model(), &[], &["chat"]);
+    screen.wait_for("Ask Oscar anything");
+    let say = |screen: &mut Screen, text: &str| {
+        std::thread::sleep(Duration::from_millis(500));
+        screen.typed(text);
+        screen.send(b"\r");
+    };
+    let boxes = |screen: &Screen| {
+        let squeezed: String = screen
+            .text()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        squeezed.matches("answertheapprovalabove").count()
+    };
+
+    say(&mut screen, "/worktree new demo");
+    let wt = demo_worktree(&ws, &screen);
+    let (in_ws, in_wt) = (ws.join("made-dir"), wt.join("made-dir"));
+    std::fs::create_dir_all(&in_ws).unwrap();
+    std::fs::create_dir_all(&in_wt).unwrap();
+    say(&mut screen, "wipe it");
+    screen.wait_for("answer the approval above");
+    std::thread::sleep(Duration::from_millis(500));
+    screen.send(b"s");
+    let gone = |path: &std::path::Path, screen: &Screen| {
+        let deadline = Instant::now() + WAIT;
+        while path.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "{} was not removed:\n{}",
+                path.display(),
+                screen.text()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    gone(&in_wt, &screen);
+    assert!(in_ws.exists(), "the checkout is not touched");
+    screen.wait_for("tool said: finished in");
+
+    // Back to the checkout: the grant given in the worktree is not for
+    // it, so the same command opens a box again, for the checkout.
+    std::thread::sleep(Duration::from_millis(1000));
+    let before = boxes(&screen);
+    say(&mut screen, "/worktree switch main");
+    std::fs::create_dir_all(&in_wt).unwrap();
+    say(&mut screen, "wipe it");
+    let deadline = Instant::now() + WAIT;
+    while boxes(&screen) <= before {
+        assert!(
+            Instant::now() < deadline,
+            "the checkout did not ask for itself:\n{}",
+            screen.text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    screen.send(b"y");
+    gone(&in_ws, &screen);
+    assert!(
+        in_wt.exists(),
+        "the worktree is not touched from the checkout"
+    );
+    // Each approval was asked for, and is on record for, the folder the
+    // chat worked in then; nothing ran on a grant from another folder.
+    let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap();
+    assert_eq!(approved_in(&audit), folders(&[&wt, &ws]), "{audit}");
+    assert_eq!(
+        audit.matches("\"event\":\"session_approved\"").count(),
+        0,
+        "{audit}"
+    );
+    std::thread::sleep(Duration::from_millis(1000));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
 }

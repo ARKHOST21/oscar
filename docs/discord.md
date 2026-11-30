@@ -123,7 +123,9 @@ post named after the file.
   messages never ping).
 - Approvals and questions come with buttons. A press from someone not on
   the list gets a reply only they can see; after a decision the buttons go
-  and the decision is added to the message.
+  and the decision is added to the message. An approval nobody answered in
+  time loses its buttons too and reads "⌛ Expired: no answer within
+  5 min, so it was denied." under its text.
 - While working, Oscar reacts 👀, shows "typing…" and edits a quiet
   activity message listing each call with a short preview
   ([tool activity](chat-gateways.md#tool-activity)); then ✅ or ❌. A message sent during a turn gets ⚡, ⏳ or

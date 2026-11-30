@@ -527,7 +527,10 @@ pub(crate) async fn obtain(
             eprintln!(
                 "Oscar uses your own Claude Code. If you have not yet, sign in once by running \
                  `claude` (Anthropic's own sign-in; Oscar never sees it). It is for your own use: \
-                 in chat gateways it answers only you."
+                 in chat gateways it answers only you. Claude Code's other ways of signing in \
+                 work too: an ANTHROPIC_API_KEY (or its Bedrock or Vertex settings) in the \
+                 environment Oscar runs in is left for it to use, which suits unattended use \
+                 (gateways, scheduled jobs, scripts) better than a subscription."
             );
             Ok(Obtained::Other(Credential::None))
         }
@@ -1004,8 +1007,7 @@ pub fn describe(settings: &Settings) -> Vec<(&'static str, String)> {
         )),
         (None, None) if spec.auth == Auth::Program => lines.push((
             "sign-in",
-            "your own, inside Claude Code (run `claude` once to sign in); Oscar never sees it"
-                .to_string(),
+            crate::claude_code_notes::doctor_line(oscar_providers::claude_code::SignIn::detect()),
         )),
         (None, None) if settings.keyless(*provider) => {
             lines.push(("key", "none needed (local server)".to_string()))

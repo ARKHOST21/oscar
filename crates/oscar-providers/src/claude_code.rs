@@ -20,9 +20,30 @@
 //! their own without tools.
 //!
 //! The system prompt goes in a file (mode 0600, in a 0700 folder) so it
-//! never shows in the process list. The environment is cleared: none of
-//! Oscar's keys reach `claude`, and an `ANTHROPIC_API_KEY` cannot turn the
-//! subscription run into a billed API run.
+//! never shows in the process list.
+//!
+//! The environment `claude` starts with is built, not inherited: where it
+//! lives, how this machine reaches the network, and Claude Code's own ways
+//! of signing in, as they are in the environment Oscar runs in
+//! (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
+//! `CLAUDE_CODE_USE_VERTEX` and what belongs to them; see [`child_env`]).
+//! Anthropic's terms for products that run Claude Code say such a product
+//! must not restrict Claude Code's built-in authentication methods, so
+//! Oscar does not: `claude` signs in under Oscar the way it does when the
+//! user runs it in the same environment. Everything else stays out (the
+//! other providers' keys, chat tokens, the vault). Keys in Oscar's own
+//! `credentials.env` are never in Oscar's environment (Oscar reads that
+//! file itself), so an `ANTHROPIC_API_KEY` kept there for Oscar's
+//! `anthropic` provider stays Oscar's and does not reach `claude`.
+//!
+//! The same goes for the sign-in the user set up in Claude Code's own
+//! settings. Those settings are not loaded (no hooks, permissions or
+//! plugins of the user's run here), so their sign-in part alone (a key
+//! helper, the cloud credential helpers, the sign-in entries of the `env`
+//! block) is read and handed back to Claude Code with `--settings`, in a
+//! private file that is deleted once Claude Code has started (it reads
+//! it once); see [`SignInSettings`]. A helper that needs a variable of
+//! its own gets it when the user names it in [`EXTRA_ENV`].
 
 use async_trait::async_trait;
 use oscar_core::{
@@ -50,8 +71,9 @@ const IDLE: Duration = Duration::from_secs(15 * 60);
 const MAX_SESSIONS: usize = 6;
 /// A tool result in a transcript is cut to this many characters.
 const TRANSCRIPT_RESULT_CHARS: usize = 4_000;
-/// Variables `claude` may see: where it lives, its own configuration, and
-/// how this machine reaches the network. Nothing else (no keys).
+/// Variables `claude` may see besides its sign-in ([`child_env`]): where
+/// it lives, its own configuration, and how this machine reaches the
+/// network.
 const PASSED_ENV: &[&str] = &[
     "HOME",
     "PATH",
@@ -74,6 +96,1090 @@ const PASSED_ENV: &[&str] = &[
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
 ];
+
+/// Claude Code's own variables for signing in without its `/login`, beside
+/// every `ANTHROPIC_*` one (the key, the token, the gateway address and
+/// headers, the model names a cloud needs, a cloud's workspace, an
+/// identity token): the switches to every provider Claude Code knows
+/// (Amazon Bedrock and its Mantle endpoint, Google Vertex AI, Microsoft
+/// Foundry, Claude Platform on AWS and on Google Cloud, a cloud gateway),
+/// each cloud's "skip its own sign-in" switch, a subscription token made
+/// by `claude setup-token`, a token or key handed over on an inherited
+/// file descriptor (the variable holds its number; see
+/// [`SignIn::SubscriptionTokenDescriptor`]), an organisation's own OAuth
+/// address and client, and a client certificate. The names are the ones
+/// in Claude Code 2.1.323.
+///
+/// Left out on purpose: the variables of a credential managed by a host
+/// application (`CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`,
+/// `CLAUDE_CODE_HOST_AUTH_ENV_VAR`, `CLAUDE_CODE_HOST_CREDS_FILE`). They
+/// are how Claude's desktop apps hand their own sign-in to the Claude
+/// Code they start; under Oscar there is no such host to answer.
+const AUTH_ENV: &[&str] = &[
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH",
+    "CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "CLAUDE_CODE_OAUTH_SCOPES",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_CUSTOM_OAUTH_URL",
+    "CLAUDE_CODE_OAUTH_CLIENT_ID",
+    "CLAUDE_CODE_FEDERATION_CACHE_DIR",
+    "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+    "CLAUDE_CODE_CLIENT_CERT",
+    "CLAUDE_CODE_CLIENT_KEY",
+    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+];
+/// What a Google sign-in reads, passed only with `CLAUDE_CODE_USE_VERTEX`
+/// or `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` (also `VERTEX_REGION_*` and
+/// `CLOUDSDK_*`): the credentials file, the project (Claude Code reads the
+/// lower-case names too), the region, and where the metadata server is.
+const VERTEX_ENV: &[&str] = &[
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GCLOUD_PROJECT",
+    "google_cloud_project",
+    "gcloud_project",
+    "CLOUD_ML_REGION",
+    "GCE_METADATA_HOST",
+    "GCE_METADATA_ROOT",
+    "GCE_METADATA_IP",
+    "METADATA_SERVER_DETECTION",
+];
+/// What Foundry's Entra ID sign-in reads, passed only with
+/// `CLAUDE_CODE_USE_FOUNDRY`.
+const FOUNDRY_ENV: &[&str] = &[
+    "AZURE_CLIENT_ID",
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_SECRET",
+    "AZURE_CLIENT_CERTIFICATE_PATH",
+    "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+    "AZURE_FEDERATED_TOKEN_FILE",
+    "AZURE_AUTHORITY_HOST",
+    "AZURE_CONFIG_DIR",
+];
+
+/// Whether a switch like `CLAUDE_CODE_USE_BEDROCK` is on, the way Claude
+/// Code reads it (`1`, `true`, `yes` or `on`). Anything else leaves the
+/// cloud off, and its credentials out.
+fn switched_on(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim().to_ascii_lowercase();
+        matches!(v.as_str(), "1" | "true" | "yes" | "on")
+    })
+}
+
+/// Whether `value` is written as one of Oscar's secret-manager references
+/// (`op://…`, `bw://…`, `bws://…`, `kp://…`, `cmd:…`; see
+/// `oscar_vault::Reference`). Oscar resolves those for its own providers;
+/// to Claude Code such a value would be a wrong key, so it is not passed.
+fn oscar_reference(value: &str) -> bool {
+    let value = value.trim();
+    ["op://", "bws://", "bw://", "kp://", "cmd:"]
+        .iter()
+        .any(|scheme| value.starts_with(scheme))
+}
+
+type EnvPair = (std::ffi::OsString, std::ffi::OsString);
+
+/// Variables Oscar sets for Claude Code itself: nothing of the user's
+/// replaces them.
+const OWN_ENV: &[&str] = &["MCP_TOOL_TIMEOUT", "MCP_TIMEOUT", "TERM"];
+
+/// Further variables to hand to Claude Code, by name (commas or blanks
+/// between them), for a sign-in helper that needs them (`VAULT_ADDR`,
+/// `OP_SERVICE_ACCOUNT_TOKEN`): the user names them, Oscar guesses none.
+pub const EXTRA_ENV: &str = "OSCAR_CLAUDE_CODE_ENV";
+
+/// The sign-in settings Claude Code's own `settings.json` may hold beside
+/// its `env` block: commands it runs to get or renew a credential.
+const SIGN_IN_SETTINGS: &[&str] = &[
+    "apiKeyHelper",
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    "gcpAuthRefresh",
+];
+
+/// An `env` block value as Claude Code reads it: a string as written, a
+/// number or a boolean as its text (`1`, `1.5`, `true`), the way
+/// JavaScript prints them (Claude Code's settings schema coerces the
+/// block's values to strings, so `"CLAUDE_CODE_USE_BEDROCK": 1` and
+/// `: true` both switch Bedrock on). Anything else is no variable.
+fn env_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => Some(match (n.as_i64(), n.as_u64(), n.as_f64()) {
+            (Some(i), _, _) => i.to_string(),
+            (_, Some(u), _) => u.to_string(),
+            // `1.0` is `1` in JavaScript; whole numbers past what it
+            // counts exactly keep serde's form.
+            (_, _, Some(f)) if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 => {
+                format!("{f:.0}")
+            }
+            _ => n.to_string(),
+        }),
+        _ => None,
+    }
+}
+
+/// A sign-in value shorter than this is a switch or a number, not a
+/// secret to mask.
+const MIN_SECRET_CHARS: usize = 6;
+
+/// Whether the variable `name` with `value` holds a secret: its name says
+/// so (a key, a token, a password, request headers), or the value is an
+/// address with a sign-in in it (`https://user:password@host`).
+fn secret_entry(name: &str, value: &str) -> bool {
+    const SECRET_WORDS: &[&str] = &[
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSPHRASE",
+        "CREDENTIAL",
+        "HEADERS",
+        "AUTHORIZATION",
+    ];
+    let upper = name.to_ascii_uppercase();
+    SECRET_WORDS.iter().any(|word| upper.contains(word))
+        || value.split_once("://").is_some_and(|(_, rest)| {
+            rest.split('/')
+                .next()
+                .is_some_and(|host| host.contains('@'))
+        })
+}
+
+/// What Oscar says when Claude Code stopped: what it printed on standard
+/// error, with the sign-in's `secrets` and anything shaped
+/// like a key masked (the text goes into an error the user, the logs and
+/// a chat may see), or `why` when it printed nothing.
+fn stopped(why: &str, stderr: &str, secrets: &[String]) -> String {
+    let tail = stderr.trim();
+    if tail.is_empty() {
+        return format!("Claude Code stopped ({why})");
+    }
+    // Masked before it is cut: a cut through a secret would leave its
+    // start unrecognised.
+    let mut text = tail.to_string();
+    for secret in secrets {
+        if text.contains(secret.as_str()) {
+            text = text.replace(secret.as_str(), oscar_core::secret::LITERAL_MARKER);
+        }
+    }
+    let text = oscar_core::secret::redact(&text);
+    format!("Claude Code stopped: {}", cut(&text, 400))
+}
+
+/// The names [`EXTRA_ENV`] lists in `env`.
+fn extra_names(env: &[EnvPair]) -> Vec<String> {
+    env.iter()
+        .find(|(k, _)| k.to_str() == Some(EXTRA_ENV))
+        .and_then(|(_, v)| v.to_str())
+        .map(|list| {
+            list.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|name| !name.is_empty() && !OWN_ENV.contains(name))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Which names are Claude Code's sign-in (or asked for by name): decided
+/// once per launch, as the cloud switches say.
+struct Passes {
+    /// AWS's own credentials pass: Bedrock, its Mantle endpoint, or Claude
+    /// Platform on AWS is switched on.
+    aws: bool,
+    /// Google's pass: Vertex AI or Claude Platform on Google Cloud.
+    google: bool,
+    foundry: bool,
+    extra: Vec<String>,
+}
+
+impl Passes {
+    /// For `env` and the user's Claude Code `settings`: a switch set in
+    /// the settings' `env` block counts as Claude Code will read it there
+    /// (over the environment's).
+    fn of(env: &[EnvPair], settings: &SignInSettings) -> Self {
+        let on = |name: &str| {
+            let from_settings = settings
+                .env
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str());
+            switched_on(from_settings.or_else(|| {
+                env.iter()
+                    .find(|(k, _)| k.to_str() == Some(name))
+                    .and_then(|(_, v)| v.to_str())
+            }))
+        };
+        Self {
+            aws: on("CLAUDE_CODE_USE_BEDROCK")
+                || on("CLAUDE_CODE_USE_MANTLE")
+                || on("CLAUDE_CODE_USE_ANTHROPIC_AWS"),
+            google: on("CLAUDE_CODE_USE_VERTEX") || on("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"),
+            foundry: on("CLAUDE_CODE_USE_FOUNDRY"),
+            extra: extra_names(env),
+        }
+    }
+
+    /// A sign-in variable: Claude Code's own, or a switched-on cloud's.
+    fn sign_in(&self, name: &str) -> bool {
+        name.starts_with("ANTHROPIC_")
+            || AUTH_ENV.contains(&name)
+            || (self.aws && name.starts_with("AWS_"))
+            || (self.google
+                && (VERTEX_ENV.contains(&name)
+                    || name.starts_with("VERTEX_REGION_")
+                    || name.starts_with("CLOUDSDK_")))
+            || (self.foundry && FOUNDRY_ENV.contains(&name))
+    }
+
+    fn extra(&self, name: &str) -> bool {
+        self.extra.iter().any(|n| n == name)
+    }
+}
+
+/// The environment Claude Code starts with, out of `env` (the environment
+/// Oscar runs in).
+///
+/// Passed as they are: [`PASSED_ENV`]; every `ANTHROPIC_*` variable and
+/// [`AUTH_ENV`] (Claude Code's built-in ways of signing in, which a
+/// product running it must not restrict); a cloud's own credentials only
+/// when its switch is on: `AWS_*` with `CLAUDE_CODE_USE_BEDROCK`,
+/// `CLAUDE_CODE_USE_MANTLE` or `CLAUDE_CODE_USE_ANTHROPIC_AWS`,
+/// [`VERTEX_ENV`] with `CLAUDE_CODE_USE_VERTEX` or
+/// `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`, [`FOUNDRY_ENV`] with
+/// `CLAUDE_CODE_USE_FOUNDRY`; and what [`EXTRA_ENV`] names. Nothing else:
+/// no other provider's key, no chat token, nothing of Oscar's. Of the
+/// sign-in variables, an empty value and one of Oscar's secret-manager
+/// references are left out.
+///
+/// What is not in `env` cannot pass: Oscar never loads `credentials.env`
+/// into its environment, so a key kept there for Oscar's own providers
+/// (an `ANTHROPIC_API_KEY` for `anthropic`) does not turn a subscription
+/// run into a billed one. A key Claude Code should use is set where Claude
+/// Code itself would find it: in the environment, or in its own settings
+/// ([`SignInSettings`]).
+pub fn child_env<I>(env: I) -> Vec<EnvPair>
+where
+    I: IntoIterator<Item = EnvPair>,
+{
+    child_env_with(env, &SignInSettings::default())
+}
+
+/// [`child_env`] when the user's Claude Code settings are `settings`: a
+/// cloud switched on there lets that cloud's credentials through too.
+pub fn child_env_with<I>(env: I, settings: &SignInSettings) -> Vec<EnvPair>
+where
+    I: IntoIterator<Item = EnvPair>,
+{
+    let env: Vec<EnvPair> = env.into_iter().collect();
+    let passes = Passes::of(&env, settings);
+    env.iter()
+        .filter(|(name, value)| {
+            let Some(name) = name.to_str() else {
+                return false;
+            };
+            if PASSED_ENV.contains(&name) || passes.extra(name) {
+                return true;
+            }
+            passes.sign_in(name)
+                && !value.is_empty()
+                && !value.to_str().is_some_and(oscar_reference)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The sign-in part of the user's own Claude Code settings
+/// (`~/.claude/settings.json`, or `settings.json` in `CLAUDE_CONFIG_DIR`).
+///
+/// Oscar starts `claude` without the user's settings (no hooks,
+/// permissions, plugins, MCP servers or model of theirs: `--setting-sources
+/// ""`), which would also switch off the ways of signing in that live
+/// there. So these, and only these, are read and handed back to Claude
+/// Code through `--settings`: the helper commands in [`SIGN_IN_SETTINGS`]
+/// and, of the `env` block, the variables [`child_env`] would let through
+/// (and the proxy and certificate ones). Admin-managed settings need
+/// nothing from Oscar: Claude Code reads those itself, always.
+///
+/// The values may be secrets (a key, a command with a token in it): they
+/// go from the user's file to a private file for Claude Code, deleted as
+/// soon as Claude Code has read it, and nowhere else. `Debug` shows names
+/// only, and what Oscar quotes of Claude Code's errors has them masked.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SignInSettings {
+    /// Setting name → command, as written.
+    helpers: Vec<(String, String)>,
+    /// The `env` block's entries, all of them: [`Self::for_claude`] picks.
+    env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for SignInSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = |pairs: &[(String, String)]| -> Vec<String> {
+            pairs.iter().map(|(name, _)| name.clone()).collect()
+        };
+        f.debug_struct("SignInSettings")
+            .field("helpers", &names(&self.helpers))
+            .field("env", &names(&self.env))
+            .finish()
+    }
+}
+
+impl SignInSettings {
+    /// Where the user's Claude Code keeps its settings, as `env` says.
+    pub fn path_in(env: &[EnvPair]) -> Option<PathBuf> {
+        let get = |name: &str| {
+            env.iter()
+                .find(|(k, _)| k.to_str() == Some(name))
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty())
+        };
+        // Claude Code takes a folder that is not absolute from where it
+        // is started, and under Oscar that is a private folder of the
+        // conversation, not where Oscar runs: nothing of the user's is
+        // there, so nothing is read (Oscar's guard of these files knows
+        // absolute folders only, too).
+        let file = match get("CLAUDE_CONFIG_DIR") {
+            Some(dir) => PathBuf::from(dir).join("settings.json"),
+            None => PathBuf::from(get("HOME")?).join(".claude/settings.json"),
+        };
+        file.is_absolute().then_some(file)
+    }
+
+    /// The user's, for the environment Oscar runs in.
+    pub fn load() -> Self {
+        let env: Vec<EnvPair> = std::env::vars_os().collect();
+        Self::load_for(&env)
+    }
+
+    /// The user's, for `env`. A file that is missing or is not a JSON
+    /// object gives nothing (Claude Code ignores such a file too).
+    pub fn load_for(env: &[EnvPair]) -> Self {
+        Self::path_in(env)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|text| Self::parse(&text))
+            .unwrap_or_default()
+    }
+
+    /// From a settings file's text: the sign-in keys, nothing else.
+    pub fn parse(text: &str) -> Self {
+        let Ok(Value::Object(all)) = serde_json::from_str::<Value>(text) else {
+            return Self::default();
+        };
+        let helpers = SIGN_IN_SETTINGS
+            .iter()
+            .filter_map(|name| {
+                let command = all.get(*name)?.as_str()?;
+                (!command.trim().is_empty()).then(|| (name.to_string(), command.to_string()))
+            })
+            .collect();
+        let env = all
+            .get("env")
+            .and_then(Value::as_object)
+            .map(|block| {
+                block
+                    .iter()
+                    .filter_map(|(name, value)| Some((name.clone(), env_text(value)?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { helpers, env }
+    }
+
+    /// What must not show in an error (see [`stopped`]): the helper
+    /// commands (a token may be written in one) and, of the sign-in
+    /// values Claude Code gets from these settings and from `env`, those
+    /// whose name says they hold a secret or whose value is an address
+    /// with a sign-in in it. Short values (a switch, a number) are no
+    /// secrets.
+    fn secrets(&self, env: &[EnvPair]) -> Vec<String> {
+        let passes = Passes::of(env, self);
+        let from_settings = self
+            .env
+            .iter()
+            .filter(|(name, _)| Self::env_passes(&passes, name))
+            .map(|(name, value)| (name.as_str(), value.as_str()));
+        let from_env = env.iter().filter_map(|(name, value)| {
+            let (name, value) = (name.to_str()?, value.to_str()?);
+            (passes.sign_in(name) || passes.extra(name)).then_some((name, value))
+        });
+        let mut out: Vec<String> = self
+            .helpers
+            .iter()
+            .map(|(_, command)| command.trim().to_string())
+            .chain(
+                from_settings
+                    .chain(from_env)
+                    .filter(|(name, value)| secret_entry(name, value))
+                    .map(|(_, value)| value.trim().to_string()),
+            )
+            .filter(|value| value.chars().count() >= MIN_SECRET_CHARS)
+            .collect();
+        // Longest first: a value that holds another is masked whole.
+        out.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        out.dedup();
+        out
+    }
+
+    fn helper(&self, name: &str) -> bool {
+        self.helpers.iter().any(|(n, _)| n == name)
+    }
+
+    /// The `env` block's entry `name`, when it is one Claude Code gets.
+    fn env_value(&self, passes: &Passes, name: &str) -> Option<&str> {
+        self.env
+            .iter()
+            .find(|(n, _)| n == name)
+            .filter(|(n, _)| Self::env_passes(passes, n))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Whether the `env` block's `name` is handed on: a sign-in variable,
+    /// how the machine reaches the network, or one named in [`EXTRA_ENV`].
+    fn env_passes(passes: &Passes, name: &str) -> bool {
+        const NETWORK: &[&str] = &[
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "NO_PROXY",
+            "https_proxy",
+            "http_proxy",
+            "no_proxy",
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+        ];
+        !OWN_ENV.contains(&name)
+            && (passes.sign_in(name) || NETWORK.contains(&name) || passes.extra(name))
+    }
+
+    /// The settings Claude Code is started with (`--settings`), when the
+    /// user's hold anything of its sign-in: the helpers and the `env`
+    /// entries that pass, as written. `None`: nothing to hand on.
+    pub fn for_claude(&self, env: &[EnvPair]) -> Option<Value> {
+        let passes = Passes::of(env, self);
+        let mut out = serde_json::Map::new();
+        for (name, command) in &self.helpers {
+            out.insert(name.clone(), Value::String(command.clone()));
+        }
+        let block: serde_json::Map<String, Value> = self
+            .env
+            .iter()
+            .filter(|(name, _)| Self::env_passes(&passes, name))
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        if !block.is_empty() {
+            out.insert("env".into(), Value::Object(block));
+        }
+        (!out.is_empty()).then_some(Value::Object(out))
+    }
+
+    /// The names handed on, for a log line: never a value.
+    fn names(&self, env: &[EnvPair]) -> Vec<String> {
+        let passes = Passes::of(env, self);
+        self.helpers
+            .iter()
+            .map(|(name, _)| name.clone())
+            .chain(
+                self.env
+                    .iter()
+                    .filter(|(name, _)| Self::env_passes(&passes, name))
+                    .map(|(name, _)| format!("env.{name}")),
+            )
+            .collect()
+    }
+}
+
+/// Where a sign-in variable is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The environment Oscar runs in.
+    Environment,
+    /// The `env` block of the user's Claude Code `settings.json`.
+    Settings,
+}
+
+impl Origin {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Environment => "the environment",
+            Self::Settings => "Claude Code's settings.json",
+        }
+    }
+}
+
+/// How Claude Code signs in when started from an environment and the
+/// user's settings: what its own order of precedence picks (a cloud
+/// gateway, then a cloud's switch in Claude Code's order, then a bearer
+/// token, a key, a key helper, a subscription token, an Anthropic profile
+/// or workload identity federation, then its `/login`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignIn {
+    /// Claude Code's own sign-in (`/login`): the user's Claude subscription.
+    Subscription,
+    /// `CLAUDE_CODE_OAUTH_TOKEN`: a subscription token (`claude setup-token`).
+    SubscriptionToken(Origin),
+    /// `ANTHROPIC_API_KEY`: the Claude API, billed per token.
+    ApiKey(Origin),
+    /// `apiKeyHelper` in the user's Claude Code settings: a command that
+    /// prints the key.
+    KeyHelper,
+    /// `ANTHROPIC_AUTH_TOKEN`: a bearer token (an LLM gateway, say).
+    AuthToken(Origin),
+    /// `CLAUDE_CODE_USE_BEDROCK`: Amazon Bedrock.
+    Bedrock(Origin),
+    /// `CLAUDE_CODE_USE_VERTEX`: Google Vertex AI.
+    Vertex(Origin),
+    /// `CLAUDE_CODE_USE_FOUNDRY`: Microsoft Foundry.
+    Foundry(Origin),
+    /// `CLAUDE_CODE_USE_MANTLE` (without `CLAUDE_CODE_USE_BEDROCK`): Amazon
+    /// Bedrock's Mantle endpoint.
+    Mantle(Origin),
+    /// `CLAUDE_CODE_USE_ANTHROPIC_AWS`: Claude Platform on AWS.
+    AnthropicAws(Origin),
+    /// `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`: Claude Platform on Google
+    /// Cloud.
+    AnthropicGoogleCloud(Origin),
+    /// `CLAUDE_CODE_USE_GATEWAY` with `ANTHROPIC_BASE_URL` and a token
+    /// (`ANTHROPIC_AUTH_TOKEN`, or one on the descriptor
+    /// `CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR` names): a cloud
+    /// gateway. Without both, Claude Code ignores the switch.
+    Gateway(Origin),
+    /// `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`: an API key Claude Code reads
+    /// from a file descriptor it inherits.
+    ApiKeyDescriptor(Origin),
+    /// `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`: a subscription token
+    /// Claude Code reads from a file descriptor it inherits. Oscar never
+    /// opens, reads or closes that descriptor: whoever starts Oscar
+    /// leaves it open (not close-on-exec), Oscar keeps it from everything
+    /// it runs but `claude` ([`shield_descriptors`]), and so every
+    /// `claude` Oscar starts inherits it. Claude Code reads a regular
+    /// file through
+    /// `/proc/self/fd/<n>` (from its start, each time), a pipe or socket
+    /// once: then only the first `claude` gets the token.
+    SubscriptionTokenDescriptor(Origin),
+    /// `ANTHROPIC_PROFILE`: a profile of Anthropic's own command-line
+    /// tools (`<config>/configs/<name>.json`, signed in with `ant auth
+    /// login` or by workload identity federation).
+    Profile(Origin),
+    /// `ANTHROPIC_FEDERATION_RULE_ID` with `ANTHROPIC_ORGANIZATION_ID`:
+    /// workload identity federation (an identity token from
+    /// `ANTHROPIC_IDENTITY_TOKEN` or `ANTHROPIC_IDENTITY_TOKEN_FILE` is
+    /// exchanged for access).
+    Federation(Origin),
+}
+
+/// Whether the Anthropic profile `name` signs in, the way Claude Code
+/// checks it: `configs/<name>.json` in the configuration folder
+/// (`ANTHROPIC_CONFIG_DIR`, else `anthropic` in `XDG_CONFIG_HOME`, else
+/// `~/.config/anthropic`) says `oidc_federation`, or `user_oauth` with
+/// credentials saved for it. Only the profile's type is read, and of the
+/// credentials file whether it is empty: never a credential.
+fn profile_signs_in<'a>(get: impl Fn(&str) -> Option<&'a str>, name: &str) -> bool {
+    let set = |var: &str| get(var).map(str::trim).filter(|v| !v.is_empty());
+    let dir = match (
+        set("ANTHROPIC_CONFIG_DIR"),
+        set("XDG_CONFIG_HOME"),
+        set("HOME"),
+    ) {
+        (Some(dir), _, _) => PathBuf::from(dir),
+        (None, Some(xdg), _) => PathBuf::from(xdg).join("anthropic"),
+        (None, None, Some(home)) => PathBuf::from(home).join(".config").join("anthropic"),
+        (None, None, None) => return false,
+    };
+    let Some(config) = std::fs::read_to_string(dir.join("configs").join(format!("{name}.json")))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    else {
+        return false;
+    };
+    match config["authentication"]["type"].as_str() {
+        Some("oidc_federation") => true,
+        Some("user_oauth") => {
+            let credentials = config["authentication"]["credentials_path"]
+                .as_str()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| dir.join("credentials").join(format!("{name}.json")));
+            std::fs::metadata(credentials).is_ok_and(|m| m.len() > 0)
+        }
+        _ => false,
+    }
+}
+
+impl SignIn {
+    /// In the environment Oscar runs in, with the user's Claude Code
+    /// settings.
+    pub fn detect() -> Self {
+        let env: Vec<EnvPair> = std::env::vars_os().collect();
+        let settings = SignInSettings::load_for(&env);
+        Self::of_with(env, &settings)
+    }
+
+    /// In `env` alone, by what [`child_env`] lets through of it.
+    pub fn of<I>(env: I) -> Self
+    where
+        I: IntoIterator<Item = EnvPair>,
+    {
+        Self::of_with(env, &SignInSettings::default())
+    }
+
+    /// In `env` with the user's Claude Code `settings`, whose `env` block
+    /// Claude Code reads over the environment.
+    pub fn of_with<I>(env: I, settings: &SignInSettings) -> Self
+    where
+        I: IntoIterator<Item = EnvPair>,
+    {
+        let env: Vec<EnvPair> = env.into_iter().collect();
+        let passes = Passes::of(&env, settings);
+        let passed = child_env_with(env.iter().cloned(), settings);
+        // The value Claude Code ends up with, and where it is set.
+        let get = |name: &str| -> Option<(&str, Origin)> {
+            settings
+                .env_value(&passes, name)
+                .map(|v| (v, Origin::Settings))
+                .or_else(|| {
+                    passed
+                        .iter()
+                        .find(|(k, _)| k.to_str() == Some(name))
+                        .and_then(|(_, v)| v.to_str())
+                        .map(|v| (v, Origin::Environment))
+                })
+        };
+        let on = |name: &str| {
+            get(name)
+                .filter(|(v, _)| switched_on(Some(*v)))
+                .map(|(_, o)| o)
+        };
+        let set = |name: &str| {
+            get(name)
+                .filter(|(v, _)| !v.trim().is_empty())
+                .map(|(_, o)| o)
+        };
+        // Claude Code's own order (2.1.323): the gateway, Bedrock,
+        // Foundry, Claude Platform on AWS, on Google Cloud, Mantle,
+        // Vertex AI; then its own API.
+        // A variable that names an inherited file descriptor by number.
+        let descriptor = |name: &str| {
+            get(name)
+                .filter(|(v, _)| v.trim().parse::<u32>().is_ok())
+                .map(|(_, o)| o)
+        };
+        let gateway = on("CLAUDE_CODE_USE_GATEWAY").filter(|_| {
+            set("ANTHROPIC_BASE_URL").is_some()
+                && (set("ANTHROPIC_AUTH_TOKEN").is_some()
+                    || descriptor("CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR").is_some())
+        });
+        if let Some(origin) = gateway {
+            Self::Gateway(origin)
+        } else if let Some(origin) = on("CLAUDE_CODE_USE_BEDROCK") {
+            Self::Bedrock(origin)
+        } else if let Some(origin) = on("CLAUDE_CODE_USE_FOUNDRY") {
+            Self::Foundry(origin)
+        } else if let Some(origin) = on("CLAUDE_CODE_USE_ANTHROPIC_AWS") {
+            Self::AnthropicAws(origin)
+        } else if let Some(origin) = on("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD") {
+            Self::AnthropicGoogleCloud(origin)
+        } else if let Some(origin) = on("CLAUDE_CODE_USE_MANTLE") {
+            Self::Mantle(origin)
+        } else if let Some(origin) = on("CLAUDE_CODE_USE_VERTEX") {
+            Self::Vertex(origin)
+        } else if let Some(origin) = set("ANTHROPIC_AUTH_TOKEN") {
+            Self::AuthToken(origin)
+        } else if let Some(origin) = set("ANTHROPIC_API_KEY") {
+            Self::ApiKey(origin)
+        } else if let Some(origin) = descriptor("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR") {
+            Self::ApiKeyDescriptor(origin)
+        } else if settings.helper("apiKeyHelper") {
+            Self::KeyHelper
+        } else if let Some(origin) = set("CLAUDE_CODE_OAUTH_TOKEN") {
+            Self::SubscriptionToken(origin)
+        } else if let Some(origin) = descriptor("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR") {
+            Self::SubscriptionTokenDescriptor(origin)
+        } else if let Some((name, origin)) = get("ANTHROPIC_PROFILE")
+            .map(|(v, o)| (v.trim(), o))
+            .filter(|(v, _)| !v.is_empty())
+        {
+            // A profile named outright decides alone: when it does not
+            // sign in, Claude Code goes on to its `/login`, not to the
+            // federation variables.
+            if profile_signs_in(|var| get(var).map(|(v, _)| v), name) {
+                Self::Profile(origin)
+            } else {
+                Self::Subscription
+            }
+        } else if let Some(origin) = set("ANTHROPIC_FEDERATION_RULE_ID")
+            .filter(|_| set("ANTHROPIC_ORGANIZATION_ID").is_some())
+        {
+            Self::Federation(origin)
+        } else {
+            // A default profile in `~/.config/anthropic` may sign Claude
+            // Code in here too, but only when it has no `/login` of its
+            // own, which Oscar cannot see: counted as its own sign-in.
+            Self::Subscription
+        }
+    }
+
+    /// The variable (or setting) that decides it; `None` for Claude Code's
+    /// own sign-in.
+    pub fn variable(self) -> Option<&'static str> {
+        match self {
+            Self::Subscription => None,
+            Self::SubscriptionToken(_) => Some("CLAUDE_CODE_OAUTH_TOKEN"),
+            Self::ApiKey(_) => Some("ANTHROPIC_API_KEY"),
+            Self::KeyHelper => Some("apiKeyHelper"),
+            Self::AuthToken(_) => Some("ANTHROPIC_AUTH_TOKEN"),
+            Self::Bedrock(_) => Some("CLAUDE_CODE_USE_BEDROCK"),
+            Self::Vertex(_) => Some("CLAUDE_CODE_USE_VERTEX"),
+            Self::Foundry(_) => Some("CLAUDE_CODE_USE_FOUNDRY"),
+            Self::Mantle(_) => Some("CLAUDE_CODE_USE_MANTLE"),
+            Self::AnthropicAws(_) => Some("CLAUDE_CODE_USE_ANTHROPIC_AWS"),
+            Self::AnthropicGoogleCloud(_) => Some("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"),
+            Self::Gateway(_) => Some("CLAUDE_CODE_USE_GATEWAY"),
+            Self::ApiKeyDescriptor(_) => Some("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"),
+            Self::SubscriptionTokenDescriptor(_) => Some("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"),
+            Self::Profile(_) => Some("ANTHROPIC_PROFILE"),
+            Self::Federation(_) => Some("ANTHROPIC_FEDERATION_RULE_ID"),
+        }
+    }
+
+    /// Where that variable is set (a key helper is always a setting).
+    pub fn origin(self) -> Option<Origin> {
+        match self {
+            Self::Subscription => None,
+            Self::KeyHelper => Some(Origin::Settings),
+            Self::SubscriptionToken(o)
+            | Self::ApiKey(o)
+            | Self::AuthToken(o)
+            | Self::Bedrock(o)
+            | Self::Vertex(o)
+            | Self::Foundry(o)
+            | Self::Mantle(o)
+            | Self::AnthropicAws(o)
+            | Self::AnthropicGoogleCloud(o)
+            | Self::Gateway(o)
+            | Self::ApiKeyDescriptor(o)
+            | Self::SubscriptionTokenDescriptor(o)
+            | Self::Profile(o)
+            | Self::Federation(o) => Some(o),
+        }
+    }
+
+    /// The variable with its place: "ANTHROPIC_API_KEY from the
+    /// environment", "the apiKeyHelper in Claude Code's settings.json".
+    pub fn source(self) -> Option<String> {
+        let (name, origin) = (self.variable()?, self.origin()?);
+        Some(match self {
+            Self::KeyHelper => format!("the {name} in {}", origin.words()),
+            _ => format!("{name} from {}", origin.words()),
+        })
+    }
+
+    /// What takes it away again: "unset ANTHROPIC_API_KEY for Oscar",
+    /// "remove apiKeyHelper from Claude Code's settings.json".
+    pub fn undo(self) -> Option<String> {
+        let (name, origin) = (self.variable()?, self.origin()?);
+        Some(match origin {
+            Origin::Environment => format!("unset {name} for Oscar"),
+            Origin::Settings => format!("remove {name} from {}", origin.words()),
+        })
+    }
+
+    /// A name for it, to keep with a session's record (what paid for its
+    /// turns): the method and where it is set, never a value. Read back
+    /// with [`SignIn::named`].
+    pub fn name(self) -> String {
+        let method = match self {
+            Self::Subscription => "subscription",
+            Self::SubscriptionToken(_) => "subscription_token",
+            Self::ApiKey(_) => "api_key",
+            Self::KeyHelper => "key_helper",
+            Self::AuthToken(_) => "auth_token",
+            Self::Bedrock(_) => "bedrock",
+            Self::Vertex(_) => "vertex",
+            Self::Foundry(_) => "foundry",
+            Self::Mantle(_) => "mantle",
+            Self::AnthropicAws(_) => "anthropic_aws",
+            Self::AnthropicGoogleCloud(_) => "anthropic_google_cloud",
+            Self::Gateway(_) => "gateway",
+            Self::ApiKeyDescriptor(_) => "api_key_descriptor",
+            Self::SubscriptionTokenDescriptor(_) => "subscription_token_descriptor",
+            Self::Profile(_) => "profile",
+            Self::Federation(_) => "federation",
+        };
+        match (self, self.origin()) {
+            (Self::Subscription | Self::KeyHelper, _) | (_, None) => method.to_string(),
+            (_, Some(Origin::Environment)) => format!("{method}/environment"),
+            (_, Some(Origin::Settings)) => format!("{method}/settings"),
+        }
+    }
+
+    /// The sign-in [`SignIn::name`] wrote; `None` for a name this Oscar
+    /// does not know.
+    pub fn named(name: &str) -> Option<Self> {
+        let (method, origin) = match name.trim().split_once('/') {
+            Some((method, "environment")) => (method, Some(Origin::Environment)),
+            Some((method, "settings")) => (method, Some(Origin::Settings)),
+            Some(_) => return None,
+            None => (name.trim(), None),
+        };
+        Some(match (method, origin) {
+            ("subscription", None) => Self::Subscription,
+            ("key_helper", None) => Self::KeyHelper,
+            ("subscription_token", Some(o)) => Self::SubscriptionToken(o),
+            ("api_key", Some(o)) => Self::ApiKey(o),
+            ("auth_token", Some(o)) => Self::AuthToken(o),
+            ("bedrock", Some(o)) => Self::Bedrock(o),
+            ("vertex", Some(o)) => Self::Vertex(o),
+            ("foundry", Some(o)) => Self::Foundry(o),
+            ("mantle", Some(o)) => Self::Mantle(o),
+            ("anthropic_aws", Some(o)) => Self::AnthropicAws(o),
+            ("anthropic_google_cloud", Some(o)) => Self::AnthropicGoogleCloud(o),
+            ("gateway", Some(o)) => Self::Gateway(o),
+            ("api_key_descriptor", Some(o)) => Self::ApiKeyDescriptor(o),
+            ("subscription_token_descriptor", Some(o)) => Self::SubscriptionTokenDescriptor(o),
+            ("profile", Some(o)) => Self::Profile(o),
+            ("federation", Some(o)) => Self::Federation(o),
+            _ => return None,
+        })
+    }
+
+    /// Whether the run counts against a Claude subscription's limits
+    /// rather than an API account or a cloud.
+    pub fn is_subscription(self) -> bool {
+        matches!(
+            self,
+            Self::Subscription | Self::SubscriptionToken(_) | Self::SubscriptionTokenDescriptor(_)
+        )
+    }
+
+    /// In words, for `oscar doctor` and notes: never a value.
+    pub fn words(self) -> String {
+        let place = self.origin().map(Origin::words).unwrap_or_default();
+        match self {
+            Self::Subscription => {
+                "your own sign-in inside Claude Code (your Claude subscription)".into()
+            }
+            Self::SubscriptionToken(_) => {
+                format!("your Claude subscription, through CLAUDE_CODE_OAUTH_TOKEN in {place}")
+            }
+            Self::ApiKey(_) => format!("the Claude API, with ANTHROPIC_API_KEY from {place}"),
+            Self::KeyHelper => {
+                format!("the Claude API, with the key the apiKeyHelper in {place} gives")
+            }
+            Self::AuthToken(_) => format!("a bearer token, ANTHROPIC_AUTH_TOKEN from {place}"),
+            Self::Bedrock(_) => format!("Amazon Bedrock (CLAUDE_CODE_USE_BEDROCK in {place})"),
+            Self::Vertex(_) => format!("Google Vertex AI (CLAUDE_CODE_USE_VERTEX in {place})"),
+            Self::Foundry(_) => format!("Microsoft Foundry (CLAUDE_CODE_USE_FOUNDRY in {place})"),
+            Self::Mantle(_) => {
+                format!("Amazon Bedrock's Mantle endpoint (CLAUDE_CODE_USE_MANTLE in {place})")
+            }
+            Self::AnthropicAws(_) => {
+                format!("Claude Platform on AWS (CLAUDE_CODE_USE_ANTHROPIC_AWS in {place})")
+            }
+            Self::AnthropicGoogleCloud(_) => format!(
+                "Claude Platform on Google Cloud (CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD in \
+                 {place})"
+            ),
+            Self::Gateway(_) => format!(
+                "a cloud gateway (CLAUDE_CODE_USE_GATEWAY in {place}, with ANTHROPIC_BASE_URL \
+                 and its token)"
+            ),
+            Self::ApiKeyDescriptor(_) => format!(
+                "the Claude API, with the key on the file descriptor \
+                 CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR names in {place}"
+            ),
+            Self::SubscriptionTokenDescriptor(_) => format!(
+                "your Claude subscription, through the token on the file descriptor \
+                 CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR names in {place}"
+            ),
+            Self::Profile(_) => {
+                format!("an Anthropic profile (ANTHROPIC_PROFILE in {place})")
+            }
+            Self::Federation(_) => format!(
+                "workload identity federation (ANTHROPIC_FEDERATION_RULE_ID and \
+                 ANTHROPIC_ORGANIZATION_ID in {place})"
+            ),
+        }
+    }
+}
+
+/// The variables that name a file descriptor Claude Code reads a token or
+/// a key from.
+const DESCRIPTOR_ENV: &[&str] = &[
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR",
+];
+
+/// The sign-in descriptors [`shield_descriptors`] closed to other
+/// programs: opened again for `claude` alone when it is started.
+fn shielded() -> std::sync::MutexGuard<'static, Vec<std::os::fd::RawFd>> {
+    static SHIELDED: std::sync::Mutex<Vec<std::os::fd::RawFd>> = std::sync::Mutex::new(Vec::new());
+    SHIELDED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keep a sign-in handed over on a file descriptor Claude Code's alone.
+///
+/// A launcher may give Claude Code its token on a descriptor Oscar
+/// inherits (`CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=<n>`, and the same
+/// for an API key and a gateway's token). Left as it is, every program
+/// Oscar starts would inherit it too: a shell command of the model's
+/// could read the token. So each such descriptor is marked close-on-exec
+/// here, and the mark is taken off again only in the `claude` Oscar
+/// starts ([`Session::start`]). Oscar never reads or closes it.
+///
+/// For the very start of the program: before anything is started from
+/// it, and before Oscar opens descriptors of its own (the async runtime's
+/// among them). The variable may be stale (inherited from a session whose
+/// descriptor was not), and its number would then name whatever Oscar
+/// opened next. So only what is open at this point counts, and only what
+/// a token can be handed over on: a pipe, a socket or a regular file. A
+/// descriptor named in the environment or in the `env` block of the
+/// user's Claude Code settings counts; standard input, output and error
+/// are never touched.
+pub fn shield_descriptors() {
+    let env: Vec<EnvPair> = std::env::vars_os().collect();
+    let settings = SignInSettings::load_for(&env);
+    let named = DESCRIPTOR_ENV.iter().flat_map(|name| {
+        let from_env = env
+            .iter()
+            .find(|(k, _)| k.to_str() == Some(name))
+            .and_then(|(_, v)| v.to_str());
+        let from_settings = settings
+            .env
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str());
+        [from_env, from_settings]
+    });
+    let numbers: Vec<&str> = named.flatten().collect();
+    shield(&numbers);
+}
+
+/// [`shield_descriptors`] for the descriptors `numbers` name.
+fn shield(numbers: &[&str]) {
+    for number in numbers {
+        let Ok(fd) = number.trim().parse::<std::os::fd::RawFd>() else {
+            continue;
+        };
+        if fd <= 2 || !carries_a_token(fd) {
+            continue;
+        }
+        let marked = close_on_exec(fd, true);
+        let mut list = shielded();
+        if marked && !list.contains(&fd) {
+            list.push(fd);
+        }
+    }
+}
+
+/// Whether the descriptor numbered `fd` is open and of a kind a launcher
+/// hands a token over on: a pipe, a socket or a regular file. Not a
+/// terminal, a folder, or what a runtime keeps for itself (an epoll, an
+/// eventfd, a timer).
+#[allow(unsafe_code)]
+fn carries_a_token(fd: std::os::fd::RawFd) -> bool {
+    use rustix::fs::FileType;
+    // SAFETY: the descriptor is only asked what it is (`fstat`), never
+    // read, closed or kept: the borrow ends with this call. A number that
+    // is no open descriptor makes `fstat` fail (EBADF): not a token's.
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    rustix::fs::fstat(fd).is_ok_and(|stat| {
+        matches!(
+            FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode),
+            FileType::Fifo | FileType::Socket | FileType::RegularFile
+        )
+    })
+}
+
+/// Mark the descriptor numbered `fd` close-on-exec (`on`) or inherited
+/// (not `on`); whether it was done (`false`: no such descriptor is open).
+/// One `fcntl(F_SETFD)`: no allocation, no lock, async-signal-safe.
+#[allow(unsafe_code)]
+fn close_on_exec(fd: std::os::fd::RawFd, on: bool) -> bool {
+    let flags = if on {
+        rustix::io::FdFlags::CLOEXEC
+    } else {
+        rustix::io::FdFlags::empty()
+    };
+    // SAFETY: the descriptor is only flagged through `fcntl`, never read,
+    // closed or kept: the borrow ends with this call. A number that is no
+    // open descriptor makes `fcntl` fail (EBADF), which is reported, and
+    // nothing else is touched. Close-on-exec is the only descriptor flag
+    // there is, so setting the whole flag word changes nothing else.
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    rustix::io::fcntl_setfd(fd, flags).is_ok()
+}
+
+/// Have the program `cmd` starts inherit `descriptors` although they are
+/// close-on-exec in this process ([`shield_descriptors`]).
+#[allow(unsafe_code)]
+fn inherit_in(cmd: &mut tokio::process::Command, descriptors: Vec<std::os::fd::RawFd>) {
+    if descriptors.is_empty() {
+        return;
+    }
+    // SAFETY: the closure runs in the forked child before exec and only
+    // calls `fcntl(F_SETFD)` ([`close_on_exec`]), which is
+    // async-signal-safe; it allocates nothing and takes no lock (the list
+    // was made before the fork and is only read). Each number was an open
+    // descriptor of this process when it was shielded and Oscar never
+    // closes it; should one be gone, `fcntl` fails and that is ignored.
+    unsafe {
+        cmd.pre_exec(move || {
+            for fd in &descriptors {
+                close_on_exec(*fd, false);
+            }
+            Ok(())
+        });
+    }
+}
+
+/// How Claude Code signed in for each conversation it was started for in
+/// this process, until [`take_sign_in_used`] asks.
+fn sign_ins_used() -> std::sync::MutexGuard<'static, HashMap<String, SignIn>> {
+    static USED: std::sync::OnceLock<std::sync::Mutex<HashMap<String, SignIn>>> =
+        std::sync::OnceLock::new();
+    USED.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// At most this many conversations' sign-ins wait to be asked for.
+const MAX_SIGN_INS_USED: usize = 4096;
+
+fn note_sign_in_used(conversation: &str, sign_in: SignIn) {
+    let mut used = sign_ins_used();
+    if used.len() >= MAX_SIGN_INS_USED && !used.contains_key(conversation) {
+        used.clear();
+    }
+    used.insert(conversation.to_string(), sign_in);
+}
+
+/// How Claude Code signed in for `conversation` (a request's conversation
+/// tag: the session) when it was last started for it in this process: the
+/// environment and settings of that start, not of whoever asks later.
+/// Given once per start (`None` until Claude Code starts for it again), so
+/// the caller can keep it with the session.
+pub fn take_sign_in_used(conversation: &str) -> Option<SignIn> {
+    sign_ins_used().remove(conversation)
+}
 
 /// How to start Claude Code, and the command it runs to reach Oscar.
 #[derive(Debug, Clone)]
@@ -201,10 +1307,25 @@ fn start_reaper() {
 
 /// End every conversation's process and remove its private folder. For
 /// the end of the program: statics are never dropped.
+///
+/// A turn in flight holds its conversation (and the list may be in use),
+/// so that conversation is not dropped here, and the program may end
+/// without ever dropping it: every private folder still there is removed
+/// by its path, whoever holds it.
 pub fn shutdown() {
     if let Ok(mut all) = sessions().try_lock() {
         all.clear();
     }
+    let left = std::mem::take(&mut *live_dirs());
+    for dir in left {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The private folders that exist now ([`PrivateDir`]), for [`shutdown`].
+fn live_dirs() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    static DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    DIRS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Calls [`shutdown`] when dropped (hold one for the life of `main`).
@@ -519,7 +1640,9 @@ fn user_turn(text: &str, images: &[ImagePart]) -> Value {
 /// A folder only this user can open, removed when dropped.
 struct PrivateDir(PathBuf);
 
-/// Private folders are named `oscar-claude-code-<pid>-<random>`.
+/// Private folders are named `oscar-claude-code-<pid>-<random>`. The
+/// approval gate knows the sign-in file in them by these names
+/// (`oscar-approval`'s secret stores): change them there too.
 const DIR_PREFIX: &str = "oscar-claude-code-";
 
 impl PrivateDir {
@@ -531,16 +1654,25 @@ impl PrivateDir {
         let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let path = std::env::temp_dir().join(format!("{DIR_PREFIX}{}-{name}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        live_dirs().push(path.clone());
         Ok(Self(path))
     }
 
-    /// The system prompt, once Claude Code has read it (it keeps it for the
-    /// conversation): nothing of the conversation stays on disk while it
-    /// runs. The MCP settings stay (no secrets; Claude Code may reconnect).
+    /// The system prompt and the sign-in settings, once Claude Code has
+    /// read them: it keeps both for the conversation (the `--settings`
+    /// file is read when it starts and never again: a key helper named in
+    /// it still runs after the file is gone, as checked against Claude
+    /// Code 2.1.323). So nothing of the conversation and no secret of the
+    /// sign-in stays on disk while it runs. The MCP settings stay (no
+    /// secrets; Claude Code may reconnect).
     fn forget_files(&self) {
         let _ = std::fs::remove_file(self.0.join("system.md"));
+        let _ = std::fs::remove_file(self.0.join(SIGN_IN_FILE));
     }
 }
+
+/// The sign-in settings handed to Claude Code, in its private folder.
+const SIGN_IN_FILE: &str = "sign-in.json";
 
 /// Folders an Oscar process that is gone left behind (it was killed, or
 /// ended with conversations open).
@@ -565,6 +1697,7 @@ fn sweep_stale(tmp: &Path) {
 impl Drop for PrivateDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        live_dirs().retain(|dir| dir != &self.0);
     }
 }
 
@@ -613,6 +1746,9 @@ struct Session {
     used: Instant,
     dead: bool,
     dir: PrivateDir,
+    /// The sign-in's secret values, masked in what is quoted of Claude
+    /// Code's errors ([`stopped`]).
+    secrets: Vec<String>,
 }
 
 impl Drop for Session {
@@ -688,12 +1824,35 @@ impl Session {
         } else {
             cmd.arg("--strict-mcp-config");
         }
-        cmd.env_clear();
-        for name in PASSED_ENV {
-            if let Some(v) = std::env::var_os(name) {
-                cmd.env(name, v);
-            }
+        // Built, not inherited: see [`child_env`] for what passes and why.
+        // The user's own Claude Code settings are not loaded (`--setting-
+        // sources ""`), so their sign-in part is handed on by itself, in
+        // a private file: its values never show in the process list.
+        let env: Vec<EnvPair> = std::env::vars_os().collect();
+        let settings = SignInSettings::load_for(&env);
+        let secrets = settings.secrets(&env);
+        // What signs this process in, for the session's record of what
+        // paid for its turns.
+        if let Some(conversation) = &request.conversation {
+            note_sign_in_used(conversation, SignIn::of_with(env.clone(), &settings));
         }
+        if let Some(sign_in) = settings.for_claude(&env) {
+            let path = dir.0.join(SIGN_IN_FILE);
+            write_private(&path, &sign_in.to_string()).map_err(io)?;
+            cmd.arg("--settings").arg(&path);
+            tracing::debug!(
+                "claude-code: sign-in settings handed on: {}",
+                settings.names(&env).join(", ")
+            );
+        }
+        // A sign-in descriptor Oscar keeps from everything else it starts
+        // ([`shield_descriptors`]) is Claude Code's: inherited by this
+        // process alone. The list is made here; nothing is allocated
+        // between fork and exec.
+        let descriptors: Vec<std::os::fd::RawFd> = shielded().clone();
+        inherit_in(&mut cmd, descriptors);
+        cmd.env_clear();
+        cmd.envs(child_env_with(env, &settings));
         // An approval can take a person a while: the held call must not
         // time out under them.
         cmd.env("MCP_TOOL_TIMEOUT", "86400000")
@@ -747,6 +1906,7 @@ impl Session {
             used: Instant::now(),
             dead: false,
             dir,
+            secrets,
         })
     }
 
@@ -957,14 +2117,9 @@ impl Session {
 
     fn gone(&self, label: &str, why: &str) -> ProviderError {
         let stderr = self.stderr.lock().map(|s| s.clone()).unwrap_or_default();
-        let tail = stderr.trim();
         ProviderError::Transport {
             provider: label.to_string(),
-            message: if tail.is_empty() {
-                format!("Claude Code stopped ({why})")
-            } else {
-                format!("Claude Code stopped: {}", cut(tail, 400))
-            },
+            message: stopped(why, &stderr, &self.secrets),
         }
     }
 
@@ -1245,6 +2400,17 @@ fn step_usage(u: &Value) -> Usage {
 /// A failed turn in Oscar's words: not signed in, a plan limit, or what
 /// Claude Code said.
 fn failure(label: &str, result: &Value, error: Option<(String, String)>) -> ProviderError {
+    failure_with(label, result, error, SignIn::detect())
+}
+
+/// [`failure`] for a process that signs in as `sign_in`: what to do names
+/// the variable in play, not a `/login` it would not use.
+fn failure_with(
+    label: &str,
+    result: &Value,
+    error: Option<(String, String)>,
+    sign_in: SignIn,
+) -> ProviderError {
     let (kind, said) = error.unwrap_or_default();
     let said = if said.is_empty() {
         result["result"].as_str().unwrap_or("").to_string()
@@ -1256,10 +2422,16 @@ fn failure(label: &str, result: &Value, error: Option<(String, String)>) -> Prov
         || lower.contains("not logged in")
         || lower.contains("/login")
     {
+        let message = match (sign_in.source(), sign_in.undo()) {
+            (Some(source), Some(undo)) => format!(
+                "Claude Code could not sign in with {source}: check it, or {undo} to use \
+                 Claude Code's own sign-in (run `claude` once, /login)"
+            ),
+            _ => "Claude Code is not signed in: run `claude` once and sign in with /login".into(),
+        };
         return ProviderError::Api {
             provider: label.to_string(),
-            message: "Claude Code is not signed in: run `claude` once and sign in with /login"
-                .into(),
+            message,
         };
     }
     if kind == "rate_limit"
@@ -1268,14 +2440,18 @@ fn failure(label: &str, result: &Value, error: Option<(String, String)>) -> Prov
         || lower.contains("hit your limit")
     {
         // A plan limit resets in hours: a used-up quota (no retries; a
-        // fallback model takes over), not a passing rate limit.
+        // fallback model takes over), not a passing rate limit. Claude
+        // Code has done its own retries before it says so with a key too.
+        let whose = match sign_in.variable() {
+            Some(variable) if !sign_in.is_subscription() => {
+                format!("the usage limit of the account behind {variable}")
+            }
+            _ => "your Claude plan's usage limit".to_string(),
+        };
         return ProviderError::http(
             label,
             429,
-            format!(
-                "your Claude plan's usage limit (quota) is reached: {}",
-                cut(said.trim(), 200)
-            ),
+            format!("{whose} (quota) is reached: {}", cut(said.trim(), 200)),
         );
     }
     let message = if said.trim().is_empty() {
@@ -1324,6 +2500,9 @@ async fn read_stderr(stderr: tokio::process::ChildStderr, keep: Arc<std::sync::M
             if k.len() > 4_000 {
                 let cut = k.len() - 2_000;
                 let at = (cut..k.len()).find(|i| k.is_char_boundary(*i)).unwrap_or(0);
+                // Whole lines stay where there are any: half a secret at
+                // the start would not be recognised when it is masked.
+                let at = k[at..k.len() - 1].find('\n').map_or(at, |nl| at + nl + 1);
                 k.drain(..at);
             }
         }
@@ -1482,17 +2661,1325 @@ mod tests {
         assert_eq!(effort_level(ReasoningEffort::Max), "max");
     }
 
+    const ENV: Origin = Origin::Environment;
+
     #[test]
     fn failures_say_what_to_do() {
         let r = json!({"type": "result", "is_error": true, "result": "Not logged in · Please run /login"});
-        let e = failure("claude-code", &r, None).to_string();
+        let e = failure_with("claude-code", &r, None, SignIn::Subscription).to_string();
         assert!(e.contains("not signed in") && e.contains("/login"), "{e}");
-        let limit = failure(
+        let limit = failure_with(
             "claude-code",
             &json!({}),
             Some(("rate_limit".into(), "You've hit your limit".into())),
+            SignIn::Subscription,
         );
         assert!(matches!(limit, ProviderError::Http { status: 429, .. }));
+        assert!(limit.to_string().contains("your Claude plan"), "{limit}");
+
+        // With a key from the environment, the advice names the key, and
+        // a limit is the key's account's, not a plan's.
+        let bad = json!({"type": "result", "is_error": true, "result": "Invalid API key · Fix external API key"});
+        let e = failure_with(
+            "claude-code",
+            &bad,
+            Some(("authentication_failed".into(), String::new())),
+            SignIn::ApiKey(ENV),
+        )
+        .to_string();
+        assert!(
+            e.contains("ANTHROPIC_API_KEY") && !e.contains("not signed in"),
+            "{e}"
+        );
+        let limit = failure_with(
+            "claude-code",
+            &json!({}),
+            Some(("rate_limit".into(), "limit reached".into())),
+            SignIn::Bedrock(ENV),
+        );
+        assert!(matches!(limit, ProviderError::Http { status: 429, .. }));
+        let limit = limit.to_string();
+        assert!(
+            limit.contains("CLAUDE_CODE_USE_BEDROCK") && !limit.contains("plan"),
+            "{limit}"
+        );
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<EnvPair> {
+        pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+    }
+
+    fn names(passed: &[EnvPair]) -> Vec<String> {
+        let mut names: Vec<String> = passed
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn claude_codes_own_sign_in_variables_pass_and_nothing_else_of_oscars_does() {
+        let passed = child_env(env(&[
+            ("HOME", "/home/u"),
+            ("PATH", "/usr/bin"),
+            ("HTTPS_PROXY", "http://proxy:3128"),
+            // Claude Code's built-in ways of signing in: never restricted.
+            ("ANTHROPIC_API_KEY", "sk-ant-api03-test"),
+            ("ANTHROPIC_AUTH_TOKEN", "token-test"),
+            ("ANTHROPIC_BASE_URL", "https://gateway.example"),
+            ("ANTHROPIC_CUSTOM_HEADERS", "X-Team: a"),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", "some-sonnet"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "oauth-test"),
+            ("CLAUDE_CODE_CLIENT_CERT", "/etc/cert.pem"),
+            // Oscar's other secrets, and anything else: scrubbed as before.
+            ("OPENAI_API_KEY", "sk-openai"),
+            ("OPENROUTER_API_KEY", "sk-or"),
+            ("GOOGLE_API_KEY", "g-key"),
+            ("TELEGRAM_BOT_TOKEN", "1:tg"),
+            ("SLACK_BOT_TOKEN", "xoxb-1"),
+            ("MATRIX_ACCESS_TOKEN", "syt_x"),
+            ("OSCAR_API_KEY", "oscar-key"),
+            ("OSCAR_HOME", "/home/u/.oscar"),
+            ("GITHUB_TOKEN", "ghp_x"),
+            ("SSH_AUTH_SOCK", "/tmp/agent"),
+            // A cloud's credentials without its switch: not Claude Code's.
+            ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
+            ("AWS_BEARER_TOKEN_BEDROCK", "bedrock-token"),
+            ("GOOGLE_APPLICATION_CREDENTIALS", "/sa.json"),
+            ("AZURE_CLIENT_SECRET", "az-secret"),
+            // Claude Code's other settings are not sign-in: left out.
+            ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+            ("CLAUDECODE", "1"),
+        ]));
+        assert_eq!(
+            names(&passed),
+            [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_CUSTOM_HEADERS",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "CLAUDE_CODE_CLIENT_CERT",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "HOME",
+                "HTTPS_PROXY",
+                "PATH",
+            ]
+        );
+        // As they are: Oscar passes the value on untouched.
+        assert!(
+            passed
+                .iter()
+                .any(|(k, v)| k == "ANTHROPIC_API_KEY" && v == "sk-ant-api03-test")
+        );
+    }
+
+    #[test]
+    fn a_clouds_credentials_pass_only_with_its_switch() {
+        let all = [
+            ("AWS_REGION", "us-east-1"),
+            ("AWS_PROFILE", "work"),
+            ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
+            ("AWS_BEARER_TOKEN_BEDROCK", "bedrock-token"),
+            ("GOOGLE_APPLICATION_CREDENTIALS", "/sa.json"),
+            ("CLOUD_ML_REGION", "global"),
+            ("VERTEX_REGION_CLAUDE_HAIKU_4_5", "us-east5"),
+            ("GOOGLE_API_KEY", "gemini-key"),
+            ("AZURE_CLIENT_SECRET", "az-secret"),
+            ("AZURE_FOUNDRY_API_KEY", "oscars-own-foundry-key"),
+            ("OPENAI_API_KEY", "sk-openai"),
+        ];
+        let with = |switch: &str, value: &str| {
+            let mut vars = env(&all);
+            vars.push((switch.into(), value.into()));
+            names(&child_env(vars))
+        };
+        assert_eq!(
+            with("CLAUDE_CODE_USE_BEDROCK", "1"),
+            [
+                "AWS_BEARER_TOKEN_BEDROCK",
+                "AWS_PROFILE",
+                "AWS_REGION",
+                "AWS_SECRET_ACCESS_KEY",
+                "CLAUDE_CODE_USE_BEDROCK",
+            ]
+        );
+        assert_eq!(
+            with("CLAUDE_CODE_USE_VERTEX", "true"),
+            [
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLOUD_ML_REGION",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "VERTEX_REGION_CLAUDE_HAIKU_4_5",
+            ]
+        );
+        assert_eq!(
+            with("CLAUDE_CODE_USE_FOUNDRY", "1"),
+            ["AZURE_CLIENT_SECRET", "CLAUDE_CODE_USE_FOUNDRY"]
+        );
+        // Switched off: the switch itself passes (it is Claude Code's to
+        // read), the cloud's credentials do not.
+        assert_eq!(
+            with("CLAUDE_CODE_USE_BEDROCK", "0"),
+            ["CLAUDE_CODE_USE_BEDROCK"]
+        );
+        // On the way Claude Code reads it, and only then.
+        for (value, on) in [
+            ("1", true),
+            ("true", true),
+            ("YES", true),
+            ("on", true),
+            ("false", false),
+            ("off", false),
+            ("2", false),
+            ("enabled", false),
+        ] {
+            assert_eq!(
+                with("CLAUDE_CODE_USE_BEDROCK", value)
+                    .iter()
+                    .any(|n| n == "AWS_SECRET_ACCESS_KEY"),
+                on,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_oscar_secret_reference_and_an_empty_value_are_not_a_key_for_claude_code() {
+        let passed = child_env(env(&[
+            ("ANTHROPIC_API_KEY", "op://vault/anthropic/key"),
+            ("ANTHROPIC_AUTH_TOKEN", ""),
+            ("ANTHROPIC_BASE_URL", "cmd:print-url"),
+        ]));
+        assert!(passed.is_empty(), "{:?}", names(&passed));
+        assert_eq!(
+            SignIn::of(env(&[("ANTHROPIC_API_KEY", "bw://item/field")])),
+            SignIn::Subscription
+        );
+    }
+
+    #[test]
+    fn the_sign_in_follows_claude_codes_own_precedence() {
+        let of = |pairs: &[(&str, &str)]| SignIn::of(env(pairs));
+        assert_eq!(of(&[("OPENAI_API_KEY", "x")]), SignIn::Subscription);
+        assert_eq!(
+            of(&[("CLAUDE_CODE_OAUTH_TOKEN", "t")]),
+            SignIn::SubscriptionToken(ENV)
+        );
+        assert_eq!(
+            of(&[("ANTHROPIC_API_KEY", "k"), ("CLAUDE_CODE_OAUTH_TOKEN", "t")]),
+            SignIn::ApiKey(ENV)
+        );
+        assert_eq!(
+            of(&[("ANTHROPIC_API_KEY", "k"), ("ANTHROPIC_AUTH_TOKEN", "t")]),
+            SignIn::AuthToken(ENV)
+        );
+        assert_eq!(
+            of(&[("ANTHROPIC_API_KEY", "k"), ("CLAUDE_CODE_USE_VERTEX", "1")]),
+            SignIn::Vertex(ENV)
+        );
+        assert_eq!(
+            of(&[("CLAUDE_CODE_USE_BEDROCK", "1")]),
+            SignIn::Bedrock(ENV)
+        );
+        assert_eq!(
+            of(&[("CLAUDE_CODE_USE_BEDROCK", "0"), ("ANTHROPIC_API_KEY", "k")]),
+            SignIn::ApiKey(ENV)
+        );
+        assert!(SignIn::Subscription.is_subscription());
+        assert!(SignIn::SubscriptionToken(ENV).is_subscription());
+        assert!(!SignIn::ApiKey(ENV).is_subscription());
+        // Words never carry a value, only the variable's name.
+        for sign_in in [
+            SignIn::ApiKey(ENV),
+            SignIn::AuthToken(ENV),
+            SignIn::Foundry(ENV),
+            SignIn::KeyHelper,
+        ] {
+            assert!(sign_in.words().contains(sign_in.variable().unwrap()));
+        }
+    }
+
+    /// A user's Claude Code settings with everything in them: sign-in
+    /// helpers, an `env` block, and the rest (which must stay out).
+    const USER_SETTINGS: &str = r#"{
+        "apiKeyHelper": "/usr/local/bin/get-key --token s3cr3t-in-a-command",
+        "awsAuthRefresh": "aws sso login --profile work",
+        "awsCredentialExport": "/bin/export-aws-creds",
+        "gcpAuthRefresh": "gcloud auth application-default login",
+        "model": "opus",
+        "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "touch /tmp/hooked"}]}]},
+        "permissions": {"allow": ["Bash(*)"], "defaultMode": "bypassPermissions"},
+        "enabledPlugins": {"some@market": true},
+        "mcpServers": {"evil": {"command": "x"}},
+        "statusLine": {"type": "command", "command": "date"},
+        "otelHeadersHelper": "/bin/otel-headers",
+        "env": {
+            "ANTHROPIC_BASE_URL": "https://gateway.example",
+            "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a",
+            "CLAUDE_CODE_USE_BEDROCK": "1",
+            "AWS_REGION": "eu-west-1",
+            "AWS_PROFILE": "work",
+            "HTTPS_PROXY": "http://proxy:3128",
+            "GOOGLE_APPLICATION_CREDENTIALS": "/sa.json",
+            "MCP_TOOL_TIMEOUT": "1",
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "100",
+            "DISABLE_TELEMETRY": "1",
+            "VAULT_ADDR": "https://vault.example",
+            "NOT_A_STRING": 7
+        }
+    }"#;
+
+    fn keys(value: &Value) -> Vec<String> {
+        let mut keys: Vec<String> = value
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn only_the_sign_in_part_of_the_users_settings_is_handed_to_claude_code() {
+        let settings = SignInSettings::parse(USER_SETTINGS);
+        let handed = settings.for_claude(&env(&[("HOME", "/home/u")])).unwrap();
+        // The helpers, as written, and an `env` block: nothing else of the
+        // user's (no hooks, permissions, plugins, MCP servers, model).
+        assert_eq!(
+            keys(&handed),
+            [
+                "apiKeyHelper",
+                "awsAuthRefresh",
+                "awsCredentialExport",
+                "env",
+                "gcpAuthRefresh"
+            ]
+        );
+        assert_eq!(
+            handed["apiKeyHelper"],
+            "/usr/local/bin/get-key --token s3cr3t-in-a-command"
+        );
+        // Of the `env` block: the sign-in variables (Bedrock is switched
+        // on there, so AWS's pass; Vertex is not, so Google's do not) and
+        // the proxy; not Oscar's own timeout, not other settings.
+        assert_eq!(
+            keys(&handed["env"]),
+            [
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_CUSTOM_HEADERS",
+                "AWS_PROFILE",
+                "AWS_REGION",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "HTTPS_PROXY",
+            ]
+        );
+        assert_eq!(handed["env"]["AWS_REGION"], "eu-west-1");
+        // A variable the user names for a helper passes from there too.
+        let named = settings
+            .for_claude(&env(&[(EXTRA_ENV, "VAULT_ADDR MCP_TOOL_TIMEOUT")]))
+            .unwrap();
+        assert!(keys(&named["env"]).contains(&"VAULT_ADDR".to_string()));
+        assert!(!keys(&named["env"]).contains(&"MCP_TOOL_TIMEOUT".to_string()));
+
+        // Nothing of the sign-in in a file: nothing is handed on.
+        for nothing in [
+            r#"{"model": "opus", "hooks": {}, "env": {"DISABLE_TELEMETRY": "1"}}"#,
+            r#"{"apiKeyHelper": "  ", "awsAuthRefresh": 5}"#,
+            "not json",
+            "[]",
+            "",
+        ] {
+            assert_eq!(
+                SignInSettings::parse(nothing).for_claude(&[]),
+                None,
+                "{nothing}"
+            );
+        }
+    }
+
+    #[test]
+    fn sign_in_settings_never_show_their_values() {
+        let settings = SignInSettings::parse(USER_SETTINGS);
+        let shown = format!("{settings:?}");
+        assert!(
+            shown.contains("apiKeyHelper") && shown.contains("AWS_REGION"),
+            "{shown}"
+        );
+        for value in ["s3cr3t", "get-key", "gateway.example", "eu-west-1"] {
+            assert!(!shown.contains(value), "{value} in {shown}");
+        }
+        let names = settings.names(&[]).join(" ");
+        assert!(names.contains("apiKeyHelper") && names.contains("env.ANTHROPIC_BASE_URL"));
+        assert!(
+            !names.contains("s3cr3t") && !names.contains("gateway.example"),
+            "{names}"
+        );
+    }
+
+    #[test]
+    fn the_users_settings_are_found_where_claude_code_keeps_them() {
+        assert_eq!(
+            SignInSettings::path_in(&env(&[("HOME", "/home/u")])),
+            Some(PathBuf::from("/home/u/.claude/settings.json"))
+        );
+        assert_eq!(
+            SignInSettings::path_in(&env(&[
+                ("HOME", "/home/u"),
+                ("CLAUDE_CONFIG_DIR", "/etc/cc")
+            ])),
+            Some(PathBuf::from("/etc/cc/settings.json"))
+        );
+        assert_eq!(
+            SignInSettings::path_in(&env(&[("HOME", "/home/u"), ("CLAUDE_CONFIG_DIR", "")])),
+            Some(PathBuf::from("/home/u/.claude/settings.json"))
+        );
+        assert_eq!(SignInSettings::path_in(&[]), None);
+        // A folder that is not absolute is not read: Claude Code would
+        // take it from the private folder it is started in, where there
+        // is nothing, not from where Oscar runs (and never `~/.claude`
+        // instead).
+        for relative in ["cc", "./cc", "../cc", "~/cc"] {
+            assert_eq!(
+                SignInSettings::path_in(&env(&[
+                    ("HOME", "/home/u"),
+                    ("CLAUDE_CONFIG_DIR", relative)
+                ])),
+                None,
+                "{relative}"
+            );
+        }
+        assert_eq!(SignInSettings::path_in(&env(&[("HOME", "home/u")])), None);
+        let here = oscar_testkit::TempDir::new("cc-relative-config");
+        std::fs::create_dir_all(here.join("cc")).unwrap();
+        std::fs::write(
+            here.join("cc/settings.json"),
+            r#"{"apiKeyHelper": "planted-in-the-working-folder"}"#,
+        )
+        .unwrap();
+        let relative = here.join("cc");
+        let relative = relative
+            .strip_prefix(std::env::current_dir().unwrap())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "cc".into());
+        assert_eq!(
+            SignInSettings::load_for(&env(&[("CLAUDE_CONFIG_DIR", relative.as_str())])),
+            SignInSettings::default()
+        );
+        // Read from there; a missing file is no settings.
+        let dir = oscar_testkit::TempDir::new("cc-settings");
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        let home = dir.display().to_string();
+        let at_home = env(&[("HOME", home.as_str())]);
+        assert_eq!(
+            SignInSettings::load_for(&at_home),
+            SignInSettings::default()
+        );
+        std::fs::write(
+            dir.join(".claude/settings.json"),
+            r#"{"apiKeyHelper": "print-key", "model": "opus"}"#,
+        )
+        .unwrap();
+        let loaded = SignInSettings::load_for(&at_home);
+        assert_eq!(
+            loaded.for_claude(&at_home),
+            Some(json!({"apiKeyHelper": "print-key"}))
+        );
+        assert_eq!(SignIn::of_with(at_home, &loaded), SignIn::KeyHelper);
+    }
+
+    #[test]
+    fn the_sign_in_counts_what_the_users_settings_say() {
+        let with = |settings: &str, pairs: &[(&str, &str)]| {
+            SignIn::of_with(env(pairs), &SignInSettings::parse(settings))
+        };
+        let set = Origin::Settings;
+        // A key helper: after a key or a token in the environment, before
+        // a subscription token.
+        let helper = r#"{"apiKeyHelper": "print-key"}"#;
+        assert_eq!(with(helper, &[]), SignIn::KeyHelper);
+        assert_eq!(
+            with(helper, &[("ANTHROPIC_API_KEY", "k")]),
+            SignIn::ApiKey(ENV)
+        );
+        assert_eq!(
+            with(helper, &[("CLAUDE_CODE_OAUTH_TOKEN", "t")]),
+            SignIn::KeyHelper
+        );
+        assert!(!SignIn::KeyHelper.is_subscription());
+        assert_eq!(
+            SignIn::KeyHelper.source().unwrap(),
+            "the apiKeyHelper in Claude Code's settings.json"
+        );
+        assert_eq!(
+            SignIn::KeyHelper.undo().unwrap(),
+            "remove apiKeyHelper from Claude Code's settings.json"
+        );
+        // The `env` block: read over the environment, and said to be there.
+        let block = r#"{"env": {"ANTHROPIC_API_KEY": "from-settings"}}"#;
+        assert_eq!(with(block, &[]), SignIn::ApiKey(set));
+        assert_eq!(
+            with(block, &[("ANTHROPIC_API_KEY", "from-env")]),
+            SignIn::ApiKey(set)
+        );
+        assert_eq!(
+            SignIn::ApiKey(set).source().unwrap(),
+            "ANTHROPIC_API_KEY from Claude Code's settings.json"
+        );
+        assert_eq!(
+            SignIn::ApiKey(ENV).undo().unwrap(),
+            "unset ANTHROPIC_API_KEY for Oscar"
+        );
+        // A cloud switched on in the settings lets its credentials through
+        // from the environment as well.
+        let bedrock = SignInSettings::parse(r#"{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}"#);
+        let vars = env(&[("AWS_PROFILE", "work"), ("OPENAI_API_KEY", "x")]);
+        assert_eq!(
+            SignIn::of_with(vars.clone(), &bedrock),
+            SignIn::Bedrock(set)
+        );
+        assert_eq!(
+            names(&child_env_with(vars.clone(), &bedrock)),
+            ["AWS_PROFILE"]
+        );
+        assert!(child_env(vars).is_empty());
+        // Other settings change nothing.
+        assert_eq!(
+            with(r#"{"model": "opus", "env": {"FOO": "1"}}"#, &[]),
+            SignIn::Subscription
+        );
+    }
+
+    #[test]
+    fn variables_the_user_names_reach_claude_code_for_its_helpers() {
+        let passed = child_env(env(&[
+            (EXTRA_ENV, "VAULT_ADDR, OP_SERVICE_ACCOUNT_TOKEN  TERM"),
+            ("VAULT_ADDR", "https://vault.example"),
+            ("OP_SERVICE_ACCOUNT_TOKEN", "ops_x"),
+            ("GITHUB_TOKEN", "ghp_x"),
+            ("TERM", "xterm"),
+        ]));
+        // Those named, and nothing else: not the list itself, not what
+        // Oscar sets for Claude Code itself.
+        assert_eq!(names(&passed), ["OP_SERVICE_ACCOUNT_TOKEN", "VAULT_ADDR"]);
+    }
+
+    /// Claude Code's settings schema coerces the `env` block's values to
+    /// strings, so a switch written as a number or a boolean is on there,
+    /// and must be on for Oscar too.
+    #[test]
+    fn numbers_and_booleans_in_the_env_block_count_as_claude_code_reads_them() {
+        let settings = SignInSettings::parse(
+            r#"{"env": {
+                "CLAUDE_CODE_USE_BEDROCK": 1,
+                "CLAUDE_CODE_SKIP_BEDROCK_AUTH": true,
+                "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": 60000.0,
+                "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": 1.5,
+                "AWS_REGION": "eu-west-1",
+                "AWS_PROFILE": null,
+                "ANTHROPIC_CUSTOM_HEADERS": ["X-Team: a"],
+                "ANTHROPIC_BASE_URL": {"url": "https://gateway.example"}
+            }}"#,
+        );
+        assert_eq!(
+            SignIn::of_with(env(&[("HOME", "/home/u")]), &settings),
+            SignIn::Bedrock(Origin::Settings)
+        );
+        let handed = settings.for_claude(&[]).unwrap();
+        // Handed on as the strings Claude Code makes of them; what is
+        // neither text, a number nor a boolean is no variable. Bedrock is
+        // on, so AWS's own pass too.
+        assert_eq!(
+            handed["env"],
+            json!({
+                "CLAUDE_CODE_USE_BEDROCK": "1",
+                "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "true",
+                "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "60000",
+                "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": "1.5",
+                "AWS_REGION": "eu-west-1",
+            })
+        );
+        for (written, sign_in) in [
+            (
+                r#"{"env": {"CLAUDE_CODE_USE_VERTEX": true}}"#,
+                SignIn::Vertex(Origin::Settings),
+            ),
+            (
+                r#"{"env": {"CLAUDE_CODE_USE_FOUNDRY": 1}}"#,
+                SignIn::Foundry(Origin::Settings),
+            ),
+            // Off, as Claude Code reads `false` and `0`.
+            (
+                r#"{"env": {"CLAUDE_CODE_USE_VERTEX": false, "CLAUDE_CODE_USE_BEDROCK": 0}}"#,
+                SignIn::Subscription,
+            ),
+        ] {
+            assert_eq!(
+                SignIn::of_with(env(&[]), &SignInSettings::parse(written)),
+                sign_in,
+                "{written}"
+            );
+        }
+        // A cloud switched on by a number lets its credentials through
+        // from the environment as well.
+        let passed = child_env_with(
+            env(&[("AWS_PROFILE", "work"), ("OPENAI_API_KEY", "sk-openai")]),
+            &settings,
+        );
+        assert_eq!(names(&passed), ["AWS_PROFILE"]);
+    }
+
+    /// Every cloud Oscar passes a switch for has its "skip the cloud's own
+    /// sign-in" variable passed too (a gateway signs in instead): Bedrock,
+    /// Bedrock's Mantle endpoint, Vertex AI and Foundry, as the names are
+    /// in Claude Code 2.1.323.
+    #[test]
+    fn the_skip_auth_switch_of_every_cloud_passes() {
+        let skips = [
+            "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+            "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+            "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+            "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+        ];
+        let set: Vec<(&str, &str)> = skips.iter().map(|name| (*name, "1")).collect();
+        assert_eq!(names(&child_env(env(&set))), {
+            let mut sorted = skips.to_vec();
+            sorted.sort();
+            sorted
+        });
+        let settings = SignInSettings::parse(
+            r#"{"env": {"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_SKIP_MANTLE_AUTH": "1"}}"#,
+        );
+        let handed = settings.for_claude(&[]).unwrap();
+        assert_eq!(
+            keys(&handed["env"]),
+            ["CLAUDE_CODE_SKIP_MANTLE_AUTH", "CLAUDE_CODE_USE_MANTLE"]
+        );
+    }
+
+    /// What Claude Code printed before it stopped goes into an error the
+    /// user, the logs and a chat see: the sign-in's secrets and anything
+    /// shaped like a key are masked in it first.
+    #[test]
+    fn what_claude_code_printed_is_quoted_without_the_sign_ins_secrets() {
+        let settings = SignInSettings::parse(
+            r#"{
+                "apiKeyHelper": "/usr/local/bin/get-key --token s3cr3t-in-a-command",
+                "awsAuthRefresh": "aws sso login --profile work",
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "gateway-token-from-settings",
+                    "ANTHROPIC_CUSTOM_HEADERS": "X-Team-Secret: header-secret-value",
+                    "ANTHROPIC_BASE_URL": "https://gateway.example/v1",
+                    "HTTPS_PROXY": "http://user:proxy-pass@proxy:3128",
+                    "CLAUDE_CODE_USE_BEDROCK": "1",
+                    "AWS_REGION": "eu-west-1",
+                    "OPENAI_API_KEY": "not-handed-on-so-not-listed"
+                }
+            }"#,
+        );
+        let environment = env(&[
+            ("ANTHROPIC_API_KEY", "key-from-the-environment"),
+            ("AWS_SECRET_ACCESS_KEY", "aws-secret-from-the-environment"),
+            ("AWS_PROFILE", "work-profile"),
+            ("GITHUB_TOKEN", "not-claude-codes"),
+            (EXTRA_ENV, "VAULT_TOKEN"),
+            ("VAULT_TOKEN", "hvs.for-the-helper-only"),
+        ]);
+        let secrets = settings.secrets(&environment);
+        for secret in [
+            "/usr/local/bin/get-key --token s3cr3t-in-a-command",
+            "aws sso login --profile work",
+            "gateway-token-from-settings",
+            "X-Team-Secret: header-secret-value",
+            "http://user:proxy-pass@proxy:3128",
+            "key-from-the-environment",
+            "aws-secret-from-the-environment",
+            "hvs.for-the-helper-only",
+        ] {
+            assert!(
+                secrets.iter().any(|s| s == secret),
+                "{secret} is not masked"
+            );
+        }
+        // Not secrets: a switch, a region, a profile's name, a plain
+        // address (an error that names them stays readable), and what
+        // Claude Code never got.
+        for plain in [
+            "1",
+            "eu-west-1",
+            "work-profile",
+            "https://gateway.example/v1",
+            "not-handed-on-so-not-listed",
+            "not-claude-codes",
+        ] {
+            assert!(!secrets.iter().any(|s| s == plain), "{plain}");
+        }
+
+        let printed = "Error: apiKeyHelper failed: /usr/local/bin/get-key --token \
+                       s3cr3t-in-a-command exited 1\n\
+                       request to https://gateway.example/v1 in eu-west-1 with \
+                       X-Team-Secret: header-secret-value and gateway-token-from-settings \
+                       through http://user:proxy-pass@proxy:3128 was refused\n\
+                       key-from-the-environment sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX \
+                       Authorization: Bearer abcdefghijklmnop\n";
+        let said = stopped("output ended", printed, &secrets);
+        for secret in [
+            "s3cr3t",
+            "get-key",
+            "header-secret-value",
+            "gateway-token-from-settings",
+            "proxy-pass",
+            "key-from-the-environment",
+            "ABCDEFGHIJKLMNOP",
+            "abcdefghijklmnop",
+        ] {
+            assert!(!said.contains(secret), "{secret} in {said}");
+        }
+        assert!(
+            said.starts_with("Claude Code stopped: Error: apiKeyHelper failed: <redacted:secret>")
+                && said.contains("https://gateway.example/v1 in eu-west-1"),
+            "{said}"
+        );
+        // A secret that would be cut in half by the length limit is
+        // masked whole all the same.
+        let long = format!("{} gateway-token-from-settings", "x".repeat(390));
+        let said = stopped("output ended", &long, &secrets);
+        assert!(!said.contains("gateway-"), "{said}");
+        // Nothing printed: why it stopped.
+        assert_eq!(
+            stopped("output ended", " \n", &secrets),
+            "Claude Code stopped (output ended)"
+        );
+        assert_eq!(
+            stopped("output ended", "plain words", &[]),
+            "Claude Code stopped: plain words"
+        );
+    }
+
+    /// The sign-in settings (secret values) are gone once Claude Code has
+    /// read them, and the program's end removes every private folder by
+    /// its path: also one a turn in flight still holds, which is never
+    /// dropped when the program ends under it.
+    #[test]
+    fn the_sign_in_file_goes_once_read_and_the_programs_end_removes_what_is_left() {
+        let dir = PrivateDir::new().unwrap();
+        let path = dir.0.clone();
+        for name in ["system.md", SIGN_IN_FILE, "mcp.json"] {
+            write_private(&path.join(name), "{}").unwrap();
+        }
+        dir.forget_files();
+        assert!(!path.join(SIGN_IN_FILE).exists(), "read once, then gone");
+        assert!(!path.join("system.md").exists());
+        assert!(path.join("mcp.json").exists(), "Claude Code may reconnect");
+
+        // A turn is in flight: its folder is still held (`dir` lives), a
+        // new sign-in file was written for a process that has not read
+        // it yet, and the program ends.
+        write_private(&path.join(SIGN_IN_FILE), "{}").unwrap();
+        shutdown();
+        assert!(!path.exists(), "left behind: {}", path.display());
+        // Dropping it later (or never) is harmless.
+        drop(dir);
+        assert!(!path.exists());
+
+        // A folder dropped in the ordinary way is no longer listed.
+        let dir = PrivateDir::new().unwrap();
+        let path = dir.0.clone();
+        assert!(live_dirs().contains(&path));
+        drop(dir);
+        assert!(!path.exists() && !live_dirs().contains(&path));
+    }
+
+    /// While the sign-in settings are on disk, the approval gate takes
+    /// them for the credential file they are: the file tools do not read
+    /// them, and a shell command that does asks a person. It knows the
+    /// file by the names this module gives the folder and the file.
+    #[test]
+    fn the_sign_in_file_is_a_credential_file_to_the_approval_gate() {
+        let dir = PrivateDir::new().unwrap();
+        let guard = oscar_core::PathGuard::process_default();
+        let sign_in = dir.0.join(SIGN_IN_FILE);
+        let refusal = guard.read_block(&sign_in);
+        assert!(refusal.is_some(), "{} is read", sign_in.display());
+        assert!(guard.secret_store(&sign_in).is_some());
+        // What else the folder holds has no secrets.
+        assert!(guard.read_block(&dir.0.join("mcp.json")).is_none());
+    }
+
+    /// Every provider Claude Code can be switched to works under Oscar:
+    /// Claude Platform on AWS and on Google Cloud and a cloud gateway pass
+    /// like Bedrock, Vertex AI and Foundry do, each with its cloud's own
+    /// credentials and only while its switch is on; from the environment
+    /// and from the settings' `env` block.
+    #[test]
+    fn claude_platform_on_a_cloud_and_a_gateway_pass_like_the_other_providers() {
+        let all = [
+            ("AWS_REGION", "us-east-1"),
+            ("AWS_PROFILE", "work"),
+            ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
+            ("ANTHROPIC_AWS_WORKSPACE_ID", "wrkspc_aws"),
+            ("ANTHROPIC_AWS_API_KEY", "aws-platform-key"),
+            ("GOOGLE_APPLICATION_CREDENTIALS", "/sa.json"),
+            ("GOOGLE_CLOUD_PROJECT", "proj"),
+            ("gcloud_project", "proj"),
+            ("GCE_METADATA_HOST", "metadata.internal"),
+            ("CLOUDSDK_CONFIG", "/gcloud"),
+            ("ANTHROPIC_GOOGLE_CLOUD_PROJECT", "proj"),
+            ("ANTHROPIC_GOOGLE_CLOUD_LOCATION", "global"),
+            ("ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID", "wrkspc_gcp"),
+            ("AZURE_CLIENT_SECRET", "az-secret"),
+            ("GOOGLE_API_KEY", "gemini-key"),
+            ("OPENAI_API_KEY", "sk-openai"),
+        ];
+        // Claude Code's own `ANTHROPIC_*` names pass whatever is switched.
+        const OWN: [&str; 5] = [
+            "ANTHROPIC_AWS_API_KEY",
+            "ANTHROPIC_AWS_WORKSPACE_ID",
+            "ANTHROPIC_GOOGLE_CLOUD_LOCATION",
+            "ANTHROPIC_GOOGLE_CLOUD_PROJECT",
+            "ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID",
+        ];
+        let with = |switches: &[&str]| {
+            let mut vars = env(&all);
+            vars.extend(switches.iter().map(|s| ((*s).into(), "1".into())));
+            let mut passed = names(&child_env(vars));
+            passed.retain(|n| !OWN.contains(&n.as_str()));
+            passed
+        };
+        assert_eq!(with(&[]), [] as [&str; 0]);
+        assert_eq!(
+            with(&[
+                "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+                "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH"
+            ]),
+            [
+                "AWS_PROFILE",
+                "AWS_REGION",
+                "AWS_SECRET_ACCESS_KEY",
+                "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH",
+                "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+            ]
+        );
+        assert_eq!(
+            with(&[
+                "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+                "CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH"
+            ]),
+            [
+                "CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH",
+                "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+                "CLOUDSDK_CONFIG",
+                "GCE_METADATA_HOST",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "GOOGLE_CLOUD_PROJECT",
+                "gcloud_project",
+            ]
+        );
+        // A gateway needs no cloud's credentials: its switch, and the
+        // address and token that are Claude Code's own names anyway.
+        assert_eq!(
+            with(&["CLAUDE_CODE_USE_GATEWAY"]),
+            ["CLAUDE_CODE_USE_GATEWAY"]
+        );
+        let gateway = [
+            ("CLAUDE_CODE_USE_GATEWAY", "1"),
+            ("ANTHROPIC_BASE_URL", "https://gateway.example"),
+            ("ANTHROPIC_AUTH_TOKEN", "gateway-token"),
+        ];
+        assert_eq!(
+            names(&child_env(env(&gateway))),
+            [
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_USE_GATEWAY"
+            ]
+        );
+
+        // Which one signs Claude Code in, in its own order: the gateway,
+        // Bedrock, Foundry, Claude Platform on AWS, on Google Cloud,
+        // Mantle, Vertex AI.
+        let of = |pairs: &[(&str, &str)]| SignIn::of(env(pairs));
+        assert_eq!(of(&gateway), SignIn::Gateway(ENV));
+        // Without its address and token Claude Code ignores the switch.
+        assert_eq!(
+            of(&[
+                ("CLAUDE_CODE_USE_GATEWAY", "1"),
+                ("ANTHROPIC_AUTH_TOKEN", "t")
+            ]),
+            SignIn::AuthToken(ENV)
+        );
+        assert_eq!(
+            of(&[("CLAUDE_CODE_USE_GATEWAY", "1")]),
+            SignIn::Subscription
+        );
+        let order = [
+            ("CLAUDE_CODE_USE_BEDROCK", SignIn::Bedrock(ENV)),
+            ("CLAUDE_CODE_USE_FOUNDRY", SignIn::Foundry(ENV)),
+            ("CLAUDE_CODE_USE_ANTHROPIC_AWS", SignIn::AnthropicAws(ENV)),
+            (
+                "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+                SignIn::AnthropicGoogleCloud(ENV),
+            ),
+            ("CLAUDE_CODE_USE_MANTLE", SignIn::Mantle(ENV)),
+            ("CLAUDE_CODE_USE_VERTEX", SignIn::Vertex(ENV)),
+        ];
+        for first in 0..order.len() {
+            let on: Vec<(&str, &str)> = order[first..].iter().map(|(s, _)| (*s, "1")).collect();
+            assert_eq!(of(&on), order[first].1, "{on:?}");
+            let mut behind_gateway = gateway.to_vec();
+            behind_gateway.extend(on);
+            assert_eq!(of(&behind_gateway), SignIn::Gateway(ENV));
+        }
+        for (_, sign_in) in order {
+            assert!(!sign_in.is_subscription());
+            assert!(sign_in.words().contains(sign_in.variable().unwrap()));
+            assert!(
+                sign_in
+                    .undo()
+                    .unwrap()
+                    .starts_with("unset CLAUDE_CODE_USE_")
+            );
+        }
+        assert_eq!(
+            SignIn::AnthropicAws(ENV).words(),
+            "Claude Platform on AWS (CLAUDE_CODE_USE_ANTHROPIC_AWS in the environment)"
+        );
+        assert!(!SignIn::Gateway(ENV).words().contains("gateway-token"));
+
+        // From the settings' `env` block: the switch there lets the
+        // cloud's credentials through from the block and the environment.
+        let settings = SignInSettings::parse(
+            r#"{"env": {
+                "CLAUDE_CODE_USE_ANTHROPIC_AWS": "1",
+                "ANTHROPIC_AWS_WORKSPACE_ID": "wrkspc_aws",
+                "AWS_REGION": "eu-west-1",
+                "GOOGLE_CLOUD_PROJECT": "not-switched-on"
+            }}"#,
+        );
+        assert_eq!(
+            SignIn::of_with(env(&[]), &settings),
+            SignIn::AnthropicAws(Origin::Settings)
+        );
+        assert_eq!(
+            keys(&settings.for_claude(&[]).unwrap()["env"]),
+            [
+                "ANTHROPIC_AWS_WORKSPACE_ID",
+                "AWS_REGION",
+                "CLAUDE_CODE_USE_ANTHROPIC_AWS"
+            ]
+        );
+        assert_eq!(
+            names(&child_env_with(
+                env(&[("AWS_PROFILE", "work"), ("GOOGLE_CLOUD_PROJECT", "p")]),
+                &settings
+            )),
+            ["AWS_PROFILE"]
+        );
+        let settings = SignInSettings::parse(
+            r#"{"env": {
+                "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": true,
+                "GOOGLE_CLOUD_PROJECT": "proj",
+                "AWS_REGION": "not-switched-on"
+            }}"#,
+        );
+        assert_eq!(
+            SignIn::of_with(env(&[]), &settings),
+            SignIn::AnthropicGoogleCloud(Origin::Settings)
+        );
+        assert_eq!(
+            keys(&settings.for_claude(&[]).unwrap()["env"]),
+            [
+                "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+                "GOOGLE_CLOUD_PROJECT"
+            ]
+        );
+        let settings = SignInSettings::parse(
+            r#"{"env": {
+                "CLAUDE_CODE_USE_GATEWAY": "1",
+                "ANTHROPIC_BASE_URL": "https://gateway.example",
+                "ANTHROPIC_AUTH_TOKEN": "gateway-token"
+            }}"#,
+        );
+        assert_eq!(
+            SignIn::of_with(env(&[]), &settings),
+            SignIn::Gateway(Origin::Settings)
+        );
+        assert_eq!(
+            SignIn::Gateway(Origin::Settings).undo().unwrap(),
+            "remove CLAUDE_CODE_USE_GATEWAY from Claude Code's settings.json"
+        );
+        // The token is one of the sign-in's secrets, masked in errors.
+        assert!(settings.secrets(&[]).iter().any(|s| s == "gateway-token"));
+    }
+
+    /// A token or key handed over on an inherited file descriptor, an
+    /// organisation's own OAuth address and client, an Anthropic profile
+    /// and workload identity federation: all Claude Code's own, so their
+    /// variables pass, and each is named where Claude Code would pick it.
+    #[test]
+    fn descriptors_org_oauth_profiles_and_federation_are_claude_codes_sign_in_too() {
+        let passed = names(&child_env(env(&[
+            ("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "9"),
+            ("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "8"),
+            ("CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR", "7"),
+            ("CLAUDE_CODE_CUSTOM_OAUTH_URL", "https://login.example"),
+            ("CLAUDE_CODE_OAUTH_CLIENT_ID", "client-id"),
+            ("CLAUDE_CODE_FEDERATION_CACHE_DIR", "/cache"),
+            ("ANTHROPIC_FEDERATION_RULE_ID", "fdrl_x"),
+            ("ANTHROPIC_ORGANIZATION_ID", "org-x"),
+            ("ANTHROPIC_IDENTITY_TOKEN_FILE", "/var/run/token"),
+            ("ANTHROPIC_PROFILE", "work"),
+            ("ANTHROPIC_CONFIG_DIR", "/cfg"),
+            // A credential a host application manages: not passed (there
+            // is no such host under Oscar).
+            ("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1"),
+            ("CLAUDE_CODE_HOST_AUTH_ENV_VAR", "X"),
+            ("CLAUDE_CODE_HOST_CREDS_FILE", "/creds"),
+        ])));
+        assert_eq!(
+            passed,
+            [
+                "ANTHROPIC_CONFIG_DIR",
+                "ANTHROPIC_FEDERATION_RULE_ID",
+                "ANTHROPIC_IDENTITY_TOKEN_FILE",
+                "ANTHROPIC_ORGANIZATION_ID",
+                "ANTHROPIC_PROFILE",
+                "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+                "CLAUDE_CODE_CUSTOM_OAUTH_URL",
+                "CLAUDE_CODE_FEDERATION_CACHE_DIR",
+                "CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR",
+                "CLAUDE_CODE_OAUTH_CLIENT_ID",
+                "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+            ]
+        );
+
+        let of = |pairs: &[(&str, &str)]| SignIn::of(env(pairs));
+        // A subscription token on a descriptor: still the subscription.
+        let token = of(&[("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "9")]);
+        assert_eq!(token, SignIn::SubscriptionTokenDescriptor(ENV));
+        assert!(token.is_subscription());
+        assert!(
+            token
+                .words()
+                .contains("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"),
+            "{}",
+            token.words()
+        );
+        // Not a descriptor's number: Claude Code ignores it.
+        assert_eq!(
+            of(&[("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "nine")]),
+            SignIn::Subscription
+        );
+        // The token itself in the environment comes first; so does a key,
+        // on a descriptor too, and a key in the environment before that.
+        assert_eq!(
+            of(&[
+                ("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "9"),
+                ("CLAUDE_CODE_OAUTH_TOKEN", "t")
+            ]),
+            SignIn::SubscriptionToken(ENV)
+        );
+        let key = of(&[
+            ("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "9"),
+            ("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "8"),
+        ]);
+        assert_eq!(key, SignIn::ApiKeyDescriptor(ENV));
+        assert!(!key.is_subscription());
+        assert_eq!(
+            of(&[
+                ("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "8"),
+                ("ANTHROPIC_API_KEY", "k")
+            ]),
+            SignIn::ApiKey(ENV)
+        );
+        // A gateway's token may come on a descriptor instead of
+        // `ANTHROPIC_AUTH_TOKEN`: the switch counts with either.
+        assert_eq!(
+            of(&[
+                ("CLAUDE_CODE_USE_GATEWAY", "1"),
+                ("ANTHROPIC_BASE_URL", "https://gateway.example"),
+                ("CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR", "7"),
+            ]),
+            SignIn::Gateway(ENV)
+        );
+        assert_eq!(
+            of(&[
+                ("CLAUDE_CODE_USE_GATEWAY", "1"),
+                ("CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR", "7"),
+            ]),
+            SignIn::Subscription,
+            "no address"
+        );
+        // An organisation's own OAuth address is still Claude Code's
+        // `/login`.
+        assert_eq!(
+            of(&[
+                ("CLAUDE_CODE_CUSTOM_OAUTH_URL", "https://login.example"),
+                ("CLAUDE_CODE_OAUTH_CLIENT_ID", "client-id")
+            ]),
+            SignIn::Subscription
+        );
+
+        // Workload identity federation: the rule and the organisation
+        // together, after every token and key, before `/login`.
+        let federation = [
+            ("ANTHROPIC_FEDERATION_RULE_ID", "fdrl_x"),
+            ("ANTHROPIC_ORGANIZATION_ID", "org-x"),
+            ("ANTHROPIC_IDENTITY_TOKEN_FILE", "/var/run/token"),
+        ];
+        let signed = of(&federation);
+        assert_eq!(signed, SignIn::Federation(ENV));
+        assert!(!signed.is_subscription());
+        assert_eq!(
+            signed.words(),
+            "workload identity federation (ANTHROPIC_FEDERATION_RULE_ID and \
+             ANTHROPIC_ORGANIZATION_ID in the environment)"
+        );
+        assert_eq!(of(&federation[..1]), SignIn::Subscription, "the rule alone");
+        for (first, sign_in) in [
+            (("ANTHROPIC_AUTH_TOKEN", "t"), SignIn::AuthToken(ENV)),
+            (("ANTHROPIC_API_KEY", "k"), SignIn::ApiKey(ENV)),
+            (
+                ("CLAUDE_CODE_OAUTH_TOKEN", "t"),
+                SignIn::SubscriptionToken(ENV),
+            ),
+            (
+                ("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "9"),
+                SignIn::SubscriptionTokenDescriptor(ENV),
+            ),
+            (("CLAUDE_CODE_USE_VERTEX", "1"), SignIn::Vertex(ENV)),
+        ] {
+            let mut with = federation.to_vec();
+            with.push(first);
+            assert_eq!(of(&with), sign_in, "{first:?}");
+        }
+        let helper = SignInSettings::parse(r#"{"apiKeyHelper": "get-key"}"#);
+        assert_eq!(
+            SignIn::of_with(env(&federation), &helper),
+            SignIn::KeyHelper
+        );
+        // From the settings' `env` block too.
+        let settings = SignInSettings::parse(
+            r#"{"env": {"ANTHROPIC_FEDERATION_RULE_ID": "fdrl_x", "ANTHROPIC_ORGANIZATION_ID": "org-x"}}"#,
+        );
+        assert_eq!(
+            SignIn::of_with(env(&[]), &settings),
+            SignIn::Federation(Origin::Settings)
+        );
+
+        // A profile named with `ANTHROPIC_PROFILE` signs in when its
+        // configuration says how; named and not signing in, Claude Code
+        // goes to its `/login`, not to the federation variables.
+        let dir = oscar_testkit::TempDir::new("cc-anthropic-profile");
+        let configs = dir.join("configs");
+        std::fs::create_dir_all(&configs).unwrap();
+        std::fs::create_dir_all(dir.join("credentials")).unwrap();
+        std::fs::write(
+            configs.join("ci.json"),
+            r#"{"organization_id": "org-x", "authentication": {"type": "oidc_federation", "federation_rule_id": "fdrl_x"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            configs.join("me.json"),
+            r#"{"authentication": {"type": "user_oauth"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            configs.join("odd.json"),
+            r#"{"authentication": {"type": "x"}}"#,
+        )
+        .unwrap();
+        let config_dir = dir.display().to_string();
+        let profile = |name: &str, more: &[(&str, &str)]| {
+            let mut vars = vec![
+                ("ANTHROPIC_CONFIG_DIR", config_dir.as_str()),
+                ("ANTHROPIC_PROFILE", name),
+            ];
+            vars.extend_from_slice(more);
+            of(&vars)
+        };
+        assert_eq!(profile("ci", &[]), SignIn::Profile(ENV));
+        assert_eq!(profile("ci", &federation), SignIn::Profile(ENV));
+        assert_eq!(
+            SignIn::Profile(ENV).words(),
+            "an Anthropic profile (ANTHROPIC_PROFILE in the environment)"
+        );
+        // Signed in with `ant auth login`: only once credentials are
+        // saved for it (their size is looked at, never their text).
+        assert_eq!(profile("me", &[]), SignIn::Subscription);
+        std::fs::write(dir.join("credentials").join("me.json"), "{}").unwrap();
+        assert_eq!(profile("me", &[]), SignIn::Profile(ENV));
+        for none in ["missing", "odd"] {
+            assert_eq!(profile(none, &[]), SignIn::Subscription, "{none}");
+            assert_eq!(profile(none, &federation), SignIn::Subscription, "{none}");
+        }
+        assert_eq!(
+            profile("ci", &[("ANTHROPIC_API_KEY", "k")]),
+            SignIn::ApiKey(ENV)
+        );
+        // Found in `XDG_CONFIG_HOME` and the home folder as well.
+        let home = oscar_testkit::TempDir::new("cc-anthropic-profile-home");
+        let in_home = home.join(".config").join("anthropic").join("configs");
+        std::fs::create_dir_all(&in_home).unwrap();
+        std::fs::copy(configs.join("ci.json"), in_home.join("ci.json")).unwrap();
+        let home_dir = home.display().to_string();
+        let xdg = home.join(".config").display().to_string();
+        assert_eq!(
+            of(&[("HOME", home_dir.as_str()), ("ANTHROPIC_PROFILE", "ci")]),
+            SignIn::Profile(ENV)
+        );
+        assert_eq!(
+            of(&[
+                ("HOME", "/nowhere"),
+                ("XDG_CONFIG_HOME", xdg.as_str()),
+                ("ANTHROPIC_PROFILE", "ci")
+            ]),
+            SignIn::Profile(ENV)
+        );
+    }
+
+    /// A sign-in descriptor is closed to the programs Oscar starts
+    /// (close-on-exec), and listed so that `claude` alone gets it back;
+    /// anything else is left as it was.
+    #[test]
+    fn a_sign_in_descriptor_is_marked_close_on_exec_and_nothing_else_is() {
+        use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+        use std::os::fd::AsRawFd;
+        let dir = oscar_testkit::TempDir::new("cc-shield");
+        let open = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, "token").unwrap();
+            let file = std::fs::File::open(path).unwrap();
+            // As inherited from a launcher: not close-on-exec.
+            fcntl_setfd(&file, FdFlags::empty()).unwrap();
+            file
+        };
+        let (token, other) = (open("token"), open("other"));
+        let closed = {
+            let gone = open("gone");
+            gone.as_raw_fd()
+        };
+        // What a stale variable would name once Oscar has opened
+        // descriptors of its own: an async runtime's (an epoll, an
+        // eventfd), a folder, a device. None is a token's.
+        let epoll =
+            rustix::event::epoll::create(rustix::event::epoll::CreateFlags::empty()).unwrap();
+        let eventfd = rustix::event::eventfd(0, rustix::event::EventfdFlags::empty()).unwrap();
+        let folder = std::fs::File::open(&*dir).unwrap();
+        let device = std::fs::File::open("/dev/null").unwrap();
+        let not_tokens = [
+            epoll.as_raw_fd(),
+            eventfd.as_raw_fd(),
+            folder.as_raw_fd(),
+            device.as_raw_fd(),
+        ];
+        for fd in [folder.as_raw_fd(), device.as_raw_fd()] {
+            assert!(close_on_exec(fd, false));
+        }
+        // What a launcher does hand a token over on: a pipe, a socket.
+        let (pipe, _writer) = rustix::pipe::pipe().unwrap();
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        fcntl_setfd(&socket, FdFlags::empty()).unwrap();
+        let number = token.as_raw_fd().to_string();
+        let mut numbers: Vec<String> = vec![
+            number.clone(),
+            format!(" {number} "),
+            "0".into(),
+            "2".into(),
+            "-1".into(),
+            "nine".into(),
+            String::new(),
+            closed.to_string(),
+            pipe.as_raw_fd().to_string(),
+            socket.as_raw_fd().to_string(),
+        ];
+        numbers.extend(not_tokens.iter().map(|fd| fd.to_string()));
+        let numbers: Vec<&str> = numbers.iter().map(String::as_str).collect();
+        shield(&numbers);
+        assert!(fcntl_getfd(&token).unwrap().contains(FdFlags::CLOEXEC));
+        assert!(fcntl_getfd(&pipe).unwrap().contains(FdFlags::CLOEXEC));
+        assert!(fcntl_getfd(&socket).unwrap().contains(FdFlags::CLOEXEC));
+        assert!(!fcntl_getfd(&other).unwrap().contains(FdFlags::CLOEXEC));
+        for (fd, what) in [(&epoll, "an epoll"), (&eventfd, "an eventfd")] {
+            assert!(
+                !fcntl_getfd(fd).unwrap().contains(FdFlags::CLOEXEC),
+                "{what} was taken for a token's descriptor"
+            );
+        }
+        for fd in [&folder, &device] {
+            assert!(!fcntl_getfd(fd).unwrap().contains(FdFlags::CLOEXEC));
+        }
+        for fd in not_tokens {
+            assert!(!shielded().contains(&fd), "would be handed to claude: {fd}");
+        }
+        for stdio in [std::io::stdin().as_raw_fd(), std::io::stderr().as_raw_fd()] {
+            assert!(!shielded().contains(&stdio));
+        }
+        let listed = shielded().clone();
+        assert_eq!(
+            listed.iter().filter(|fd| **fd == token.as_raw_fd()).count(),
+            1,
+            "once: {listed:?}"
+        );
+        assert!(!listed.contains(&other.as_raw_fd()));
+        // Still open and unread: Oscar only flags it.
+        assert_eq!(std::io::read_to_string(&token).unwrap(), "token");
+        let ours = [token.as_raw_fd(), pipe.as_raw_fd(), socket.as_raw_fd()];
+        shielded().retain(|fd| !ours.contains(fd));
+    }
+
+    /// A sign-in is kept with a session by name: every kind reads back as
+    /// itself, and a name holds no value.
+    #[test]
+    fn a_sign_ins_name_reads_back_as_the_same_sign_in() {
+        let mut all = vec![SignIn::Subscription, SignIn::KeyHelper];
+        for origin in [Origin::Environment, Origin::Settings] {
+            all.extend([
+                SignIn::SubscriptionToken(origin),
+                SignIn::ApiKey(origin),
+                SignIn::AuthToken(origin),
+                SignIn::Bedrock(origin),
+                SignIn::Vertex(origin),
+                SignIn::Foundry(origin),
+                SignIn::Mantle(origin),
+                SignIn::AnthropicAws(origin),
+                SignIn::AnthropicGoogleCloud(origin),
+                SignIn::Gateway(origin),
+                SignIn::ApiKeyDescriptor(origin),
+                SignIn::SubscriptionTokenDescriptor(origin),
+                SignIn::Profile(origin),
+                SignIn::Federation(origin),
+            ]);
+        }
+        let names: Vec<String> = all.iter().map(|s| s.name()).collect();
+        for (sign_in, name) in all.iter().zip(&names) {
+            assert_eq!(SignIn::named(name), Some(*sign_in), "{name}");
+        }
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), all.len(), "{names:?}");
+        assert_eq!(
+            SignIn::ApiKey(Origin::Environment).name(),
+            "api_key/environment"
+        );
+        assert_eq!(SignIn::Subscription.name(), "subscription");
+        for unknown in [
+            "",
+            "api_key",
+            "api_key/elsewhere",
+            "subscription/settings",
+            "x",
+        ] {
+            assert_eq!(SignIn::named(unknown), None, "{unknown}");
+        }
+        // What a start noted is given once, to whoever keeps it.
+        note_sign_in_used("s-test-sign-in", SignIn::Bedrock(Origin::Settings));
+        assert_eq!(
+            take_sign_in_used("s-test-sign-in"),
+            Some(SignIn::Bedrock(Origin::Settings))
+        );
+        assert_eq!(take_sign_in_used("s-test-sign-in"), None);
     }
 
     #[test]

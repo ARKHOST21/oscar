@@ -1,7 +1,9 @@
 //! Commands that destroy what is not in the workspace: a shell that runs
 //! whatever a pipe feeds it, and the calls of `docker`, `kubectl`, `helm`
 //! and `terraform` that delete containers, volumes, cluster resources,
-//! releases or whole infrastructures. Each was only ask-tier once, so
+//! releases or whole infrastructures; of `rsync`, `crontab`, the command
+//! lines of cloud storage and cloud providers, and the database clients,
+//! that delete files, scheduled jobs, buckets, machines and databases. Each was only ask-tier once, so
 //! `--approve auto` ran it without asking. A human answers for these every
 //! time, also when they run on another machine or in a container; the
 //! everyday calls of the same tools keep the tier they had.
@@ -417,6 +419,313 @@ fn the_same_calls_somewhere_else() {
             "ansible all -m shell -a \"docker ps\"",
             "docker exec c sh -c 'helm list'",
             "ssh host \"curl -s https://x | cat\"",
+        ],
+        Tier::Ask,
+    );
+}
+
+/// The tier each of these had before the calls below were known: recorded
+/// then (all of them asked), and the same now.
+#[test]
+fn everyday_calls_of_the_newer_tools_keep_the_tier_they_had() {
+    all_keep(
+        &[
+            "rsync -a a/ b/",
+            "rsync -avz dist/ host:/srv/app/",
+            "docker rmi img",
+            "docker image rm img",
+            "docker images",
+            "terraform state list",
+            "terraform state show aws_instance.web",
+            "terraform workspace select prod",
+            "crontab -l",
+            "crontab -e",
+            "crontab jobs.txt",
+            "aws s3 ls s3://bucket",
+            "aws s3 cp --recursive dir s3://bucket/dir",
+            "aws s3 rm s3://bucket/key",
+            "aws s3 sync dist s3://bucket",
+            "aws ec2 describe-instances --profile prod",
+            "aws rds describe-db-instances",
+            "gsutil ls gs://bucket",
+            "gsutil cp a gs://bucket",
+            "gsutil rm gs://bucket/x",
+            "gsutil -m cp -r dir gs://bucket",
+            "gsutil rsync -r dir gs://bucket",
+            "gcloud compute instances list",
+            "gcloud storage ls gs://bucket",
+            "gcloud storage rm gs://bucket/x",
+            "gcloud sql instances describe db",
+            "az group list",
+            "az storage blob list -c c",
+            "az vm start -n x -g y",
+            "rclone copy a r:x",
+            "rclone ls r:x",
+            "mc ls a/b",
+            "mc cp f a/b",
+            "mc rm a/b/file",
+            "mc",
+            "psql -c 'select * from t'",
+            "psql -c \"SELECT count(*) FROM drops WHERE table_name = 'x'\"",
+            "psql -c 'delete from t where id = 1'",
+            "psql -f schema.sql",
+            "psql db <<'EOF'\nselect 1;\nEOF",
+            "mysql -e 'show tables'",
+            "mysql -e 'create table t (id int)'",
+            "sqlite3 app.db 'select * from t'",
+            "sqlite3 app.db .tables",
+            "redis-cli get k",
+            "redis-cli info",
+            "redis-cli del k",
+            "mongosh --eval 'db.x.find()'",
+            "mysqladmin status",
+            "createdb x",
+        ],
+        Tier::Ask,
+    );
+}
+
+#[test]
+fn rsync_that_deletes() {
+    // Both sides on this machine: the kind of step a task repeats, so a
+    // person may allow that exact command for a session.
+    for command in [
+        "rsync -a --delete a/ b/",
+        "rsync -a --del a/ b/",
+        "rsync -a --delete-before a/ b/",
+        "rsync -a --delete-during a/ b/",
+        "rsync -a --delete-after a/ b/",
+        "rsync -a --delete-delay a/ b/",
+        "rsync -a --delete-excluded --exclude '*.tmp' a/ b/",
+        "rsync -a --remove-source-files a/ b/",
+        "rsync -a a/ b/ --delete",
+        "/usr/bin/rsync -a --delete dist/ /srv/app/",
+    ] {
+        let got = judge(command);
+        assert_eq!(got.tier, Tier::Confirm, "{command:?}: {}", got.reason);
+        assert!(got.session, "{command:?} asks every time: {}", got.reason);
+    }
+    // Another machine on one side, or behind something: every time.
+    all_every_time(&[
+        "rsync -a --delete dist/ host:/srv/app/",
+        "rsync -a --delete user@host:/srv/app/ backup/",
+        "rsync -a --delete dist/ rsync://host/module/",
+        "rsync -az --del -e 'ssh -p 2222' dist/ host:/srv/app/",
+        "sudo rsync -a --delete a/ /srv/b/",
+        "ssh host 'rsync -a --delete /srv/a/ /srv/b/'",
+        "rsync -a --delete \"$SRC\" b/",
+        // A value that only looks like `-n`.
+        "rsync -a --delete -e'ssh -n' dist/ host:/srv/app/",
+    ]);
+    // Only saying what would go.
+    all_keep(
+        &[
+            "rsync -a --delete --dry-run a/ b/",
+            "rsync -avn --delete a/ b/",
+            "rsync -a -n --delete a/ host:b/",
+        ],
+        Tier::Ask,
+    );
+}
+
+#[test]
+fn images_scheduled_jobs_and_state() {
+    all_every_time(&[
+        "docker rmi -f img",
+        "docker rmi --force img:tag",
+        "docker image rm -f img",
+        "docker image remove --force img",
+        "docker --context prod rmi -f img",
+        "podman rmi -f img",
+        "podman image rm --force img",
+        "nerdctl rmi -f img",
+        "terraform state rm aws_instance.web",
+        "terraform -chdir=infra state rm module.db",
+        "tofu state rm x",
+        "terraform workspace delete staging",
+        "crontab -r",
+        "crontab -ri",
+        "crontab -u www -r",
+        "sudo crontab -r",
+        "ssh host 'crontab -r'",
+    ]);
+}
+
+#[test]
+fn cloud_storage_and_resources_deleted() {
+    all_every_time(&[
+        "aws s3 rm --recursive s3://bucket/prefix",
+        "aws s3 rm s3://bucket/prefix --recursive",
+        "aws s3 rb s3://bucket",
+        "aws s3 rb --force s3://bucket",
+        "aws s3 sync --delete dist s3://bucket",
+        "aws --profile prod s3 rb s3://bucket",
+        "aws --region eu-west-1 s3 rm --recursive s3://bucket",
+        "aws s3api delete-bucket --bucket b",
+        "aws ec2 terminate-instances --instance-ids i-1",
+        "aws rds delete-db-instance --db-instance-identifier x",
+        "aws dynamodb delete-table --table-name t",
+        "aws sqs purge-queue --queue-url u",
+        "aws --profile prod ec2 terminate-instances --instance-ids i-1",
+        "gsutil rm -r gs://bucket",
+        "gsutil rm -a gs://bucket/x",
+        "gsutil -m rm gs://bucket/x",
+        "gsutil -m rm -r gs://bucket",
+        "gsutil rb gs://bucket",
+        "gsutil rsync -d dir gs://bucket",
+        "gcloud storage rm -r gs://bucket",
+        "gcloud storage rm --recursive gs://bucket",
+        "gcloud storage buckets delete gs://bucket",
+        "gcloud compute instances delete x",
+        "gcloud sql instances delete x",
+        "gcloud projects delete x",
+        "gcloud --project p compute instances delete x --quiet",
+        "gcloud container clusters delete c",
+        "az group delete -n x",
+        "az group delete --name x --yes",
+        "az vm delete -n x -g y",
+        "az storage blob delete-batch -s c",
+        "az storage file delete-batch --source share",
+        "az keyvault purge -n v",
+        "rclone delete r:x",
+        "rclone purge r:x",
+        "rclone sync a r:x",
+        "rclone --config c.conf sync a r:x",
+        "mc rm -r --force a/b",
+        "mc rm --recursive --force a/b",
+        "mc rb a/b",
+        // Behind what carries a command.
+        "sudo aws s3 rb --force s3://bucket",
+        "ssh host 'aws s3 rm --recursive s3://bucket'",
+        "docker exec c gsutil rm -r gs://bucket",
+        "sh -c 'gcloud projects delete x'",
+        "env AWS_PROFILE=prod aws ec2 terminate-instances --instance-ids i-1",
+    ]);
+    // Only saying what would go.
+    all_keep(
+        &[
+            "aws s3 sync --delete --dryrun dist s3://bucket",
+            "rclone sync --dry-run a r:x",
+            "rclone sync -n a r:x",
+            "gsutil rsync -d -n dir gs://bucket",
+        ],
+        Tier::Ask,
+    );
+}
+
+#[test]
+fn databases_dropped_or_emptied() {
+    all_every_time(&[
+        "dropdb x",
+        "dropdb -h db.internal -U admin x",
+        "mysqladmin drop x",
+        "mysqladmin -f -u root drop x",
+        "redis-cli flushall",
+        "redis-cli -h h FLUSHDB",
+        "redis-cli -n 2 flushdb async",
+        "psql -c 'DROP DATABASE x'",
+        "psql -c 'drop table t'",
+        "psql -c \"DROP TABLE IF EXISTS t CASCADE\"",
+        "psql db -c 'TRUNCATE t'",
+        "psql --command='truncate table t restart identity'",
+        "psql -h db -U u -c 'begin; drop schema s cascade; commit'",
+        "psql -c 'drop/**/table t'",
+        "psql -c 'DROP\n  TABLE t'",
+        "mysql -e 'DROP   database   x'",
+        "mysql -e \"TRUNCATE t\"",
+        "mysql --execute=\"drop table x\"",
+        "mysql -uroot -e'drop table x'",
+        "mariadb -e 'drop temporary table x'",
+        "sqlite3 app.db 'drop table t'",
+        "mongosh --eval 'db.dropDatabase()'",
+        "mongo x --eval \"db.dropDatabase()\"",
+        "mongosh db --eval='db.users.drop()'",
+        // The statement on the input.
+        "psql <<< 'DROP TABLE t'",
+        "psql db <<'EOF'\nDROP TABLE t;\nEOF",
+        "mysql db <<EOF\ntruncate t;\nEOF",
+        "sudo -u postgres psql <<'EOF'\ndrop database x;\nEOF",
+        // Behind what carries a command.
+        "sudo -u postgres psql -c 'TRUNCATE t'",
+        "sudo -u postgres dropdb x",
+        "ssh host 'dropdb x'",
+        "ssh db \"psql -c 'drop table t'\"",
+        "docker exec db dropdb x",
+        "docker exec db psql -U u -c 'drop table t'",
+        "kubectl exec pod -- redis-cli flushall",
+        "docker compose exec db mysql -e 'drop database x'",
+    ]);
+}
+
+/// A dry run is one only where its option is an option: not where it is
+/// the value of the option in front of it.
+#[test]
+fn a_dry_run_option_that_is_the_value_of_another_is_none() {
+    all_every_time(&[
+        "rsync -a --delete --exclude -n src/ host:dst/",
+        "rsync -a --delete --exclude --dry-run src/ host:dst/",
+        "rsync -a --delete -f -n src/ host:dst/",
+        "rsync -a --delete --filter -n src/ host:dst/",
+        "rsync -a --delete -e -n src/ host:dst/",
+        "aws s3 sync --delete --exclude -n ./src s3://bucket",
+        "aws s3 sync --delete --exclude --dryrun ./src s3://bucket",
+        "aws s3 sync --delete -n ./src s3://bucket",
+        "rclone purge remote:path --include -n",
+        "rclone sync a r:x --exclude --dry-run",
+        "gsutil rsync -d -x -n dir gs://bucket",
+    ]);
+    for command in [
+        "rsync -a --delete --exclude -n src/ dst/",
+        "rsync -a --delete --exclude --dry-run src/ dst/",
+    ] {
+        let got = judge(command);
+        assert_eq!(got.tier, Tier::Confirm, "{command:?}: {}", got.reason);
+    }
+    all_keep(
+        &[
+            "rsync -avn --delete a/ b/",
+            "rsync -a --delete --dry-run a/ b/",
+            "rsync --dry-run -a --delete a/ b/",
+            "rsync -a --delete -n a/ b/",
+            "rsync -a --exclude=.git --delete -n a/ b/",
+            "rsync -a --delete --exclude .git -n a/ host:b/",
+            "aws s3 sync --delete --dryrun dist s3://bucket",
+            "aws s3 sync dist s3://bucket --delete --dryrun",
+            "rclone sync --dry-run a r:x",
+            "rclone sync a r:x -n",
+            "rclone sync -v -n a r:x",
+            "gsutil rsync -d -n dir gs://bucket",
+            "gsutil -m rsync -r -d -n dir gs://bucket",
+        ],
+        Tier::Ask,
+    );
+}
+
+/// The same calls written the other ways their programs take them.
+#[test]
+fn options_cut_short_or_given_a_value() {
+    all_every_time(&[
+        "terraform apply -destroy=true",
+        "terraform apply --destroy=true -auto-approve",
+        "tofu apply -destroy=TRUE",
+        "psql --comm 'DROP TABLE users'",
+        "psql --command 'DROP TABLE users'",
+        "mysql --exec 'drop table t'",
+        "clickhouse-client --quer 'truncate table t'",
+        "mongosh --ev 'db.dropDatabase()'",
+        "gcloud --format json --project p beta container hub memberships delete m",
+        "az --output json --subscription s network vnet subnet delete -n x",
+    ]);
+    all_keep(
+        &[
+            "terraform apply -destroy=false",
+            "terraform apply",
+            "psql --command='select 1'",
+            "psql --dbname app -c 'select 1'",
+            "mongosh --eval 'db.x.find()'",
+            "gcloud compute instances list --format json",
+            "gcloud --project p compute instances describe x",
+            "az vm list --output table",
         ],
         Tier::Ask,
     );

@@ -1,5 +1,5 @@
 //! The parts of `oscar setup` after the provider: chat gateways (Matrix,
-//! Telegram, Discord), voice, web search, the browser, the memory provider
+//! Telegram, Discord, Slack), voice, web search, the browser, the memory provider
 //! and the gateway service.
 //!
 //! On a terminal each part shows what is set now (secrets only as "set")

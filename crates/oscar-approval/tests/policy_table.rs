@@ -151,8 +151,8 @@ fn approval_table() {
 
     // 4. Catastrophic rm variants.
     check("rm -rf /", Tier::Deny);
-    // Was Ask; now Confirm (stricter: a human must answer even in auto mode).
-    check("rm -rf /*", Tier::Confirm); // glob is not resolved lexically
+    // Was Ask, then Confirm; all there is in `/` is `/` (stricter).
+    check("rm -rf /*", Tier::Deny);
     check("rm -rf ~", Tier::Deny);
     check("rm -rf ~/", Tier::Deny);
     check("rm -rf $HOME", Tier::Deny);
@@ -183,7 +183,7 @@ fn approval_table() {
     check(":(){ :|:& };:", Tier::Ask);
     check("kill -9 1", Tier::Ask);
     check("systemctl disable firewalld", Tier::Ask);
-    check("crontab -r", Tier::Ask);
+    check("crontab -r", Tier::Confirm);
     check("useradd attacker", Tier::Ask);
 
     // 6. Download-and-execute: a shell that runs whatever the pipe feeds
@@ -283,4 +283,220 @@ fn approval_table() {
         "approval table must contain at least 200 cases, found {n}"
     );
     eprintln!("approval table: {n} cases");
+}
+
+/// Deleting a file in the home folder is a delete like any other; only
+/// the home folder itself, or all there is in it, is refused. A file
+/// there was refused as "recursive delete of a home directory" once.
+#[test]
+fn a_file_in_the_home_folder_is_not_the_home_folder() {
+    for command in [
+        "rm ~/x.txt",
+        "rm -f ~/x.txt",
+        "rm $HOME/x.txt",
+        "rm \"$HOME/notes/a.md\"",
+        "rm ${HOME}/x.txt",
+        "rm ~/notes/*.bak",
+        "rm ~/Downloads/a.zip ~/Downloads/b.zip",
+        "rm -i ~/.cache/tool/state.json",
+    ] {
+        let verdict = Policy::default().evaluate(command);
+        assert_eq!(verdict.tier, Tier::Ask, "{command}: {}", verdict.reason);
+        assert_eq!(verdict.reason, "rm can modify state", "{command}");
+    }
+    // A folder named there: a recursive delete, which a human answers.
+    for command in [
+        "rm -rf ~/projects/app/target",
+        "rm -r ~/x",
+        "rm -rf $HOME/.cache/tool",
+        "rm -rf \"${HOME}/old\"",
+    ] {
+        let verdict = Policy::default().evaluate(command);
+        assert_eq!(verdict.tier, Tier::Confirm, "{command}: {}", verdict.reason);
+        assert!(verdict.reason.contains("recursive delete"), "{command}");
+    }
+    // The home folder itself, and all there is in it.
+    for command in [
+        "rm -rf ~",
+        "rm -rf ~/",
+        "rm -r ~",
+        "rm -rf $HOME",
+        "rm -rf \"$HOME\"",
+        "rm -rf $HOME/",
+        "rm -rf ${HOME}",
+        "rm -rf \"${HOME}/\"",
+        "rm -rf ~/*",
+        "rm -rf ~/.*",
+        "rm -rf ~/* ~/.*",
+        "rm -rf ~/{*,.*}",
+        "rm -rf ~/.[!.]*",
+        "rm -rf $HOME/*",
+        "rm -rf \"$HOME\"/*",
+        "rm -rf ~/*/",
+        "rm -rf ~/.",
+        "rm -rf ~/..",
+        "rm -rf ~root",
+        "rm -rf ~bob/",
+        "rm ~/*",
+        "rm -f build.log ~/*",
+        "sudo rm -rf ~",
+    ] {
+        let verdict = Policy::default().evaluate(command);
+        assert_eq!(verdict.tier, Tier::Deny, "{command}: {}", verdict.reason);
+        assert!(
+            verdict
+                .reason
+                .contains("recursive delete of a home directory"),
+            "{command}: {}",
+            verdict.reason
+        );
+    }
+}
+
+/// What closes a substitution stands right behind its last word and is
+/// no part of it: output discarded inside `$( … )` is discarded, not
+/// written to a file in `/dev` (which refused `x=$(cmd 2>/dev/null)`).
+#[test]
+fn output_discarded_inside_a_substitution_is_discarded() {
+    for command in [
+        "x=$(foo 2>/dev/null)",
+        "x=\"$(foo 2>/dev/null)\"",
+        "VERSION=$(git describe --tags 2>/dev/null)",
+        "VERSION=\"$(git describe --tags 2>/dev/null)\"",
+        "export x=\"$(foo 2>/dev/null)\"",
+        "x=`foo 2>/dev/null`",
+        "x=\"`foo 2>/dev/null`\"",
+        "x=$(command -v node 2>/dev/null) && echo \"$x\"",
+        "if [ -n \"$(git status --porcelain 2>/dev/null)\" ]; then echo dirty; fi",
+        "[ -f x ] && y=$(cat x 2>/dev/null)",
+        "x=$( (foo 2>/dev/null) )",
+        "x=$(foo > out.txt)",
+    ] {
+        let verdict = Policy::default().evaluate(command);
+        assert_eq!(verdict.tier, Tier::Ask, "{command}: {}", verdict.reason);
+    }
+    // What is written there is still seen, with the name it has.
+    for command in [
+        "x=$(foo > ~/.netrc)",
+        "x=\"$(foo > ~/.netrc)\"",
+        "x=$(foo > ~/.ssh/authorized_keys)",
+        "x=$(foo > /etc/passwd)",
+        "x=$(foo >/dev/sda)",
+        "x=$(foo 2>/dev/null >/dev/sda)",
+        "x=`foo > /etc/passwd`",
+        "x=$(foo 2>/dev/null); rm -rf /",
+        // A quoted `)` is part of the name.
+        "echo x > \"/dev/null)\"",
+        "echo x > '/etc/x)'",
+    ] {
+        let verdict = Policy::default().evaluate(command);
+        assert_eq!(verdict.tier, Tier::Deny, "{command}: {}", verdict.reason);
+    }
+}
+
+/// A home folder by another spelling is the home folder: `.`, `..` and
+/// `//` as the shell reads them, its whole path, and a name that the
+/// shell works out and that may be nothing at all.
+#[test]
+fn a_home_folder_by_any_spelling() {
+    let policy = Policy::default().with_guard(
+        oscar_approval::PathGuard::for_home("/home/yuri")
+            .with_workspace("/home/yuri/project")
+            .with_user_home("/data/people/ann"),
+    );
+    for command in [
+        // `..`, `.` and `//`.
+        "rm -rf ~/proj/../*",
+        "rm -rf ~/proj/..",
+        "rm -rf ~/./",
+        "rm -rf ~//",
+        "rm -rf $HOME/a/b/../../",
+        "rm -rf ~/../dev",
+        "rm -rf ~/..",
+        "rm -rf ~/../$USER",
+        "rm -rf \"$HOME/../$USER\"",
+        "rm -rf ~/../../etc",
+        "rm -rf ~/.ssh/..",
+        // A name that may be empty.
+        "rm -rf ~/$DIR",
+        "rm -rf \"$HOME/$DIR\"",
+        "rm -rf \"$HOME\"/\"$DIR\"",
+        "rm -rf ${HOME}*",
+        "rm -rf $HOME/${X}",
+        "rm -rf ~/${X:-..}",
+        "rm -rf ~/$(cat name)",
+        "rm -rf ~/`cat name`",
+        "rm -rf ~/$A/$B",
+        "rm -rf ~/$A/*",
+        // The whole path.
+        "rm -rf /home/yuri",
+        "rm -rf /home/yuri/",
+        "rm -rf /home/yuri/*",
+        "rm -rf /home/yuri/.*",
+        "rm -rf /home/yuri/project/..",
+        "rm -rf /home//yuri/./",
+        "rm -rf /home",
+        "rm -rf /home/*",
+        "rm -rf /home/$USER",
+        "rm -rf /home/bob",
+        "rm -rf /root",
+        "rm -rf /Users/ann",
+        "rm -rf /data/people/ann",
+        "rm -rf /data/people",
+        "rm -rf /data/people/ann/*",
+        "sudo rm -rf /home/yuri",
+    ] {
+        let verdict = policy.evaluate(command);
+        assert_eq!(verdict.tier, Tier::Deny, "{command}: {}", verdict.reason);
+        assert!(
+            verdict
+                .reason
+                .contains("recursive delete of a home directory"),
+            "{command}: {}",
+            verdict.reason
+        );
+    }
+    // The root and the system by another spelling.
+    for command in [
+        "rm -rf //",
+        "rm -rf /./",
+        "rm -rf /*",
+        "rm -rf /$DIR",
+        "rm -rf /usr/lib/..",
+        "rm -rf /etc/../etc",
+        "rm -rf /usr/*",
+        "rm -rf /home/..",
+    ] {
+        let verdict = policy.evaluate(command);
+        assert_eq!(verdict.tier, Tier::Deny, "{command}: {}", verdict.reason);
+    }
+    // What is named in a home is not the home: a person answers for a
+    // recursive delete, and a file is a delete like any other.
+    for command in [
+        "rm -rf ~/$DIR/build",
+        "rm -rf ~/projects/$NAME",
+        "rm -rf \"$HOME/projects/$NAME/target\"",
+        "rm -rf $HOMEDIR/x",
+        "rm -rf ${HOME}2/x",
+        "rm -rf ~/../dev/project/target",
+        "rm -rf /home/yuri/project/target",
+        "rm -rf /home/yuri/project/*",
+        "rm -rf /data/people/ann/project",
+        "rm -rf /srv/$APP",
+        "rm -rf /tmp/*",
+        "rm -rf $BUILD_DIR/*",
+    ] {
+        let verdict = policy.evaluate(command);
+        assert_eq!(verdict.tier, Tier::Confirm, "{command}: {}", verdict.reason);
+        assert!(verdict.reason.contains("recursive delete"), "{command}");
+    }
+    for command in [
+        "rm /home/yuri/x.txt",
+        "rm /home/yuri/notes/*.bak",
+        "rm ~/proj/../x.txt",
+        "rm ~/$NAME.txt",
+    ] {
+        let verdict = policy.evaluate(command);
+        assert_eq!(verdict.tier, Tier::Ask, "{command}: {}", verdict.reason);
+    }
 }

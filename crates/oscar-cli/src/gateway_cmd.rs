@@ -1039,17 +1039,6 @@ async fn slack(cfg: &Cfg, lookup: &Lookup, over: &Overrides) -> Result<ChatGatew
     let options = chat_options(cfg, lookup, "SLACK", oscar_slack::PLATFORM);
     let mut settings = slack_settings(lookup);
     settings.rules = options.rules.clone();
-    // Display names are looked up only for people who may talk (and those
-    // approved by pairing when it starts; later ones are named by id).
-    if !all {
-        let mut named = access.allowed_users.clone();
-        if crate::pairing::enabled(lookup, oscar_slack::PLATFORM) {
-            named.extend(
-                crate::pairing::Pairing::open(lookup.home()).approved_users(oscar_slack::PLATFORM),
-            );
-        }
-        settings.named_users = Some(named);
-    }
     // [rooms.*] require_mention: channels answered without a mention; the
     // platform default unless SLACK_REQUIRE_MENTION says otherwise.
     let rules = room_rules(lookup, oscar_slack::PLATFORM);
@@ -1069,8 +1058,17 @@ async fn slack(cfg: &Cfg, lookup: &Lookup, over: &Overrides) -> Result<ChatGatew
         .filter(|mb| (1..=1000).contains(mb))
         .map(|mb| mb * 1024 * 1024)
         .unwrap_or(oscar_slack::UPLOAD_LIMIT);
-    let platform = oscar_slack::SlackPlatform::connect(api.clone(), me, settings)
+    let mut platform = oscar_slack::SlackPlatform::connect(api.clone(), me, settings)
         .with_own_threads(threads.clone());
+    // Display names are looked up only for people who may talk: the allowed
+    // users and, asked on every message, those approved by pairing (an
+    // approval or a revocation counts at once).
+    if !all {
+        let (users, paired) = (access.allowed_users.clone(), access.extra_users.clone());
+        platform = platform.with_named_users(Arc::new(move |user: &str| {
+            users.contains(user) || paired.contains(user)
+        }));
+    }
     let transport = oscar_slack::SlackTransport::new(api)
         .with_upload_limit(upload_limit)
         .with_own_threads(threads);
@@ -1091,9 +1089,21 @@ pub(crate) async fn serve_one(cfg: &Cfg, which: Which, over: Overrides) -> Resul
         .await
         .map_err(StartError::into_error)?;
     let shared = Shared::new(cfg)?;
+    claude_code_note(cfg);
     shared.reap_browsers();
     stop_on_signals(shared.drain.clone());
     serve(shared, Outbox::new(), spec).await
+}
+
+/// Said once as a gateway starts on Claude Code (see `claude_code_notes`):
+/// which sign-in the environment selects, or that unattended use suits an
+/// API key better than a subscription.
+fn claude_code_note(cfg: &Cfg) {
+    use crate::claude_code_notes::{Unattended, note_for};
+    if let Some(note) = note_for(&cfg.settings, Unattended::Gateway) {
+        tracing::info!("{note}");
+        eprintln!("{note}");
+    }
 }
 
 /// SIGTERM (what `oscar gateway stop|restart` and the service manager
@@ -1148,6 +1158,7 @@ async fn serve_all(cfg: &Cfg) -> Result<()> {
         eprintln!("oscar gateway: serving {}", names.join(", "));
     }
     let host = Host::new(cfg)?;
+    claude_code_note(cfg);
     stop_on_signals(host.shared.drain.clone());
     // Under systemd: ready now, and alive while the runtime runs.
     let notify = crate::sd_notify::ready();

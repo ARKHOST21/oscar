@@ -21,23 +21,25 @@ const GROUP: i64 = -1001;
 const WAIT: Duration = Duration::from_secs(30);
 
 fn start(api: &FakeBotApi, dir: &Path, model: &str) -> Proc {
-    spawn(
-        dir,
-        model,
-        &[
-            ("TELEGRAM_BOT_TOKEN", TOKEN.to_string()),
-            ("TELEGRAM_API_URL", api.url.clone()),
-            ("TELEGRAM_ALLOWED_USERS", YURI.to_string()),
-            ("TELEGRAM_POLL_TIMEOUT", "1".to_string()),
-            // Written for every tool call shown (Telegram shows only new
-            // tools by default) and with the working marks on.
-            ("TELEGRAM_PROGRESS", "all".to_string()),
-            ("TELEGRAM_REACTIONS", "on".to_string()),
-            // Approvals are asked in the chat: `ask` (the default is `auto`).
-            ("OSCAR_APPROVE", "ask".to_string()),
-        ],
-        &["telegram", "serve"],
-    )
+    start_with(api, dir, model, &[])
+}
+
+/// [`start`] with `extra` settings besides the usual ones.
+fn start_with(api: &FakeBotApi, dir: &Path, model: &str, extra: &[(&str, &str)]) -> Proc {
+    let mut env = vec![
+        ("TELEGRAM_BOT_TOKEN", TOKEN.to_string()),
+        ("TELEGRAM_API_URL", api.url.clone()),
+        ("TELEGRAM_ALLOWED_USERS", YURI.to_string()),
+        ("TELEGRAM_POLL_TIMEOUT", "1".to_string()),
+        // Written for every tool call shown (Telegram shows only new
+        // tools by default) and with the working marks on.
+        ("TELEGRAM_PROGRESS", "all".to_string()),
+        ("TELEGRAM_REACTIONS", "on".to_string()),
+        // Approvals are asked in the chat: `ask` (the default is `auto`).
+        ("OSCAR_APPROVE", "ask".to_string()),
+    ];
+    env.extend(extra.iter().map(|(k, v)| (*k, v.to_string())));
+    spawn(dir, model, &env, &["telegram", "serve"])
 }
 
 /// Replies (not status, notices or prompts, which are sent silently).
@@ -485,6 +487,95 @@ fn approval_buttons_count_only_for_allowed_users() {
         activity[0].text
     );
     assert!(!activity[0].text.contains("content"));
+}
+
+/// A prompt nobody answers: when its time is up the buttons are gone and
+/// the prompt says it expired and was denied; a late press on what a
+/// client still shows approves nothing.
+#[test]
+fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("tg-expired");
+    let gw = start_with(
+        &api,
+        &dir,
+        &two_writes_model(),
+        &[("OSCAR_APPROVAL_TIMEOUT", "5")],
+    );
+    let note = "⌛ Expired: no answer within 5 s, so it was denied.";
+
+    api.push_text(YURI, YURI, "write two files");
+    let prompt = api.wait_sent("approval prompt", WAIT, &|| gw.log(), |s| {
+        s.text.starts_with("Approval needed for write_file") && s.markup.is_some()
+    });
+    assert!(prompt.text.contains("⏳ 5 s to answer"), "{}", prompt.text);
+    let allow = prompt.buttons()[0].1.clone();
+
+    // Nobody answers: the prompt itself changes.
+    let expired = api.wait_sent("the prompt marked as expired", WAIT, &|| gw.log(), |s| {
+        s.id == prompt.id && s.markup.is_none()
+    });
+    assert!(
+        expired.text.starts_with("Approval needed for write_file") && expired.text.ends_with(note),
+        "{}",
+        expired.text
+    );
+
+    // A client that still shows the old buttons: the press is answered,
+    // and nothing is approved by it.
+    let before = api.calls("answerCallbackQuery").len();
+    api.press(YURI, &prompt, &allow);
+    let deadline = Instant::now() + WAIT;
+    while api.calls("answerCallbackQuery").len() == before {
+        assert!(
+            Instant::now() < deadline,
+            "press not answered; log:\n{}",
+            gw.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let answer = api.calls("answerCallbackQuery").pop().unwrap();
+    assert!(
+        answer["text"]
+            .as_str()
+            .unwrap()
+            .contains("no longer waiting"),
+        "{answer}"
+    );
+
+    // The turn goes on (the model asks for the second file, which runs
+    // out the same way) and ends; nothing was written.
+    api.wait_sent("final reply", WAIT, &|| gw.log(), |s| s.text == "done");
+    assert!(!dir.join("ws/a.txt").exists() && !dir.join("ws/b.txt").exists());
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let prompts: Vec<Sent> = api
+            .sent()
+            .into_iter()
+            .filter(|s| s.text.starts_with("Approval needed"))
+            .collect();
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        if prompts
+            .iter()
+            .all(|p| p.markup.is_none() && p.text.ends_with(note))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a prompt kept its buttons: {prompts:?}\nlog:\n{}",
+            gw.log()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The chat is still told in a message of its own, as before.
+    assert_eq!(
+        api.sent()
+            .iter()
+            .filter(|s| s.text == "⌛ No answer within 5 s: write_file was not run.")
+            .count(),
+        2
+    );
 }
 
 #[test]

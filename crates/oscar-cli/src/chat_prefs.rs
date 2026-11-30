@@ -81,7 +81,10 @@ impl ChatPrefs {
     pub fn load(home: &Path) -> Self {
         // The pets of your own, before `pet_kind` names one of them.
         crate::tui_extras::load_pets(home);
-        Self::from_lookup(&|name| Lookup::load(home).get(name))
+        let mut prefs = Self::from_lookup(&|name| Lookup::load(home).get(name));
+        // What `/pet` saved last (over config.toml; the environment wins).
+        crate::tui_extras::apply_saved(home, &mut prefs.extras);
+        prefs
     }
 
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Self {

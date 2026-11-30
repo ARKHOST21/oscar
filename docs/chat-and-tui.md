@@ -286,11 +286,17 @@ An animated pet redraws a few cells four times a second, only while the
 terminal has the focus and the pet is awake.
 
 **Choosing one.** `/pet` (or `/pet list`) opens a picker of every pet, with
-the one highlighted shown in each state as you move; Enter picks it for
-this chat. `/pet <name>` goes straight to one, and `pet_kind = "<name>"` in
-`config.toml` picks it every time. A dozen come with Oscar: `blob`, `cat`,
+the one highlighted shown in each state as you move; Enter picks it.
+`/pet <name>` goes straight to one. A dozen come with Oscar: `blob`, `cat`,
 `bot`, `ghost`, `fox`, `frog`, `duck`, `penguin`, `crab`, `octopus`,
 `rocket` and `owl` (a bigger one).
+
+**Saved for next time.** `/pet on`, `/pet still`, `/pet off`, `/pet
+<name>`, a pick in the picker and a saved `/pet new` are remembered in
+`pets/prefs.toml` under Oscar's home, so later chats start the same way;
+that choice goes over `pet` and `pet_kind` in `config.toml`, and
+`OSCAR_PET` / `OSCAR_PET_KIND` in the environment go over both. Add
+`--once` (`/pet off --once`, `/pet owl --once`) to change this chat only.
 
 **Drawing one.** `/pet new <description>` (`/pet new a tiny astronaut with
 a yellow visor`) has the chat's model draw a pet file; one that does not

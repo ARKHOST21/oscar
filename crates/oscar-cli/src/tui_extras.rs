@@ -131,6 +131,8 @@ pub fn load_pets(home: &Path) -> (Vec<String>, Vec<String>) {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        // `/pet`'s saved choice, not a pet.
+        .filter(|p| p.file_name().is_none_or(|n| n != "prefs.toml"))
         .collect();
     paths.sort();
     for path in paths {
@@ -186,6 +188,14 @@ pub fn command(app: &mut App, name: &str, rest: &str, ctx: &Ctx) -> bool {
 const USAGE: &str = "usage: /pet [list | on | still | off | <name> | new <description> | again [changes] | save | edit <name> | reload]";
 
 fn pet_command(app: &mut App, rest: &str, ctx: &Ctx) {
+    // `--once`: change this chat only; otherwise the choice is saved.
+    let once = rest.split_whitespace().any(|w| w == "--once");
+    let rest = rest
+        .split_whitespace()
+        .filter(|w| *w != "--once")
+        .collect::<Vec<_>>()
+        .join(" ");
+    let save = (!once).then_some(ctx.home.as_path());
     let (word, arg) = match rest.split_once(char::is_whitespace) {
         Some((w, a)) => (w.to_ascii_lowercase(), a.trim().to_string()),
         None => (rest.to_ascii_lowercase(), String::new()),
@@ -235,9 +245,10 @@ fn pet_command(app: &mut App, rest: &str, ctx: &Ctx) {
         }
         _ => {
             if let Some(mode) = PetMode::parse(&word) {
+                let saved = remember(save, &[("pet", mode.word())]);
                 if mode == PetMode::Off {
                     app.pet = None;
-                    app.notice("The pet went home (for this chat).");
+                    app.notice(&format!("The pet went home ({saved})."));
                 } else {
                     let kind = app
                         .pet
@@ -245,10 +256,10 @@ fn pet_command(app: &mut App, rest: &str, ctx: &Ctx) {
                         .map(|p| p.kind.clone())
                         .unwrap_or_else(|| "blob".into());
                     app.pet = Some(Pet::new(mode, &kind));
-                    app.notice(&format!("The pet is {} (for this chat).", mode.word()));
+                    app.notice(&format!("The pet is {} ({saved}).", mode.word()));
                 }
             } else if oscar_tui::pet_def::find(&word).is_some() {
-                switch(app, &word);
+                switch(app, &word, save);
             } else {
                 app.error(&format!(
                     "No pet called `{word}`. {USAGE}\nPets: {}",
@@ -259,15 +270,77 @@ fn pet_command(app: &mut App, rest: &str, ctx: &Ctx) {
     }
 }
 
-/// Show the pet called `name` (for this chat).
-fn switch(app: &mut App, name: &str) {
+/// Show the pet called `name`, saved for later chats when `save` is given.
+fn switch(app: &mut App, name: &str, save: Option<&Path>) {
     let mode = app.pet.as_ref().map(|p| p.mode).unwrap_or(PetMode::On);
     let pet = Pet::new(mode, name);
-    app.notice(&format!(
-        "Say hello to {} (for this chat; `pet_kind = \"{}\"` in config.toml every time).",
-        pet.def.title, pet.kind
-    ));
+    let saved = remember(save, &[("pet", mode.word()), ("pet_kind", &pet.kind)]);
+    app.notice(&format!("Say hello to {} ({saved}).", pet.def.title));
     app.pet = Some(pet);
+}
+
+/// Where `/pet` keeps its last choice: `pets/prefs.toml` under Oscar's home
+/// (`pet = "…"`, `pet_kind = "…"`). Not config.toml, which an Oscar without
+/// pets refuses to start with.
+pub fn saved_path(home: &Path) -> PathBuf {
+    pets_dir(home).join("prefs.toml")
+}
+
+/// The saved choice: `(key, value)` lines of `pets/prefs.toml`.
+fn read_saved(home: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(saved_path(home))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            let k = k.trim();
+            (!k.starts_with('#')).then(|| (k.to_string(), v.trim().trim_matches('"').to_string()))
+        })
+        .collect()
+}
+
+/// Put what `/pet` saved over `prefs`, unless `OSCAR_PET` / `OSCAR_PET_KIND`
+/// is set in the environment (a one-off `OSCAR_PET=on oscar` still wins).
+pub fn apply_saved(home: &Path, prefs: &mut Prefs) {
+    for (key, value) in read_saved(home) {
+        match key.as_str() {
+            "pet" if std::env::var_os("OSCAR_PET").is_none() => {
+                if let Some(mode) = PetMode::parse(&value) {
+                    prefs.pet = mode;
+                }
+            }
+            "pet_kind" if std::env::var_os("OSCAR_PET_KIND").is_none() => {
+                let kind = value.to_ascii_lowercase();
+                if oscar_tui::pet_def::valid_name(&kind) {
+                    prefs.pet_kind = kind;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Save the pet settings for later chats when `home` is given (not with
+/// `--once`); what to tell the user.
+fn remember(home: Option<&Path>, settings: &[(&str, &str)]) -> String {
+    let Some(home) = home else {
+        return "for this chat only".into();
+    };
+    let mut all = read_saved(home);
+    for (key, value) in settings {
+        all.retain(|(k, _)| k != key);
+        all.push((key.to_string(), value.to_string()));
+    }
+    let mut text = String::from("# The last /pet choice (/pet … --once does not change it).\n");
+    for (k, v) in &all {
+        text.push_str(&format!("{k} = \"{v}\"\n"));
+    }
+    let written = std::fs::create_dir_all(pets_dir(home))
+        .and_then(|()| std::fs::write(saved_path(home), text));
+    match written {
+        Ok(()) => "saved for later chats; add --once to change this chat only".into(),
+        Err(e) => format!("for this chat; not saved: {e}"),
+    }
 }
 
 /// The picker of every pet, the current one highlighted, previewed as you
@@ -310,7 +383,7 @@ pub fn is_pet_purpose(purpose: &str) -> bool {
 /// A choice in a `/pet` picker.
 pub fn picked(app: &mut App, purpose: &str, id: &str, ctx: &Ctx) {
     if purpose == PICK_PURPOSE {
-        switch(app, id);
+        switch(app, id, Some(&ctx.home));
         return;
     }
     match id {
@@ -599,7 +672,7 @@ fn save_draft(app: &mut App, home: &Path) {
             if let Some(kept) = DRAFT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 kept.saved = Some(name.clone());
             }
-            switch(app, &name);
+            switch(app, &name, Some(home));
             app.notice(&format!(
                 "Saved as {}: `/pet {name}` brings it back, and the file is yours to change (then `/pet reload`).",
                 path.display()
@@ -717,6 +790,32 @@ mod tests {
         assert!(command(&mut app, "/pet", "off", &ctx));
         assert!(app.pet.is_none());
         assert!(!command(&mut app, "/model", "", &ctx));
+    }
+
+    #[test]
+    fn pet_choices_are_saved_unless_once() {
+        let home = oscar_testkit::TempDir::new("pet-saved");
+        let ctx = ctx(&home);
+        let config = || std::fs::read_to_string(saved_path(&home)).unwrap_or_default();
+        let mut app = App::new(Default::default(), Default::default());
+        command(&mut app, "/pet", "fox", &ctx);
+        assert!(config().contains("pet = \"on\""), "{}", config());
+        assert!(config().contains("pet_kind = \"fox\""), "{}", config());
+        command(&mut app, "/pet", "still", &ctx);
+        assert!(config().contains("pet = \"still\""), "{}", config());
+        command(&mut app, "/pet", "off --once", &ctx);
+        assert!(app.pet.is_none());
+        assert!(config().contains("pet = \"still\""), "{}", config());
+        command(&mut app, "/pet", "off", &ctx);
+        assert!(config().contains("pet = \"off\""), "{}", config());
+        // config.toml stays untouched, and the saved file is not a pet.
+        assert!(!home.join("config.toml").exists());
+        let (_, problems) = load_pets(&home);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut prefs = Prefs::default();
+        apply_saved(&home, &mut prefs);
+        assert_eq!(prefs.pet, PetMode::Off);
+        assert_eq!(prefs.pet_kind, "fox");
     }
 
     #[test]

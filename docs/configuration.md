@@ -567,7 +567,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_FOOTER` | `off`: the line under each turn in the terminal chats shows tokens and cost only; on by default (time, files edited with lines added and removed, files read, commands run) (config `footer`) |
 | `OSCAR_NOTIFY`, `OSCAR_NOTIFY_AFTER` | `bell`, `osc` (a desktop notification through the terminal, OSC 9 and 777) or `both`: signal when a turn that took at least `OSCAR_NOTIFY_AFTER` seconds (default 30) ends, or a question waits, while the terminal does not have the focus; `off` by default (config `notify`, `notify_after`) |
 | `OSCAR_STATUS_FIELDS` | the full-screen status line's fields, in order: model, reasoning, fast, workspace, branch, sandbox, approvals, tokens, context, session, turn, duration, speed, cache, compressions (default: all; config `status_fields`) |
-| `OSCAR_PET` | `on`, `still` or `off` (default): the pixel pet in the full-screen chat (config `pet`; `/pet` switches it for the chat) |
+| `OSCAR_PET` | `on`, `still` or `off` (default): the pixel pet in the full-screen chat (config `pet`; `/pet` switches it and remembers the choice in `pets/prefs.toml`, `/pet … --once` for the chat only) |
 | `OSCAR_PET_KIND` | the pet: `blob` (default), `cat`, `bot`, `ghost`, `fox`, `frog`, `duck`, `penguin`, `crab`, `octopus`, `rocket`, `owl`, or one of yours in `$OSCAR_HOME/pets` (config `pet_kind`) |
 | `OSCAR_HYPERLINKS` | `off` keeps web addresses in the full-screen transcript plain text (config `hyperlinks`, default `auto`) |
 | `OSCAR_TIMESTAMPS` | `time` or `full`: times beside messages in the full-screen chat (config `timestamps`; `/timestamps` switches it for the chat) |

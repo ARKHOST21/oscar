@@ -1,0 +1,83 @@
+# Rocket: a little rocket with a flickering flame. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Rocket"
+about = "a little rocket with a flickering flame"
+
+[colors]
+S = "#D8DEE9"
+R = "#E0533A"
+f = "#FF8C42"
+y = "#FFE642"
+
+[frames]
+stand = """
+.RR.......
+.SSSSSSS..
+fSSSTKSSSR
+ySSSSSSSSR
+.SSSSSSS..
+.RR.......
+"""
+blink = """
+.RR.......
+.SSSSSSS..
+fSSSTMSSSR
+ySSSSSSSSR
+.SSSSSSS..
+.RR.......
+"""
+walk_a = """
+.RR.......
+.SSSSSSS..
+ySSSTKSSSR
+fSSSSSSSSR
+.SSSSSSS..
+.RR.......
+"""
+walk_b = """
+.RR.......
+fSSSSSSS..
+ySSSTKSSSR
+ySSSSSSSSR
+fSSSSSSS..
+.RR.......
+"""
+think = """
+.RR......A
+.SSSSSSS..
+fSSSTKSSSR
+ySSSSSSSSR
+.SSSSSSS..
+.RR.......
+"""
+wait = """
+.RR......W
+.SSSSSSS.W
+fSSSTKSSSR
+ySSSSSSSSW
+.SSSSSSS..
+.RR.......
+"""
+done = """
+ORR......O
+.SSSSSSS..
+fSSSTKSSSR
+ySSSSSSSSR
+.SSSSSSS..
+.RR.......
+"""
+error = """
+..........
+.RR.......
+.SSSSSSS..
+fSSSTBSSSR
+ySSSSSSSSR
+.SSSSSSS..
+"""
+sleep = """
+..........
+.RR.......
+.SSSSSSS..
+fSSSTMSSSR
+ySSSSSSSSR
+.SSSSSSS..
+"""

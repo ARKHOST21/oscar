@@ -197,7 +197,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # status_fields = "model, context, tokens, session"   # the full-screen status line's fields, in order (default: all)
 # timestamps = "off"                # off | time | full: times beside messages in the full-screen chat
 # pet = "off"                       # off | on | still: a pixel pet above the full-screen chat's input box that shows what Oscar is doing
-# pet_kind = "blob"                 # blob | cat | bot | ghost: which pet
+# pet_kind = "blob"                 # which pet: blob, cat, bot, ghost, fox, frog, duck, penguin, crab, octopus, rocket, owl, or one of yours in $OSCAR_HOME/pets
 # hyperlinks = "auto"               # auto | off: web addresses in the full-screen transcript are clickable (OSC 8)
 # theme = "auto"                    # a theme or skin, or auto: light or dark from the terminal's background
 # copy_on_select = "on"             # on | off: dragging over the full-screen transcript copies the text (off: the terminal's Shift+drag only)
@@ -568,7 +568,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_NOTIFY`, `OSCAR_NOTIFY_AFTER` | `bell`, `osc` (a desktop notification through the terminal, OSC 9 and 777) or `both`: signal when a turn that took at least `OSCAR_NOTIFY_AFTER` seconds (default 30) ends, or a question waits, while the terminal does not have the focus; `off` by default (config `notify`, `notify_after`) |
 | `OSCAR_STATUS_FIELDS` | the full-screen status line's fields, in order: model, reasoning, fast, workspace, branch, sandbox, approvals, tokens, context, session, turn, duration, speed, cache, compressions (default: all; config `status_fields`) |
 | `OSCAR_PET` | `on`, `still` or `off` (default): the pixel pet in the full-screen chat (config `pet`; `/pet` switches it for the chat) |
-| `OSCAR_PET_KIND` | `blob` (default), `cat`, `bot` or `ghost` (config `pet_kind`) |
+| `OSCAR_PET_KIND` | the pet: `blob` (default), `cat`, `bot`, `ghost`, `fox`, `frog`, `duck`, `penguin`, `crab`, `octopus`, `rocket`, `owl`, or one of yours in `$OSCAR_HOME/pets` (config `pet_kind`) |
 | `OSCAR_HYPERLINKS` | `off` keeps web addresses in the full-screen transcript plain text (config `hyperlinks`, default `auto`) |
 | `OSCAR_TIMESTAMPS` | `time` or `full`: times beside messages in the full-screen chat (config `timestamps`; `/timestamps` switches it for the chat) |
 | `OSCAR_EXIT_TRANSCRIPT` | exchanges printed to the normal scrollback when the full-screen chat closes (default 5; `0`: none) (config `exit_transcript`) |

@@ -1344,6 +1344,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         app.set_work(crate::work::items(&chat.session));
         app.set_queued(chat.queue.previews(80));
         crate::tui_extras::refresh_tasks(&chat.store, &chat.session, &mut app);
+        crate::tui_extras::poll(&mut app);
         app.tick_pet(std::time::Instant::now());
         for line in app.take_history_added() {
             history.add(&line);
@@ -1424,6 +1425,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                             },
                             _ => app.notice("Wait for the current turn to finish, or stop it with Ctrl-C."),
                         }
+                    }
+                    Action::Picked { purpose, id } if crate::tui_extras::is_pet_purpose(&purpose) => {
+                        crate::tui_extras::picked(&mut app, &purpose, &id, &pet_ctx(&chat));
                     }
                     Action::Picked { purpose, id } if purpose == "plan" => {
                         if id == "run" {
@@ -2805,7 +2809,7 @@ fn command(
     // Settings, versions, the skill hub, the screen's chrome (see
     // `term_cmds`), and one turn on another model.
     // `/pet` and `/todo` (see `tui_extras`).
-    if crate::tui_extras::command(app, name, &rest) {
+    if crate::tui_extras::command(app, name, &rest, &pet_ctx(chat)) {
         return Ok(Next::Stay);
     }
     if let Some(next) = term_command(chat, app, agent, name, &rest, line)? {
@@ -3979,6 +3983,15 @@ pub(crate) fn unknown_command(
 }
 
 /// What the preferences change on the screen.
+/// What `/pet new` needs: the chat's model, and where pets are kept.
+fn pet_ctx(chat: &Chat) -> crate::tui_extras::Ctx {
+    crate::tui_extras::Ctx {
+        provider: chat.provider.clone(),
+        model: chat.model.clone(),
+        home: chat.cfg.home.clone(),
+    }
+}
+
 fn apply_prefs(prefs: &crate::chat_prefs::ChatPrefs, app: &mut App) {
     app.status.fields = prefs.status_fields.clone();
     app.timestamps = prefs.timestamps;

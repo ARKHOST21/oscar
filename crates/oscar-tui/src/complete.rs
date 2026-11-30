@@ -352,8 +352,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/pet",
-        args: "[on|still|off|blob|cat|bot|ghost]",
-        help: "the pixel pet that shows what Oscar is doing",
+        args: "[list|on|still|off|<name>|new <description>|again|save|edit|reload]",
+        help: "the pixel pet that shows what Oscar is doing; new draws one",
     },
     Command {
         name: "/todo",
@@ -694,7 +694,11 @@ impl Completer {
                     ),
                     "/timestamps" => (vec!["off", "time", "full"], "times on messages"),
                     "/pet" => (
-                        vec!["on", "still", "off", "blob", "cat", "bot", "ghost"],
+                        vec![
+                            "list", "new", "again", "save", "edit", "reload", "on", "still", "off",
+                            "blob", "cat", "bot", "ghost", "fox", "frog", "duck", "penguin",
+                            "crab", "octopus", "rocket", "owl",
+                        ],
                         "the pet",
                     ),
                     "/heartbeat" => (

@@ -868,6 +868,8 @@ pub struct App {
     pub tasks: crate::tasks::TaskList,
     /// The pixel pet above the input box (`pet` in config.toml, `/pet`).
     pub pet: Option<crate::pet::Pet>,
+    /// A pet `/pet new` drew, shown in its picker until saved or dropped.
+    pub pet_draft: Option<std::sync::Arc<crate::pet_def::PetDef>>,
     /// Web addresses in the transcript are clickable (OSC 8; `hyperlinks`).
     pub hyperlinks: bool,
 }

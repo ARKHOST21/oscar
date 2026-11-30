@@ -1,0 +1,81 @@
+# Duck: a yellow duckling. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Duck"
+about = "a yellow duckling"
+
+[colors]
+Y = "#FFD93D"
+o = "#F28C28"
+
+[frames]
+stand = """
+..YYYY....
+.YYYKYoo..
+.YYYYY....
+YYYYYYYY..
+YYYYYYYYY.
+...o..o...
+"""
+blink = """
+..YYYY....
+.YYYMYoo..
+.YYYYY....
+YYYYYYYY..
+YYYYYYYYY.
+...o..o...
+"""
+walk_a = """
+..YYYY....
+.YYYKYoo..
+.YYYYY....
+YYYYYYYY..
+YYYYYYYYY.
+..o....o..
+"""
+walk_b = """
+..YYYY....
+.YYYKYoo..
+.YYYYY....
+YYYYYYYY..
+YYYYYYYYY.
+....oo....
+"""
+think = """
+..YYYY...A
+.YYYKYoo..
+.YYYYY....
+YYYYYYYY..
+YYYYYYYYY.
+...o..o...
+"""
+wait = """
+..YYYY...W
+.YYYKYoo.W
+.YYYYY....
+YYYYYYYY.W
+YYYYYYYYY.
+...o..o...
+"""
+done = """
+O.YYYY...O
+.YYYKYoo..
+.YYYYY....
+YYYYYYYY..
+YYYYYYYYY.
+...o..o...
+"""
+error = """
+..........
+..YYYY....
+.YYYBYoo..
+.YYYYY....
+YYYYYYYY..
+YYYYYYYYY.
+"""
+sleep = """
+..........
+..YYYY....
+.YYYMYoo..
+.YYYYY....
+YYYYYYYY..
+YYYYYYYYY.
+"""

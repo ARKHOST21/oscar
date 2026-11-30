@@ -79,6 +79,8 @@ impl ChatPrefs {
     /// As configured in `home` (config.toml, then the environment). A
     /// value that cannot be read keeps the default, with a warning.
     pub fn load(home: &Path) -> Self {
+        // The pets of your own, before `pet_kind` names one of them.
+        crate::tui_extras::load_pets(home);
         Self::from_lookup(&|name| Lookup::load(home).get(name))
     }
 

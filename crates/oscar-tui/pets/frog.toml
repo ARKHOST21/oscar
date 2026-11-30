@@ -1,0 +1,82 @@
+# Frog: a green frog with big eyes. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Frog"
+about = "a green frog with big eyes"
+
+[colors]
+G = "#5DBB63"
+g = "#3E8E41"
+p = "#CDEBB0"
+
+[frames]
+stand = """
+.TT....TT.
+TKTGGGGTKT
+GTTGGGGTTG
+GGGGGGGGGG
+.GGppppGG.
+gg.g..g.gg
+"""
+blink = """
+.TT....TT.
+TMTGGGGTMT
+GTTGGGGTTG
+GGGGGGGGGG
+.GGppppGG.
+gg.g..g.gg
+"""
+walk_a = """
+.TT....TT.
+TKTGGGGTKT
+GTTGGGGTTG
+GGGGGGGGGG
+.GGppppGG.
+.g.g..g.g.
+"""
+walk_b = """
+.TT....TT.
+TKTGGGGTKT
+GTTGGGGTTG
+GGGGGGGGGG
+.GGppppGG.
+gg..gg..gg
+"""
+think = """
+.TT....TTA
+TKTGGGGTKT
+GTTGGGGTTG
+GGGGGGGGGG
+.GGppppGG.
+gg.g..g.gg
+"""
+wait = """
+.TT....TTW
+TKTGGGGTKW
+GTTGGGGTTG
+GGGGGGGGGW
+.GGppppGG.
+gg.g..g.gg
+"""
+done = """
+OTT....TTO
+TKTGGGGTKT
+GTTGGGGTTG
+GGGGGGGGGG
+.GGppppGG.
+gg.g..g.gg
+"""
+error = """
+..........
+.TT....TT.
+TBTGGGGTBT
+GTTGGGGTTG
+GGGGGGGGGG
+.GGppppGG.
+"""
+sleep = """
+..........
+.TT....TT.
+TMTGGGGTMT
+GTTGGGGTTG
+GGGGGGGGGG
+.GGppppGG.
+"""

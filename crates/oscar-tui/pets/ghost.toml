@@ -1,0 +1,77 @@
+# Ghost: a friendly ghost. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Ghost"
+about = "a friendly ghost"
+
+[frames]
+stand = """
+...TTTT...
+..TTTTTT..
+.TTKTTKTT.
+.TTTTTTTT.
+.TTTTTTTT.
+.T.TT.TT..
+"""
+blink = """
+...TTTT...
+..TTTTTT..
+.TTMTTMTT.
+.TTTTTTTT.
+.TTTTTTTT.
+.T.TT.TT..
+"""
+walk_a = """
+...TTTT...
+..TTTTTT..
+.TTTKTTKT.
+.TTTTTTTT.
+.TTTTTTTT.
+..TT.TT.T.
+"""
+walk_b = """
+..........
+...TTTT...
+..TTTKTTK.
+.TTTTTTTT.
+.TTTTTTTT.
+.T.TT.TT..
+"""
+think = """
+...TTTT.A.
+..TTKTTK..
+.TTTTTTTT.
+.TTTTTTTT.
+.TTTTTTTT.
+.T.TT.TT..
+"""
+wait = """
+...TTTT..W
+..TTTTTT.W
+.TKKTTKKT.
+.TKKTTKKTW
+.TTTTTTTT.
+.T.TT.TT..
+"""
+done = """
+O..TTTT..O
+..TTTTTT..
+.TTKTTKTT.
+.TTTKKTTT.
+.TTTTTTTT.
+..T.TT.T..
+"""
+error = """
+..........
+...TTTT...
+..TBTTBT..
+.TTTTTTTT.
+.TTTBBTTT.
+TTTTTTTTTT
+"""
+sleep = """
+..........
+...TTTT...
+..TMMTMMT.
+.TTTTTTTT.
+.TTTTTTTT.
+TTTTTTTTTT
+"""

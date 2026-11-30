@@ -1,0 +1,77 @@
+# Bot: a little robot with an antenna. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Bot"
+about = "a little robot with an antenna"
+
+[frames]
+stand = """
+....A.....
+.HHHHHHHH.
+.HTKHHTKH.
+.HHHMMHHH.
+..HHHHHH..
+..HH..HH..
+"""
+blink = """
+....A.....
+.HHHHHHHH.
+.HMMHHMMH.
+.HHHMMHHH.
+..HHHHHH..
+..HH..HH..
+"""
+walk_a = """
+.....A....
+.HHHHHHHH.
+.HHTKHHTK.
+.HHHHMMHH.
+..HHHHHH..
+.HH....HH.
+"""
+walk_b = """
+...A......
+.HHHHHHHH.
+.HHTKHHTK.
+.HHHHMMHH.
+..HHHHHH..
+...HHHH...
+"""
+think = """
+....A..A..
+.HHHHHHHH.
+.HHKHHHKH.
+.HHHMMHHH.
+..HHHHHH..
+..HH..HH..
+"""
+wait = """
+....W.....
+.HHHHHHHH.
+.HWWHHWWH.
+.HHHMMHHH.
+..HHHHHH..
+..HH..HH..
+"""
+done = """
+O...A...O.
+.HHHHHHHH.
+.HOOHHOOH.
+.HHOOOOHH.
+..HHHHHH..
+.H......H.
+"""
+error = """
+....B.....
+.HHHHHHHH.
+.HBHHHHBH.
+.HHBBBBHH.
+..HHHHHH..
+..HH..HH..
+"""
+sleep = """
+..........
+.HHHHHHHH.
+.HMMHHMMH.
+.HHHHHHHH.
+..HHHHHH..
+..HH..HH..
+"""

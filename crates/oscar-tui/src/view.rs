@@ -64,7 +64,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme) {
             Some(pet)
                 if pet.visible() && !app.focus && area.height >= crate::pet::MIN_SCREEN_ROWS =>
             {
-                crate::pet::LANE_ROWS
+                pet.lane_rows()
             }
             _ => 0,
         };
@@ -1672,8 +1672,15 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let inner_width = width.saturating_sub(2) as usize;
     let visible = view.visible();
     let max_height = area.height.saturating_sub(2).max(6);
+    // The `/pet` pickers show the pet picked in every state, in the room
+    // the list leaves when it keeps a few rows (and a blank before it).
+    let keep = visible.len().clamp(1, 5);
+    let room = (max_height as usize).saturating_sub(6 + keep + 1);
+    let preview = crate::pet::picker_preview(app, view, theme, inner_width, room);
     // Filter line, blank, items, blank, keys; plus the border.
-    let rows = (max_height as usize).saturating_sub(6).max(1);
+    let rows = (max_height as usize)
+        .saturating_sub(6 + preview.len() + usize::from(!preview.is_empty()))
+        .max(1);
     let selected = view.selected.min(visible.len().saturating_sub(1));
     let first = selected.saturating_sub(rows.saturating_sub(1));
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1719,6 +1726,10 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             Span::styled(label, style),
             Span::styled(format!("  {detail}"), theme.muted()),
         ]));
+    }
+    if !preview.is_empty() {
+        lines.push(Line::default());
+        lines.extend(preview);
     }
     lines.push(Line::default());
     push_wrapped(

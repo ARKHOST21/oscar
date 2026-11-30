@@ -1,0 +1,81 @@
+# Penguin: a penguin in a tuxedo. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Penguin"
+about = "a penguin in a tuxedo"
+
+[colors]
+N = "#4C566A"
+o = "#F2A33A"
+
+[frames]
+stand = """
+...NNNN...
+..NKTTKN..
+..NTooTN..
+.NNTTTTNN.
+.NNTTTTNN.
+...o..o...
+"""
+blink = """
+...NNNN...
+..NMTTMN..
+..NTooTN..
+.NNTTTTNN.
+.NNTTTTNN.
+...o..o...
+"""
+walk_a = """
+...NNNN...
+..NKTTKN..
+..NTooTN..
+.NNTTTTNN.
+.NNTTTTNN.
+..o....o..
+"""
+walk_b = """
+...NNNN...
+..NKTTKN..
+..NTooTN..
+.NNTTTTNN.
+.NNTTTTNN.
+....oo....
+"""
+think = """
+...NNNN..A
+..NKTTKN..
+..NTooTN..
+.NNTTTTNN.
+.NNTTTTNN.
+...o..o...
+"""
+wait = """
+...NNNN..W
+..NKTTKN.W
+..NTooTN..
+.NNTTTTNNW
+.NNTTTTNN.
+...o..o...
+"""
+done = """
+O..NNNN..O
+..NKTTKN..
+..NTooTN..
+.NNTTTTNN.
+.NNTTTTNN.
+...o..o...
+"""
+error = """
+..........
+...NNNN...
+..NBTTBN..
+..NTooTN..
+.NNTTTTNN.
+.NNTTTTNN.
+"""
+sleep = """
+..........
+...NNNN...
+..NMTTMN..
+..NTooTN..
+.NNTTTTNN.
+.NNTTTTNN.
+"""

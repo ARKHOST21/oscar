@@ -15,6 +15,7 @@ pub mod hyperlink;
 pub mod image_view;
 pub mod markdown;
 pub mod pet;
+pub mod pet_def;
 pub mod select;
 pub mod tasks;
 pub mod theme;
@@ -31,6 +32,7 @@ pub use complete::{
     ALIASES, COMMANDS, Completer, PathSource, ProposalSource, Suggestion, closest, normalize,
 };
 pub use pet::{Mood, Pet, PetMode};
+pub use pet_def::PetDef;
 pub use ratatui;
 pub use select::{Point, RowInfo, Selection};
 pub use tasks::{TaskItem, TaskList, TaskStatus};

@@ -1,0 +1,100 @@
+# Owl: a wise brown owl (a bigger one: 16×8). A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Owl"
+about = "a wise brown owl (a bigger one: 16×8)"
+
+[colors]
+u = "#8B5E3C"
+c = "#D9B48F"
+o = "#F2A33A"
+
+[frames]
+stand = """
+..u..........u..
+..uu.uuuuuu.uu..
+.uuTTTuuuuTTTuu.
+.uuTKTuuuuTKTuu.
+.uuTTTuoouTTTuu.
+..ucccuuuucccu..
+..uccccccccccu..
+....o.o..o.o....
+"""
+blink = """
+..u..........u..
+..uu.uuuuuu.uu..
+.uuuuuuuuuuuuuu.
+.uuMMMuuuuMMMuu.
+.uuuuuuoouuuuuu.
+..ucccuuuucccu..
+..uccccccccccu..
+....o.o..o.o....
+"""
+walk_a = """
+..u..........u..
+..uu.uuuuuu.uu..
+.uuTTTuuuuTTTuu.
+.uuTKTuuuuTKTuu.
+.uuTTTuoouTTTuu.
+..ucccuuuucccu..
+..uccccccccccu..
+...o.o....o.o...
+"""
+walk_b = """
+..u..........u..
+..uu.uuuuuu.uu..
+.uuTTTuuuuTTTuu.
+.uuTKTuuuuTKTuu.
+.uuTTTuoouTTTuu.
+..ucccuuuucccu..
+..uccccccccccu..
+.....o.oo.o.....
+"""
+think = """
+..u..........u.A
+..uu.uuuuuu.uu..
+.uuTTTuuuuTTTuu.
+.uuTKTuuuuTKTuu.
+.uuTTTuoouTTTuu.
+..ucccuuuucccu..
+..uccccccccccu..
+....o.o..o.o....
+"""
+wait = """
+..u..........u.W
+..uu.uuuuuu.uu.W
+.uuTTTuuuuTTTuu.
+.uuTKTuuuuTKTuuW
+.uuTTTuoouTTTuu.
+..ucccuuuucccu..
+..uccccccccccu..
+....o.o..o.o....
+"""
+done = """
+O.u..........u.O
+..uu.uuuuuu.uu..
+.uuTTTuuuuTTTuu.
+.uuTKTuuuuTKTuu.
+.uuTTTuoouTTTuu.
+..ucccuuuucccu..
+..uccccccccccu..
+....o.o..o.o....
+"""
+error = """
+................
+..u..........u..
+..uu.uuuuuu.uu..
+.uuTTTuuuuTTTuu.
+.uuTBTuuuuTBTuu.
+.uuTTTuoouTTTuu.
+..ucccuuuucccu..
+..uccccccccccu..
+"""
+sleep = """
+................
+..u..........u..
+..uu.uuuuuu.uu..
+.uuuuuuuuuuuuuu.
+.uuMMMuuuuMMMuu.
+.uuuuuuoouuuuuu.
+..ucccuuuucccu..
+..uccccccccccu..
+"""

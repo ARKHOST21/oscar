@@ -4,20 +4,19 @@
 //! says what it waits for), done (a hop), an error (it slumps) and asleep
 //! after a while with nothing to do.
 //!
-//! Sprites are 10×6 pixel grids drawn with half blocks (two pixels a cell,
-//! as images are), three rows tall, in the theme's own colours: letters
-//! name a colour role, `.` is see-through. `pet = "off"` (the default),
-//! `"on"` or `"still"` (no walking, no blinking: nothing redraws unless
-//! Oscar's state changes) in config.toml, with `pet_kind` picking the
-//! species; `/pet` switches for the chat.
+//! What a pet looks like comes from a pet file (see [`crate::pet_def`]):
+//! a dozen come with Oscar, and `pets/<name>.toml` in Oscar's home adds
+//! your own. `pet = "off"` (the default), `"on"` or `"still"` (no walking,
+//! no blinking: nothing redraws unless Oscar's state changes) in
+//! config.toml, with `pet_kind` picking the pet; `/pet` switches for the
+//! chat.
 
+use crate::pet_def::PetDef;
 use crate::theme::{Role, Theme};
-use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Rows the pet's lane takes above the input box.
-pub const LANE_ROWS: u16 = 3;
 /// The screen must be at least this tall for the lane to show.
 pub const MIN_SCREEN_ROWS: u16 = 22;
 /// How often an animated pet moves.
@@ -26,8 +25,6 @@ pub const FRAME: Duration = Duration::from_millis(250);
 const OUTCOME: Duration = Duration::from_secs(4);
 /// Idle this long, and it falls asleep.
 const SLEEP_AFTER: Duration = Duration::from_secs(180);
-const WIDTH: usize = 10;
-const HEIGHT: usize = 6;
 
 /// How the pet behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -102,341 +99,14 @@ pub struct Signals {
     pub task: Option<String>,
 }
 
-/// The species there are.
-pub const KINDS: &[&str] = &["blob", "cat", "bot", "ghost"];
-
-/// One species' frames.
-struct Sprites {
-    stand: [&'static str; HEIGHT],
-    blink: [&'static str; HEIGHT],
-    walk_a: [&'static str; HEIGHT],
-    walk_b: [&'static str; HEIGHT],
-    think: [&'static str; HEIGHT],
-    wait: [&'static str; HEIGHT],
-    done: [&'static str; HEIGHT],
-    error: [&'static str; HEIGHT],
-    sleep: [&'static str; HEIGHT],
-}
-
-// Letters: H the body (the theme's heading colour), A accent, W warn, O ok,
-// B bad, M muted, K the background (pupils), T the text colour (eye
-// whites), `.` see-through. Sprites face right; walking left mirrors them.
-
-const BLOB: Sprites = Sprites {
-    stand: [
-        "...HHHH...",
-        ".HHHHHHHH.",
-        "HHTKHHTKHH",
-        "HHHHHHHHHH",
-        ".HHHHHHHH.",
-        "..HH..HH..",
-    ],
-    blink: [
-        "...HHHH...",
-        ".HHHHHHHH.",
-        "HHHHHHHHHH",
-        "HHMMHHMMHH",
-        ".HHHHHHHH.",
-        "..HH..HH..",
-    ],
-    walk_a: [
-        "...HHHH...",
-        ".HHHHHHHH.",
-        "HHHTKHHTKH",
-        "HHHHHHHHHH",
-        ".HHHHHHHH.",
-        ".HH....HH.",
-    ],
-    walk_b: [
-        "..........",
-        "...HHHH...",
-        ".HHHTKHHTK",
-        "HHHHHHHHHH",
-        "HHHHHHHHHH",
-        "..HHHHHH..",
-    ],
-    think: [
-        "...HHHH.A.",
-        ".HHHKHHHK.",
-        "HHHHHHHHHH",
-        "HHHHHHHHHH",
-        ".HHHHHHHH.",
-        "..HH..HH..",
-    ],
-    wait: [
-        "...HHHH..W",
-        ".HHHHHHH.W",
-        "HTTHHHTTH.",
-        "HTKHHHTKHW",
-        ".HHHHHHHH.",
-        "..HH..HH..",
-    ],
-    done: [
-        "O..HHHH..O",
-        ".HHHHHHHH.",
-        "HHTKHHTKHH",
-        "HHHKKKKHHH",
-        ".HHHHHHHH.",
-        "..H....H..",
-    ],
-    error: [
-        "..........",
-        "..........",
-        "...HHHH...",
-        ".HBHHHHBH.",
-        "HHHHHHHHHH",
-        "HHHHHHHHHH",
-    ],
-    sleep: [
-        "..........",
-        "...HHHH...",
-        ".HHHHHHHH.",
-        "HHMMHHMMHH",
-        "HHHHHHHHHH",
-        ".HHHHHHHH.",
-    ],
-};
-
-const CAT: Sprites = Sprites {
-    stand: [
-        ".H...H....",
-        ".HHHHH....",
-        ".HTKTK...H",
-        ".HHAHH..H.",
-        "..HHHHHHH.",
-        "..H.H.H.H.",
-    ],
-    blink: [
-        ".H...H....",
-        ".HHHHH....",
-        ".HMMMM...H",
-        ".HHAHH..H.",
-        "..HHHHHHH.",
-        "..H.H.H.H.",
-    ],
-    walk_a: [
-        "....H...H.",
-        "....HHHHH.",
-        "H...TKTKH.",
-        ".H..HHAHH.",
-        ".HHHHHHH..",
-        ".H.H..H.H.",
-    ],
-    walk_b: [
-        "....H...H.",
-        "....HHHHH.",
-        "H...TKTKH.",
-        ".H..HHAHH.",
-        ".HHHHHHH..",
-        "..H.HH.H..",
-    ],
-    think: [
-        ".H...H..A.",
-        ".HHHHH....",
-        ".HKHKH...H",
-        ".HHAHH..H.",
-        "..HHHHHHH.",
-        "..H.H.H.H.",
-    ],
-    wait: [
-        ".H...H...W",
-        ".HHHHH...W",
-        ".HTTTT...H",
-        ".HTKTK..HW",
-        "..HHHHHHH.",
-        "..H.H.H.H.",
-    ],
-    done: [
-        "OH...H...O",
-        ".HHHHH...H",
-        ".HTKTK..H.",
-        ".HHAHH.H..",
-        "..HHHHHH..",
-        ".H......H.",
-    ],
-    error: [
-        "..........",
-        "..........",
-        "HH...HH...",
-        "HBHHHBH...",
-        "HHHAHHHHHH",
-        "HHHHHHHHHH",
-    ],
-    sleep: [
-        "..........",
-        "..........",
-        "...HHHHH..",
-        ".HHMMHHHH.",
-        "HHHHHHHHHH",
-        ".HHHHHHHHH",
-    ],
-};
-
-const BOT: Sprites = Sprites {
-    stand: [
-        "....A.....",
-        ".HHHHHHHH.",
-        ".HTKHHTKH.",
-        ".HHHMMHHH.",
-        "..HHHHHH..",
-        "..HH..HH..",
-    ],
-    blink: [
-        "....A.....",
-        ".HHHHHHHH.",
-        ".HMMHHMMH.",
-        ".HHHMMHHH.",
-        "..HHHHHH..",
-        "..HH..HH..",
-    ],
-    walk_a: [
-        ".....A....",
-        ".HHHHHHHH.",
-        ".HHTKHHTK.",
-        ".HHHHMMHH.",
-        "..HHHHHH..",
-        ".HH....HH.",
-    ],
-    walk_b: [
-        "...A......",
-        ".HHHHHHHH.",
-        ".HHTKHHTK.",
-        ".HHHHMMHH.",
-        "..HHHHHH..",
-        "...HHHH...",
-    ],
-    think: [
-        "....A..A..",
-        ".HHHHHHHH.",
-        ".HHKHHHKH.",
-        ".HHHMMHHH.",
-        "..HHHHHH..",
-        "..HH..HH..",
-    ],
-    wait: [
-        "....W.....",
-        ".HHHHHHHH.",
-        ".HWWHHWWH.",
-        ".HHHMMHHH.",
-        "..HHHHHH..",
-        "..HH..HH..",
-    ],
-    done: [
-        "O...A...O.",
-        ".HHHHHHHH.",
-        ".HOOHHOOH.",
-        ".HHOOOOHH.",
-        "..HHHHHH..",
-        ".H......H.",
-    ],
-    error: [
-        "....B.....",
-        ".HHHHHHHH.",
-        ".HBHHHHBH.",
-        ".HHBBBBHH.",
-        "..HHHHHH..",
-        "..HH..HH..",
-    ],
-    sleep: [
-        "..........",
-        ".HHHHHHHH.",
-        ".HMMHHMMH.",
-        ".HHHHHHHH.",
-        "..HHHHHH..",
-        "..HH..HH..",
-    ],
-};
-
-const GHOST: Sprites = Sprites {
-    stand: [
-        "...TTTT...",
-        "..TTTTTT..",
-        ".TTKTTKTT.",
-        ".TTTTTTTT.",
-        ".TTTTTTTT.",
-        ".T.TT.TT..",
-    ],
-    blink: [
-        "...TTTT...",
-        "..TTTTTT..",
-        ".TTMTTMTT.",
-        ".TTTTTTTT.",
-        ".TTTTTTTT.",
-        ".T.TT.TT..",
-    ],
-    walk_a: [
-        "...TTTT...",
-        "..TTTTTT..",
-        ".TTTKTTKT.",
-        ".TTTTTTTT.",
-        ".TTTTTTTT.",
-        "..TT.TT.T.",
-    ],
-    walk_b: [
-        "..........",
-        "...TTTT...",
-        "..TTTKTTK.",
-        ".TTTTTTTT.",
-        ".TTTTTTTT.",
-        ".T.TT.TT..",
-    ],
-    think: [
-        "...TTTT.A.",
-        "..TTKTTK..",
-        ".TTTTTTTT.",
-        ".TTTTTTTT.",
-        ".TTTTTTTT.",
-        ".T.TT.TT..",
-    ],
-    wait: [
-        "...TTTT..W",
-        "..TTTTTT.W",
-        ".TKKTTKKT.",
-        ".TKKTTKKTW",
-        ".TTTTTTTT.",
-        ".T.TT.TT..",
-    ],
-    done: [
-        "O..TTTT..O",
-        "..TTTTTT..",
-        ".TTKTTKTT.",
-        ".TTTKKTTT.",
-        ".TTTTTTTT.",
-        "..T.TT.T..",
-    ],
-    error: [
-        "..........",
-        "...TTTT...",
-        "..TBTTBT..",
-        ".TTTTTTTT.",
-        ".TTTBBTTT.",
-        "TTTTTTTTTT",
-    ],
-    sleep: [
-        "..........",
-        "...TTTT...",
-        "..TMMTMMT.",
-        ".TTTTTTTT.",
-        ".TTTTTTTT.",
-        "TTTTTTTTTT",
-    ],
-};
-
-fn sprites(kind: &str) -> &'static Sprites {
-    match kind {
-        "cat" => &CAT,
-        "bot" | "robot" => &BOT,
-        "ghost" => &GHOST,
-        _ => &BLOB,
-    }
-}
-
 /// The pet and where it is.
 #[derive(Debug, Clone)]
 pub struct Pet {
     pub mode: PetMode,
-    /// The species (one of [`KINDS`]).
+    /// Its name (`pet_kind`, `/pet <name>`).
     pub kind: String,
+    /// What it looks like.
+    pub def: Arc<PetDef>,
     mood: Mood,
     /// The turn's outcome shows until then.
     outcome_until: Option<Instant>,
@@ -456,12 +126,22 @@ pub struct Pet {
 }
 
 impl Pet {
+    /// The pet called `kind` (the blob when there is none of that name).
     pub fn new(mode: PetMode, kind: &str) -> Self {
+        let def = crate::pet_def::find(kind)
+            .or_else(|| crate::pet_def::find("blob"))
+            .or_else(|| crate::pet_def::all().into_iter().next())
+            .expect("the built-in pets are there");
+        Self::with_def(mode, def)
+    }
+
+    /// A pet that looks like `def` (one not saved yet: a preview).
+    pub fn with_def(mode: PetMode, def: Arc<PetDef>) -> Self {
         let now = Instant::now();
-        let kind = if KINDS.contains(&kind) { kind } else { "blob" };
         Self {
             mode,
-            kind: kind.into(),
+            kind: def.name.clone(),
+            def,
             mood: Mood::Idle,
             outcome_until: None,
             was_busy: false,
@@ -548,7 +228,7 @@ impl Pet {
     fn advance(&mut self) {
         self.step = self.step.wrapping_add(1);
         let lane = i32::from(self.lane.get());
-        let room = (lane - WIDTH as i32 - 1).max(0);
+        let room = (lane - self.def.width as i32 - 1).max(0);
         let walk = match self.mood {
             Mood::Running => true,
             // Pacing: every other frame.
@@ -568,71 +248,65 @@ impl Pet {
         }
     }
 
-    fn frame(&self) -> &'static [&'static str; HEIGHT] {
-        let s = sprites(&self.kind);
+    /// The frame to show now (an index into [`crate::pet_def::FRAMES`]).
+    fn frame(&self) -> usize {
+        const STAND: usize = 0;
+        const BLINK: usize = 1;
+        const WALK_A: usize = 2;
+        const WALK_B: usize = 3;
+        const THINK: usize = 4;
+        const WAIT: usize = 5;
+        const DONE: usize = 6;
+        const ERROR: usize = 7;
+        const SLEEP: usize = 8;
         let still = self.mode == PetMode::Still;
         let phase = self.step;
+        let walking = if phase.is_multiple_of(2) {
+            WALK_A
+        } else {
+            WALK_B
+        };
         match self.mood {
-            Mood::Running if still => &s.walk_a,
-            Mood::Running => {
-                if phase.is_multiple_of(2) {
-                    &s.walk_a
-                } else {
-                    &s.walk_b
-                }
-            }
-            Mood::Thinking if !still && phase % 4 == 3 => &s.stand,
-            Mood::Thinking => &s.think,
-            Mood::Waiting => &s.wait,
-            Mood::Done if !still && phase % 2 == 1 => &s.stand,
-            Mood::Done => &s.done,
-            Mood::Error => &s.error,
-            Mood::Sleeping => &s.sleep,
-            Mood::Idle if !still && phase.is_multiple_of(20) => &s.blink,
-            Mood::Idle if !still && (phase / 16) % 6 == 5 => {
-                if phase.is_multiple_of(2) {
-                    &s.walk_a
-                } else {
-                    &s.walk_b
-                }
-            }
-            Mood::Idle => &s.stand,
+            Mood::Running if still => WALK_A,
+            Mood::Running => walking,
+            Mood::Thinking if !still && phase % 4 == 3 => STAND,
+            Mood::Thinking => THINK,
+            Mood::Waiting => WAIT,
+            Mood::Done if !still && phase % 2 == 1 => STAND,
+            Mood::Done => DONE,
+            Mood::Error => ERROR,
+            Mood::Sleeping => SLEEP,
+            Mood::Idle if !still && phase.is_multiple_of(20) => BLINK,
+            Mood::Idle if !still && (phase / 16) % 6 == 5 => walking,
+            Mood::Idle => STAND,
         }
     }
 
-    /// The lane: [`LANE_ROWS`] lines `width` cells wide, the pet at its
-    /// place and what it says beside it.
+    /// Rows of cells the lane takes (the pet's height).
+    pub fn lane_rows(&self) -> u16 {
+        self.def.cell_rows()
+    }
+
+    /// The lane: [`Pet::lane_rows`] lines `width` cells wide, the pet at
+    /// its place and what it says beside it.
     pub fn lines(&self, theme: &Theme, width: u16) -> Vec<Line<'static>> {
         self.lane.set(width);
         let width = width as usize;
-        let room = width.saturating_sub(WIDTH + 1);
+        let pet_width = self.def.width;
+        let room = width.saturating_sub(pet_width + 1);
         let x = (self.x.max(0) as usize).min(room);
         let mirrored = self.dir < 0
             && matches!(self.mood, Mood::Running | Mood::Thinking | Mood::Idle)
             && self.mode == PetMode::On;
-        let frame = self.frame();
-        let pixel = |row: usize, col: usize| -> Option<Color> {
-            let col = if mirrored { WIDTH - 1 - col } else { col };
-            let c = frame[row].as_bytes().get(col).copied().unwrap_or(b'.');
-            colour(theme, c)
-        };
-        let base = theme.base();
-        let mut lines = Vec::with_capacity(LANE_ROWS as usize);
-        for cell_row in 0..LANE_ROWS as usize {
+        let cells = self.def.cells(theme, self.frame(), mirrored);
+        let middle = cells.len().saturating_sub(1) / 2;
+        let mut lines = Vec::with_capacity(cells.len());
+        for (cell_row, row) in cells.into_iter().enumerate() {
             let mut spans: Vec<Span<'static>> = vec![Span::raw(" ".repeat(x))];
-            for col in 0..WIDTH {
-                let top = pixel(cell_row * 2, col);
-                let bottom = pixel(cell_row * 2 + 1, col);
-                spans.push(match (top, bottom) {
-                    (None, None) => Span::raw(" "),
-                    (Some(t), None) => Span::styled("▀", base.fg(t)),
-                    (None, Some(b)) => Span::styled("▄", base.fg(b)),
-                    (Some(t), Some(b)) => Span::styled("▀", Style::default().fg(t).bg(b)),
-                });
-            }
+            spans.extend(row);
             // It speaks on its middle row: right of it when there is room,
             // else left.
-            if cell_row == 1 && !self.bubble.is_empty() {
+            if cell_row == middle && !self.bubble.is_empty() {
                 let style = match self.bubble_role {
                     Some(Role::Warn) => theme.ask(),
                     Some(Role::Bad) => theme.bad(),
@@ -641,7 +315,7 @@ impl Pet {
                 };
                 let text: String = self.bubble.chars().take(width.saturating_sub(4)).collect();
                 let len = text.chars().count() + 1;
-                if x + WIDTH + len < width {
+                if x + pet_width + len < width {
                     spans.push(Span::styled(format!(" {text}"), style));
                 } else if x > len {
                     spans[0] = Span::raw(" ".repeat(x - len));
@@ -719,6 +393,55 @@ impl crate::app::App {
     }
 }
 
+/// The picker's purpose for choosing a pet (`/pet`).
+pub const PICK_PURPOSE: &str = "pet";
+/// The picker's purpose for a pet `/pet new` drew (save, again, drop).
+pub const DRAFT_PURPOSE: &str = "pet-new";
+
+/// What the `/pet` pickers show under their items: the pet highlighted
+/// (or the new one) in every state, in at most `max_lines` lines (only its
+/// first row of states when all do not fit, nothing when that does not
+/// either). Nothing for other pickers.
+pub fn picker_preview(
+    app: &crate::app::App,
+    view: &crate::app::PickerView,
+    theme: &Theme,
+    width: usize,
+    max_lines: usize,
+) -> Vec<Line<'static>> {
+    let def = match view.purpose.as_str() {
+        PICK_PURPOSE => {
+            let visible = view.visible();
+            visible
+                .get(view.selected.min(visible.len().saturating_sub(1)))
+                .and_then(|item| crate::pet_def::find(&item.id))
+        }
+        DRAFT_PURPOSE => app.pet_draft.clone(),
+        _ => None,
+    };
+    let Some(def) = def else {
+        return Vec::new();
+    };
+    let mut lines = vec![Line::from(Span::styled(
+        if def.about.is_empty() {
+            def.title.clone()
+        } else {
+            format!("{}: {}", def.title, def.about)
+        },
+        theme.muted(),
+    ))];
+    let states = def.preview(theme, width);
+    let first_row = def.cell_rows() as usize + 1;
+    if states.len() < max_lines {
+        lines.extend(states);
+    } else if first_row < max_lines {
+        lines.extend(states.into_iter().take(first_row));
+    } else {
+        return Vec::new();
+    }
+    lines
+}
+
 /// What the pet says for a mood.
 fn bubble(mood: Mood, s: &Signals) -> (String, Option<Role>) {
     let task = s
@@ -751,23 +474,6 @@ fn bubble(mood: Mood, s: &Signals) -> (String, Option<Role>) {
     }
 }
 
-/// A sprite letter's colour in `theme` (`None`: see-through, or no colour).
-fn colour(theme: &Theme, c: u8) -> Option<Color> {
-    let name = theme.name();
-    let base = theme.base();
-    match c {
-        b'H' => theme.paint(name.rgb(Role::Heading)),
-        b'A' => theme.paint(name.rgb(Role::Accent)),
-        b'W' => theme.paint(name.rgb(Role::Warn)),
-        b'O' => theme.paint(name.rgb(Role::Ok)),
-        b'B' => theme.paint(name.rgb(Role::Bad)),
-        b'M' => theme.paint(name.rgb(Role::Muted)),
-        b'K' => base.bg.or(Some(Color::Black)),
-        b'T' => base.fg.or(Some(Color::White)),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,18 +484,10 @@ mod tests {
     }
 
     #[test]
-    fn every_sprite_is_ten_by_six() {
-        for kind in KINDS {
-            let s = sprites(kind);
-            for frame in [
-                &s.stand, &s.blink, &s.walk_a, &s.walk_b, &s.think, &s.wait, &s.done, &s.error,
-                &s.sleep,
-            ] {
-                for row in frame {
-                    assert_eq!(row.len(), WIDTH, "{kind}: {row:?}");
-                }
-            }
-        }
+    fn an_unknown_kind_is_the_blob_and_a_big_pet_takes_more_rows() {
+        assert_eq!(Pet::new(PetMode::On, "dragon").kind, "blob");
+        assert_eq!(Pet::new(PetMode::On, "blob").lane_rows(), 3);
+        assert_eq!(Pet::new(PetMode::On, "owl").lane_rows(), 4);
     }
 
     #[test]
@@ -863,7 +561,7 @@ mod tests {
             },
         );
         let lines = pet.lines(&theme, 60);
-        assert_eq!(lines.len(), LANE_ROWS as usize);
+        assert_eq!(lines.len(), pet.lane_rows() as usize);
         for line in &lines {
             assert!(line.width() <= 60, "{}", line.width());
         }

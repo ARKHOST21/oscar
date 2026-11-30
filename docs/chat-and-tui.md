@@ -280,11 +280,63 @@ question or a secret prompt waits, hops when a turn is done, slumps when it
 ended in an error, and falls asleep after three idle minutes. `pet =
 "still"` shows the same states without moving or blinking, so nothing
 redraws unless Oscar's state changes (kinder to slow SSH links); `"off"`
-(the default) has none. `pet_kind` (or `/pet cat`) picks the pet: `blob`,
-`cat`, `bot` or `ghost`. The lane takes three rows and only shows on a
-screen at least 22 rows tall; `/focus` hides it. An animated pet redraws a
-few cells four times a second, only while the terminal has the focus and
-the pet is awake.
+(the default) has none. The lane is as tall as the pet (three rows for
+most) and only shows on a screen at least 22 rows tall; `/focus` hides it.
+An animated pet redraws a few cells four times a second, only while the
+terminal has the focus and the pet is awake.
+
+**Choosing one.** `/pet` (or `/pet list`) opens a picker of every pet, with
+the one highlighted shown in each state as you move; Enter picks it for
+this chat. `/pet <name>` goes straight to one, and `pet_kind = "<name>"` in
+`config.toml` picks it every time. A dozen come with Oscar: `blob`, `cat`,
+`bot`, `ghost`, `fox`, `frog`, `duck`, `penguin`, `crab`, `octopus`,
+`rocket` and `owl` (a bigger one).
+
+**Drawing one.** `/pet new <description>` (`/pet new a tiny astronaut with
+a yellow visor`) has the chat's model draw a pet file; one that does not
+read is sent back once with the problem named. It opens in a picker with
+every state previewed: save it, draw another, or drop it. `/pet again
+<changes>` asks for changes to the last one (`/pet again make the visor
+bigger`), `/pet save` keeps the last one drawn after all. A saved pet goes
+in `pets/<name>.toml` under Oscar's home and the chat switches to it. The
+drawing is one model call (two when it is sent back), at the chat model's
+price.
+
+**Pet files.** `$OSCAR_HOME/pets/<name>.toml` is a pet called `<name>`:
+
+```toml
+name = "Comet"                 # shown in the picker (default: the file's name)
+about = "a tiny astronaut"     # one line, shown in the picker
+
+[colors]                       # letters of your own (optional)
+N = "#0B1532"
+Y = "#FFE642"
+
+[frames]                       # stand is required; the rest fall back to it
+stand = """
+...NNNN...
+..NYYYYN..
+..NYKYKN..
+.NNNNNNNN.
+..NNNNNN..
+..N....N..
+"""
+```
+
+Each letter is a pixel, drawn two rows to a cell with half blocks. `.` is
+see-through; `H` (heading), `A` (accent), `W` (warn), `O` (ok), `B` (bad)
+and `M` (muted) take the theme's colours, `K` its background and `T` its
+text; a letter in `[colors]` takes that colour. A pet is up to 16 pixels
+wide and 8 tall, faces right (walking left is mirrored) and stands on the
+bottom row: short rows are filled with `.` on the right, short frames on
+top. The frames are `stand`, `blink` (eyes closed), `walk_a` and `walk_b`
+(two steps), `think`, `wait`, `done`, `error` and `sleep`; a missing one
+uses another (`walk_b` → `walk_a`, `sleep` → `blink`, the rest → `stand`).
+A file with a mistake is left out and the reason logged; `/pet reload`
+reads the folder again and says what was wrong. `/pet edit <name>` says
+where a pet's file is, copying a built-in one there first (your copy then
+stands in for it; delete it to get the original back). `/reload` reads the
+pets too.
 
 ## Clickable links
 Web addresses (`http://`, `https://`) in the transcript are terminal
@@ -498,7 +550,7 @@ The chat's tools (see [the chat's tools](#the-chats-tools) below):
 [--stat] [path…]`, `/init [notes]`, `/plan <task>`, `/reload`,
 `/reload-mcp` (read `mcp.json` again and reconnect the MCP servers), `/verbose
 [off|brief|normal|full]`, `/timestamps [off|time|full]`, `/pet
-[on|still|off|blob|cat|bot|ghost]`, `/todo`, `/loop`,
+[list|on|still|off|<name>|new <description>|again|save|edit|reload]`, `/todo`, `/loop`,
 `/heartbeat`, `/subgoal`, `/commands`, and [quick
 commands](#quick-commands) of your own.
 

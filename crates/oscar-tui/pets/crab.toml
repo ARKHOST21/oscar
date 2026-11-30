@@ -1,0 +1,80 @@
+# Crab: a red crab with snapping claws. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Crab"
+about = "a red crab with snapping claws"
+
+[colors]
+R = "#E0533A"
+
+[frames]
+stand = """
+RR......RR
+.R.T..T.R.
+..RKRRKR..
+.RRRRRRRR.
+RRRRRRRRRR
+.R.R..R.R.
+"""
+blink = """
+RR......RR
+.R.T..T.R.
+..RMRRMR..
+.RRRRRRRR.
+RRRRRRRRRR
+.R.R..R.R.
+"""
+walk_a = """
+RR......RR
+.R.T..T.R.
+..RKRRKR..
+.RRRRRRRR.
+RRRRRRRRRR
+R.R....R.R
+"""
+walk_b = """
+RR......RR
+.R.T..T.R.
+..RKRRKR..
+.RRRRRRRR.
+RRRRRRRRRR
+..R.RR.R..
+"""
+think = """
+RR......RA
+.R.T..T.R.
+..RKRRKR..
+.RRRRRRRR.
+RRRRRRRRRR
+.R.R..R.R.
+"""
+wait = """
+RR......RW
+.R.T..T.RW
+..RKRRKR..
+.RRRRRRRRW
+RRRRRRRRRR
+.R.R..R.R.
+"""
+done = """
+OR......RO
+.R.T..T.R.
+..RKRRKR..
+.RRRRRRRR.
+RRRRRRRRRR
+.R.R..R.R.
+"""
+error = """
+..........
+RR......RR
+.R.T..T.R.
+..RBRRBR..
+.RRRRRRRR.
+RRRRRRRRRR
+"""
+sleep = """
+..........
+RR......RR
+.R.T..T.R.
+..RMRRMR..
+.RRRRRRRR.
+RRRRRRRRRR
+"""

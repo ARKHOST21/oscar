@@ -285,6 +285,78 @@ pub fn redact(input: &str) -> String {
     out
 }
 
+/// Whether [`redact`] would change `text`: it holds a registered secret or
+/// a token by its shape. The same answer as `redact(text) != text`, without
+/// building the masked text (megabytes are read through in one pass per
+/// shape and per registered secret).
+pub fn holds_secret(text: &str) -> bool {
+    if contains_registered_secret(text) {
+        return true;
+    }
+    SHAPES.iter().any(|(prefix, min)| {
+        let mut from = 0;
+        while let Some(found) = text[from..].find(prefix) {
+            let start = from + found;
+            let boundary = !text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            let token = text[start + prefix.len()..]
+                .chars()
+                .take_while(|c| token_char(*c))
+                .take(*min)
+                .count();
+            if boundary && token >= *min {
+                return true;
+            }
+            // Prefixes are ASCII: the next byte starts a character.
+            from = start + 1;
+        }
+        false
+    })
+}
+
+/// Whether a file's `bytes` hold a secret [`redact`] would mask, however
+/// the file is dressed: read as text whatever else is in it (escape
+/// codes, bytes that are no UTF-8, a signature in front, the NULs between
+/// a process's arguments), as UTF-16 when it starts with a byte-order
+/// mark, and with its NUL bytes left out (UTF-16 without a mark). What
+/// goes out of the machine as a file is checked with this; a picture or
+/// an archive has no such text in it.
+pub fn bytes_hold_secret(bytes: &[u8]) -> bool {
+    if holds_secret(&String::from_utf8_lossy(bytes)) {
+        return true;
+    }
+    let units = |big_endian: bool| -> String {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                if big_endian {
+                    u16::from_be_bytes(*pair)
+                } else {
+                    u16::from_le_bytes(*pair)
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    let marked = match bytes {
+        [0xFF, 0xFE, ..] => Some(units(false)),
+        [0xFE, 0xFF, ..] => Some(units(true)),
+        _ => None,
+    };
+    if marked.is_some_and(|text| holds_secret(&text)) {
+        return true;
+    }
+    if bytes.contains(&0) {
+        let dense: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
+        return holds_secret(&String::from_utf8_lossy(&dense));
+    }
+    false
+}
+
 /// Text longer than this is let through even when its end could still be
 /// the start of a secret: a stream is never held back without bound.
 const MAX_HOLD_BYTES: usize = 16 * 1024;
@@ -576,6 +648,132 @@ mod tests {
             .collect();
         for h in handles {
             h.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn holds_secret_says_what_redact_would_change() {
+        register_secret("holds-secret-literal-7c1e");
+        let texts = [
+            "",
+            "nothing to see",
+            "a task-runner and disk-usage, sk-short, AKIA, Bearer x",
+            "sk-abcdefghijklmnopqrstuvwxyz012345",
+            "key=sk-abcdefghijklmnopqrstuvwxyz012345;rm -rf x",
+            "risk-abcdefghijklmnopqrstuvwxyz012345",
+            "a_sk-abcdefghijklmnopqrstuvwxyz012345",
+            "sk-sk-sk-abcdefghijklmnop",
+            "ghp_0123456789abcdefghij and more",
+            "github_pat_0123456789abcdefghijklmn",
+            "xoxb-0123456789-abcdefghij",
+            "AKIA0123456789ABCDEF",
+            "AKIA0123456789ABCDE",
+            "Authorization: Bearer abcdefghijklmnop",
+            "Bearer short",
+            "Bearer abcdefgh",
+            "the password is holds-secret-literal-7c1e.",
+            "é sk-abcdefghijklmnopqrstuvwxyz012345 é",
+            "ésk-abcdefghijklmnopqrstuvwxyz012345",
+            "\u{1b}[32msk-abcdefghijklmnopqrstuvwxyz012345\u{1b}[0m",
+            "glpat-abcdefghijklmnop.qr=",
+            "xapp-1-A0-b",
+        ];
+        for text in texts {
+            assert_eq!(holds_secret(text), redact(text) != text, "{text:?}");
+        }
+        assert!(holds_secret("sk-abcdefghijklmnopqrstuvwxyz012345"));
+        assert!(!holds_secret("a task-runner"));
+    }
+
+    #[test]
+    fn a_secret_is_found_in_bytes_that_are_not_clean_text() {
+        const KEY: &str = "sk-abcdefghijklmnopqrstuvwxyz012345";
+        let with = |before: &[u8], after: &[u8]| -> Vec<u8> {
+            [before, b"token=", KEY.as_bytes(), after].concat()
+        };
+        let utf16 = |text: &str, big_endian: bool, mark: bool| -> Vec<u8> {
+            let mut out = Vec::new();
+            if mark {
+                out.extend(if big_endian {
+                    [0xFE, 0xFF]
+                } else {
+                    [0xFF, 0xFE]
+                });
+            }
+            for unit in text.encode_utf16() {
+                out.extend(if big_endian {
+                    unit.to_be_bytes()
+                } else {
+                    unit.to_le_bytes()
+                });
+            }
+            out
+        };
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("plain", with(b"", b"\n")),
+            ("escape codes", with(b"\x1b[32mok\x1b[0m ", b"\x1b[0m\n")),
+            ("a Latin-1 byte", with(b"caf\xe9 ", b"\n")),
+            ("a form feed", with(b"page\x0c", b"\x0c")),
+            ("a NUL", with(b"text\0", b"\0more")),
+            ("a PDF signature", with(b"%PDF-1.7\n", b"\n%%EOF\n")),
+            ("a GIF signature", with(b"GIF89a\x01\x00\x01\x00", b"\x00;")),
+            (
+                "a PNG signature",
+                with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", b"\xff\xfe"),
+            ),
+            (
+                "a command line",
+                b"/usr/bin/server\0--token=sk-abcdefghijklmnopqrstuvwxyz012345\0--port\08080\0"
+                    .to_vec(),
+            ),
+            ("UTF-16 LE", utf16(&format!("token={KEY}\n"), false, true)),
+            ("UTF-16 BE", utf16(&format!("token={KEY}\n"), true, true)),
+            (
+                "UTF-16 LE, no mark",
+                utf16(&format!("token={KEY}\n"), false, false),
+            ),
+            (
+                "UTF-16 BE, no mark",
+                utf16(&format!("token={KEY}\n"), true, false),
+            ),
+            (
+                "UTF-16 with other letters",
+                utf16(&format!("clé={KEY} ☃\n"), false, true),
+            ),
+        ];
+        for (what, bytes) in &cases {
+            assert!(bytes_hold_secret(bytes), "{what}");
+        }
+        // A registered secret, in any of those.
+        register_secret("bytes-secret-literal-51d0");
+        assert!(bytes_hold_secret(
+            b"\x00\x01\xffbytes-secret-literal-51d0\xfe"
+        ));
+        assert!(bytes_hold_secret(&utf16(
+            "pw: bytes-secret-literal-51d0",
+            false,
+            true
+        )));
+        assert!(bytes_hold_secret(&utf16(
+            "pw: bytes-secret-literal-51d0",
+            true,
+            false
+        )));
+
+        // Nothing of the kind: text, UTF-16 text, bytes.
+        for (what, bytes) in [
+            ("text", b"a task-runner and a disk-usage report\n".to_vec()),
+            ("empty", Vec::new()),
+            (
+                "UTF-16",
+                utf16("an ordinary note about risk-taking\n", false, true),
+            ),
+            ("a lone mark", vec![0xFF, 0xFE]),
+            ("an odd length", vec![0xFE, 0xFF, 0x00]),
+            ("bytes", (0..=255u8).cycle().take(4096).collect()),
+            ("sk- with too little after it", b"\0sk-abc\0\xff".to_vec()),
+        ] {
+            assert!(!bytes_hold_secret(&bytes), "{what}");
         }
     }
 }

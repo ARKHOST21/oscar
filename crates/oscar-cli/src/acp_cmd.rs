@@ -101,7 +101,7 @@ impl OscarAcp {
         let controls = Arc::new(AcpControls {
             choices: model_choices(&cfg, &spec),
             mode: crate::live::LiveMode::new(cfg.approve),
-            model: Mutex::new((provider, model, spec)),
+            model: Mutex::new((provider, model, spec, cfg.settings.clone())),
             cfg: cfg.clone(),
         });
         Box::new(AcpSession {
@@ -223,15 +223,16 @@ fn model_choices(cfg: &Cfg, current: &str) -> Vec<(String, String)> {
 struct AcpControls {
     cfg: Cfg,
     mode: crate::live::LiveMode,
-    /// The provider, the model sent, and the model as the picker names it.
-    model: Mutex<(Arc<dyn Provider>, String, String)>,
+    /// The provider, the model sent, the model as the picker names it, and
+    /// the settings they come from (the model's limits are read from them).
+    model: Mutex<(Arc<dyn Provider>, String, String, crate::config::Settings)>,
     choices: Vec<(String, String)>,
 }
 
 impl AcpControls {
-    fn model(&self) -> (Arc<dyn Provider>, String) {
+    fn model(&self) -> (Arc<dyn Provider>, String, crate::config::Settings) {
         let guard = self.model.lock().unwrap_or_else(|e| e.into_inner());
-        (guard.0.clone(), guard.1.clone())
+        (guard.0.clone(), guard.1.clone(), guard.3.clone())
     }
 }
 
@@ -301,7 +302,7 @@ impl Controls for AcpControls {
         let spec = settings.spec_label().unwrap_or_else(|| id.to_string());
         let (provider, model) = settings.build()?;
         if let Ok(mut current) = self.model.lock() {
-            *current = (Arc::from(provider), model, spec);
+            *current = (Arc::from(provider), model, spec, settings);
         }
         Ok(())
     }
@@ -369,7 +370,8 @@ fn editor_mcp(cfg: &Cfg, servers: &[oscar_acp::McpServer]) -> Option<EditorMcp> 
     let manager = Arc::new(
         oscar_mcp::McpManager::new(configs)
             .with_home(&cfg.home)
-            .with_lookup(crate::mcp_cmd::lookup(&cfg.home)),
+            .with_lookup(crate::mcp_cmd::lookup(&cfg.home))
+            .with_files(Arc::new(oscar_tools::ArgFiles)),
     );
     let registration =
         oscar_mcp::register::register(&manager, oscar_mcp::register::DISCOVERY_BUDGET);
@@ -424,12 +426,8 @@ impl Approver for AcpApprover {
             }
             _ => {}
         }
-        // Not for a dangerous command over ACP: the editor's only kind for
-        // it is "always", which it may keep on its side (a dangerous one
-        // can be allowed for the session in the chats and the terminal).
-        let offer_session =
-            !prompt.dangerous && oscar_approval::SessionAllows::scope(prompt).is_some();
-        match self.client.ask(prompt, offer_session).await {
+        let session = self.allows.offer(prompt);
+        match self.client.ask(prompt, session.as_ref()).await {
             Answer::AllowOnce => Decision::Allow,
             Answer::AllowSession => {
                 self.allows.remember(prompt);
@@ -463,8 +461,14 @@ impl Session for AcpSession {
         events: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
     ) -> Ended {
         self.talked = true;
-        let cfg = &self.cfg;
-        let (provider, model) = self.controls.model();
+        let (provider, model, settings) = self.controls.model();
+        // The whole prompt is built from the settings of the model the
+        // picker is on (it may be one of another provider): its limits,
+        // what it can see, its helpers, the provider it is told it runs
+        // on. Side tasks' and helpers' models named without a provider
+        // stay on the configured main model's.
+        let model_cfg = self.cfg.on_model(settings);
+        let cfg = &model_cfg;
         let mode = self.controls.mode.clone();
         // The rules and (in smart mode) the reviewer first, then the editor;
         // both read the mode the editor's picker sets.
@@ -529,9 +533,9 @@ impl Session for AcpSession {
         )))
         .with_conversation(self.id.clone())
         .with_provider_label(provider_label(cfg))
-        .with_compression(oscar_core::CompressionPolicy::default())
         .with_max_turns(crate::tuning::max_turns(cfg, crate::tuning::Pace::Chat));
-        // A person in an editor paces this conversation.
+        // A person in an editor paces this conversation: the output cap,
+        // reasoning and compression as a chat on this model has them.
         let agent = crate::tuning::guard(agent, cfg, &model, crate::tuning::Pace::Chat);
         let mut agent = attach_memory(agent, cfg);
         match load_history_noted(&self.store, &self.id) {

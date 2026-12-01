@@ -778,7 +778,9 @@ Jobs run in `oscar gateway serve`; see [scheduling](scheduling.md).
   `--workdir <dir>` (inside the workspace), `--timezone <zone>`, `--grace
   <minutes>`, `--toolsets <spec>`, `--script "<command>"` (run instead of the
   model), `--check "<command>"` (exit 0 wakes the model, exit 1 skips the
-  run), `--context-from <job|self>`, `--wrap on|off|inherit`.
+  run), `--context-from <job|self>`, `--wrap on|off|inherit`, `--fast
+  on|off|inherit` (priority processing for its runs; inherit: as `fast_mode`
+  says).
 - `oscar cron edit <job> [--schedule …] [--prompt …] [--name …] [--deliver
   …] [--repeat <n> | --no-repeat] [--catch-up on|off] [job settings]
   [--clear model,workdir,…]` — change only what is given; `--clear` puts

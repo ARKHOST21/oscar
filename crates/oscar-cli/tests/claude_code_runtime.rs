@@ -39,6 +39,13 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# Where Oscar keeps the conversation's private files and how that folder
+# is closed to others; where this process runs, the same of that folder,
+# how many files besides the socket and the lock are in it, and how many
+# bytes the lock holds.
+if [ -n "$cfg" ]; then
+  { dirname "$cfg"; stat -c %a "$(dirname "$cfg")"; pwd; stat -c %a .; ls -A . | grep -v -x 'mcp\.sock' | grep -v -x 'lock' | wc -l; stat -c %s lock; } | put claude-private.log
+fi
 # The settings Oscar hands on (`--settings <file>`): kept for the test with
 # the file's mode, and, like Claude Code, the key helper in them is run.
 rm -f "$D/claude-settings.log" "$D/claude-settings-mode.log" "$D/claude-helper.log" "$D/claude-settings-later.log"
@@ -233,6 +240,44 @@ fn a_run_reads_a_file_through_oscars_own_tools_and_keeps_claude_code_clean() {
     assert!(
         !prompt_file.exists(),
         "the private folder is gone after the run"
+    );
+    // That folder was in Oscar's home (`run/claude-code`), closed to
+    // everyone else, with the MCP settings beside the prompt. Claude Code
+    // ran in a folder of its own among the temporary files, closed too,
+    // with nothing in it but the socket and the empty file whose lock
+    // says the folder is in use (a folder nobody holds the lock of is
+    // one left behind, whatever process has its number now). Both are
+    // gone now.
+    let private = log(&claude, "claude-private.log");
+    let private: Vec<&str> = private.lines().map(str::trim).collect();
+    let [files, files_mode, ran_in, ran_in_mode, others, lock_bytes] = private[..] else {
+        panic!("{private:?}");
+    };
+    assert_eq!(lock_bytes, "0", "the lock file holds nothing");
+    let kept_in = dir.join("home").join("run").join("claude-code");
+    assert_eq!(prompt_file.parent(), Some(Path::new(files)), "{args}");
+    assert_eq!(Path::new(files).parent(), Some(kept_in.as_path()));
+    assert_eq!((files_mode, ran_in_mode, others), ("700", "700", "0"));
+    let ran_in = Path::new(ran_in);
+    assert!(
+        !ran_in.starts_with(dir.join("home")),
+        "{}",
+        ran_in.display()
+    );
+    assert!(
+        ran_in
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("oscar-claude-code-")),
+        "{}",
+        ran_in.display()
+    );
+    assert!(!ran_in.exists(), "left behind: {}", ran_in.display());
+    assert_eq!(
+        std::fs::read_dir(&kept_in).unwrap().count(),
+        0,
+        "left behind in {}",
+        kept_in.display()
     );
 
     // Nothing of Oscar's reaches Claude Code: not the model key in its
@@ -466,6 +511,11 @@ fn the_sign_in_settings_of_the_users_claude_code_apply_and_nothing_else_of_them(
     assert!(
         file.is_absolute() && file.ends_with("sign-in.json"),
         "{args}"
+    );
+    assert!(
+        file.starts_with(dir.join("home").join("run").join("claude-code")),
+        "in Oscar's home, not among the temporary files: {}",
+        file.display()
     );
     assert!(!file.exists(), "gone with the private folder after the run");
     // And long before that: the file holds secrets, so it is removed as

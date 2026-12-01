@@ -177,7 +177,7 @@ pub fn press(ledger: &Ledger, platform: &str, press: &Press, home: &Path) -> Pre
         (SKILL, SHOW) => (format!("skills diff {ids}"), false),
         (MEMORY, YES) => (format!("memory approve {ids}"), true),
         (MEMORY, NO) => (format!("memory reject {ids}"), true),
-        (MEMORY, SHOW) => ("memory pending".to_string(), false),
+        (MEMORY, SHOW) => (format!("memory pending {ids}"), false),
         _ => return Pressed::Ignored,
     };
     Pressed::Run { command, decides }
@@ -399,9 +399,10 @@ mod tests {
                 &home
             ),
             Pressed::Run {
-                command: "memory pending".into(),
+                command: format!("memory pending {b}"),
                 decides: false
-            }
+            },
+            "📄 shows only what this notice names, never the whole queue"
         );
     }
 

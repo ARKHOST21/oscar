@@ -283,6 +283,81 @@ async fn a_dangerous_command_waits_for_the_owner_even_in_auto() {
     assert!(dir.join("ws/keep/inner").is_dir());
 }
 
+/// A dangerous command allowed "for the session" over the API: the
+/// request says what that covers and for how long, the next call of that
+/// kind in the session runs without waiting, another kind waits again, and
+/// another session has no grant.
+#[tokio::test]
+async fn a_dangerous_command_is_allowed_for_the_session_over_the_api() {
+    let dir = root("danger-session", true);
+    let ws = dir.join("ws").display().to_string();
+    std::fs::create_dir_all(dir.join("ws/keep/inner")).unwrap();
+    let server = start(&dir, &provider("rm -r keep"), "auto");
+    let (_, started) = post(&server, "/runs", json!({"input": "clean up"})).await;
+    let run = started["run_id"].as_str().unwrap().to_string();
+    let session = started["session_id"].as_str().unwrap().to_string();
+    let waiting = wait_for(&server, &run, "waiting_for_approval").await;
+    let pending = &waiting["pending"][0];
+    assert_eq!(pending["dangerous"], true, "{pending}");
+    assert_eq!(
+        pending["reason"], "dangerous: recursive delete — a human must approve",
+        "{pending}"
+    );
+    assert_eq!(pending["offer_session"], true, "{pending}");
+    assert_eq!(
+        pending["session_scope"],
+        format!("recursive delete in {ws}"),
+        "{pending}"
+    );
+    assert_eq!(pending["session_minutes"], 60, "{pending}");
+    let (status, _) = post(
+        &server,
+        &format!("/runs/{run}/approve"),
+        json!({"scope": "session"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    wait_for(&server, &run, "completed").await;
+    assert!(!dir.join("ws/keep").exists(), "it ran");
+    assert!(
+        events(&server, &run)
+            .await
+            .contains("\"decision\":\"allow_session\""),
+        "the decision is in the events"
+    );
+
+    // The same again in the session: it never waits.
+    std::fs::create_dir_all(dir.join("ws/keep/inner")).unwrap();
+    let (_, again) = post(
+        &server,
+        "/runs",
+        json!({"input": "clean up again", "session_id": session}),
+    )
+    .await;
+    let run = again["run_id"].as_str().unwrap().to_string();
+    assert_eq!(again["session_id"], session.as_str());
+    wait_for(&server, &run, "completed").await;
+    assert!(!dir.join("ws/keep").exists(), "covered by the grant");
+    assert!(
+        !events(&server, &run).await.contains("approval.request"),
+        "nobody was asked"
+    );
+    let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap();
+    assert!(audit.contains("\"session_approved\""), "{audit}");
+
+    // Another session has no grant.
+    std::fs::create_dir_all(dir.join("ws/keep/inner")).unwrap();
+    let (_, other) = post(&server, "/runs", json!({"input": "clean up"})).await;
+    let run = other["run_id"].as_str().unwrap().to_string();
+    assert_ne!(other["session_id"], session.as_str());
+    let waiting = wait_for(&server, &run, "waiting_for_approval").await;
+    assert_eq!(waiting["pending"][0]["offer_session"], true);
+    let (status, _) = post(&server, &format!("/runs/{run}/deny"), json!({})).await;
+    assert_eq!(status, 200);
+    wait_for(&server, &run, "completed").await;
+    assert!(dir.join("ws/keep/inner").is_dir(), "denied: it did not run");
+}
+
 #[tokio::test]
 async fn without_a_key_a_run_follows_the_unattended_policy() {
     let model = provider("mkdir not-made");

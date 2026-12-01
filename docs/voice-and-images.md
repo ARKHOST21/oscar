@@ -191,8 +191,11 @@ attachment, with the reply. The model can also mark files in its reply: a
 line `MEDIA: path/to/file` (taken out of the text) or a Markdown link to a
 workspace file sends that file the same way. Either way only files inside
 the workspace go out, up to 50 MB, and key and credentials files (`.env`,
-`*.pem`, `id_rsa`, …) and text that contains what looks like a key or token
-are refused. It is only there in chats.
+`*.pem`, `id_rsa`, …) and files that contain what looks like a key or token
+are refused: every file is searched, whatever it looks like (text with
+colour codes or odd bytes in it, UTF-16, text behind a picture's first
+bytes, the text of a PDF or an office document). It is only there in
+chats.
 
 A reply that would take more than `long_reply_messages` messages (default
 8) arrives as `reply-<id>.md` with a short preview message instead, redacted

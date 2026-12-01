@@ -100,6 +100,62 @@ pub fn two_writes_model() -> String {
 }
 
 /// Calls `clarify` once, then answers with what the user chose.
+/// Runs one dangerous command for what it is asked ("build": `rm -rf
+/// build`, "dist": `rm -rf dist`, "permissions": `chmod -R`), then says
+/// what the tool said ("tool said: …").
+pub fn dangerous_model() -> String {
+    scripted(|body| {
+        if body["tools"].as_array().is_none_or(|t| t.is_empty()) {
+            return json!({"content": "Cleaning"});
+        }
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        if let Some(last) = messages.last().filter(|m| m["role"] == "tool") {
+            return json!({"content": format!(
+                "tool said: {}",
+                last["content"].as_str().unwrap_or("")
+            )});
+        }
+        let command = match last_user(body) {
+            asked if asked.contains("build") => "rm -rf build",
+            asked if asked.contains("dist") => "rm -rf dist",
+            asked if asked.contains("permissions") => "chmod -R 755 .",
+            asked => return json!({"content": format!("echo: {asked}")}),
+        };
+        json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+            "function": {"name": "bash",
+                "arguments": json!({"command": command}).to_string()}}]})
+    })
+}
+
+/// The three buttons under an approval that may be allowed for the
+/// session.
+pub const THREE_BUTTONS: [&str; 3] = ["✅ Allow once", "🔁 Allow for this session", "❌ Deny"];
+
+/// What a room is told when a dangerous call ran under a session grant
+/// given just before.
+pub const GRANT_NOTE: &str = "🔁 bash: allowed by your session approval, 60 min left";
+
+/// Wait until `found`, or fail with `what` and the gateway's log.
+pub fn until(what: &str, gw: &Proc, found: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while !found() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}; log:\n{}",
+            gw.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A folder with a file in it under the workspace of `dir`.
+pub fn work_folder(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join("ws").join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("out.o"), "x").unwrap();
+    path
+}
+
 pub fn clarify_model() -> String {
     scripted(|body| {
         let tool_result = body["messages"]

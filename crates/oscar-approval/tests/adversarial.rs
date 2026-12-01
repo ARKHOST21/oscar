@@ -145,7 +145,7 @@ fn dangerous_commands_confirm() {
 }
 
 #[test]
-fn session_allows_cover_exact_commands_or_whole_tools_and_never_dangerous_ones() {
+fn session_allows_cover_exact_commands_or_whole_tools_and_a_dangerous_one_only_in_its_folder() {
     use oscar_approval::{Prompt, SessionAllows};
     let p = |tool: &str, detail: &str, dangerous: bool| Prompt {
         tool: tool.into(),
@@ -168,12 +168,31 @@ fn session_allows_cover_exact_commands_or_whole_tools_and_never_dangerous_ones()
         allows.covers(&p("write_file", "{\"path\":\"b\"}", false)),
         "whole tool"
     );
+    // A dangerous call is granted for the folder it runs in: where that
+    // is not known there is nothing to grant, and a grant given in a
+    // folder does not cover it.
     assert!(
         !allows.remember(&p("bash", "rm -rf build", true)),
-        "dangerous: never remembered"
+        "dangerous, folder not known: not remembered"
     );
     assert!(!allows.covers(&p("bash", "rm -rf build", true)));
     assert!(SessionAllows::scope(&p("bash", "x", true)).is_none());
+    let placed = Prompt {
+        workspace: Some("/ws".into()),
+        ..p("bash", "rm -rf build", true)
+    };
+    assert_eq!(
+        SessionAllows::scope(&placed).as_deref(),
+        Some("this exact command in /ws for the rest of the session"),
+        "no reason the policy gave: the exact command"
+    );
+    assert!(allows.remember(&placed));
+    assert!(allows.covers(&placed));
+    assert!(!allows.covers(&p("bash", "rm -rf build", true)));
+    assert!(
+        !allows.covers(&p("bash", "rm -rf build", false)),
+        "nor the same text asked as an ordinary command"
+    );
 }
 
 #[test]

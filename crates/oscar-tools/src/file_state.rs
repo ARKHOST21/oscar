@@ -140,6 +140,10 @@ impl<T: Tool> Tool for Tracked<T> {
         self.inner.parallel_safe(args)
     }
 
+    fn needs_human(&self, args: &serde_json::Value) -> Option<String> {
+        self.inner.needs_human(args)
+    }
+
     async fn run(
         &self,
         args: serde_json::Value,
@@ -176,6 +180,10 @@ impl<T> Guarded<T> {
 impl<T: ChangesFiles> Tool for Guarded<T> {
     fn spec(&self) -> ToolSpec {
         self.inner.spec()
+    }
+
+    fn needs_human(&self, args: &serde_json::Value) -> Option<String> {
+        self.inner.needs_human(args)
     }
 
     async fn run(

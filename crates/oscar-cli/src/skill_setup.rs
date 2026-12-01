@@ -609,6 +609,10 @@ impl oscar_core::Toolbox for RecordSkillEnv {
     fn parallel_safe(&self, call: &oscar_core::ToolCall) -> bool {
         self.inner.parallel_safe(call)
     }
+
+    fn needs_human(&self, call: &oscar_core::ToolCall) -> Option<String> {
+        self.inner.needs_human(call)
+    }
 }
 
 /// `oscar skills check <name>`.

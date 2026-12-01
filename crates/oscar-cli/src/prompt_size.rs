@@ -108,8 +108,11 @@ pub(crate) fn prompt_parts(cfg: &Cfg) -> (Vec<Part>, usize) {
     (parts, total)
 }
 
-/// Each offered tool's definition size, largest first.
-fn tool_sizes(cfg: &Cfg, surface: toolsets::Surface) -> Result<Vec<Part>> {
+/// Each offered tool's definition size, largest first, and the size of
+/// what the system prompt says about the tools as offered (that not all
+/// of them are listed; how a file is passed to an MCP tool), as the
+/// agent adds it.
+fn tool_sizes(cfg: &Cfg, surface: toolsets::Surface) -> Result<(Vec<Part>, usize)> {
     let provider: Arc<dyn Provider> = match cfg.provider() {
         Ok((provider, _)) => provider,
         Err(_) => Arc::new(Offline),
@@ -123,8 +126,17 @@ fn tool_sizes(cfg: &Cfg, surface: toolsets::Surface) -> Result<Vec<Part>> {
         Some((&store, "prompt-size")),
         surface,
     );
-    let mut sizes: Vec<Part> = toolbox
-        .specs()
+    let specs = toolbox.specs();
+    let notes: usize = toolbox
+        .system_note()
+        .iter()
+        .map(|note| note.trim())
+        .chain(oscar_core::tool::tool_notes(
+            specs.iter().map(|s| s.name.as_str()),
+        ))
+        .map(|note| "\n\n".len() + note.trim().chars().count())
+        .sum();
+    let mut sizes: Vec<Part> = specs
         .into_iter()
         .map(|spec| {
             let text = serde_json::to_string(&json!({
@@ -137,7 +149,7 @@ fn tool_sizes(cfg: &Cfg, surface: toolsets::Surface) -> Result<Vec<Part>> {
         })
         .collect();
     sizes.sort_by(|a, b| b.chars.cmp(&a.chars).then(a.name.cmp(&b.name)));
-    Ok(sizes)
+    Ok((sizes, notes))
 }
 
 pub(crate) fn run(cfg: &Cfg, args: PromptSizeArgs) -> Result<()> {
@@ -147,8 +159,15 @@ pub(crate) fn run(cfg: &Cfg, args: PromptSizeArgs) -> Result<()> {
             args.surface
         )
     })?;
-    let (parts, total) = prompt_parts(cfg);
-    let tools = tool_sizes(cfg, surface)?;
+    let (mut parts, mut total) = prompt_parts(cfg);
+    let (tools, notes) = tool_sizes(cfg, surface)?;
+    if notes > 0 {
+        parts.push(Part {
+            name: "notes on the offered tools (tool search, MCP file arguments)".into(),
+            chars: notes,
+        });
+        total += notes;
+    }
     let tools_chars: usize = tools.iter().map(|t| t.chars).sum();
     let model = cfg.settings.model_id().unwrap_or_default().to_string();
     let window = crate::tuning::Tuning::load(cfg, &model).context_window;

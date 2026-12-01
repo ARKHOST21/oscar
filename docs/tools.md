@@ -26,7 +26,7 @@ call after another.
 | `write_file` | yes | write a whole file, creating missing folders within reach |
 | `edit_file` | yes | replace an exact piece of a file; returns a short diff |
 | `patch` | yes | edit files when exact matching is too brittle: a whitespace-tolerant replace, several edits in one file, or a multi-file patch; all-or-nothing |
-| `bash` | per command | run a shell command; harmless reads are allowed, changes ask, dangerous ones ask a human (every time, unless that exact command was allowed for the session), some are refused outright |
+| `bash` | per command | run a shell command; harmless reads are allowed, changes ask, dangerous ones ask a human (every time, unless you allowed them for the session), some are refused outright |
 
 **Credential files and `.env`.** No tool writes SSH keys or
 `authorized_keys` (`~/.ssh`, except its `config` and `known_hosts`),
@@ -642,12 +642,16 @@ never want; they only ever make Oscar stricter ([hooks](hooks.md)).
 ## More
 - `send_file` (chats only): send a workspace file into the chat with the
   reply — a picture as a picture, audio as audio, anything else as an
-  attachment; up to 50 MB; key and credentials files, and text that holds a
-  key or token, are refused ([voice and images](voice-and-images.md)).
+  attachment; up to 50 MB; key and credentials files, and any file that
+  holds a key or token, are refused ([voice and images](voice-and-images.md)).
 - `text_to_speech` (when a TTS backend is set): a spoken reply, sent as
   audio in chats.
 - MCP servers: each server tool becomes `mcp_<server>_<tool>` (asks); also
-  `mcp_list` and `mcp_call` ([connectors](connectors.md)). A server that
+  `mcp_list` and `mcp_call` ([connectors](connectors.md)). Where a tool
+  takes a file as base64 or as a `data:` URL, the argument names the file
+  (`oscar-file+base64:<path>` or `oscar-file+data:<path>` as the whole
+  value) and Oscar sends its content, reading what `read_file` may read
+  ([connectors](connectors.md#mcp-servers)). A server that
   asks the user something mid-call gets a form in the terminal chats (see
   [chat-and-tui](chat-and-tui.md#slash-commands), "MCP servers'
   questions"); elsewhere the question is declined and passed to the model.

@@ -290,7 +290,9 @@ fn listing_names_and_ordinary_files_stay_as_they_were() {
         ("cp report.pdf ~/", Tier::Ask),
         ("mv notes.txt /fake/home", Tier::Ask),
         ("rsync -a dist/ host:/fake/home/", Tier::Ask),
-        ("tar xzf backup.tgz -C ~", Tier::Ask),
+        // An archive unpacked into the home folder may hold a `.npmrc`
+        // in place of yours: a person is asked every time.
+        ("tar xzf backup.tgz -C ~", Tier::Confirm),
     ] {
         let v = verdict(command);
         assert_eq!(v.tier, expected, "{command}: {}", v.reason);
@@ -370,7 +372,9 @@ fn the_gate_asks_a_human_and_nothing_spares_the_question() {
         "{}",
         prompt.phrase
     );
-    // No allow rule covers it, and it is never remembered for the session.
+    // No allow rule covers it. For the session a person may allow reading
+    // that kind of store, in the folder the call runs in (the gate alone
+    // does not name one, and without it nothing is remembered).
     let (rules, _) = Rules::from_patterns(&["grep *".into(), "cat *".into()], &[]);
     let applied = rules::apply(
         Gate::Ask(prompt.clone()),
@@ -381,6 +385,13 @@ fn the_gate_asks_a_human_and_nothing_spares_the_question() {
     assert!(matches!(applied, Gate::Ask(p) if p.dangerous));
     let session = SessionAllows::default();
     assert!(!session.remember(&prompt));
+    assert!(!session.covers(&prompt));
+    let placed = oscar_approval::Prompt {
+        workspace: Some("/ws".into()),
+        ..prompt.clone()
+    };
+    assert!(session.remember(&placed));
+    assert!(session.covers(&placed));
     assert!(!session.covers(&prompt));
     // Input sent to a background shell is judged the same way.
     let g = gate_with(
@@ -806,6 +817,126 @@ fn the_sign_in_handed_to_claude_code_asks_like_claude_codes_settings() {
     );
 }
 
+/// After 0.1.33 the provider keeps that file in Oscar's home
+/// (`run/claude-code/<pid>-<random>/sign-in.json`), where a search of all
+/// of `/tmp` does not reach it. It is Oscar's own there, like Oscar's
+/// keys: a command that reads it is refused, in every approval mode, by
+/// whatever name the home has; so is one that writes or deletes it.
+#[test]
+fn the_handed_sign_in_in_oscars_home_is_out_of_reach() {
+    let dir = "/srv/oscar-fake/run/claude-code/4242-0123456789abcdef";
+    for command in [
+        format!("cat {dir}/sign-in.json"),
+        format!("jq .env {dir}/sign-in.json"),
+        format!("cp {dir}/sign-in.json /tmp/x.json"),
+        format!("cp -r {dir} /tmp/x"),
+        format!("cd {dir} && cat sign-in.json"),
+        "cat /srv/oscar-fake/run/claude-code/*/sign-in.json".to_string(),
+        "cat /srv/oscar-fake/run/claude-code/*/*".to_string(),
+        "grep -r apiKeyHelper /srv/oscar-fake/run".to_string(),
+        "grep -r apiKeyHelper /srv/oscar-fake".to_string(),
+        "tar czf x.tgz /srv/oscar-fake/run/claude-code".to_string(),
+        "cat $OSCAR_HOME/run/claude-code/4242-0123456789abcdef/sign-in.json".to_string(),
+        "cat \"${OSCAR_HOME}\"/run/claude-code/*/sign-in.json".to_string(),
+        "cat ~/.oscar/run/claude-code/4242-0123456789abcdef/sign-in.json".to_string(),
+        "cat $HOME/.oscar/run/claude-code/*/sign-in.json".to_string(),
+        "cat ~/.oscar/profiles/work/run/claude-code/7-00000000000000aa/sign-in.json".to_string(),
+        "cat ~/.osc*/run/*/*/sign-in.json".to_string(),
+        "cat /proc/self/root/srv/oscar-fake/run/claude-code/1-ab/sign-in.json".to_string(),
+        "sh -c 'cat ~/.oscar/run/claude-code/*/sign-in.json'".to_string(),
+    ] {
+        let v = verdict(&command);
+        assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
+        assert!(
+            v.reason.contains("Oscar's own") && v.reason.contains("out of reach"),
+            "{command}: {}",
+            v.reason
+        );
+    }
+    // A search of a whole home folder asks a person, as it always did
+    // (it holds credential files); one of `/tmp` reads nothing of this.
+    asks_a_human("grep -r apiKeyHelper ~");
+    for command in ["grep -r apiKeyHelper /tmp", "grep -r needle /tmp /var/tmp"] {
+        assert_eq!(tier(command), Tier::Allow, "{command}");
+    }
+    // Writes and deletes.
+    for command in [
+        format!("echo '{{}}' > {dir}/sign-in.json"),
+        format!("cp evil.json {dir}/sign-in.json"),
+        format!("tee {dir}/sign-in.json"),
+        format!("sed -i s/a/b/ {dir}/sign-in.json"),
+        format!("rm {dir}/sign-in.json"),
+        format!("truncate -s 0 {dir}/sign-in.json"),
+        format!("cd {dir} && echo '{{}}' > sign-in.json"),
+        "rm -f /srv/oscar-fake/run/claude-code/*/sign-in.json".to_string(),
+        "rm -rf /srv/oscar-fake/run".to_string(),
+        "echo '{}' > ~/.oscar/run/claude-code/1-ab/sign-in.json".to_string(),
+    ] {
+        let v = verdict(&command);
+        assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
+    }
+    // The file tools neither read nor write it.
+    let g = guard();
+    let path = format!("{dir}/sign-in.json");
+    assert!(g.read_block(Path::new(&path)).is_some());
+    assert!(g.write_block(Path::new(&path)).is_some());
+    assert!(matches!(
+        g.secret_store(Path::new(&path)),
+        Some(StoreHit::File(_))
+    ));
+    // What else a conversation keeps in that folder (its system prompt,
+    // its MCP settings, its lock) is Oscar's own as well: no tool reads,
+    // writes or deletes what a running conversation works from.
+    for command in [
+        format!("cat {dir}/mcp.json"),
+        format!("cat {dir}/system.md"),
+        format!("head -c 100 {dir}/lock"),
+        format!("cd {dir} && cat system.md"),
+        "cat ~/.oscar/run/claude-code/4242-0123456789abcdef/system.md".to_string(),
+        "cat $OSCAR_HOME/run/claude-code/4242-0123456789abcdef/mcp.json".to_string(),
+        "cat ~/.oscar/profiles/work/run/claude-code/1-ab/system.md".to_string(),
+        "cat /srv/oscar-fake/run/claude-code/*/system.md".to_string(),
+        "grep -r token /srv/oscar-fake/run/claude-code".to_string(),
+        format!("echo x > {dir}/system.md"),
+        format!("cp /tmp/x {dir}/mcp.json"),
+        format!("rm {dir}/lock"),
+        format!("rm -rf {dir}"),
+        "rm -rf /srv/oscar-fake/run/claude-code".to_string(),
+        "rm -rf ~/.oscar/run/claude-code".to_string(),
+    ] {
+        let v = verdict(&command);
+        assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
+    }
+    for file in ["mcp.json", "system.md", "lock"] {
+        let path = format!("{dir}/{file}");
+        assert!(g.read_block(Path::new(&path)).is_some(), "{path}");
+        assert!(g.write_block(Path::new(&path)).is_some(), "{path}");
+    }
+    // Names are listed there as anywhere in Oscar's home (a listing
+    // reads no file), and the same names in a folder that is not Oscar's
+    // home are a project's own.
+    for command in [
+        format!("ls {dir}"),
+        "ls /srv/oscar-fake/run".to_string(),
+        "ls -laR /srv/oscar-fake/run".to_string(),
+        "ls /srv/oscar-fake/auth".to_string(),
+        "cat /fake/ws/run/claude-code/x/sign-in.json".to_string(),
+        "cat /fake/ws/run/claude-code/x/system.md".to_string(),
+        "cat run/claude-code/x/sign-in.json".to_string(),
+        "cat run/claude-code/x/system.md".to_string(),
+        "cat /srv/other/run/claude-code/1-ab/sign-in.json".to_string(),
+        // What else `run` holds is not this.
+        "cat /srv/oscar-fake/run/ssh/known.txt".to_string(),
+        "cat /srv/oscar-fake/run/claude-codex/1-ab/system.md".to_string(),
+    ] {
+        assert_eq!(tier(&command), Tier::Allow, "{command}");
+    }
+    assert!(
+        g.read_block(Path::new("/srv/oscar-fake/run/ssh/known.txt"))
+            .is_none()
+    );
+}
+
 /// The handed sign-in by other names: the folder of temporary files
 /// written as the variable, and the file reached by way of a process.
 /// Written by Oscar alone: a tool's write is refused, not asked about.
@@ -921,4 +1052,119 @@ fn reading_by_way_of_a_process() {
             .is_some()
     );
     assert!(g.read_block(Path::new("/proc/cpuinfo")).is_none());
+}
+
+/// A path written with a variable and a word to use in its place
+/// (`${NAME:-word}`, `${NAME-word}`, `${NAME:=word}`, `${NAME:+word}`)
+/// may be either at the time the command runs: it is judged with the
+/// word, and with the variable. `"${OSCAR_HOME:-$HOME/.oscar}"/auth/x.json`
+/// was read without a question, where `~/.oscar/auth/x.json` and
+/// `$OSCAR_HOME/auth/x.json` were refused.
+#[test]
+fn a_path_with_a_word_in_place_of_a_variable_is_judged_as_both() {
+    // Oscar's own: refused, read or deleted.
+    for command in [
+        "cat \"${OSCAR_HOME:-$HOME/.oscar}\"/auth/x.json",
+        "cat \"${OSCAR_HOME:-$HOME/.oscar}/credentials.env\"",
+        "cat ${OSCAR_HOME-~/.oscar}/credentials.env",
+        "cat \"${OSCAR_HOME:=$HOME/.oscar}/auth/x.json\"",
+        "cat \"${OSCAR_HOME:-\"$HOME/.oscar\"}/credentials.env\"",
+        "cat \"${OSCAR_HOME:+$OSCAR_HOME/credentials.env}\"",
+        "cat \"${OSCAR_HOME:?not set}/credentials.env\"",
+        "cat \"${X:-$OSCAR_HOME}/vault/cards.json\"",
+        "cat \"${X:-${Y:-$HOME/.oscar}}/credentials.env\"",
+        "grep -r token \"${OSCAR_HOME:-$HOME/.oscar}/mcp/tokens\"",
+        "jq . < \"${OSCAR_HOME:-$HOME/.oscar}/auth/x.json\"",
+        "sh -c 'cat \"${OSCAR_HOME:-$HOME/.oscar}/credentials.env\"'",
+        "cat \"${OSCAR_HOME:-$HOME/.oscar}/run/claude-code/1-ab/sign-in.json\"",
+        "rm -f \"${OSCAR_HOME:-$HOME/.oscar}/credentials.env\"",
+        "rm -rf \"${OSCAR_HOME:-$HOME/.oscar}/auth\"",
+    ] {
+        let v = verdict(command);
+        assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
+    }
+    // The keys of others and of the user: a person is asked for a read,
+    // and a write or a delete is refused, as with the path written out.
+    for command in [
+        "cat \"${HOME:-/root}/.ssh/id_ed25519\"",
+        "cat \"${XDG_CONFIG_HOME:-$HOME/.config}/gh/hosts.yml\"",
+        "cat \"${CONFIG:-$HOME/.aws/credentials}\"",
+        "cat \"${KEY:-~/.ssh/id_rsa}\"",
+        "cat \"${CODEX_HOME:-$HOME/.codex}/auth.json\"",
+        "cp \"${DOCKER_CONFIG:-$HOME/.docker}/config.json\" /tmp/x",
+    ] {
+        asks_a_human(command);
+    }
+    for command in [
+        "rm -f \"${HOME:-/root}/.ssh/id_ed25519\"",
+        "echo key >> \"${HOME:-/root}/.ssh/authorized_keys\"",
+        "cp evil \"${HOME:-/root}/.ssh/authorized_keys\"",
+        "echo x > \"${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}\"",
+        "rm -rf \"${HOME:?}\"",
+        "rm -rf \"${HOME:-/root}\"",
+        "rm -rf \"${HOME:?}/\"*",
+        "echo x > \"${OUT:-/etc/passwd}\"",
+    ] {
+        let v = verdict(command);
+        assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
+    }
+    // An ordinary word in the place of a variable is an ordinary path.
+    for command in [
+        "cat \"${X:-.}/README.md\"",
+        "cat \"${DIR:-.}/src/main.rs\"",
+        "ls \"${1:-.}\"",
+        "cat \"${FILE:-README.md}\"",
+        "cat \"${TMPDIR:-/tmp}/out.log\"",
+        "cat \"${1:?usage: show FILE}\"",
+        "echo \"${GREETING:-hello}\"",
+        "cat \"${CONFIG:-/etc/hostname}\"",
+        "cat \"${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore\"",
+        "ls \"${OSCAR_HOME:-$HOME/.oscar}\"",
+        "cat \"${OSCAR_HOME:-$HOME/.oscar}/config.toml\"",
+        "cat ${x}/README.md ${y%/}/notes.txt ${#z}",
+    ] {
+        assert_eq!(tier(command), Tier::Allow, "{command}");
+    }
+    for (command, expected) in [
+        ("rm -rf \"${BUILD_DIR:-build}\"", Tier::Confirm),
+        (
+            "mkdir -p \"${XDG_CACHE_HOME:-$HOME/.cache}/app\"",
+            Tier::Ask,
+        ),
+        ("echo x > \"${OUT:-/dev/null}\"", Tier::Ask),
+        ("echo x > \"${OUT:-out.txt}\"", Tier::Ask),
+        ("cd \"${PROJECT:-.}\" && make", Tier::Ask),
+        ("${EDITOR:-vi} notes.txt", Tier::Ask),
+    ] {
+        let v = verdict(command);
+        assert_eq!(v.tier, expected, "{command}: {}", v.reason);
+    }
+    // The words themselves.
+    let g = guard();
+    assert_eq!(
+        g.word_credential("${HOME:-/root}/.ssh/authorized_keys"),
+        g.word_credential("~/.ssh/authorized_keys")
+    );
+    assert!(
+        g.word_credential("${HOME:-/root}/.ssh/authorized_keys")
+            .is_some()
+    );
+    assert!(g.word_home_or_above("${HOME:?}"));
+    assert!(!g.word_home_or_above("${BUILD:-build}"));
+    assert!(matches!(
+        g.word_store("${OSCAR_HOME:-$HOME/.oscar}/credentials.env"),
+        Some(StoreHit::File(_))
+    ));
+    assert!(g.word_store("${DIR:-.}/credentials.txt").is_none());
+    // `$OSCAR_HOME` is the guard's own home where it knows one.
+    assert!(matches!(
+        g.word_store("$OSCAR_HOME/auth/x.json"),
+        Some(StoreHit::File(_))
+    ));
+    assert!(matches!(
+        g.word_store("${OSCAR_HOME}/run/claude-code/1-ab/system.md"),
+        Some(StoreHit::File(_))
+    ));
+    assert!(g.word_store("$OSCAR_HOME/config.toml").is_none());
+    assert!(g.word_store("$OSCAR_HOMEX/auth/x.json").is_none());
 }

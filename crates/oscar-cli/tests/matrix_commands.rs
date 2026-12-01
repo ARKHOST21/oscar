@@ -867,12 +867,13 @@ fn auto_mode_runs_what_is_not_dangerous_and_asks_for_the_rest() {
         body.starts_with("Approval needed for bash") && body.contains("git reset --hard"),
         "only the dangerous command asks: {body}"
     );
-    // Dangerous, of a kind that can be allowed for the session: the prompt
-    // says what that covers (this exact command), and never offers always.
+    // Dangerous: it can be allowed for the session, the prompt says what
+    // that covers and for how long, and never offers always. The folder
+    // here is no checkout of its own, so a `git reset --hard` in it is
+    // for whatever checkout lies above: that exact command and no kind.
     assert!(
         body.contains(&format!(
-            "🔁 allow this exact dangerous command in {} for the rest of the session: it then \
-             runs again without asking",
+            "🔁 allow for this session (60 min): this exact command in {}",
             gw.1.join("ws").display()
         )),
         "{body}"

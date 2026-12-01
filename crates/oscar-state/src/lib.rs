@@ -106,8 +106,9 @@ CREATE TABLE IF NOT EXISTS usage (
 /// scripts, retries, failure streaks, cancel requests), the chat messages a
 /// job's result was delivered as, and kanban watches; 9 added per-session
 /// settings (`session_settings`: a session's personality); 10 added standing
-/// work (`standing`: goals, loops and heartbeats kept across restarts).
-pub const SCHEMA_VERSION: i64 = 10;
+/// work (`standing`: goals, loops and heartbeats kept across restarts); 11
+/// added a job's own switch for priority processing (`jobs.fast`).
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Version 7: nullable (or defaulted) columns only, so an older binary keeps
 /// reading and writing the database; `(table, column, definition)`.
@@ -141,6 +142,10 @@ const V8_COLUMNS: [(&str, &str, &str); 18] = [
     ("job_runs", "delivered", "TEXT"),
     ("job_runs", "trigger", "TEXT"),
 ];
+
+/// Version 11: one more nullable column, so an older binary keeps reading
+/// and writing jobs.
+const V11_COLUMNS: [(&str, &str, &str); 1] = [("jobs", "fast", "INTEGER")];
 
 /// Version 8's tables: where a run's result was posted (so a reply to it
 /// can carry the result), and the chats watching the board. New tables
@@ -378,7 +383,8 @@ CREATE TABLE IF NOT EXISTS todos (
 /// yet are skipped (they are created with the version 6 schema, then this
 /// runs again). Idempotent.
 fn add_columns(conn: &Connection) -> Result<(), StateError> {
-    for (table, column, definition) in V7_COLUMNS.into_iter().chain(V8_COLUMNS) {
+    let columns = V7_COLUMNS.into_iter().chain(V8_COLUMNS).chain(V11_COLUMNS);
+    for (table, column, definition) in columns {
         let table_exists = conn
             .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
             .exists(params![table])?;

@@ -124,7 +124,6 @@ pub fn register_tools(
     mut registry: oscar_core::tool::Registry,
     cfg: &Cfg,
 ) -> oscar_core::tool::Registry {
-    static WARNED: std::sync::Once = std::sync::Once::new();
     let lookup = Lookup::load(&cfg.home);
     let model = cfg.settings.model_id().unwrap_or_default().to_string();
     let aux = aux_vision(cfg, &lookup);
@@ -134,7 +133,9 @@ pub fn register_tools(
             registry = registry.with(VisionAnalyze::new(None))
         }
         Ok(None) => {}
-        Err(e) => WARNED.call_once(|| tracing::warn!("vision_analyze not registered: {e}")),
+        Err(e) => {
+            crate::notes::warn_once(&format!("vision_analyze not registered: {e}"));
+        }
     }
     // `video_analyze`, opt-in (see `video_setup`).
     let aux = aux.ok().flatten();

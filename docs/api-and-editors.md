@@ -99,6 +99,33 @@ configured provider, `provider:model`, a custom provider's `<name>:<model>`,
 or an alias from `[model_aliases]`. The keys come from your configuration,
 never from the request; a model that cannot be built (no key, unknown
 provider) is refused with the reason. Replies show the model that answered.
+A turn on a model the client names is built from that model's settings, as
+a chat switched to it with `/model` is: its context window and output cap,
+its `[models."<provider>:<model>"]` table, whether it takes images, and its
+helpers run on it too. Side tasks stay where you configured them: a
+`compression_model`, `approval_model` or `helper_model` named without a
+provider is a model of the served model's provider, whatever model the
+client names.
+
+**Claude Code is not used here.** It runs on one person's own
+subscription, and this server can serve other programs and people:
+`claude-code` is refused as the served model and as a model a client
+names, and a fallback, side task's model or helper's model set to it is
+left out with one warning (the turn's own model writes the summary, smart
+approvals have no judge, a helper on it is refused), see
+[Claude Code](providers-and-models.md#claude-code-your-claude-subscription).
+
+**What a request sets.** The model, the messages (with `instructions` or
+system messages for this turn) and `stream`; for a run, also how approvals
+are answered. A client's `max_tokens`, `max_completion_tokens`,
+`max_output_tokens`, `temperature`, `reasoning_effort` and `reasoning` are
+ignored: they are meant for the one reply of a plain model, and a turn here
+is many model calls with tools (a small cap would cut every tool call off).
+Each call is made as in the chats, with what you configured:
+`max_output_tokens`, `reasoning_effort`, `prompt_caching`, `fast_mode`,
+`text_verbosity`, for every model or in one model's own table (see
+[configuration](configuration.md#limits-caching-compression-and-reasoning)).
+A turn may make 150 model calls.
 
 **What a reply contains.** Oscar runs its own tools during the turn; the
 client gets the reply text, never Oscar's tool calls. In a stream, tool
@@ -123,6 +150,22 @@ machine).
   response ids (and run ids) are kept in the session store with their
   session, so they work after a restart; deleting the session forgets them.
   The newest 5000 are kept.
+
+**Long conversations** are compressed as in the chats: when a conversation
+fills a share of the model's context window (75%, or 50% for windows of
+512,000 tokens and more), the first exchange and the recent messages stay
+and the middle becomes a summary the model writes. `compression`,
+`compression_threshold`, `compression_model` and `context_window` hold here
+as everywhere (see
+[configuration](configuration.md#limits-caching-compression-and-reasoning)),
+and the window is that of the model the turn runs on, also when the client
+names one. The summary is stored with the session, so a client that
+continues the session (`X-Oscar-Session`, `session_id`,
+`previous_response_id`) carries on from it. A client that sends the whole
+conversation with every request and no session starts a new session each
+time: once what it sends is past the threshold, each request is summarised
+anew, so continue the session for long conversations. A run's stream says
+when it happened (`context.compressed`).
 
 **Images** in user messages are taken as `data:` URLs (`image/png`,
 `image/jpeg`, `image/webp`, `image/gif`; at most 8 per request). Remote image
@@ -184,7 +227,7 @@ starts from the first event (or after the one named in `Last-Event-ID` or
 | `tool.completed` | `tool`, `ok` |
 | `tool.output` | `tool`, `ok`, `preview`: what it returned, cut to 500 characters |
 | `tool.refused` | `tool`, `code`: refused by policy or an approval |
-| `approval.request` | `request_id`, `tool`, `reason`, `detail` (the whole command, secrets masked; past 64,000 characters cut, and `detail_cut` is true), `detail_chars`, `detail_cut`, `dangerous`, `offer_session` |
+| `approval.request` | `request_id`, `tool`, `reason`, `detail` (the whole command, secrets masked; past 64,000 characters cut, and `detail_cut` is true), `detail_chars`, `detail_cut`, `dangerous`, `offer_session`, and with it `session_scope` (what "for the session" would cover: "this exact command", "recursive delete in /srv/app", "reading another agent's keys") and `session_minutes` (how long it would last; `null`: until the session ends) |
 | `approval.resolved` | `request_id`, `decision` (`allow`, `allow_session`, `deny`), `by` (`api`, `timeout`, `run`) |
 | `clarify.request` | `request_id`, `questions` (`question`, `choices`, `multi_select`) |
 | `clarify.resolved` | `request_id`, `by` |
@@ -216,10 +259,13 @@ everywhere, and your answer goes through the same gate: it is written to
 `audit/approvals.jsonl`, and the hooks see it.
 
 - `POST /v1/runs/{id}/approve` with `{"request_id": "apr-1"}` (or `{}` when
-  only one approval waits); `"scope": "session"` allows the same again for
-  the rest of the session when the request says `offer_session` (for a
-  dangerous command only when it is of a kind that may have it, and then
-  for that exact command; see [approvals](approvals-and-sandbox.md#answers)).
+  only one approval waits); `"scope": "session"` allows what the request's
+  `session_scope` names, for `session_minutes` or until the session ends,
+  when the request says `offer_session`. That is true for a dangerous
+  command too: its scope is the danger in its folder or that exact
+  command, and it lasts 60 minutes unless `dangerous_session_minutes` says otherwise
+  (see [approvals](approvals-and-sandbox.md#answers)). Later runs in the
+  same session that it covers do not wait.
 - `POST /v1/runs/{id}/deny`, optionally with `"reason"`: the model is told.
 - An answer resolves only an item this run is waiting for; anything else
   (another run's id, an item already answered, a question) is refused (409).
@@ -306,9 +352,12 @@ command `oscar`, argument `acp`.
   waits for approval, in progress, then completed or failed. Calls refused by
   policy appear as failed items.
 - **Approvals** follow the approve mode, and what the mode leaves to a human
-  is asked in the editor: *Allow once*, *Allow for this session* (not offered
-  for dangerous commands: the protocol's only kind for it is "always", which
-  an editor may keep) or *Deny*. In `auto` mode only dangerous commands
+  is asked in the editor: *Allow once*, *Allow for this session* or *Deny*.
+  For a dangerous command the session option says what it covers and for
+  how long ("Allow for this session (60 min): recursive delete in
+  /srv/app") and goes out as an option of the kind `allow_once`, never
+  `allow_always`: the protocol has no kind for "this session", and an
+  editor may keep an "always" on its side. In `auto` mode only dangerous commands
   are asked; in `smart` mode the reviewer model decides routine ones first;
   in `never` mode nothing is asked and everything that needs approval is
   refused. Allow and deny rules apply before any of that. An editor that cannot answer (an error, no answer in
@@ -328,7 +377,16 @@ command `oscar`, argument `acp`.
   models from the cached model list (`oscar model list` fills it; the editor
   never makes Oscar fetch it), custom providers' models and the fallback
   chain. Any model `/model` accepts can be chosen; it holds from the next
-  prompt on, for this session.
+  prompt on, for this session, and the prompts are then built from that
+  model's settings (its window and output cap, its own `[models]` table,
+  whether it takes images; its helpers run on it too). Side tasks' and
+  helpers' models named without a provider stay on your main provider.
+  `claude-code` can be picked and used for side tasks here as in the
+  terminal chats: the editor is your own, on your machine.
+- Every model call is made as in the chats: `max_output_tokens`,
+  `reasoning_effort`, `prompt_caching`, `fast_mode`, `text_verbosity` and
+  `max_turns` as configured (see
+  [configuration](configuration.md#limits-caching-compression-and-reasoning)).
 - **The editor's MCP servers** (`mcpServers` in `session/new` and
   `session/load`: local commands, or remote servers over HTTP; SSE servers
   are not supported) join the session as `editor-<name>`, **untrusted**:
@@ -344,6 +402,10 @@ command `oscar`, argument `acp`.
   with its tools if it needs to).
 - Sessions are stored like any other (`acp-...` ids). The editor can load an
   earlier session (Oscar replays it), including sessions from `oscar chat`.
+- A long session is compressed as in the chats, at the same share of the
+  window of the model the picker is on (see
+  [configuration](configuration.md#limits-caching-compression-and-reasoning));
+  the summary is stored with the session.
 - Closing the editor (or the session) runs the `session_end` hooks and stops
   background processes the session started.
 

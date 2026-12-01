@@ -570,6 +570,12 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     // smart or never.
     ("approval_model", "OSCAR_APPROVAL_MODEL"),
     ("approval_timeout", "OSCAR_APPROVAL_TIMEOUT"),
+    // How long a dangerous call allowed "for this session" stays allowed,
+    // in minutes (60 unless set; 0: until the session ends).
+    (
+        "dangerous_session_minutes",
+        "OSCAR_DANGEROUS_SESSION_MINUTES",
+    ),
     ("unattended_approve", "OSCAR_UNATTENDED_APPROVE"),
     // Helpers (`task`, see `helpers.rs`): another provider and model, models
     // per task kind or parent model (`kind=model, parent-model=model`), the
@@ -1802,7 +1808,10 @@ impl FileConfig {
         let keep = |key: &str| {
             matches!(
                 key,
-                "unattended_approve" | "approval_timeout" | "approval_model"
+                "unattended_approve"
+                    | "approval_timeout"
+                    | "approval_model"
+                    | "dangerous_session_minutes"
             ) || key.starts_with("docker_")
                 || key.starts_with("ssh_")
         };
@@ -3049,7 +3058,14 @@ impl Settings {
             });
             match built {
                 Ok(candidate) => fallbacks.push(candidate),
-                Err(why) => tracing::warn!("fallback {} left out: {why}", fallback.entry),
+                // Once: a chain is built again for every model switch, and
+                // for every turn of a surface that builds per turn.
+                Err(why) => {
+                    crate::notes::warn_once(&format!(
+                        "fallback {} left out: {why}",
+                        fallback.entry
+                    ));
+                }
             }
         }
         if fallbacks.is_empty() {
@@ -3075,6 +3091,13 @@ impl Settings {
     ) -> Result<std::sync::Arc<dyn oscar_core::Provider>, String> {
         use oscar_providers::failover::{Cooldowns, PoolKey, Pooled, Retrying, backoff};
         use std::sync::Arc;
+        // Every provider is built here (a model, a fallback behind it, a
+        // side task's, a helper's, a mixture's reference).
+        if target.provider.id() == oscar_providers::claude_code::ID
+            && let Some(why) = claude_code_refused()
+        {
+            return Err(why.to_string());
+        }
         let credential = self.credential(target.provider)?;
         // A custom provider's own read limit.
         if let Some(secs) = self.custom.as_ref().and_then(|c| c.request_timeout) {
@@ -3132,6 +3155,24 @@ impl Settings {
             Arc::new(Retrying::new(provider, delays))
         })
     }
+}
+
+/// Why nothing in this process may run on Claude Code, once
+/// [`refuse_claude_code`] said so.
+static CLAUDE_CODE_REFUSED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// From now on nothing in this process is built on Claude Code (`why` is
+/// the error): no model, no fallback behind one, no side task's model, no
+/// helper's, no mixture's reference. For `oscar api serve`, which can
+/// serve other programs and people, while Claude Code runs on one person's
+/// own subscription.
+pub fn refuse_claude_code(why: &'static str) {
+    let _ = CLAUDE_CODE_REFUSED.set(why);
+}
+
+/// Why Claude Code may not be used in this process, if it may not.
+pub fn claude_code_refused() -> Option<&'static str> {
+    CLAUDE_CODE_REFUSED.get().copied()
 }
 
 /// The error for a sign-in provider without a saved sign-in.

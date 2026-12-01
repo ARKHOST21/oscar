@@ -351,15 +351,22 @@ fn watch_signals(interrupt: bool, restore: Option<fn()>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
+    // The handlers are set here, before this returns, not when the task
+    // below first runs. The line chat's editor puts its own SIGINT handler
+    // in while it reads a line and afterwards puts back the one it found:
+    // set after the first read had begun (a busy machine starts the task
+    // late), this one was replaced by the default for good, and Ctrl+C in
+    // a turn ended Oscar without clearing the status.
+    let _in_runtime = runtime.enter();
+    let Ok(mut term) = signal(SignalKind::terminate()) else {
+        return;
+    };
+    let mut int = if interrupt {
+        signal(SignalKind::interrupt()).ok()
+    } else {
+        None
+    };
     runtime.spawn(async move {
-        let Ok(mut term) = signal(SignalKind::terminate()) else {
-            return;
-        };
-        let mut int = if interrupt {
-            signal(SignalKind::interrupt()).ok()
-        } else {
-            None
-        };
         let code = tokio::select! {
             _ = term.recv() => 143,
             Some(()) = async {

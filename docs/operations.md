@@ -358,6 +358,8 @@ under `home/`. It is written mode 0600, and never inside the home itself.
 Left out:
 - caches and what Oscar rebuilds: `cache/`, `skills-bundled/`, `logs/`,
   `mcp/cache/`;
+- what running processes keep in `run/`: the SSH connection sockets and
+  the private files of Claude Code conversations;
 - SQLite's `-wal` and `-shm` files: each database (`oscar.db`,
   `gateway.db`) is copied through SQLite as one consistent snapshot, even
   while the gateway writes to it;

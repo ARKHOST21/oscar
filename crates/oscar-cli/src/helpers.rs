@@ -218,9 +218,12 @@ impl Router {
     }
 
     /// The settings a pick runs with: the main ones with another model, or
-    /// another provider's resolved from scratch.
+    /// another provider's resolved from scratch. The main ones are the
+    /// configured main model's, also when the conversation the helper
+    /// works for runs on a model of another provider.
     fn settings(&self, pick: &Pick) -> Result<Settings, String> {
-        let primary = self.cfg.settings.provider_id();
+        let main = self.cfg.main_settings();
+        let primary = main.provider_id();
         // An alias (`[model_aliases]`) or a custom provider's
         // `<name>:<model>` (`[providers.<name>]`).
         if pick.provider.is_none() {
@@ -230,10 +233,10 @@ impl Router {
             if let (Some(choice), model) =
                 crate::model_config::split_spec(&pick.model, file.as_ref())
             {
-                if Some(choice.label()) != self.cfg.settings.provider_label() {
+                if Some(choice.label()) != main.provider_label() {
                     return Settings::for_spec(&self.cfg.home, &pick.model);
                 }
-                let mut settings = self.cfg.settings.clone();
+                let mut settings = main.clone();
                 settings.model = Some((model, Source::Flag("helper_model")));
                 return Ok(settings);
             }
@@ -244,7 +247,7 @@ impl Router {
             }
             _ => {
                 let provider = primary.ok_or("no provider configured")?;
-                let mut settings = self.cfg.settings.clone();
+                let mut settings = main.clone();
                 settings.model = Some((
                     oscar_providers::normalize_model(provider, &pick.model),
                     Source::Flag("helper_model"),
@@ -286,7 +289,12 @@ impl Router {
             .entry(key)
             .or_insert_with(|| self.build(pick))
             .clone()
-            .map_err(|e| format!("helper model {}: {e}", pick.model))
+            .map_err(|e| {
+                // The model is told with every call; the log once.
+                let why = format!("helper model {}: {e}", pick.model);
+                crate::notes::warn_once(&why);
+                why
+            })
     }
 
     /// The pick for a call, before building it.
@@ -840,6 +848,55 @@ pub(crate) fn report(cfg: &Cfg) -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_helper_model_named_without_a_provider_is_one_of_the_main_provider() {
+        let home = oscar_testkit::TempDir::new("helpers-main-provider");
+        let env = |name: &str| match name {
+            "OPENAI_API_KEY" => Some("sk-not-used".to_string()),
+            "OPENAI_BASE_URL" => Some("http://127.0.0.1:9/v1".to_string()),
+            "OSCAR_MODEL" => Some("main-model".to_string()),
+            _ => None,
+        };
+        let settings = Settings::resolve(
+            &home,
+            &crate::config::Flags::default(),
+            &env,
+            None,
+            &crate::config::Credentials::default(),
+        )
+        .unwrap();
+        let cfg = Cfg {
+            home: home.to_path_buf(),
+            workspace: home.to_path_buf(),
+            db: home.join("state.db"),
+            settings,
+            main: None,
+            approve: crate::ApproveMode::Auto,
+            approve_source: Source::Default,
+            sandbox: SandboxMode::Host,
+            sandbox_source: Source::Default,
+            allow_home_workspace: None,
+            tool_flags: Vec::new(),
+            max_turns: None,
+        };
+        let main = cfg.settings.provider_label().unwrap();
+        // The conversation runs on a model of another provider.
+        let mut other = cfg.settings.clone();
+        other.provider = Some((ProviderId::OpenRouter, Source::Flag("model command")));
+        other.model = Some(("vendor/second".into(), Source::Flag("model command")));
+        let turn = cfg.on_model(other);
+
+        let router = Router::new(&turn, "vendor/second", Plan::default());
+        let pick = Pick::parse("helper-x").unwrap();
+        let helper = router.settings(&pick).unwrap();
+        assert_eq!(helper.provider_label(), Some(main.clone()));
+        assert_eq!(helper.model_id(), Some("helper-x"));
+        assert_eq!(helper.base, cfg.settings.base, "the main endpoint");
+        // Named with the main provider: the same.
+        let pick = Pick::parse(&format!("{main}:helper-x")).unwrap();
+        assert_eq!(router.settings(&pick).unwrap().provider_label(), Some(main));
+    }
 
     #[test]
     fn picks_read_an_optional_provider() {

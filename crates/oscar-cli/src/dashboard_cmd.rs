@@ -513,7 +513,11 @@ impl Approver for DashApprover {
             }
             _ => {}
         }
-        let scope = oscar_approval::SessionAllows::scope(prompt);
+        // The page's button reads "Allow for this session (…)".
+        let scope = self.allows.offer(prompt).map(|offer| match offer.minutes {
+            Some(minutes) => format!("{}, {minutes} min", offer.covers),
+            None => offer.to_string(),
+        });
         let choice = self
             .asker
             .approve(ApprovalRequest {

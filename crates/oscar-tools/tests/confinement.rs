@@ -4,8 +4,33 @@
 use oscar_tools::Jail;
 use std::time::Duration;
 
+/// How many tests are using the jail right now.
+static USING_THE_JAIL: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+/// The jail builds its root in a scratch folder of the process
+/// (`oscar-jail-<pid>` in TMPDIR), which `oscar` removes when it ends. A
+/// test binary has no such end, so the last test still using the jail
+/// removes it — never while another one's command runs in it.
+struct Scratch;
+
+fn scratch() -> Scratch {
+    *USING_THE_JAIL.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    Scratch
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let mut using = USING_THE_JAIL.lock().unwrap_or_else(|e| e.into_inner());
+        *using -= 1;
+        if *using == 0 {
+            oscar_tools::jail::remove_scratch();
+        }
+    }
+}
+
 #[tokio::test]
 async fn jail_confines_reads_to_the_workspace() {
+    let _scratch = scratch();
     let tmp = oscar_testkit::TempDir::new("jail-test");
     let ws = tmp.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -60,6 +85,7 @@ async fn jail_confines_reads_to_the_workspace() {
 
 #[tokio::test]
 async fn jail_sees_workspace_writes() {
+    let _scratch = scratch();
     let tmp = oscar_testkit::TempDir::new("jail-write");
     let ws = tmp.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -92,6 +118,7 @@ async fn jail_sees_workspace_writes() {
 
 #[tokio::test]
 async fn jail_has_no_network() {
+    let _scratch = scratch();
     let tmp = oscar_testkit::TempDir::new("jail-net");
     let ws = tmp.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -150,6 +177,7 @@ except OSError as e:
 
 #[tokio::test]
 async fn jail_resists_the_double_chroot_escape() {
+    let _scratch = scratch();
     let tmp = oscar_testkit::TempDir::new("jail-escape");
     let ws = tmp.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -194,6 +222,7 @@ async fn jail_resists_the_double_chroot_escape() {
 
 #[tokio::test]
 async fn timeout_does_not_leave_grandchildren_running() {
+    let _scratch = scratch();
     let tmp = oscar_testkit::TempDir::new("jail-kill");
     let ws = tmp.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -225,6 +254,7 @@ async fn timeout_does_not_leave_grandchildren_running() {
 
 #[tokio::test]
 async fn git_directory_is_read_only_inside_the_jail() {
+    let _scratch = scratch();
     let tmp = oscar_testkit::TempDir::new("jail-git");
     let ws = tmp.join("ws");
     std::fs::create_dir_all(ws.join(".git")).unwrap();
@@ -259,6 +289,7 @@ async fn git_directory_is_read_only_inside_the_jail() {
 
 #[tokio::test]
 async fn worktree_gitfile_is_read_only() {
+    let _scratch = scratch();
     let tmp = oscar_testkit::TempDir::new("jail-wt");
     let ws = tmp.join("ws");
     let gitdir = tmp.join("realgit");
@@ -298,6 +329,7 @@ async fn worktree_gitfile_is_read_only() {
 
 #[tokio::test]
 async fn quarantine_catches_skipped_dirs_readonly_parents_and_moves() {
+    let _scratch = scratch();
     let tmp = oscar_testkit::TempDir::new("jail-q");
     let ws = tmp.join("ws");
     std::fs::create_dir_all(ws.join("sub")).unwrap();

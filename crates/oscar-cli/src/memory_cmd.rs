@@ -169,16 +169,43 @@ pub fn command(home: &Path, arg: &str, prefix: &str) -> String {
             if pending.is_empty() {
                 return "no memory changes are waiting for approval".into();
             }
+            // `pending <id…>` (what a notice's 📄 asks for) shows just those;
+            // the others are only counted, so one notice never dumps the
+            // whole queue.
+            let (shown, others): (Vec<_>, Vec<_>) = pending
+                .iter()
+                .partition(|p| named.is_empty() || named.contains(&p.id));
+            if shown.is_empty() {
+                return format!(
+                    "{} is no longer waiting ({prefix}memory pending lists what is)",
+                    named.join(" ")
+                );
+            }
             let mut out = String::new();
-            for p in &pending {
+            for p in &shown {
                 out.push_str(&format!("{} ({})\n", p.id, p.created));
                 for op in &p.ops {
                     out.push_str(&format!("  {}\n", crate::visible_inline(&op.describe())));
                 }
             }
-            out.push_str(&format!(
-                "{prefix}memory approve <id|all> applies, {prefix}memory reject <id|all> drops"
-            ));
+            if named.is_empty() {
+                out.push_str(&format!(
+                    "{prefix}memory approve <id|all> applies, {prefix}memory reject <id|all> drops"
+                ));
+            } else {
+                let ids: Vec<&str> = shown.iter().map(|p| p.id.as_str()).collect();
+                let ids = ids.join(" ");
+                out.push_str(&format!(
+                    "{prefix}memory approve {ids} applies, {prefix}memory reject {ids} drops"
+                ));
+                if let Some(oldest) = others.iter().map(|p| p.created.as_str()).min() {
+                    let day = oldest.get(..10).unwrap_or(oldest);
+                    out.push_str(&format!(
+                        "\n({} other change(s) wait too, the oldest from {day}: {prefix}memory pending)",
+                        others.len()
+                    ));
+                }
+            }
             out
         }
         "approve" | "reject" if id.is_empty() => {
@@ -335,6 +362,51 @@ mod tests {
         );
         assert!(
             command(&dir, &format!("reject {kept},"), "!").contains(&format!("{kept}: rejected"))
+        );
+    }
+
+    #[test]
+    fn a_notice_shows_only_its_own_change_and_counts_the_rest() {
+        let dir = home("notice-show");
+        let store = store(&dir);
+        let propose = |text: &str| {
+            store
+                .propose(vec![oscar_tools::memory::Op::Add {
+                    scope: Scope::Memory,
+                    text: text.into(),
+                }])
+                .unwrap()
+        };
+        let (old1, old2, this) = (
+            propose("old fact one"),
+            propose("old fact two"),
+            propose("this fact"),
+        );
+        let shown = command(&dir, &format!("pending {this}"), "!");
+        assert!(
+            shown.contains(&this) && shown.contains("this fact"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains(&old1) && !shown.contains("old fact"),
+            "another notice's change was shown: {shown}"
+        );
+        assert!(
+            shown.contains(&format!("!memory approve {this} applies")),
+            "{shown}"
+        );
+        assert!(shown.contains("2 other change(s) wait too"), "{shown}");
+        // The whole queue is still one command away.
+        let all = command(&dir, "pending", "!");
+        assert!(
+            all.contains(&old1) && all.contains(&old2) && all.contains(&this),
+            "{all}"
+        );
+        // A notice whose change was already decided says so.
+        command(&dir, &format!("reject {this}"), "!");
+        assert!(
+            command(&dir, &format!("pending {this}"), "!").contains("no longer waiting"),
+            "decided change"
         );
     }
 }

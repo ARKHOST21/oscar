@@ -89,6 +89,11 @@ pub(crate) struct JobFlags {
     /// (cron_wrap).
     #[arg(long)]
     wrap: Option<String>,
+    /// Priority processing for its runs, billed at the provider's priority
+    /// rates: on (where the provider offers it), off or inherit
+    /// (fast_mode).
+    #[arg(long)]
+    fast: Option<String>,
 }
 
 fn on_off(value: &str) -> Result<Option<bool>, String> {
@@ -118,6 +123,7 @@ impl JobFlags {
             check: self.check.clone(),
             context_from: self.context_from.clone(),
             wrap: self.wrap.as_deref().map(on_off).transpose()?.flatten(),
+            fast: self.fast.as_deref().map(on_off).transpose()?.flatten(),
         })
     }
 
@@ -139,6 +145,7 @@ impl JobFlags {
             check: some(&self.check),
             context_from: some(&self.context_from),
             wrap: self.wrap.as_deref().map(on_off).transpose()?,
+            fast: self.fast.as_deref().map(on_off).transpose()?,
             ..Default::default()
         })
     }
@@ -202,7 +209,7 @@ pub(crate) enum CronCmd {
         flags: Box<JobFlags>,
         /// Settings back to their defaults (comma-separated): skills,
         /// model, reasoning, workdir, timezone, grace, toolsets, script,
-        /// check, context_from, wrap.
+        /// check, context_from, wrap, fast.
         #[arg(long)]
         clear: Option<String>,
     },
@@ -609,7 +616,7 @@ async fn run_unattended(
         Some((store, &session)),
         crate::toolsets::Surface::Cron,
     );
-    let mut agent = Agent::new(
+    let agent = Agent::new(
         provider,
         tools,
         guarded,
@@ -622,12 +629,14 @@ async fn run_unattended(
     .with_recorder(Box::new(SessionWriter::new(store.clone(), session.clone())))
     .with_conversation(session.clone())
     .with_provider_label(provider_label(cfg))
-    .with_compression(oscar_core::CompressionPolicy::default())
     .with_max_turns(30);
+    // The guards of a run nobody watches; the output cap, reasoning and
+    // compression as a chat on this model has them (`cfg` carries the
+    // settings of the model the run is on). What the job sets itself wins.
+    let mut agent = crate::tuning::guard(agent, cfg, model, crate::tuning::Pace::Unattended);
     if let Some(call) = call {
         agent = agent.with_call_settings(call);
     }
-    let agent = crate::tuning::guard(agent, cfg, model, crate::tuning::Pace::Unattended);
     let mut agent = attach_memory(agent, cfg);
     let outcome = agent.run(prompt, None).await;
     let refused = jobs.refused();
@@ -714,10 +723,34 @@ fn model_spec(lookup: &Lookup, job: &Job) -> Option<String> {
         .filter(|m| !m.trim().is_empty())
 }
 
+/// What a job's own settings make of the `configured` call settings of its
+/// model: its reasoning level instead of `reasoning_effort`, and priority
+/// processing off, or on where the provider offers it (`offered`), instead
+/// of `fast_mode`. `None`: the job sets neither.
+fn job_call(
+    settings: &JobSettings,
+    configured: &dyn Fn() -> CallSettings,
+    offered: &dyn Fn() -> Result<&'static str, String>,
+) -> Option<CallSettings> {
+    if settings.reasoning.is_none() && settings.fast.is_none() {
+        return None;
+    }
+    let mut call = configured();
+    if let Some(level) = &settings.reasoning {
+        call.reasoning = oscar_core::ReasoningEffort::parse(level);
+    }
+    match settings.fast {
+        Some(false) => call.fast = false,
+        Some(true) => call.fast = offered().is_ok(),
+        None => {}
+    }
+    Some(call)
+}
+
 /// Settings for `spec` (`model` or `provider:model`): the main ones with
 /// another model, or another provider's resolved from scratch.
 pub(crate) fn settings_for(cfg: &Cfg, spec: &str) -> Result<Settings, String> {
-    settings_with_model(&cfg.home, &cfg.settings, spec)
+    settings_with_model(&cfg.home, cfg.main_settings(), spec)
 }
 
 /// [`settings_for`] from `base` settings and Oscar's home.
@@ -955,27 +988,34 @@ impl JobRunner {
                 }
             },
             Some(spec) => {
-                let settings = settings_for(cfg, &spec)?;
+                // A model named without a provider (the job's own, its side
+                // tasks', its helpers') is one of the main provider as it
+                // is now.
+                let main = match &self.main {
+                    Some(main) => cfg.with_main(main().2),
+                    None => cfg.clone(),
+                };
+                let settings = settings_for(&main, &spec)?;
                 let (provider, model) = settings.build()?;
-                let mut cfg = cfg.clone();
-                cfg.settings = settings;
-                Ok((Arc::from(provider), model, cfg))
+                Ok((Arc::from(provider), model, main.on_model(settings)))
             }
         }
     }
 
-    /// The call settings a run uses when the job or `cron_model` names its
-    /// model or its reasoning; `None` keeps the defaults.
+    /// The call settings of a job that sets its own reasoning or priority
+    /// processing: the configured ones for its model, with the job's.
+    /// `None`: the job sets neither, and the run keeps the configured ones
+    /// (see `tuning::guard`).
     fn call_settings(&self, cfg: &Cfg, model: &str, job: &Job) -> Option<CallSettings> {
-        let custom =
-            job.settings.reasoning.is_some() || model_spec(&Lookup::load(&cfg.home), job).is_some();
-        if !custom {
-            return None;
-        }
-        let mut call =
-            crate::tuning::Tuning::load_for(cfg, model, crate::tuning::Pace::Unattended).call();
-        if let Some(level) = &job.settings.reasoning {
-            call.reasoning = oscar_core::ReasoningEffort::parse(level);
+        let configured =
+            || crate::tuning::Tuning::load_for(cfg, model, crate::tuning::Pace::Unattended).call();
+        let offered = || crate::tuning::fast_offered(cfg, model);
+        let call = job_call(&job.settings, &configured, &offered)?;
+        if job.settings.fast == Some(true)
+            && !call.fast
+            && let Err(why) = offered()
+        {
+            crate::notes::warn_once(&format!("job {}: fast is on but not used: {why}", job.id));
         }
         Some(call)
     }
@@ -1530,6 +1570,7 @@ pub(crate) async fn run(cfg: &Cfg, cmd: CronCmd) -> Result<()> {
                     "check" => changes.check = Some(None),
                     "context_from" => changes.context_from = Some(None),
                     "wrap" => changes.wrap = Some(None),
+                    "fast" => changes.fast = Some(None),
                     other => return Err(anyhow!("--clear: `{other}` is not a job setting")),
                 }
             }
@@ -2036,6 +2077,47 @@ pub(crate) fn slash(cfg: &Cfg, store: &Arc<Mutex<Store>>, arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jobs_own_reasoning_and_fast_switch_win_over_the_configured_ones() {
+        // What is configured for every model: a high level, priority
+        // processing on.
+        let configured = || CallSettings {
+            reasoning: Some(oscar_core::ReasoningEffort::High),
+            fast: true,
+            max_output_tokens: 3_000,
+            ..CallSettings::default()
+        };
+        let offered = || Ok("priority processing");
+        let not_offered = || Err("this endpoint has none".to_string());
+        let job = |reasoning: Option<&str>, fast: Option<bool>| JobSettings {
+            reasoning: reasoning.map(String::from),
+            fast,
+            ..Default::default()
+        };
+
+        // A job that sets neither keeps what `tuning::guard` gave the run.
+        assert_eq!(job_call(&job(None, None), &configured, &offered), None);
+        // Off: never, whatever `fast_mode` says; the rest stays.
+        let call = job_call(&job(None, Some(false)), &configured, &offered).unwrap();
+        assert!(!call.fast);
+        assert_eq!(call.reasoning, Some(oscar_core::ReasoningEffort::High));
+        assert_eq!(call.max_output_tokens, 3_000);
+        // Its own level, with `fast_mode` as configured.
+        let call = job_call(&job(Some("low"), None), &configured, &offered).unwrap();
+        assert_eq!(call.reasoning, Some(oscar_core::ReasoningEffort::Low));
+        assert!(call.fast);
+        // On: where the provider offers it, also with `fast_mode` off.
+        let plain = || CallSettings::default();
+        let call = job_call(&job(None, Some(true)), &plain, &offered).unwrap();
+        assert!(call.fast);
+        let call = job_call(&job(None, Some(true)), &plain, &not_offered).unwrap();
+        assert!(!call.fast, "not asked of a provider that has none");
+        // Both at once.
+        let call = job_call(&job(Some("minimal"), Some(false)), &configured, &offered).unwrap();
+        assert_eq!(call.reasoning, Some(oscar_core::ReasoningEffort::Minimal));
+        assert!(!call.fast);
+    }
 
     fn prompt(tool: &str, detail: &str, dangerous: bool) -> oscar_core::ApprovalPrompt {
         oscar_core::ApprovalPrompt {

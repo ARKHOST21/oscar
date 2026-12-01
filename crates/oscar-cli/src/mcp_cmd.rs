@@ -149,6 +149,8 @@ fn manager_for(cfg: &crate::Cfg, config: McpConfig) -> McpManager {
         .with_lookup(lookup(&cfg.home))
         .with_handler(Arc::new(sampler))
         .with_profile(crate::profile_cmd::profile_of(&cfg.home).unwrap_or_else(|| "default".into()))
+        // A file an argument names is read as `read_file` would read it.
+        .with_files(Arc::new(oscar_tools::ArgFiles))
 }
 
 /// Add the MCP tools to `registry`: one tool per server tool (from the

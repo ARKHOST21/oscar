@@ -86,6 +86,8 @@ pub struct Changes {
     pub check: Option<Option<String>>,
     pub context_from: Option<Option<String>>,
     pub wrap: Option<Option<bool>>,
+    /// `Some(None)`: as `fast_mode` says again.
+    pub fast: Option<Option<bool>>,
 }
 
 /// A script or check command: plain text a person can read in full.
@@ -462,6 +464,7 @@ pub fn update_checked(
     set!(check);
     set!(context_from);
     set!(wrap);
+    set!(fast);
     // Every setting is checked again: a skill removed since, say, is
     // reported now rather than at the next run.
     let mut fresh = settings.clone();
@@ -751,6 +754,9 @@ pub fn settings_lines(job: &Job) -> Vec<String> {
     if let Some(wrap) = s.wrap {
         out.push(format!("wrap: {}", if wrap { "on" } else { "off" }));
     }
+    if let Some(fast) = s.fast {
+        out.push(format!("fast: {}", if fast { "on" } else { "off" }));
+    }
     out
 }
 
@@ -785,6 +791,7 @@ pub fn to_json(job: &Job, now: DateTime<Utc>, tz: Tz) -> Value {
         "check": s.check,
         "context_from": s.context_from,
         "wrap": s.wrap,
+        "fast": s.fast,
         "failing_runs_in_a_row": (job.fail_streak > 0).then_some(job.fail_streak),
         "rerun_at": when(job.retry_at, zone),
     });

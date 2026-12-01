@@ -1467,7 +1467,7 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     Span::styled("[o] allow once", theme.ask()),
                     Span::raw("    "),
                     Span::styled("[d] deny", theme.ask()),
-                    Span::styled("    dangerous: asks every time", theme.muted()),
+                    Span::styled("    asks every time", theme.muted()),
                 ],
                 inner_width,
                 0,

@@ -396,10 +396,14 @@ impl Client {
         }
     }
 
-    /// Ask the user, in the editor, whether a call may run. `offer_session`
-    /// adds "allow for this session" (never for dangerous commands). An
-    /// editor that cannot or does not answer gets a refusal.
-    pub async fn ask(&self, prompt: &oscar_core::ApprovalPrompt, offer_session: bool) -> Answer {
+    /// Ask the user, in the editor, whether a call may run. `session` adds
+    /// "allow for this session", with what that would cover. An editor
+    /// that cannot or does not answer gets a refusal.
+    pub async fn ask(
+        &self,
+        prompt: &oscar_core::ApprovalPrompt,
+        session: Option<&oscar_core::SessionOffer>,
+    ) -> Answer {
         let (id, nested, question) = {
             let Ok(mut shared) = self.shared.lock() else {
                 return Answer::Deny("session state unavailable".into());
@@ -418,15 +422,20 @@ impl Client {
         };
         let mut options =
             vec![json!({"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"})];
-        // Never for a dangerous command: the protocol has no kind for "this
-        // session" (the option goes out as `allow_always`), and an editor
-        // may remember such an answer for good on its side. What is not
-        // offered is not taken either, whatever the editor sends back.
-        let offer_session = offer_session && !prompt.dangerous;
-        if offer_session {
-            options.push(
-                json!({"optionId": "allow_session", "name": "Allow for this session", "kind": "allow_always"}),
-            );
+        // The protocol has no kind for "this session". For an ordinary
+        // call the option goes out as `allow_always`. For a dangerous one
+        // it goes out as `allow_once`, named with what it covers and for
+        // how long: an editor may remember an "always" answer for good on
+        // its side, and the grant is Oscar's to keep and to end. What is
+        // not offered is not taken either, whatever the editor sends back.
+        let offer_session = session.is_some();
+        if let Some(offer) = session {
+            options.push(match prompt.dangerous {
+                true => json!({"optionId": "allow_session", "name": format!("Allow {offer}"),
+                    "kind": "allow_once"}),
+                false => json!({"optionId": "allow_session", "name": "Allow for this session",
+                    "kind": "allow_always"}),
+            });
         }
         options.push(json!({"optionId": "deny", "name": "Deny", "kind": "reject_once"}));
         let reply = self

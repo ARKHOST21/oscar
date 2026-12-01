@@ -125,6 +125,10 @@ pub(crate) fn classify(rel: &Path, default_root: bool) -> Class {
         "cache" => return Class::Skip("cache"),
         "skills-bundled" => return Class::Skip("rebuilt from the binary"),
         "logs" => return Class::Skip("logs"),
+        // What running processes keep there: the SSH connection sockets,
+        // and the private files of Claude Code conversations (the
+        // sign-in settings handed on among them, until they are read).
+        "run" => return Class::Skip("files of running processes"),
         "profiles" if default_root => return Class::Skip("other profiles"),
         "auth" | "matrix-crypto" | "vault" => return Class::Secret,
         "mcp" if parts.get(1) == Some(&"cache") => return Class::Skip("cache"),
@@ -1074,6 +1078,16 @@ mod tests {
         assert!(matches!(c("cache/models.json"), Class::Skip(_)));
         assert!(matches!(c("skills-bundled/x"), Class::Skip(_)));
         assert!(matches!(c("logs/gateway.log"), Class::Skip(_)));
+        assert!(matches!(c("run"), Class::Skip(_)));
+        assert!(matches!(
+            c("run/claude-code/4242-0123456789abcdef/sign-in.json"),
+            Class::Skip(_)
+        ));
+        assert!(matches!(
+            classify(Path::new("run/claude-code/1-ab/mcp.json"), false),
+            Class::Skip(_)
+        ));
+        assert_eq!(c("runbooks/deploy.md"), Class::Keep);
         assert!(matches!(c("mcp/cache/svc.json"), Class::Skip(_)));
         assert!(matches!(c("oscar.db-wal"), Class::Skip(_)));
         assert!(matches!(c("profiles/work/config.toml"), Class::Skip(_)));

@@ -500,3 +500,293 @@ fn a_home_folder_by_any_spelling() {
         assert_eq!(verdict.tier, Tier::Ask, "{command}: {}", verdict.reason);
     }
 }
+
+/// A recursive delete of all there is in the folder the line has moved
+/// to is a delete of that folder by its path: `cd ~ && rm -rf *` is `rm
+/// -rf ~/*`, which is refused, where it was a recursive delete a person
+/// could allow. What is named in that folder, and a delete in any other
+/// folder, is judged as it was.
+#[test]
+fn a_delete_after_cd_is_judged_as_the_path_it_names() {
+    let policy = || {
+        Policy::default().with_guard(
+            oscar_approval::PathGuard::for_home("/home/yuri")
+                .with_workspace("/home/yuri/project")
+                .with_user_home("/data/people/ann"),
+        )
+    };
+    // The line after `cd`, and the same delete with the path written out.
+    for (moved, named) in [
+        ("cd ~ && rm -rf *", "rm -rf ~/*"),
+        ("cd ~; rm -rf ./*", "rm -rf ~/./*"),
+        (
+            "cd \"$HOME\" && rm -rf * .*",
+            "rm -rf \"$HOME\"/* \"$HOME\"/.*",
+        ),
+        ("cd && rm -rf *", "rm -rf ~/*"),
+        ("cd ~/ && find . -delete", "find ~/. -delete"),
+        ("pushd ~ && rm -rf *", "rm -rf ~/*"),
+        ("cd ~\nrm -rf *", "rm -rf ~/*"),
+        ("cd ~ || exit 1; rm -rf *", "rm -rf ~/*"),
+        ("cd ~ && rm -rf .", "rm -rf ~/."),
+        ("cd ~ && rm -rf ./", "rm -rf ~/./"),
+        ("cd ~ && rm -rf ..", "rm -rf ~/.."),
+        ("cd ~ && rm -rf */", "rm -rf ~/*/"),
+        ("cd ~ && rm -rf {*,.*}", "rm -rf ~/{*,.*}"),
+        ("cd ~ && rm -rf -- *", "rm -rf -- ~/*"),
+        ("cd ~ && rm -r -f *", "rm -r -f ~/*"),
+        (
+            "cd ~ && rm --recursive --force *",
+            "rm --recursive --force ~/*",
+        ),
+        ("cd ~ && rm -rf build *", "rm -rf ~/build ~/*"),
+        ("cd ~ && rm -rf \"$PWD\"/*", "rm -rf ~/*"),
+        ("cd ~ && rm -rf \"$(pwd)\"", "rm -rf ~"),
+        ("cd ${HOME} && rm -rf *", "rm -rf ${HOME}/*"),
+        ("cd $HOME/ && rm -rf *", "rm -rf $HOME/*"),
+        ("cd -- ~ && rm -rf *", "rm -rf ~/*"),
+        ("cd ~bob && rm -rf *", "rm -rf ~bob/*"),
+        ("cd /home/yuri && rm -rf *", "rm -rf /home/yuri/*"),
+        ("cd /home/bob && rm -rf .", "rm -rf /home/bob/."),
+        ("cd /root && rm -rf *", "rm -rf /root/*"),
+        (
+            "cd /data/people/ann && rm -rf *",
+            "rm -rf /data/people/ann/*",
+        ),
+        ("cd /home && rm -rf *", "rm -rf /home/*"),
+        ("cd /home && rm -rf bob", "rm -rf /home/bob"),
+        ("cd / && rm -rf *", "rm -rf /*"),
+        ("cd / && rm -rf .", "rm -rf /."),
+        ("cd / && rm -rf etc", "rm -rf /etc"),
+        ("cd /etc && rm -rf *", "rm -rf /etc/*"),
+        ("cd /usr && rm -rf *", "rm -rf /usr/*"),
+        // Through a folder and back.
+        ("cd ~/project && cd .. && rm -rf *", "rm -rf ~/project/../*"),
+        ("cd ~/project && rm -rf ../*", "rm -rf ~/project/../*"),
+        ("cd /tmp && cd ~ && rm -rf *", "rm -rf ~/*"),
+        // Behind what only runs it, and in a text of its own.
+        ("cd ~ && sudo rm -rf *", "sudo rm -rf ~/*"),
+        ("cd ~ && sudo -u bob rm -rf *", "sudo -u bob rm -rf ~/*"),
+        ("cd ~ && command rm -rf *", "command rm -rf ~/*"),
+        ("cd ~ && env A=1 nice rm -rf *", "env A=1 nice rm -rf ~/*"),
+        ("cd ~ && /bin/rm -rf *", "/bin/rm -rf ~/*"),
+        ("cd ~ && \\rm -rf *", "\\rm -rf ~/*"),
+        ("cd ~ && (rm -rf *)", "(rm -rf ~/*)"),
+        ("(cd ~ && rm -rf *)", "(rm -rf ~/*)"),
+        ("cd ~ && { rm -rf *; }", "{ rm -rf ~/*; }"),
+        ("cd ~ && rm -rf * && echo done", "rm -rf ~/* && echo done"),
+        ("sh -c 'cd ~ && rm -rf *'", "sh -c 'rm -rf ~/*'"),
+        (
+            "bash <<'EOF'\ncd ~\nrm -rf *\nEOF",
+            "bash <<'EOF'\nrm -rf ~/*\nEOF",
+        ),
+        ("x=$(cd ~ && rm -rf *)", "x=$(rm -rf ~/*)"),
+        ("if cd ~; then rm -rf *; fi", "if true; then rm -rf ~/*; fi"),
+        (
+            "for d in a b; do cd ~; rm -rf *; done",
+            "for d in a b; do rm -rf ~/*; done",
+        ),
+        (
+            "case $x in a) cd ~; rm -rf *;; esac",
+            "case $x in a) rm -rf ~/*;; esac",
+        ),
+        ("cd ~; (cd /tmp/x && ls); rm -rf *", "rm -rf ~/*"),
+        ("cd ~; if true; then :; fi; rm -rf *", "rm -rf ~/*"),
+        ("cd ~; f() { rm -rf *; }; f", "rm -rf ~/*"),
+        // `find` with nothing to look for.
+        ("cd ~ && find . -delete", "find ~ -delete"),
+        ("cd ~ && find -delete", "find ~ -delete"),
+        (
+            "cd ~ && find . -mindepth 1 -delete",
+            "find ~ -mindepth 1 -delete",
+        ),
+        ("cd ~ && find * -delete", "find ~/* -delete"),
+        ("cd ~ && find . -type f -delete", "find ~ -type f -delete"),
+        ("cd ~ && find -L . -delete", "find ~ -delete"),
+        (
+            "cd ~ && find . -exec rm -rf {} +",
+            "find ~ -exec rm -rf {} +",
+        ),
+        ("cd / && find . -delete", "find / -delete"),
+        ("cd /home/bob && find . -delete", "find /home/bob -delete"),
+        ("cd ~/.ssh && find . -delete", "find ~/.ssh -delete"),
+    ] {
+        let after = policy().evaluate(moved);
+        let by_path = policy().evaluate(named);
+        assert_eq!(by_path.tier, Tier::Deny, "{named}: {}", by_path.reason);
+        assert_eq!(after.tier, Tier::Deny, "{moved}: {}", after.reason);
+    }
+    let refused = policy().evaluate("cd ~ && rm -rf *");
+    assert!(
+        refused
+            .reason
+            .contains("recursive delete of a home directory: the command runs after cd ~"),
+        "{}",
+        refused.reason
+    );
+
+    // What is named in the folder, a delete in another folder, and a
+    // delete that is not recursive: as the same delete by its path, and
+    // as they were before the line's `cd` counted.
+    for (moved, named, tier) in [
+        (
+            "cd ~/project && rm -rf build",
+            "rm -rf ~/project/build",
+            Tier::Confirm,
+        ),
+        (
+            "cd ~ && rm -rf projects/old",
+            "rm -rf ~/projects/old",
+            Tier::Confirm,
+        ),
+        ("cd ~ && rm -rf .cache", "rm -rf ~/.cache", Tier::Confirm),
+        ("cd ~ && rm -rf *.bak", "rm -rf ~/*.bak", Tier::Confirm),
+        (
+            "cd ~ && cd project && rm -rf *",
+            "rm -rf ~/project/*",
+            Tier::Confirm,
+        ),
+        (
+            "cd ~ && mkdir -p x && cd x && rm -rf *",
+            "rm -rf ~/x/*",
+            Tier::Confirm,
+        ),
+        (
+            "cd ~/a/b && rm -rf ../*",
+            "rm -rf ~/a/b/../*",
+            Tier::Confirm,
+        ),
+        ("cd /tmp/x && rm -rf *", "rm -rf /tmp/x/*", Tier::Confirm),
+        ("cd /tmp && rm -rf *", "rm -rf /tmp/*", Tier::Confirm),
+        (
+            "cd /var/tmp && rm -rf .",
+            "rm -rf /var/tmp/.",
+            Tier::Confirm,
+        ),
+        (
+            "cd /home/yuri/project && rm -rf *",
+            "rm -rf /home/yuri/project/*",
+            Tier::Confirm,
+        ),
+        (
+            "cd /home/bob/project && rm -rf target/*",
+            "rm -rf /home/bob/project/target/*",
+            Tier::Confirm,
+        ),
+        (
+            "cd /home && rm -rf bob/project",
+            "rm -rf /home/bob/project",
+            Tier::Confirm,
+        ),
+        (
+            "cd /usr/local && rm -rf *",
+            "rm -rf /usr/local/*",
+            Tier::Confirm,
+        ),
+        (
+            "cd /var/log/myapp && rm -rf *",
+            "rm -rf /var/log/myapp/*",
+            Tier::Confirm,
+        ),
+        ("cd / && rm -rf tmp/x", "rm -rf /tmp/x", Tier::Confirm),
+        (
+            "cd ~ && cd /tmp && rm -rf *",
+            "rm -rf /tmp/*",
+            Tier::Confirm,
+        ),
+        (
+            "cd ~ && find . -name '*.pyc' -delete",
+            "find ~ -name '*.pyc' -delete",
+            Tier::Confirm,
+        ),
+        (
+            "cd ~ && find project -delete",
+            "find ~/project -delete",
+            Tier::Confirm,
+        ),
+        (
+            "cd ~ && find /tmp/x -delete",
+            "find /tmp/x -delete",
+            Tier::Confirm,
+        ),
+        (
+            "cd ~ && find -L /tmp/x -delete",
+            "find -L /tmp/x -delete",
+            Tier::Confirm,
+        ),
+        (
+            "cd /etc && find . -delete",
+            "find /etc -delete",
+            Tier::Confirm,
+        ),
+        ("cd ~ && rm x.txt", "rm ~/x.txt", Tier::Ask),
+        ("cd ~ && rm notes/*.bak", "rm ~/notes/*.bak", Tier::Ask),
+    ] {
+        let after = policy().evaluate(moved);
+        let by_path = policy().evaluate(named);
+        assert_eq!(by_path.tier, tier, "{named}: {}", by_path.reason);
+        assert_eq!(after.tier, tier, "{moved}: {}", after.reason);
+    }
+
+    // With no `cd` on the line, a folder that is not written out, or a
+    // `cd` that is over where the delete runs, the delete is what it is
+    // written as: a recursive delete, which a person answers (`rm -rf
+    // ../*` from a workspace deletes what is beside the workspace).
+    for command in [
+        "rm -rf *",
+        "rm -rf ./*",
+        "rm -rf .",
+        "rm -rf ../*",
+        "cd .. && rm -rf *",
+        "cd ../.. && rm -rf *",
+        "cd project && rm -rf *",
+        "cd \"$dir\" && rm -rf *",
+        "cd ~ && cd \"$dir\" && rm -rf *",
+        "cd ~ && cd - && rm -rf *",
+        "pushd ~ && popd && rm -rf *",
+        "cd ~ && rm -rf $DIR",
+        "cd ~ && rm -rf \"$x\"/*",
+        // A `cd` in a subshell or a substitution is over where it closes.
+        "(cd ~ && ls); rm -rf *",
+        "( cd ~ && ls ) ; rm -rf *",
+        "x=$(cd ~ && pwd); rm -rf *",
+        "x=$(foo; cd ~; ls); rm -rf *",
+        "echo $(cd ~ && pwd); rm -rf *",
+        // One in a branch holds for that branch.
+        "if [ -d x ]; then cd ~; fi; rm -rf *",
+        "if cd ~; then ls; else rm -rf *; fi",
+        "case $x in a) cd ~;; b) rm -rf *;; esac",
+        "case $x in (a) cd ~;; (b) rm -rf *;; esac",
+        "for d in a b; do cd ~; done; rm -rf *",
+        // One in a function moves the line when that is called.
+        "f() { cd ~; }; rm -rf *",
+        "cd ~; f() { cd /tmp; }; f; rm -rf *",
+        // The other side of `ssh` has a home of its own, and the words
+        // of another program are not a command.
+        "cd ~ && xargs rm -rf < list",
+        "cd ~ && find . -name node_modules -exec rm -rf {} +",
+        "cd ~ && sh -c 'rm -rf *'",
+        "cd ~ && git clean -fdx",
+        // Run in a folder of its own.
+        "cd ~ && sudo -D /tmp/x rm -rf *",
+        "cd ~ && sudo --chdir=/tmp/x rm -rf *",
+        "cd ~ && env -C /tmp/x rm -rf *",
+    ] {
+        let verdict = policy().evaluate(command);
+        assert_eq!(verdict.tier, Tier::Confirm, "{command}: {}", verdict.reason);
+    }
+    for (command, tier) in [
+        ("cd ~ && echo rm -rf *", Tier::Ask),
+        ("cd ~ && git commit -m \"rm -rf *\"", Tier::Ask),
+        ("cd ~ && ls", Tier::Ask),
+        ("cd ~ && rm *", Tier::Ask),
+        ("cat > clean.sh <<'EOF'\ncd ~\nrm -rf *\nEOF", Tier::Ask),
+        (
+            "cd ~ && cat > notes.md <<'EOF'\nrm -rf * is dangerous\nEOF",
+            Tier::Ask,
+        ),
+    ] {
+        let verdict = policy().evaluate(command);
+        assert_eq!(verdict.tier, tier, "{command}: {}", verdict.reason);
+    }
+}

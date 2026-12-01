@@ -118,15 +118,22 @@ impl Tool for SendFile {
         let bytes = tokio::fs::read(&path)
             .await
             .map_err(|e| ToolError::Failed(format!("{requested}: {e}")))?;
-        let (mime, family) = describe(&bytes);
-        if family == Family::Text {
-            let text = String::from_utf8_lossy(&bytes);
-            if oscar_core::redact(&text) != text {
-                return Ok(ToolOutput::error(format!(
-                    "{requested} contains what looks like a key or token; it is not sent"
-                )));
-            }
+        // Whatever the file looks like: a key in it is a key, also behind
+        // escape codes, in UTF-16, or after a picture's signature. Searched
+        // on the blocking pool (the file may be tens of megabytes).
+        let (bytes, secret) = tokio::task::spawn_blocking(move || {
+            let secret = oscar_core::bytes_hold_secret(&bytes);
+            (bytes, secret)
+        })
+        .await
+        .map_err(|e| ToolError::Failed(format!("{requested}: {e}")))?;
+        // A document's text is compressed in it: read as `read_file` reads it.
+        if secret || crate::arg_files::document_holds_secret(&name, &bytes).await {
+            return Ok(ToolOutput::error(format!(
+                "{requested} contains what looks like a key or token; it is not sent"
+            )));
         }
+        let (mime, family) = describe(&bytes);
         let shown = match family {
             Family::Image => "picture",
             Family::Audio => "audio",
@@ -228,5 +235,135 @@ mod tests {
             assert!(out.is_error, "{path} was accepted: {}", out.content);
             assert!(out.attachments.is_empty());
         }
+    }
+
+    const KEY: &str = "sk-abcdefghijklmnopqrstuvwxyz012345";
+
+    fn utf16(text: &str, big_endian: bool) -> Vec<u8> {
+        let mut out = if big_endian {
+            vec![0xFE, 0xFF]
+        } else {
+            vec![0xFF, 0xFE]
+        };
+        for unit in text.encode_utf16() {
+            out.extend(if big_endian {
+                unit.to_be_bytes()
+            } else {
+                unit.to_le_bytes()
+            });
+        }
+        out
+    }
+
+    /// A zip with one deflated part, as office files are.
+    fn docx(text: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("word/document.xml", options).unwrap();
+        let filler = "<w:p><w:r><w:t>An ordinary paragraph of the report.</w:t></w:r></w:p>";
+        write!(
+            writer,
+            "<?xml version=\"1.0\"?><w:document xmlns:w=\"x\"><w:body>{}<w:p><w:r><w:t>{text}\
+             </w:t></w:r></w:p></w:body></w:document>",
+            filler.repeat(200)
+        )
+        .unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// A real picture: every pixel different, so the file is as long and
+    /// as full of every byte as a photo's.
+    fn picture(format: image::ImageFormat) -> Vec<u8> {
+        let mut state: u32 = 0x9E37_79B9;
+        let image = image::RgbImage::from_fn(640, 480, |x, y| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (state >> 24) as u8;
+            image::Rgb([noise, (x / 3) as u8 ^ noise, (y / 2) as u8])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    #[tokio::test]
+    async fn a_key_is_found_in_a_file_that_is_not_clean_text() {
+        let ws = workspace("dressed");
+        let with =
+            |before: &[u8], after: &[u8]| [before, b"token=", KEY.as_bytes(), after].concat();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("colours.log", with(b"\x1b[32mok\x1b[0m ", b"\x1b[0m\n")),
+            ("latin1.txt", with(b"caf\xe9 ", b"\n")),
+            ("formfeed.txt", with(b"page\x0c", b"\n")),
+            ("nul.bin", with(b"text\0", b"\0more")),
+            ("fake.pdf", with(b"%PDF-1.7\n", b"\n%%EOF\n")),
+            ("fake.gif", with(b"GIF89a\x01\x00\x01\x00", b"\x00;")),
+            ("utf16le.txt", utf16(&format!("token={KEY}\n"), false)),
+            ("utf16be.txt", utf16(&format!("token={KEY}\n"), true)),
+            ("report.docx", docx(&format!("the token is {KEY}"))),
+        ];
+        // In the document the key is compressed: its bytes do not show it,
+        // its text does.
+        assert!(!oscar_core::bytes_hold_secret(&cases[8].1));
+        for (name, bytes) in &cases {
+            assert!(!bytes.is_empty());
+            std::fs::write(ws.join(name), bytes).unwrap();
+            let out = send(&ws, name).await;
+            assert!(out.is_error, "{name} was accepted: {}", out.content);
+            assert!(
+                out.content.contains("looks like a key or token"),
+                "{name}: {}",
+                out.content
+            );
+            assert!(!out.content.contains(KEY), "{}", out.content);
+            assert!(out.attachments.is_empty());
+        }
+        // A registered secret, behind a picture's signature.
+        oscar_core::register_secret("send-file-registered-4be2");
+        std::fs::write(
+            ws.join("shot.png"),
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR send-file-registered-4be2 \xff".as_slice(),
+        )
+        .unwrap();
+        assert!(send(&ws, "shot.png").await.is_error);
+    }
+
+    #[tokio::test]
+    async fn real_pictures_and_documents_without_keys_still_go() {
+        let ws = workspace("real");
+        let files: Vec<(&str, Vec<u8>, &str)> = vec![
+            ("photo.png", picture(image::ImageFormat::Png), "image/png"),
+            ("photo.jpg", picture(image::ImageFormat::Jpeg), "image/jpeg"),
+            (
+                "photo.webp",
+                picture(image::ImageFormat::WebP),
+                "image/webp",
+            ),
+            ("anim.gif", picture(image::ImageFormat::Gif), "image/gif"),
+            (
+                "report.docx",
+                docx("Nothing but the quarterly numbers."),
+                "application/zip",
+            ),
+            (
+                "notes.txt",
+                utf16("an ordinary note about risk-taking\n", false),
+                "",
+            ),
+        ];
+        for (name, bytes, mime) in &files {
+            assert!(bytes.len() > 60, "{name}");
+            std::fs::write(ws.join(name), bytes).unwrap();
+            let out = send(&ws, name).await;
+            assert!(!out.is_error, "{name}: {}", out.content);
+            assert_eq!(out.attachments.len(), 1, "{name}");
+            if !mime.is_empty() {
+                assert_eq!(out.attachments[0].mime, *mime, "{name}");
+            }
+        }
+        // The pictures are of a real size.
+        assert!(files[0].1.len() > 500_000, "{}", files[0].1.len());
+        assert!(files[1].1.len() > 100_000, "{}", files[1].1.len());
     }
 }

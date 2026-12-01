@@ -68,6 +68,8 @@ pub fn configure(home: &Path) {
         );
     }
     oscar_approval::paths::configure(protected_paths(&lookup), allow);
+    // How long a dangerous call allowed "for this session" stays allowed.
+    oscar_approval::session::configure(crate::approvals::dangerous_grant(home));
     oscar_core::website::configure(website_blocklist(&lookup));
 }
 

@@ -289,8 +289,9 @@ they are written:
 | `env` | of the block: the sign-in variables of the table above (a cloud's credentials only with its switch, which the block itself may set) and the proxy and certificate ones; a number or `true`/`false` counts as Claude Code reads it (`"CLAUDE_CODE_USE_BEDROCK": 1` switches Bedrock on) |
 
 They go to Claude Code in a file of its own (`--settings`, mode 0600 in
-the conversation's private folder), so no value is ever on a command
-line. Claude Code reads that file once, when it starts, so Oscar deletes
+the conversation's private folder in Oscar's home, see "Private" below),
+so no value is ever on a command line, and a tool call that reads the
+file is refused. Claude Code reads that file once, when it starts, so Oscar deletes
 it as soon as Claude Code has started (a key helper named in it still
 runs each time Claude Code needs a key); what a stopped run could leave
 goes with the private folder when Oscar exits, also while a turn is still
@@ -332,7 +333,31 @@ with any model.
   session starts a new one with the conversation so far as a transcript.
 - **Private:** the system prompt is passed in a file (mode 0600, in a 0700
   folder) and deleted as soon as Claude Code has read it, so it never shows
-  in the process list or stays on disk. The environment `claude` starts
+  in the process list or stays on disk. That folder is the conversation's
+  own in Oscar's home (`$OSCAR_HOME/run/claude-code/<pid>-<random>`, with
+  the MCP settings and, until they are read, the sign-in settings beside
+  the prompt). Every file in `run/claude-code/` is Oscar's own to the
+  approval gate, like its keys: a tool call that reads, writes or deletes
+  one is refused, by the shell and by the file tools (their names can be
+  listed, like any names; see
+  [approvals](approvals-and-sandbox.md#secret-stores-reading-keys-always-asks)),
+  where a folder among the temporary files (up to 0.1.33) was read by
+  any search of `/tmp`. `run` and `run/claude-code` are used only as
+  folders of your own that nobody else can enter. Each is looked at
+  before anything is made in it, `run` first, and made by itself where it
+  is missing; one that is open to others is closed (mode 0700); with a
+  symbolic link or a file in their place, or a folder of another user's,
+  the conversation does not start and says where and why, and nothing is
+  made or written, there or through the link. Claude Code itself runs in
+  a second private folder, which is among the temporary files
+  (`oscar-claude-code-<pid>-<random>`) and holds nothing but the socket
+  and an empty lock file.
+  Both go when the conversation ends and when Oscar exits; what an Oscar
+  that was killed left behind goes when Oscar next starts, and when the
+  next conversation does: in both places, every folder whose lock nobody
+  holds, however lately it was in use and whatever process has its
+  number now (a folder of 0.1.33 among the temporary files has no lock,
+  and goes when its process is gone). The environment `claude` starts
   with is built, not inherited: where it lives (`HOME`, `PATH`,
   `CLAUDE_CONFIG_DIR`), the proxy and certificate settings, its own
   sign-in variables listed above, and what `OSCAR_CLAUDE_CODE_ENV` names.
@@ -345,8 +370,19 @@ with any model.
   `<PLATFORM>_ADMINS`, or the only allowed user when there is one); anyone
   else is told it runs on its owner's subscription. With several allowed
   users and no admins it asks you to set `<PLATFORM>_ADMINS`. `oscar api
-  serve`, which can serve other programs and people, refuses it. Both
-  hold whichever way Claude Code signs in, with an API key too.
+  serve`, which can serve other programs and people, refuses it, and
+  never uses it for anything: not as the served model or one a client
+  names, and not as a fallback, a side task's model (`compression_model`,
+  `title_model`, `approval_model`, `vision_model`, `aux_model`), a
+  helper's (`helper_model`) or a mixture's reference either. Such a
+  setting is left out there with one warning in the server's log, and
+  what it was for goes on as with any model that cannot be used: the
+  conversation's own model writes the summary, smart approvals have no
+  judge (so a person decides, and with nobody there the call is
+  refused), a helper asked for on it is refused with the reason. Both
+  hold whichever way Claude Code signs in, with an API key too. An editor
+  over ACP (`oscar acp`) is started by your own editor, on your machine,
+  for you: Claude Code works there as in the terminal chats.
 - **Plan limits, not prices.** On your subscription, costs show no
   per-token price; your plan's usage limits apply. A reached limit is not
   retried (it resets in hours): with a [fallback](#fallback-providers)
@@ -474,9 +510,10 @@ models with their context windows, output limits and prices (input, output,
 cached input, cache writes) — in `$OSCAR_HOME/cache/models-dev.json`.
 
 - **Refreshed daily, in the background.** When the copy is older than a day
-  (or missing), a refresh starts as a chat, `oscar run` or a gateway builds
-  its agent; no turn ever waits for it, and a long-running gateway refreshes
-  as the days pass. A failed refresh keeps the old copy and is not tried
+  (or missing), a refresh starts as a chat, `oscar run`, a gateway, the HTTP
+  API, an editor session or a scheduled job builds its agent; no turn ever
+  waits for it, and a long-running gateway or API server refreshes as the
+  days pass. A failed refresh keeps the old copy and is not tried
   again for an hour; with no copy at all, Oscar's built-in tables are used.
   The request carries `User-Agent: Oscar-Agent/<version>` and nothing else.
 - **Only for hosted providers.** A setup whose provider runs on this machine
@@ -674,7 +711,12 @@ review_model = "mylab:qwen3-32b"
 vision_model = "gemini:gemini-3.6-flash"
 ```
 
-A bare model id stays on the main provider. A `provider:model` finds its key,
+A bare model id stays on the main provider, also while a conversation
+runs on a model of another one (a chat after `/model other:…`, a model an
+API client names or an editor's picker chooses, a job's own model): the
+main provider is the one configured, until `/model … --global` makes
+another the main one. `helper_model` and `helper_model_map` follow the same
+rule. A `provider:model` finds its key,
 sign-in, base URL and key pool the way the main model does. Summaries and
 titles fall back along the main chain when their model fails; the judge and
 the vision model do not (a judge that cannot answer means a person is
@@ -881,6 +923,13 @@ shows `fast` while it is on; `/fast off` turns it off, `/fast` alone says
 how it stands. A provider that refuses the field gets the request again at
 normal speed, with a note, for the rest of the conversation. In the chat
 gateways `/fast on|off` is for admins and holds for the room.
+
+`fast_mode` holds wherever an agent runs: the chats, `oscar run`, the chat
+gateways, the HTTP API, editors, scheduled jobs, the board worker and
+webhooks. A scheduled job can set its own (`oscar cron edit <job> --fast
+off`, see [scheduling](scheduling.md#what-a-job-runs-with)), so jobs
+nobody waits for need not be billed at priority rates because the chats
+are.
 
 ## Usage and limits
 `/usage` (or `/cost`; `!usage` in Matrix, Discord and Slack) and `oscar usage

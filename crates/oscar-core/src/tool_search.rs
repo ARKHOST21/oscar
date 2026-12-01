@@ -317,6 +317,14 @@ impl Toolbox for ToolSearch {
         call.name != TOOL_SEARCH && self.inner.parallel_safe(call)
     }
 
+    /// A tool found by search is the same tool: it answers for itself.
+    fn needs_human(&self, call: &ToolCall) -> Option<String> {
+        if call.name == TOOL_SEARCH {
+            return None;
+        }
+        self.inner.needs_human(call)
+    }
+
     fn system_note(&self) -> Option<String> {
         let mut note = format!(
             "Not every tool is listed: {} tools (such as {}) are left out to keep requests small. \

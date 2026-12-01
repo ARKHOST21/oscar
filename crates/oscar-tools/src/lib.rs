@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod arg_files;
 pub mod auto_checkpoint;
 pub mod big_output;
 pub mod byterover;
@@ -52,6 +53,7 @@ pub mod voice;
 pub mod web;
 pub mod x_search;
 
+pub use arg_files::ArgFiles;
 pub use auto_checkpoint::{AutoCheckpoints, ChangesFiles, Checkpointed};
 pub use checkpoint::CheckpointStore;
 pub use file_search::SearchFiles;

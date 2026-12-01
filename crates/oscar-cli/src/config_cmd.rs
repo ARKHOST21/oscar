@@ -194,6 +194,11 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "approve" => one_of(value, &["ask", "auto", "never", "smart", "manual", "off"]),
         "unattended_approve" => one_of(value, &["auto", "smart", "never"]),
         "approval_timeout" => number(value, 5, 86_400),
+        "dangerous_session_minutes" => crate::approvals::grant_minutes(value)
+            .map(|_| ())
+            .ok_or_else(|| {
+                "must be a number of minutes from 0 (until the session ends) to 10080".into()
+            }),
         "helper_provider" => oscar_providers::ProviderId::parse(value)
             .map(|_| ())
             .ok_or_else(|| {

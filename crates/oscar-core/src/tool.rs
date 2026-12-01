@@ -188,6 +188,52 @@ pub struct ToolContext {
     pub images: std::sync::Arc<Vec<crate::message::ImagePart>>,
 }
 
+fn tool_notes_map() -> &'static std::sync::RwLock<std::collections::HashMap<String, &'static str>> {
+    static NOTES: std::sync::OnceLock<
+        std::sync::RwLock<std::collections::HashMap<String, &'static str>>,
+    > = std::sync::OnceLock::new();
+    NOTES.get_or_init(Default::default)
+}
+
+/// A note for the system prompt that goes with `tool` whenever it is
+/// offered to the model (`Some`), or none any more (`None`): something the
+/// model must know to use the tool that its schema cannot say. The MCP
+/// tools say how a local file is passed in an argument. The agent adds
+/// the notes of the tools it lists ([`tool_notes`]), so a toolbox that
+/// narrows or hides tools needs to do nothing.
+pub fn set_tool_note(tool: &str, note: Option<&'static str>) {
+    if let Ok(mut notes) = tool_notes_map().write() {
+        match note {
+            Some(note) => {
+                notes.insert(tool.to_string(), note);
+            }
+            None => {
+                notes.remove(tool);
+            }
+        }
+    }
+}
+
+/// The notes of the tools named (see [`set_tool_note`]), each once, in
+/// the order they are first met.
+pub fn tool_notes<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'static str> {
+    let Ok(notes) = tool_notes_map().read() else {
+        return Vec::new();
+    };
+    let mut out: Vec<&'static str> = Vec::new();
+    if notes.is_empty() {
+        return out;
+    }
+    for name in names {
+        if let Some(note) = notes.get(name)
+            && !out.contains(note)
+        {
+            out.push(note);
+        }
+    }
+    out
+}
+
 /// A fresh turn id, unique within this process (never 0).
 pub fn next_turn() -> u64 {
     static TURNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -273,6 +319,20 @@ pub trait Tool: Send + Sync {
         let _ = args;
         false
     }
+
+    /// Why this call needs a person, whatever the approval mode, or `None`
+    /// (the default): `Some(why)` and the gate asks it as a dangerous call
+    /// — no rule covers it, and with nobody to ask it is refused. It is
+    /// asked for every call, before any grant is looked at: a grant "for
+    /// this session" covers a later call only when this says `why` in
+    /// the same words again (see `oscar_approval::session`). Decided by
+    /// the tool itself from what it knows (an MCP tool: the trust of the
+    /// server it reaches), so two tools of one name in one process cannot
+    /// answer for each other. A tool that wraps another passes it on.
+    fn needs_human(&self, args: &serde_json::Value) -> Option<String> {
+        let _ = args;
+        None
+    }
 }
 
 #[async_trait]
@@ -283,6 +343,10 @@ impl<T: Tool + ?Sized> Tool for std::sync::Arc<T> {
 
     fn parallel_safe(&self, args: &serde_json::Value) -> bool {
         (**self).parallel_safe(args)
+    }
+
+    fn needs_human(&self, args: &serde_json::Value) -> Option<String> {
+        (**self).needs_human(args)
     }
 
     async fn run(
@@ -317,6 +381,12 @@ pub trait Toolbox: Send + Sync {
         let _ = call;
         false
     }
+
+    /// Why `call` needs a person (see [`Tool::needs_human`]), asked by the
+    /// gate before it decides. It has no default on purpose: a toolbox
+    /// that wraps another must pass the question on, or a call that needs
+    /// a person would run without one.
+    fn needs_human(&self, call: &ToolCall) -> Option<String>;
 }
 
 #[async_trait]
@@ -343,6 +413,10 @@ impl<T: Toolbox + ?Sized> Toolbox for std::sync::Arc<T> {
 
     fn parallel_safe(&self, call: &ToolCall) -> bool {
         (**self).parallel_safe(call)
+    }
+
+    fn needs_human(&self, call: &ToolCall) -> Option<String> {
+        (**self).needs_human(call)
     }
 }
 
@@ -403,6 +477,12 @@ impl Toolbox for Registry {
         self.tools
             .get(&call.name)
             .is_some_and(|tool| tool.parallel_safe(&call.arguments))
+    }
+
+    fn needs_human(&self, call: &ToolCall) -> Option<String> {
+        self.tools
+            .get(&call.name)
+            .and_then(|tool| tool.needs_human(&call.arguments))
     }
 
     async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {

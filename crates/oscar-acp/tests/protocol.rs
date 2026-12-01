@@ -64,19 +64,29 @@ impl Session for FakeSession {
             return Ended::Failed("the provider is down".into());
         }
         // "run …": an ordinary command, "for this session" on offer.
-        // "wipe …": a dangerous one, where the backend would offer it.
-        // "once only …": an ordinary one the backend offers no grant for.
+        // "wipe …": a dangerous one, with what its grant would cover.
+        // "once only …": one the backend offers no grant for.
+        let offer = |covers: &str, minutes| oscar_core::SessionOffer {
+            covers: covers.into(),
+            minutes,
+        };
         let asked = if input.contains("wipe") {
-            Some((bash("rm -rf build", true), true))
+            Some((
+                bash("rm -rf build", true),
+                Some(offer("recursive delete in /srv/app", Some(60))),
+            ))
         } else if input.contains("once only") {
-            Some((bash("mkdir build", false), false))
+            Some((bash("mkdir build", false), None))
         } else if input.contains("run") {
-            Some((bash("mkdir build", false), true))
+            Some((
+                bash("mkdir build", false),
+                Some(offer("this exact command", None)),
+            ))
         } else {
             None
         };
-        if let Some((prompt, offer_session)) = asked {
-            let answer = self.client.ask(&prompt, offer_session).await;
+        if let Some((prompt, session)) = asked {
+            let answer = self.client.ask(&prompt, session.as_ref()).await;
             self.log.answers.lock().unwrap().push(answer.clone());
             match answer {
                 Answer::Deny(_) => {
@@ -401,16 +411,17 @@ async fn a_prompt_streams_text_and_an_approved_call_is_one_item() {
 }
 
 /// "Allow for this session" is the one option a session's permission
-/// request adds. It goes out only where a grant may be given (never for a
-/// dangerous command: the protocol's only kind for it is "always"), and
-/// an editor that sends it back where it was not offered approves nothing.
+/// request adds. It goes out only where a grant may be given, and an
+/// editor that sends it back where it was not offered approves nothing.
+/// For a dangerous command it says what it covers and for how long, and
+/// is never of the kind "always", which an editor may keep on its side.
 #[tokio::test]
 async fn the_session_option_is_offered_only_where_it_may_be_and_never_taken_unoffered() {
     let log = Arc::new(Log::default());
     let mut editor = Editor::start(log.clone());
     let session = editor.new_session().await;
     let mut statuses = Vec::new();
-    for (text, offered) in [("run it", true), ("wipe it", false), ("once only", false)] {
+    for (text, offered) in [("run it", true), ("wipe it", true), ("once only", false)] {
         let prompt = editor
             .request(
                 "session/prompt",
@@ -428,7 +439,20 @@ async fn the_session_option_is_offered_only_where_it_may_be_and_never_taken_unof
             .iter()
             .map(|o| o["optionId"].as_str().unwrap())
             .collect();
-        if offered {
+        if text == "wipe it" {
+            assert_eq!(ids, vec!["allow_once", "allow_session", "deny"], "{text}");
+            assert_eq!(
+                options[1],
+                json!({"optionId": "allow_session",
+                    "name": "Allow for this session (60 min): recursive delete in /srv/app",
+                    "kind": "allow_once"}),
+                "{text}"
+            );
+            assert!(
+                options.iter().all(|o| o["kind"] != "allow_always"),
+                "nothing an editor could keep for good: {options:?}"
+            );
+        } else if offered {
             assert_eq!(ids, vec!["allow_once", "allow_session", "deny"], "{text}");
             assert_eq!(
                 options[1],
@@ -458,13 +482,13 @@ async fn the_session_option_is_offered_only_where_it_may_be_and_never_taken_unof
     }
     let answers = log.answers.lock().unwrap().clone();
     assert_eq!(answers[0], Answer::AllowSession);
-    for refused in &answers[1..] {
-        assert!(
-            matches!(refused, Answer::Deny(why) if why.contains("no answer Oscar understands")),
-            "{refused:?}"
-        );
-    }
-    assert_eq!(statuses, vec!["completed", "failed", "failed"]);
+    assert_eq!(answers[1], Answer::AllowSession, "the dangerous one too");
+    assert!(
+        matches!(&answers[2], Answer::Deny(why) if why.contains("no answer Oscar understands")),
+        "{:?}",
+        answers[2]
+    );
+    assert_eq!(statuses, vec!["completed", "completed", "failed"]);
 }
 
 #[tokio::test]

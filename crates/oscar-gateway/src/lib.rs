@@ -2348,6 +2348,22 @@ impl Approvals {
         Answered::Approval(Approval::Deny(format!("could not ask for approval: {why}")))
     }
 
+    /// Say `text` in `room`, beside the turn and without waiting for the
+    /// platform: a line about a call nobody was asked about (it ran under
+    /// a grant "for this session").
+    pub fn note(&self, room: &str, text: &str) {
+        let (transport, room, text) = (self.transport.clone(), room.to_string(), text.to_string());
+        tokio::spawn(async move {
+            let said = transport.notice(&room, &text);
+            if !matches!(
+                tokio::time::timeout(POST_FAILURE_NOTE_WITHIN, said).await,
+                Ok(Ok(()))
+            ) {
+                eprintln!("the room could not be told: {text}");
+            }
+        });
+    }
+
     /// Refuse the prompt posted as `target`, passing what the human said
     /// to the model (`!deny <reason>`). The same checks as any answer.
     pub fn deny_with_reason(
@@ -2389,7 +2405,7 @@ impl Approvals {
     }
 
     /// Ask in `room`. With `offer_session`, a third option allows the same
-    /// thing for the rest of the session; dangerous commands get only two.
+    /// thing for the rest of the session; without it there are only two.
     pub async fn request_with(
         &self,
         room: &str,
@@ -2402,8 +2418,9 @@ impl Approvals {
     }
 
     /// Like [`Self::request_with`], with the session option saying what it
-    /// covers (`"this exact command for the rest of the session"`), so nobody
-    /// expects it to cover more than it does.
+    /// covers and for how long (`"this exact command for the rest of the
+    /// session"`, `"for this session (60 min): reading another agent's
+    /// keys"`), so nobody expects it to cover more than it does.
     pub async fn request_scoped(
         &self,
         room: &str,
@@ -2461,7 +2478,7 @@ impl Approvals {
                 "✅ allow once\n🔁 allow {scope}\n❌ deny\n\
                  Or type {p}approve, {p}approve session or {p}deny."
             ),
-            // No session grant here (a dangerous command, or a tool of an
+            // No session grant here (a payment card, a local file for an
             // untrusted server: the line above says which).
             (false, false) => format!(
                 "⚠️ I ask for this one every time.\n✅ allow\n❌ deny\n\

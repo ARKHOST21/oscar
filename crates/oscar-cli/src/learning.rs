@@ -271,7 +271,11 @@ pub fn review_route(
     // `aux_model` (config.toml or the environment), on any provider.
     match crate::side_models::build(cfg, crate::side_models::Task::Review, true) {
         Some(Ok((built, model, _))) => return (built, model),
-        Some(Err(e)) => tracing::debug!("aux_model unusable for reviews: {e}"),
+        Some(Err(e)) => {
+            crate::notes::warn_once(&format!(
+                "aux_model is unusable for reviews, the chat's provider writes them: {e}"
+            ));
+        }
         None => {}
     }
     if let Some(id) = cfg.settings.provider_id() {

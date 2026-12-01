@@ -79,6 +79,7 @@ mod model_config;
 mod model_picker;
 mod model_switch;
 mod net_trust;
+mod notes;
 mod ops;
 mod overrides;
 mod packaged;
@@ -937,6 +938,10 @@ struct Cfg {
     db: PathBuf,
     /// Provider, model, base URL and key, each with its source.
     settings: Settings,
+    /// The configured main model's settings, while `settings` are another
+    /// model's (see [`Cfg::on_model`]); `None`: `settings` are the main
+    /// ones.
+    main: Option<Arc<Settings>>,
     approve: ApproveMode,
     approve_source: Source,
     sandbox: SandboxMode,
@@ -1346,6 +1351,7 @@ impl Cfg {
             workspace,
             db,
             settings,
+            main: None,
             approve,
             approve_source,
             sandbox,
@@ -1427,6 +1433,41 @@ impl Cfg {
     fn provider(&self) -> Result<(Arc<dyn Provider>, String)> {
         let (provider, model) = self.settings.build().map_err(|e| anyhow!(e))?;
         Ok((Arc::from(provider), model))
+    }
+
+    /// The settings of the configured main model: `settings`, unless this
+    /// configuration is for a conversation on another model
+    /// ([`Cfg::on_model`]). A side task's or a helper's model named without
+    /// a provider (`approval_model = "judge"`) is a model of the main
+    /// provider, whatever model the conversation runs on.
+    fn main_settings(&self) -> &Settings {
+        self.main.as_deref().unwrap_or(&self.settings)
+    }
+
+    /// This configuration for a conversation on another model (a chat
+    /// switched with `/model`, a model an API client names, a job's own):
+    /// its limits and what it can do come from `settings`, and the main
+    /// model's are kept for what is named relative to them.
+    fn on_model(&self, settings: Settings) -> Self {
+        let main = self
+            .main
+            .clone()
+            .unwrap_or_else(|| Arc::new(self.settings.clone()));
+        Self {
+            settings,
+            main: Some(main),
+            ..self.clone()
+        }
+    }
+
+    /// This configuration with `settings` as the main model's from now on
+    /// (`/model … --global`).
+    fn with_main(&self, settings: Settings) -> Self {
+        Self {
+            settings,
+            main: None,
+            ..self.clone()
+        }
     }
 }
 
@@ -2084,7 +2125,7 @@ impl Approver for CliApprover {
         if self.allows.covers(prompt) {
             return Decision::Allow;
         }
-        let session_scope = oscar_approval::SessionAllows::scope(prompt);
+        let session_scope = self.allows.offer(prompt).map(|offer| offer.to_string());
         let mode = self.mode.get();
         // Nobody to ask: refused, never run unapproved (in smart mode the
         // reviewer has already had its say).
@@ -2479,6 +2520,16 @@ async fn run() -> Result<()> {
     let _claude_code = oscar_providers::claude_code::ExitGuard;
     oscar_tools::jail::sweep_stale(&std::env::temp_dir(), std::time::SystemTime::now());
     let home = resolve_home(&cli)?;
+    // The path guard of every tool call from here on knows this home,
+    // also when `--home` names it and the `OSCAR_HOME` variable does not:
+    // its keys, sign-ins and vault are Oscar's own there too.
+    oscar_approval::paths::set_oscar_home(&home);
+    // A Claude Code conversation's private files (its system prompt, the
+    // sign-in settings handed on) are kept in Oscar's home, in a folder
+    // the path guard keeps tools out of: `run/claude-code`. What a killed
+    // Oscar left there is swept now, not when the next such conversation
+    // starts.
+    oscar_providers::claude_code::keep_private_files_in(&home);
     // Skins of your own (`$OSCAR_HOME/skins`) are themes like the others.
     let (_, skin_problems) = chat_prefs::load_skins(&home);
     for problem in skin_problems {

@@ -633,18 +633,19 @@ impl RunLink {
 
     /// Ask the API caller whether `prompt` may run, and wait for the answer
     /// (refused after the wait limit). `None` when approvals are not asked
-    /// over the API for this run. `offer_session` allows "for the session"
-    /// (never for a dangerous call that asks every time; for a dangerous
-    /// command that may have one, it covers that exact command only).
+    /// over the API for this run. `session` is what "for the session"
+    /// would cover and for how long, where it may be allowed: the request
+    /// says so (`session_scope`, `session_minutes`), for a dangerous call
+    /// too.
     pub async fn approval(
         &self,
         prompt: &ApprovalPrompt,
-        offer_session: bool,
+        session: Option<&oscar_core::SessionOffer>,
     ) -> Option<ApprovalAnswer> {
         if !self.run.answerable {
             return None;
         }
-        let offer_session = offer_session && !prompt.asks_every_time();
+        let offer_session = session.is_some();
         let (tx, rx) = oneshot::channel();
         let detail = oscar_core::redact(&prompt.detail);
         let total = detail.chars().count();
@@ -664,6 +665,8 @@ impl RunLink {
             "dangerous": prompt.dangerous,
             "depth": prompt.depth,
             "offer_session": offer_session,
+            "session_scope": session.map(|offer| clip(&offer.covers, 300)),
+            "session_minutes": session.and_then(|offer| offer.minutes),
         });
         let id = self
             .run

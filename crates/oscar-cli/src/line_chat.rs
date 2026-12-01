@@ -99,8 +99,13 @@ async fn switch_line_model(
     let history = load_history(store, &chat.session)
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    let mut next_cfg = chat.now().clone();
-    next_cfg.settings = switch.settings.clone();
+    // `--global` makes it the main model; otherwise the main one stays
+    // what side tasks and helpers are named relative to.
+    let next_cfg = if switch.global {
+        chat.now().with_main(switch.settings.clone())
+    } else {
+        chat.now().on_model(switch.settings.clone())
+    };
     chat.switched = Some(Box::new(next_cfg));
     chat.provider = Arc::from(next_provider);
     chat.model = next_model;

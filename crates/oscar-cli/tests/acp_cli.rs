@@ -54,7 +54,13 @@ fn provider() -> String {
                     Some(name) => {
                         format!("mkdir {}\ntouch {}/second-line", name.trim(), name.trim())
                     }
-                    None => format!("mkdir {}", text.strip_prefix("make ").unwrap_or("x").trim()),
+                    // "wipe NAME": a dangerous command.
+                    None => match text.strip_prefix("wipe ") {
+                        Some(name) => format!("rm -rf {}", name.trim()),
+                        None => {
+                            format!("mkdir {}", text.strip_prefix("make ").unwrap_or("x").trim())
+                        }
+                    },
                 };
                 json!({"tool_calls": [{"index": 0, "id": format!("c{}", messages.len()), "function": {
                     "name": "bash", "arguments": json!({"command": command}).to_string()}}]})
@@ -483,6 +489,28 @@ fn a_sessions_grant_and_pickers_hold_for_that_session() {
     let seen = editor.prompt(&session, "make auto-dir", "deny");
     assert!(asks(&seen).is_empty(), "{seen:?}");
     assert!(project.join("auto-dir").is_dir());
+    // A dangerous one still asks in auto, and "for this session" is on
+    // offer for it too: named with what it covers and for how long, and
+    // sent as a kind the editor does not keep.
+    let seen = editor.prompt(&session, "wipe auto-dir", "allow_session");
+    let asked = asks(&seen);
+    assert_eq!(asked.len(), 1, "{seen:?}");
+    let options = asked[0]["params"]["options"].as_array().unwrap();
+    assert_eq!(options.len(), 3, "{options:?}");
+    assert_eq!(options[1]["optionId"], "allow_session");
+    assert_eq!(options[1]["kind"], "allow_once");
+    let name = options[1]["name"].as_str().unwrap();
+    assert!(
+        name.starts_with("Allow for this session (60 min): recursive delete in ")
+            && name.ends_with("/project"),
+        "{name}"
+    );
+    assert!(!project.join("auto-dir").exists(), "allowed: it ran");
+    // Another delete in the folder is the same kind: no question.
+    std::fs::create_dir(project.join("spare-dir")).unwrap();
+    let seen = editor.prompt(&session, "wipe spare-dir", "deny");
+    assert!(asks(&seen).is_empty(), "covered by the grant: {seen:?}");
+    assert!(!project.join("spare-dir").exists());
     // A mode that does not exist is refused by name; the mode stays.
     let bad = set(&mut editor, &session, "session/set_mode", "modeId", "yolo");
     assert!(

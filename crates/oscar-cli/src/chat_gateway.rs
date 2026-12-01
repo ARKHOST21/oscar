@@ -299,17 +299,19 @@ fn approvals_line(mode: ApproveMode, how: &str) -> String {
     match mode {
         ApproveMode::Ask => format!(
             "I ask here before commands that change things — {how}. Dangerous commands ask \
-             every time, unless you allowed that exact command for this session."
+             too, unless you allowed them for this session (the prompt says what that covers \
+             and for how long)."
         ),
         ApproveMode::Auto => format!(
             "auto — commands run without asking and are written to the audit log; dangerous \
-             ones ask here ({how}), every time unless you allowed that exact command for this \
-             session."
+             ones ask here ({how}), unless you allowed them for this session (the prompt says \
+             what that covers and for how long)."
         ),
         ApproveMode::Smart => format!(
             "smart — a reviewer model approves routine commands (with an audit line) and \
              refuses clearly harmful ones; the rest ask here ({how}), and so do dangerous ones, \
-             every time unless you allowed that exact command for this session."
+             unless you allowed them for this session (the prompt says what that covers and \
+             for how long)."
         ),
         ApproveMode::Never => "never — anything that needs approval is refused.".into(),
     }
@@ -360,9 +362,13 @@ impl ChatApprover {
     fn guarded(self, cfg: &Cfg) -> Arc<dyn Approver> {
         let (allows, mode, session) =
             (self.allows.clone(), self.mode.clone(), self.session.clone());
+        // A dangerous call that runs under a session grant is said in the
+        // room, so nobody wonders why it was not asked.
+        let (approvals, room) = (self.approvals.clone(), self.room.clone());
         crate::approvals::Guard::new(cfg, Arc::new(self), mode.get(), &session)
             .with_live(mode)
             .with_allows(allows)
+            .with_grant_note(Arc::new(move |text: &str| approvals.note(&room, text)))
             .arc()
     }
 }
@@ -396,7 +402,8 @@ impl Approver for ChatApprover {
         } else {
             Some(prompt.phrase.clone())
         };
-        let scope = oscar_approval::SessionAllows::scope(prompt);
+        // What "allow for this session" would cover, and for how long.
+        let scope = self.allows.offer(prompt).map(|offer| offer.to_string());
         // "Allow always" shows the exact rule it saves; never for dangerous
         // commands.
         let always = oscar_approval::rules::proposed(prompt);
@@ -1359,8 +1366,10 @@ impl ChatHandler {
         let mut room_cfg = shared.main_cfg();
         // A chat on a model of another provider (its own, or the one
         // `model --once` chose for this turn): its limits and defaults.
+        // Side tasks' and helpers' models named without a provider stay
+        // on the main one.
         if let Some(settings) = settings.or_else(|| self.room_model_settings(platform, room)) {
-            room_cfg.settings = settings;
+            room_cfg = room_cfg.on_model(settings);
         }
         if let Some(tools) = &effective.tools {
             room_cfg.tool_flags.push(crate::toolsets::Layer {
@@ -2894,8 +2903,7 @@ impl ChatHandler {
                 // The window the agent itself works with: the room's model
                 // through the same tuning (a setting, a learned window, the
                 // provider's list, the catalogue, the family).
-                let mut room_cfg = self.shared.main_cfg();
-                room_cfg.settings = current.clone();
+                let room_cfg = self.shared.main_cfg().on_model(current.clone());
                 let window = Some(crate::tuning::Tuning::load(&room_cfg, model).context_window);
                 let context = Some((oscar_core::estimate_tokens(&history), window));
                 let report = crate::usage_cmd::chat_report(

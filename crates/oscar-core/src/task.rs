@@ -1441,6 +1441,14 @@ impl Toolbox for Only {
         self.shows(&call.name) && self.inner.parallel_safe(call)
     }
 
+    fn needs_human(&self, call: &crate::message::ToolCall) -> Option<String> {
+        if self.shows(&call.name) {
+            self.inner.needs_human(call)
+        } else {
+            None
+        }
+    }
+
     async fn execute(
         &self,
         call: &crate::message::ToolCall,
@@ -1523,6 +1531,12 @@ impl Toolbox for CompositeToolbox {
             .is_some_and(|p| p.parallel_safe(call))
     }
 
+    /// Any part that says the call needs a person is believed (a part
+    /// that does not know the tool says nothing).
+    fn needs_human(&self, call: &crate::message::ToolCall) -> Option<String> {
+        self.parts.iter().find_map(|p| p.needs_human(call))
+    }
+
     fn system_note(&self) -> Option<String> {
         let notes: Vec<String> = self.parts.iter().filter_map(|p| p.system_note()).collect();
         (!notes.is_empty()).then(|| notes.join("\n\n"))
@@ -1593,6 +1607,14 @@ impl Toolbox for Without {
 
     fn parallel_safe(&self, call: &crate::message::ToolCall) -> bool {
         !self.hides(&call.name) && self.inner.parallel_safe(call)
+    }
+
+    fn needs_human(&self, call: &crate::message::ToolCall) -> Option<String> {
+        if self.hides(&call.name) {
+            None
+        } else {
+            self.inner.needs_human(call)
+        }
     }
 
     fn system_note(&self) -> Option<String> {

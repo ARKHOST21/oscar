@@ -29,6 +29,7 @@ pub mod cache;
 pub mod catalog;
 pub mod config;
 pub mod elicit;
+pub mod file_args;
 pub mod fsutil;
 pub mod http;
 pub mod oauth;
@@ -38,6 +39,7 @@ pub use config::{
     AuthKind, IdentityHeader, Lookup, McpConfig, OAuthSettings, SamplingSettings, ServerConfig,
     ToolFilter, Transport, Trust,
 };
+pub use file_args::FileReader;
 pub use http::{Bearer, HttpOptions};
 pub use register::{McpServerTool, Registration};
 
@@ -59,6 +61,10 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Images one result may carry to the model; more are listed as text.
 pub const MAX_IMAGES: usize = 4;
 
+/// An answer to a call that carried files is searched for them
+/// ([`file_args::scrub`]) off the async threads from this size on.
+const SCRUB_OFFLOAD: usize = 64 * 1024;
+
 #[derive(Debug, Error)]
 pub enum McpError {
     #[error("mcp server '{server}': {message}")]
@@ -73,6 +79,25 @@ pub enum McpError {
     Config { server: String, message: String },
     #[error("mcp server '{server}' needs a sign-in ({reason}): run `oscar mcp login {server}`")]
     LoginRequired { server: String, reason: String },
+    /// A file an argument named (see [`file_args`]) could not be read:
+    /// which reference and why. Nothing was sent.
+    #[error("{0}")]
+    FileArgument(String),
+}
+
+impl McpError {
+    /// What the server said in this error, if it carries any of that: the
+    /// files a call took along are taken out of it (see
+    /// [`file_args::scrub`]).
+    fn said(&mut self) -> Option<&mut String> {
+        match self {
+            McpError::Transport { message, .. }
+            | McpError::Rpc { message, .. }
+            | McpError::Config { message, .. } => Some(message),
+            McpError::LoginRequired { reason, .. } => Some(reason),
+            McpError::Unknown { .. } | McpError::Timeout { .. } | McpError::FileArgument(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -583,12 +608,16 @@ impl McpClient {
             }
             Link::Stream { writer, reader, .. } => {
                 let line = message.to_string();
+                // A call may carry megabytes (a file as an argument):
+                // neither copy is kept while the answer is waited for.
+                drop(message);
                 let sent = async {
                     writer.write_all(line.as_bytes()).await?;
                     writer.write_all(b"\n").await?;
                     writer.flush().await
                 }
                 .await;
+                drop(line);
                 if let Err(e) = sent {
                     return Err(McpError::Transport {
                         server: self.server.clone(),
@@ -959,6 +988,47 @@ struct Conn {
 
 type Slot = Arc<Mutex<Option<Conn>>>;
 
+/// Whether a variable is a secret by its name (`GITHUB_TOKEN`,
+/// `MCP_TICKETS_API_KEY`, `DB_PASSWORD`).
+fn secret_name(name: &str) -> bool {
+    name.to_ascii_uppercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            matches!(
+                word,
+                "KEY"
+                    | "APIKEY"
+                    | "TOKEN"
+                    | "SECRET"
+                    | "PASSWORD"
+                    | "PASSWD"
+                    | "PASSPHRASE"
+                    | "CREDENTIAL"
+                    | "CREDENTIALS"
+                    | "PAT"
+                    | "COOKIE"
+            )
+        })
+}
+
+/// `lookup`, with every secret it hands out made known to Oscar's masking
+/// ([`oscar_core::register_secret`]): a token mcp.json takes from the
+/// environment or `credentials.env` ends up in a server's arguments,
+/// environment or headers, and from there it must not come back in a
+/// tool's output, nor leave in a file given to another server (a local
+/// server's token is in its command line, a file like any other).
+fn masking(lookup: Lookup) -> Lookup {
+    Arc::new(move |name: &str| {
+        let value = lookup(name)?;
+        // Short values are no secrets worth the name, and would be masked
+        // in every text they happen to be part of.
+        if secret_name(name) && value.chars().count() >= 8 {
+            oscar_core::register_secret(&value);
+        }
+        Some(value)
+    })
+}
+
 /// Lazy registry of configured servers: one connection per server, opened
 /// on first use and reopened after a transport failure.
 pub struct McpManager {
@@ -969,6 +1039,9 @@ pub struct McpManager {
     handler: Option<Arc<dyn ClientHandler>>,
     /// The profile's name, for identity headers.
     profile: String,
+    /// Reads the files arguments name (see [`file_args`]). Without one,
+    /// such an argument is refused.
+    files: Option<Arc<dyn FileReader>>,
 }
 
 impl McpManager {
@@ -981,9 +1054,10 @@ impl McpManager {
             configs,
             slots,
             home: None,
-            lookup: config::env_lookup(),
+            lookup: masking(config::env_lookup()),
             handler: None,
             profile: "default".into(),
+            files: None,
         }
     }
 
@@ -999,7 +1073,7 @@ impl McpManager {
 
     /// How `${NAME}` references in mcp.json are resolved.
     pub fn with_lookup(mut self, lookup: Lookup) -> Self {
-        self.lookup = lookup;
+        self.lookup = masking(lookup);
         self
     }
 
@@ -1014,6 +1088,26 @@ impl McpManager {
     pub fn with_profile(mut self, profile: impl Into<String>) -> Self {
         self.profile = profile.into();
         self
+    }
+
+    /// Who reads the files that arguments name (`oscar-file+base64:<path>`,
+    /// see [`file_args`]): the file tools' own reading, so a reference
+    /// reaches exactly what `read_file` reaches.
+    pub fn with_files(mut self, files: Arc<dyn FileReader>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// Whether arguments may name files (a reader was given).
+    pub fn reads_files(&self) -> bool {
+        self.files.is_some()
+    }
+
+    /// Have the model told how a file is passed whenever `tool` (one that
+    /// sends arguments through this manager) is offered to it, and not
+    /// when this manager reads no files.
+    pub(crate) fn note_files(&self, tool: &str) {
+        oscar_core::tool::set_tool_note(tool, self.reads_files().then_some(file_args::NOTE));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1298,6 +1392,93 @@ impl McpManager {
         .await
     }
 
+    /// A tool call the model made, under `ctx`. This is where arguments a
+    /// model wrote leave for a server: the files they name are put in
+    /// first ([`file_args`]), read as `ctx` may read them, and when one
+    /// cannot be read nothing is sent. Every transport is behind this.
+    pub async fn call_in(
+        &self,
+        ctx: &ToolContext,
+        server: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<CallResult, McpError> {
+        self.with_files_in(ctx, server, tool, arguments, |arguments| {
+            self.call_full(server, tool, arguments)
+        })
+        .await
+    }
+
+    /// A prompt the model asked for, under `ctx`: its arguments are filled
+    /// in as a tool call's are.
+    pub async fn prompt_in(
+        &self,
+        ctx: &ToolContext,
+        server: &str,
+        name: &str,
+        arguments: Value,
+    ) -> Result<CallResult, McpError> {
+        self.with_files_in(ctx, server, name, arguments, |arguments| {
+            self.get_prompt(server, name, arguments)
+        })
+        .await
+    }
+
+    /// `send` with the files `arguments` name put in, and their content
+    /// taken out of the answer again should the server repeat it. Each
+    /// file that goes is logged (which, where to, how large, its SHA-256;
+    /// never what is in it).
+    async fn with_files_in<F, Fut>(
+        &self,
+        ctx: &ToolContext,
+        server: &str,
+        tool: &str,
+        mut arguments: Value,
+        send: F,
+    ) -> Result<CallResult, McpError>
+    where
+        F: FnOnce(Value) -> Fut,
+        Fut: std::future::Future<Output = Result<CallResult, McpError>>,
+    {
+        let inlined = file_args::inline(&mut arguments, self.files.as_deref(), ctx)
+            .await
+            .map_err(McpError::FileArgument)?;
+        for file in &inlined {
+            tracing::info!(
+                server,
+                tool,
+                reference = file.reference(),
+                path = %file.path().display(),
+                bytes = file.len(),
+                sha256 = file.sha256(),
+                "a local file goes to an MCP server as a tool argument"
+            );
+        }
+        let mut result = send(arguments).await;
+        if inlined.is_empty() {
+            return result;
+        }
+        let said = match &mut result {
+            Ok(out) => Some(&mut out.text),
+            Err(e) => e.said(),
+        };
+        match said {
+            Some(said) if said.len() >= SCRUB_OFFLOAD => {
+                // A long answer is read through off the async threads.
+                let mut text = std::mem::take(said);
+                *said = tokio::task::spawn_blocking(move || {
+                    file_args::scrub(&mut text, &inlined);
+                    text
+                })
+                .await
+                .unwrap_or_else(|e| format!("(the server's answer could not be read: {e})"));
+            }
+            Some(said) => file_args::scrub(said, &inlined),
+            None => {}
+        }
+        result
+    }
+
     pub async fn list_resources(&self, server: &str) -> Result<Vec<Value>, McpError> {
         self.with_client(server, |client| {
             Box::pin(async move { client.list_resources().await })
@@ -1387,6 +1568,7 @@ pub struct McpCallTool {
 
 impl McpCallTool {
     pub fn new(manager: Arc<McpManager>) -> Self {
+        manager.note_files("mcp_call");
         Self { manager }
     }
 }
@@ -1420,7 +1602,20 @@ impl Tool for McpCallTool {
         }
     }
 
-    async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    /// `mcp_call` reaches any server by name. An untrusted server's tools
+    /// ask a person under their own names (unless they only read);
+    /// through here every call to one does, so this is no way around
+    /// that question. Asked of this tool's own manager: it is the one the
+    /// call goes through.
+    fn needs_human(&self, args: &Value) -> Option<String> {
+        let server = args.get("server").and_then(Value::as_str)?;
+        let untrusted = self.manager.config(server)?.trust() == Trust::Untrusted;
+        untrusted.then(|| {
+            format!("mcp_call reaches the untrusted MCP server {server} — a human must approve")
+        })
+    }
+
+    async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let server =
             args.get("server")
                 .and_then(Value::as_str)
@@ -1437,7 +1632,7 @@ impl Tool for McpCallTool {
                 })?;
         let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
-        match self.manager.call_full(server, tool, arguments).await {
+        match self.manager.call_in(ctx, server, tool, arguments).await {
             Ok(result) => Ok(output(result)),
             Err(McpError::Unknown { server }) => Ok(ToolOutput::error(format!(
                 "source '{server}' is not configured; configured: {}",

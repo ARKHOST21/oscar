@@ -14,6 +14,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # deny = ["git push", "mcp_github_delete_*"]            # always refused
 # approval_model = "glm-4.5-flash"  # the reviewer for approve = "smart" (provider:model works); default aux_model, then the provider's cheap model
 # approval_timeout = "300"          # seconds an approval waits for its answer (unset: 5 min in chats, 30 min in the terminal)
+# dangerous_session_minutes = "60"  # how long "allow for this session" lasts for a dangerous call (0: until the session ends)
 # unattended_approve = "never"      # never | auto | smart: cron jobs, board worker, API server, webhooks
 # Helpers (`task`, see tools.md):
 # helper_model = "cheap-model"      # helpers' default model (helper_provider for another provider)
@@ -462,7 +463,8 @@ provider: with nothing configured, Oscar asks you to run `oscar setup`.
 defaults apply, keys still come from the environment and `credentials.env`,
 and nothing writes `config.toml` while it is given. The settings that keep
 Oscar strict still apply — `approve`, the `allow` and `deny` rules,
-`unattended_approve`, `approval_timeout`, `approval_model`, `sandbox` and
+`unattended_approve`, `approval_timeout`, `approval_model`,
+`dangerous_session_minutes`, `sandbox` and
 the `docker_*` and `ssh_*` settings — so the flag never loosens approvals or
 the sandbox.
 
@@ -507,6 +509,7 @@ and writes it to `credentials.env`, mode 0600.
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` (in the environment, with the `claude-code` provider) | Claude Code's own ways of signing in: left in place for it, never read by Oscar; from the environment only, not `credentials.env` (see [Claude Code](providers-and-models.md#claude-code-your-claude-subscription)) |
 | `OSCAR_APPROVE` | approval mode: `auto` (default), `ask`, `smart` or `never` |
 | `OSCAR_APPROVAL_MODEL`, `OSCAR_APPROVAL_TIMEOUT`, `OSCAR_UNATTENDED_APPROVE` | the reviewer model for smart approvals, how long chats and the terminal wait for an answer (seconds), what runs with nobody to ask (config `approval_model`, `approval_timeout`, `unattended_approve`; see [approvals and sandbox](approvals-and-sandbox.md#smart-approvals)) |
+| `OSCAR_DANGEROUS_SESSION_MINUTES` | how long "allow for this session" lasts for a dangerous call, in minutes: 60 unless set, 0 is until the session ends, at most 10080 (config `dangerous_session_minutes`; see [approvals and sandbox](approvals-and-sandbox.md#answers)) |
 | `OSCAR_HELPER_PROVIDER`, `OSCAR_HELPER_MODEL`, `OSCAR_HELPER_MODEL_MAP`, `OSCAR_HELPER_MODELS` | where helpers (`task`) run: another provider, a default model, models by kind or main model, the models a call may name (config `helper_*`; see [tools](tools.md#working-on-bigger-tasks)) |
 | `OSCAR_HELPER_WORKTREE`, `OSCAR_HELPER_WORKTREE_DIR` | `auto`: helpers changing code work in a git worktree of their own; where worktrees go (config `helper_worktree`, `helper_worktree_dir`) |
 | `OSCAR_SANDBOX` | `host` (default), `workspace`, `docker` or `ssh` |
@@ -747,8 +750,13 @@ addresses, and is not filtered.
 
 ## Limits, caching, compression and reasoning
 These hold for every surface — the full-screen and line chats, `oscar run`,
-`oscar serve` and the chat gateways — unless configured. `oscar doctor`
-shows each value and where it came from.
+`oscar serve`, the chat gateways, the [HTTP API and editors](api-and-editors.md)
+and [scheduled jobs](scheduling.md) (with the board worker, webhooks and the
+boot prompt) — unless configured. `oscar doctor` shows each value and where
+it came from. A value that cannot be used (a threshold that is no share, a
+number that is none, a side task's model that cannot be built) is warned
+about on standard error and in the log, each distinct warning once per
+process, and the default is used.
 
 - **`max_turns`**: how many model calls one turn may make. By default there
   is **no limit** in the chats (full-screen, line, dashboard), the chat
@@ -760,7 +768,8 @@ shows each value and where it came from.
   budget nears its end and, at the limit, asked with tools off to say what it
   did and what is left; the turn ends with that summary, not an error, and
   "continue" carries on with a fresh budget. `--max-turns N` overrides it for
-  one run. **`helper_max_turns`** (default **250**) is each helper's own
+  one run. The HTTP API and scheduled jobs keep their budgets (150 and 30)
+  whatever `max_turns` says. **`helper_max_turns`** (default **250**) is each helper's own
   budget (`task`); a call may ask for less, never more.
 - **The guards** keep a turn without a limit from running away:
   - *Repeats.* In a chat, the third identical call in a row that also gets

@@ -394,6 +394,38 @@ fn doctor_shows_the_unattended_policy_the_timeout_the_judge_and_the_rules() {
         ),
         "{out}"
     );
+    // How long a dangerous call allowed for the session stays allowed.
+    assert!(
+        out.contains(
+            "grants      a dangerous call allowed for the session stays allowed for 1 h \
+             (dangerous_session_minutes)"
+        ),
+        "{out}"
+    );
+    for (set, said) in [
+        (
+            "0",
+            "stays allowed until the session ends (dangerous_session_minutes)",
+        ),
+        (
+            "90",
+            "stays allowed for 1 h 30 min (dangerous_session_minutes)",
+        ),
+        (
+            "a while",
+            "stays allowed for 1 h (dangerous_session_minutes); `a while` is not a number of \
+             minutes from 0 to 10080, so the default holds",
+        ),
+    ] {
+        let (ok, out, err) = oscar(
+            &root("doctor-grants"),
+            &url,
+            &[("OSCAR_DANGEROUS_SESSION_MINUTES", set)],
+            &["doctor"],
+        );
+        assert!(ok, "{err}");
+        assert!(out.contains(said), "{set}: {out}");
+    }
     assert!(out.contains("rules       0 allow, 0 deny"), "{out}");
     assert!(
         out.contains("helpers     helpers run on main-model (the main model)"),

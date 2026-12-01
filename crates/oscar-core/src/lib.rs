@@ -67,13 +67,16 @@ pub use message::{
     StopReason, ToolCall, Usage,
 };
 pub use observe::{Observer, TurnEnd};
+pub use oscar_approval::session::Offer as SessionOffer;
 pub use oscar_approval::{Gate, PathGuard, Prompt as ApprovalPrompt, Reason as DenyReason};
 pub use prompt::SystemPrompt;
 pub use provider::{
     CacheTtl, Completion, CompletionRequest, DEFAULT_MAX_OUTPUT_TOKENS, Delta, DeltaSink, Provider,
     ProviderError, ReasoningEffort, Verbosity, next_turn,
 };
-pub use secret::{Secret, StreamRedactor, redact, register_secret};
+pub use secret::{
+    Secret, StreamRedactor, bytes_hold_secret, holds_secret, redact, register_secret,
+};
 pub use secret_prompt::{
     ChatHistoryRefusal, NoSecretPrompt, SecretField, SecretPrompt, SecretReply, SecretRequest,
 };

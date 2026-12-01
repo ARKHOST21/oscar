@@ -415,7 +415,7 @@ impl Approver for TuiApprover {
                         None => prompt.phrase.clone(),
                     },
                     detail: visible(&prompt.detail),
-                    session_scope: oscar_approval::SessionAllows::scope(prompt),
+                    session_scope: self.allows.offer(prompt).map(|offer| offer.to_string()),
                     always: always.as_deref().map(visible_inline),
                 };
                 let (shown, on_screen) = tokio::sync::oneshot::channel();
@@ -2701,8 +2701,13 @@ async fn switch_model(
     let saved = switch
         .global
         .then(|| crate::model_switch::save_global(&chat.cfg.home, &switch));
-    let mut next_cfg = chat.now().clone();
-    next_cfg.settings = switch.settings.clone();
+    // `--global` makes it the main model; otherwise the main one stays
+    // what side tasks and helpers are named relative to.
+    let next_cfg = if switch.global {
+        chat.now().with_main(switch.settings.clone())
+    } else {
+        chat.now().on_model(switch.settings.clone())
+    };
     chat.switched = Some(Box::new(next_cfg));
     chat.provider = Arc::from(next);
     chat.model = model.clone();

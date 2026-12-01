@@ -673,8 +673,8 @@ pub struct ApprovalView {
     pub tool: String,
     pub reason: String,
     pub detail: String,
-    /// What "allow for this session" would cover; `None` for dangerous
-    /// commands, which ask every time.
+    /// What "allow for this session" would cover and for how long; `None`
+    /// for the few calls that ask every time.
     pub session_scope: Option<String>,
     /// The allow rule "allow always" saves, shown in the box before the
     /// choice; `None` when it is not offered (dangerous commands and more).

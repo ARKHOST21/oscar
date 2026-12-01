@@ -79,15 +79,18 @@ pub fn configured(cfg: &Cfg, task: Task) -> Option<(String, &'static str)> {
 
 /// Settings for the side model `spec`: a bare id on the main provider (its
 /// key and base URL), or `provider:model` / an alias resolved like the
-/// primary.
+/// primary. The main provider is the configured one
+/// ([`Cfg::main_settings`]), also while the conversation runs on a model
+/// of another.
 pub fn settings_for(cfg: &Cfg, spec: &str, key: &'static str) -> Result<Settings, String> {
     let file = crate::config::FileConfig::load(&cfg.home)?;
+    let main = cfg.main_settings();
     match crate::model_config::split_spec(spec, file.as_ref()) {
-        (Some(provider), _) if Some(provider.label()) != cfg.settings.provider_label() => {
+        (Some(provider), _) if Some(provider.label()) != main.provider_label() => {
             Settings::for_spec(&cfg.home, spec)
         }
         (_, model) => {
-            let mut settings = cfg.settings.clone();
+            let mut settings = main.clone();
             let provider = settings.provider_id().ok_or("no provider configured")?;
             settings.model = Some((
                 oscar_providers::normalize_model(provider, &model),

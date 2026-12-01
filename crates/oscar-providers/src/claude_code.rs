@@ -20,7 +20,16 @@
 //! their own without tools.
 //!
 //! The system prompt goes in a file (mode 0600, in a 0700 folder) so it
-//! never shows in the process list.
+//! never shows in the process list. That folder, with the MCP settings
+//! and the sign-in settings beside the prompt, is in Oscar's home
+//! (`run/claude-code/<pid>-<random>`), where the approval gate refuses
+//! every tool call that reads, writes or deletes a file
+//! (`oscar-approval`'s secret stores): not among the
+//! temporary files, where a search of all of `/tmp` would read it. The
+//! folder Claude Code runs in, and the socket in it, stay there
+//! (`oscar-claude-code-<pid>-<random>`): nothing in it has contents, the
+//! path of a socket has to be short, and a folder under the user's home
+//! is no place to start Claude Code in. See [`PrivateDir`].
 //!
 //! The environment `claude` starts with is built, not inherited: where it
 //! lives, how this machine reaches the network, and Claude Code's own ways
@@ -1305,13 +1314,14 @@ fn start_reaper() {
     });
 }
 
-/// End every conversation's process and remove its private folder. For
+/// End every conversation's process and remove its private folders. For
 /// the end of the program: statics are never dropped.
 ///
 /// A turn in flight holds its conversation (and the list may be in use),
 /// so that conversation is not dropped here, and the program may end
-/// without ever dropping it: every private folder still there is removed
-/// by its path, whoever holds it.
+/// without ever dropping it: every private folder still there (in
+/// Oscar's home and among the temporary files) is removed by its path,
+/// whoever holds it.
 pub fn shutdown() {
     if let Ok(mut all) = sessions().try_lock() {
         all.clear();
@@ -1637,25 +1647,356 @@ fn user_turn(text: &str, images: &[ImagePart]) -> Value {
     json!({"type": "user", "message": {"role": "user", "content": content}})
 }
 
-/// A folder only this user can open, removed when dropped.
-struct PrivateDir(PathBuf);
+/// A conversation's private folders, removed when dropped.
+struct PrivateDir {
+    /// In Oscar's home (`run/claude-code/<pid>-<random>`, mode 0700): the
+    /// system prompt, the MCP settings and the sign-in settings. The
+    /// approval gate takes every file in `run/claude-code` for Oscar's
+    /// own (`oscar-approval`'s secret stores): no tool call reads,
+    /// writes or deletes one.
+    files: PathBuf,
+    /// Among the temporary files (`oscar-claude-code-<pid>-<random>`,
+    /// mode 0700): where Claude Code runs, and the socket it reaches
+    /// Oscar's tools over. Nothing with contents (its lock file is
+    /// empty).
+    run: PathBuf,
+    /// The lock of each folder (on the lock file in it), held for as
+    /// long as the folders are in use: another Oscar that sweeps the
+    /// same home or the same temporary files leaves them alone
+    /// ([`abandoned`]).
+    _locks: [std::fs::File; 2],
+}
 
-/// Private folders are named `oscar-claude-code-<pid>-<random>`. The
-/// approval gate knows the sign-in file in them by these names
-/// (`oscar-approval`'s secret stores): change them there too.
+/// The folders among the temporary files are named
+/// `oscar-claude-code-<pid>-<random>`, the ones in Oscar's home
+/// `run/claude-code/<pid>-<random>`. The approval gate knows the sign-in
+/// file by these names (`oscar-approval`'s secret stores): change them
+/// there too.
 const DIR_PREFIX: &str = "oscar-claude-code-";
+const HOME_DIRS: [&str; 2] = ["run", "claude-code"];
+
+/// The file in a private folder that its Oscar holds a lock on.
+const LOCK_FILE: &str = "lock";
+
+/// What a private folder is named with while it is being made
+/// (`new-<pid>-<random>`, after `oscar-claude-code-` among the temporary
+/// files): it gets its own name once its lock file is in it, held
+/// ([`make_held`]), so no sweep ever finds a conversation's folder
+/// without its lock.
+const MAKING: &str = "new-";
+
+/// Where the private folders are kept in Oscar's home, once the program
+/// has said where that is ([`keep_private_files_in`]).
+fn private_root_set() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
+    static ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    ROOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keep the conversations' private files in `oscar_home` (in its
+/// `run/claude-code`). For the start of the program, which knows the home
+/// it runs with (`--home`, a profile).
+///
+/// What an Oscar that is gone left there, and among the temporary files,
+/// is swept now (see [`sweep_left_behind`]): a sign-in file of a killed
+/// Oscar does not lie there until the next Claude Code conversation
+/// starts, which may be never.
+pub fn keep_private_files_in(oscar_home: &Path) {
+    let root = private_root_in(oscar_home);
+    *private_root_set() = Some(root.clone());
+    sweep_left_behind(&root, &std::env::temp_dir());
+}
+
+/// Sweep what Oscars that are gone left in `root` (Oscar's
+/// `run/claude-code`) and in `tmp`: every private folder whose lock
+/// nobody holds ([`abandoned`]), however lately it was in use. Nothing is
+/// made, and `root` is swept only where it and the `run` above it are
+/// folders of their own: what a symbolic link there leads to is not
+/// Oscar's to delete from.
+fn sweep_left_behind(root: &Path, tmp: &Path) {
+    let real = |folder: &Path| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
+    if real(root) && run_above(root).is_none_or(real) {
+        sweep_stale_files(root);
+    }
+    sweep_stale(tmp);
+}
+
+/// The `run` folder above Oscar's `run/claude-code` (`root`), when that
+/// is where `root` is.
+fn run_above(root: &Path) -> Option<&Path> {
+    root.parent()
+        .filter(|run| run.file_name().is_some_and(|name| name == HOME_DIRS[0]))
+}
+
+/// `error`, with what was being done and to what before it: the
+/// system's own words ("Permission denied (os error 13)") name neither.
+/// Its kind is kept.
+fn said(what: &str, path: &Path) -> impl Fn(std::io::Error) -> std::io::Error {
+    move |error| std::io::Error::new(error.kind(), format!("{what} {}: {error}", path.display()))
+}
+
+/// The refusal to keep private files in `folder`: where, and why.
+fn refused(folder: &Path, kind: std::io::ErrorKind, why: &str) -> std::io::Error {
+    std::io::Error::new(
+        kind,
+        format!(
+            "{} {why}: Claude Code's private files are kept in a folder of your own that \
+             nobody else can open, so they are not put there",
+            folder.display()
+        ),
+    )
+}
+
+/// Why what stands in the place of Oscar's `run` or `run/claude-code` is
+/// no folder of the user's own, from what the system says of it without
+/// following a link: its `mode` with the kind of file in it (`st_mode`)
+/// and its `owner` (`st_uid`). A symbolic link, anything else that is no
+/// folder, and a folder of another user than `us` are none. `None` for a
+/// folder of `us`: whether others may enter it is for
+/// [`open_to_others`].
+fn unfit(mode: u32, owner: u32, us: u32) -> Option<(std::io::ErrorKind, String)> {
+    use std::io::ErrorKind;
+    // The kind of file in `st_mode` (`S_IFMT`, `S_IFLNK`, `S_IFDIR`).
+    const KIND: u32 = 0o170000;
+    const LINK: u32 = 0o120000;
+    const FOLDER: u32 = 0o040000;
+    match mode & KIND {
+        LINK => Some((ErrorKind::NotADirectory, "is a symbolic link".into())),
+        FOLDER if owner != us => Some((
+            ErrorKind::PermissionDenied,
+            format!("is owned by another user (uid {owner}; Oscar runs as uid {us})"),
+        )),
+        FOLDER => None,
+        _ => Some((ErrorKind::NotADirectory, "is not a folder".into())),
+    }
+}
+
+/// Whether a folder with this `mode` lets anyone but its owner in.
+fn open_to_others(mode: u32) -> bool {
+    mode & 0o077 != 0
+}
+
+/// See that what stands at `folder` (`meta`, read without following a
+/// link) is a folder of the user's own ([`unfit`]). Nothing is changed.
+fn fit(folder: &Path, meta: &std::fs::Metadata, us: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    match unfit(meta.mode(), meta.uid(), us) {
+        Some((kind, why)) => Err(refused(folder, kind, &why)),
+        None => Ok(()),
+    }
+}
+
+/// Make `folder` (Oscar's `run/claude-code`, or the `run` above it)
+/// where it is not there, and see that it is a place to keep private
+/// files in: a folder of its own (no symbolic link), that belongs to the
+/// user Oscar runs as (`us`), and that nobody else may enter.
+///
+/// It is made by itself (mode 0700): never the folders above it, and
+/// never through a symbolic link (one in its place is found there, and
+/// refused). One that is the user's own and merely open to others is
+/// closed (mode 0700), as the folder of the SSH connection sockets
+/// beside it is; any other is refused, saying where and why, and nothing
+/// is kept there.
+fn private_folder(folder: &Path, us: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let made = match std::fs::DirBuilder::new().mode(0o700).create(folder) {
+        Ok(()) => true,
+        // Something is there: looked at below, whatever it is.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(error) => return Err(said("could not make the folder", folder)(error)),
+    };
+    let checked = || -> std::io::Result<()> {
+        let look = || std::fs::symlink_metadata(folder).map_err(said("could not look at", folder));
+        let meta = look()?;
+        fit(folder, &meta, us)?;
+        if open_to_others(meta.mode()) {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+                .map_err(said("could not set mode 0700 on", folder))?;
+            let meta = look()?;
+            fit(folder, &meta, us)?;
+            if open_to_others(meta.mode()) {
+                let why = format!(
+                    "has mode {:04o}, which lets other users in, and could not be closed to them",
+                    meta.mode() & 0o7777
+                );
+                return Err(refused(folder, std::io::ErrorKind::PermissionDenied, &why));
+            }
+        }
+        Ok(())
+    };
+    checked().inspect_err(|_| {
+        // Refused though it was made here (a filesystem that gives what
+        // is made to another user): not left behind.
+        if made {
+            let _ = std::fs::remove_dir(folder);
+        }
+    })
+}
+
+/// Make the private folder `<prefix><name>` in `dir` (mode 0700) with
+/// its lock file in it (mode 0600), the lock held, and hand back the
+/// folder and the lock.
+///
+/// It is made as `<prefix>new-<name>` and given its own name once its
+/// lock is held, so a folder with a conversation's name has had its lock
+/// held from the moment it was there: a sweep by another Oscar goes by
+/// that lock alone ([`abandoned`]), and never takes a folder in the
+/// making for one left behind. It is listed as this process's own
+/// ([`live_dirs`]) before it has that name: the sweeps of this process
+/// leave it alone whatever the filesystem makes of a lock. A name that
+/// is taken is not used.
+fn make_held(dir: &Path, prefix: &str, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let making = dir.join(format!("{prefix}{MAKING}{name}"));
+    let folder = dir.join(format!("{prefix}{name}"));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&making)
+        .map_err(said("could not make the folder", &making))?;
+    let held = || -> std::io::Result<std::fs::File> {
+        let lock_file = making.join(LOCK_FILE);
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock_file)
+            .map_err(said("could not make the lock file", &lock_file))?;
+        // Where the filesystem has no locks, a sweep goes by the
+        // process in the folder's name instead.
+        let _ = lock.try_lock();
+        match std::fs::symlink_metadata(&folder) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} is there already: a private folder is made only where nothing was",
+                        folder.display()
+                    ),
+                ));
+            }
+            Err(error) => return Err(said("could not look at", &folder)(error)),
+        }
+        Ok(lock)
+    };
+    let lock = match held() {
+        Ok(lock) => lock,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&making);
+            return Err(error);
+        }
+    };
+    live_dirs().push(folder.clone());
+    if let Err(error) = std::fs::rename(&making, &folder) {
+        live_dirs().retain(|dir| dir != &folder);
+        let _ = std::fs::remove_dir_all(&making);
+        return Err(said("could not name the folder", &folder)(error));
+    }
+    Ok((folder, lock))
+}
+
+/// `run/claude-code` in `oscar_home`.
+fn private_root_in(oscar_home: &Path) -> PathBuf {
+    HOME_DIRS
+        .iter()
+        .fold(oscar_home.to_path_buf(), |dir, name| dir.join(name))
+}
+
+/// Where the private folders are kept: in the home the program named, or
+/// (a program that named none) in `OSCAR_HOME`, or in `~/.oscar`.
+fn private_root() -> std::io::Result<PathBuf> {
+    if let Some(root) = private_root_set().clone() {
+        return Ok(root);
+    }
+    let folder = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute())
+    };
+    folder("OSCAR_HOME")
+        .or_else(|| folder("HOME").map(|home| home.join(".oscar")))
+        .map(|home| private_root_in(&home))
+        .ok_or_else(|| {
+            std::io::Error::other(
+                "no home folder to keep Claude Code's private files in (set OSCAR_HOME)",
+            )
+        })
+}
 
 impl PrivateDir {
     fn new() -> std::io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
-        sweep_stale(&std::env::temp_dir());
+        Self::new_in(&private_root()?, &std::env::temp_dir())
+    }
+
+    /// The two folders of a new conversation: one in `root` (Oscar's
+    /// `run/claude-code`), one in `tmp`. Each is made with a name nobody
+    /// can guess and only where nothing was, mode 0700, with its lock
+    /// held ([`make_held`]).
+    ///
+    /// `root` and the `run` above it may have been there before: they are
+    /// used only as folders of the user's own that nobody else can open
+    /// (see [`private_folder`]). What is there is looked at before
+    /// anything is made or changed in Oscar's home, `run` first, and
+    /// each of the two is made by itself where it is missing: a symbolic
+    /// link in their place, a folder of another user's, or one that
+    /// cannot be closed to others is refused, nothing is made in it or
+    /// through it, and no file is written.
+    fn new_in(root: &Path, tmp: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         let mut bytes = [0u8; 8];
         getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
-        let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let path = std::env::temp_dir().join(format!("{DIR_PREFIX}{}-{name}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
-        live_dirs().push(path.clone());
-        Ok(Self(path))
+        let random: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let name = format!("{}-{random}", std::process::id());
+        // Where Claude Code runs, first: nothing is kept in it, and its
+        // owner is the user Oscar runs as, whom the folders in Oscar's
+        // home are held to.
+        let (run, run_lock) = make_held(tmp, DIR_PREFIX, &name)?;
+        let rest = || -> std::io::Result<(PathBuf, std::fs::File)> {
+            let us = std::fs::symlink_metadata(&run)
+                .map_err(said("could not look at", &run))?
+                .uid();
+            let kept = || [run_above(root), Some(root)].into_iter().flatten();
+            // What is there already, before anything is made or changed:
+            // a refusal leaves Oscar's home as it was.
+            for folder in kept() {
+                match std::fs::symlink_metadata(folder) {
+                    Ok(meta) => fit(folder, &meta, us)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(said("could not look at", folder)(error)),
+                }
+            }
+            // Oscar's home itself, for a program that has not made it.
+            if let Some(home) = kept().next().and_then(Path::parent) {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(home)
+                    .map_err(said("could not make the folder", home))?;
+            }
+            // One at a time, each seen to be the user's own and closed
+            // to everyone else before the next is made in it.
+            for folder in kept() {
+                private_folder(folder, us)?;
+            }
+            make_held(root, "", &name)
+        };
+        let (files, lock) = match rest() {
+            Ok(made) => made,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&run);
+                live_dirs().retain(|dir| dir != &run);
+                return Err(e);
+            }
+        };
+        // What Oscars that are gone left behind, now that the folders
+        // are known to be this user's.
+        sweep_stale_files(root);
+        sweep_stale(tmp);
+        Ok(Self {
+            files,
+            run,
+            _locks: [lock, run_lock],
+        })
     }
 
     /// The system prompt and the sign-in settings, once Claude Code has
@@ -1666,38 +2007,168 @@ impl PrivateDir {
     /// sign-in stays on disk while it runs. The MCP settings stay (no
     /// secrets; Claude Code may reconnect).
     fn forget_files(&self) {
-        let _ = std::fs::remove_file(self.0.join("system.md"));
-        let _ = std::fs::remove_file(self.0.join(SIGN_IN_FILE));
+        let _ = std::fs::remove_file(self.files.join("system.md"));
+        let _ = std::fs::remove_file(self.files.join(SIGN_IN_FILE));
     }
 }
 
 /// The sign-in settings handed to Claude Code, in its private folder.
 const SIGN_IN_FILE: &str = "sign-in.json";
 
-/// Folders an Oscar process that is gone left behind (it was killed, or
-/// ended with conversations open).
+/// The process a private folder is named after (`<pid>-<random>`, the
+/// random part sixteen hexadecimal digits); `None` for any other name.
+fn folder_pid(name: &str) -> Option<u32> {
+    let (pid, random) = name.split_once('-')?;
+    (random.len() == 16 && random.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| pid.parse().ok())
+        .flatten()
+}
+
+/// Whether the Oscar process `pid` is gone, as far as this one can see.
+fn gone(pid: u32) -> bool {
+    gone_in(Path::new("/proc"), pid)
+}
+
+/// [`gone`], with the processes listed in `proc`. Where that lists none,
+/// not even this one (a system without `/proc`, or one where it is not
+/// mounted), nothing says a process is gone: none is taken to be, and
+/// its folders are left alone.
+fn gone_in(proc: &Path, pid: u32) -> bool {
+    pid != std::process::id() && proc.join("self").exists() && !proc.join(pid.to_string()).exists()
+}
+
+/// What a private folder with no lock file in it is taken for.
+#[derive(Clone, Copy)]
+enum Unlocked {
+    /// Left behind. In Oscar's home every folder gets its name with its
+    /// lock file in it ([`make_held`]): one without was half removed.
+    LeftBehind,
+    /// What the process in its name says ([`gone`]). Among the
+    /// temporary files a folder of 0.1.33 or before has no lock file,
+    /// and its Oscar may still be running.
+    ByItsProcess,
+}
+
+/// Folders among the temporary files that an Oscar that is gone left
+/// behind (it was killed, or ended with conversations open): where
+/// Claude Code ran, and up to 0.1.33 the private files too. Each one
+/// whose lock no running Oscar holds ([`abandoned`]): the process in a
+/// folder's name does not say (its number may be another process's by
+/// now, or that of a process this one cannot see), and is gone by only
+/// for a folder of 0.1.33 or before, which has no lock.
 fn sweep_stale(tmp: &Path) {
-    let Ok(entries) = std::fs::read_dir(tmp) else {
+    sweep(tmp, DIR_PREFIX, Unlocked::ByItsProcess);
+}
+
+/// The same for the private folders in Oscar's home (`root`): each one
+/// that no running Oscar holds ([`abandoned`]). Anything else in `root`
+/// is left alone.
+fn sweep_stale_files(root: &Path) {
+    sweep(root, "", Unlocked::LeftBehind);
+}
+
+/// Remove the private folders in `dir` (named `<prefix><pid>-<random>`)
+/// that no running Oscar holds. Anything else in `dir` is left alone: a
+/// symbolic link or a file with such a name (what a link leads to is not
+/// Oscar's to delete from), and this process's own folders, whatever
+/// the filesystem makes of a lock (over NFS a process never finds its
+/// own lock held). A folder still in the making (`<prefix>new-…`) goes
+/// once it has been left like that for a while ([`SETTLING`]).
+fn sweep(dir: &Path, prefix: &str, unlocked: Unlocked) {
+    let mine = live_dirs().clone();
+    sweep_but(dir, prefix, unlocked, &mine);
+}
+
+/// [`sweep`], by a process whose own folders are `mine`.
+fn sweep_but(dir: &Path, prefix: &str, unlocked: Unlocked, mine: &[PathBuf]) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(DIR_PREFIX)) else {
+        let Some(name) = name.to_str().and_then(|n| n.strip_prefix(prefix)) else {
             continue;
         };
-        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else {
+        let folder = entry.path();
+        if mine.contains(&folder) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
-        };
-        if pid != std::process::id() && !Path::new(&format!("/proc/{pid}")).exists() {
-            let _ = std::fs::remove_dir_all(entry.path());
         }
+        let left = if let Some(pid) = name.strip_prefix(MAKING).and_then(folder_pid) {
+            settled(&folder) && abandoned(&folder, pid, Unlocked::LeftBehind)
+        } else {
+            let pid = match unlocked {
+                Unlocked::LeftBehind => folder_pid(name),
+                // A release before 0.1.33 may have named its folders
+                // otherwise after the process.
+                Unlocked::ByItsProcess => name.split('-').next().and_then(|p| p.parse().ok()),
+            };
+            pid.is_some_and(|pid| abandoned(&folder, pid, unlocked))
+        };
+        if left {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+/// A folder still under the name it is made with (`new-…`) is left
+/// alone until it has not changed for this long: its Oscar gives it its
+/// lock and its own name within moments, and nothing is kept in it
+/// before. A folder with a conversation's name is never waited for: its
+/// lock says all there is to say.
+const SETTLING: Duration = Duration::from_secs(10);
+
+/// Whether `folder` has not changed for [`SETTLING`].
+fn settled(folder: &Path) -> bool {
+    std::fs::symlink_metadata(folder)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|changed| changed.elapsed().ok())
+        .is_some_and(|age| age > SETTLING)
+}
+
+/// Whether the Oscar that made a private folder is gone.
+///
+/// Oscar's home outlives the process, and may be shared by Oscars that
+/// cannot see each other's processes (two containers on one volume, each
+/// with a process 1 of its own), and the number of a process that is
+/// gone is given to another, so the process in the folder's name does
+/// not say. The lock on the folder's lock file does, and it alone: its
+/// Oscar holds it for as long as the folder is in use, from before the
+/// folder has its name ([`make_held`]). A lock nobody holds is a folder
+/// left behind, however lately it changed: a killed Oscar's sign-in
+/// file does not wait there. Where the filesystem has no locks, the
+/// name is all there is; `unlocked` says what a folder with no lock
+/// file is.
+fn abandoned(folder: &Path, pid: u32, unlocked: Unlocked) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        // The lock file itself, never what a link in its place names.
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(folder.join(LOCK_FILE));
+    match lock {
+        Ok(lock) => match lock.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(_)) => gone(pid),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match unlocked {
+            Unlocked::LeftBehind => true,
+            Unlocked::ByItsProcess => gone(pid),
+        },
+        // A lock file that cannot be opened (no permission, a failing
+        // disk, something else in its place) says nothing: the folder
+        // may be in use, and is left alone.
+        Err(_) => false,
     }
 }
 
 impl Drop for PrivateDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-        live_dirs().retain(|dir| dir != &self.0);
+        let _ = std::fs::remove_dir_all(&self.files);
+        let _ = std::fs::remove_dir_all(&self.run);
+        live_dirs().retain(|dir| dir != &self.files && dir != &self.run);
     }
 }
 
@@ -1770,7 +2241,7 @@ impl Session {
             message: e.to_string(),
         };
         let dir = PrivateDir::new().map_err(io)?;
-        let system = dir.0.join("system.md");
+        let system = dir.files.join("system.md");
         write_private(&system, &system_prompt(&request.messages)).map_err(io)?;
 
         let (tx, rx) = mpsc::unbounded_channel();
@@ -1797,7 +2268,7 @@ impl Session {
         }
         let mut notices = None;
         if tools.is_some() {
-            let socket = dir.0.join("mcp.sock");
+            let socket = dir.run.join("mcp.sock");
             let listener = tokio::net::UnixListener::bind(&socket).map_err(io)?;
             let (out_tx, out_rx) = mpsc::unbounded_channel();
             notices = Some(out_tx.clone());
@@ -1815,7 +2286,7 @@ impl Session {
                 "command": launch.bridge.first().cloned().unwrap_or_default(),
                 "args": args,
             }}});
-            let config_path = dir.0.join("mcp.json");
+            let config_path = dir.files.join("mcp.json");
             write_private(&config_path, &config.to_string()).map_err(io)?;
             cmd.arg("--strict-mcp-config")
                 .arg("--mcp-config")
@@ -1837,7 +2308,7 @@ impl Session {
             note_sign_in_used(conversation, SignIn::of_with(env.clone(), &settings));
         }
         if let Some(sign_in) = settings.for_claude(&env) {
-            let path = dir.0.join(SIGN_IN_FILE);
+            let path = dir.files.join(SIGN_IN_FILE);
             write_private(&path, &sign_in.to_string()).map_err(io)?;
             cmd.arg("--settings").arg(&path);
             tracing::debug!(
@@ -1858,7 +2329,7 @@ impl Session {
         cmd.env("MCP_TOOL_TIMEOUT", "86400000")
             .env("MCP_TIMEOUT", "60000")
             .env("TERM", "dumb")
-            .current_dir(&dir.0)
+            .current_dir(&dir.run)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -2475,8 +2946,10 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
+        .open(path)
+        .map_err(said("could not make the file", path))?;
     f.write_all(text.as_bytes())
+        .map_err(said("could not write the file", path))
 }
 
 async fn read_stdout(stdout: tokio::process::ChildStdout, tx: mpsc::UnboundedSender<Event>) {
@@ -3356,14 +3829,36 @@ mod tests {
         );
     }
 
+    /// One test with private folders at a time: `shutdown` removes every
+    /// folder the process has, another test's too.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A conversation's private folders for a test: the files in an
+    /// Oscar home of its own, the folder Claude Code runs in beside it.
+    fn private(base: &Path) -> PrivateDir {
+        let tmp = base.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        PrivateDir::new_in(&private_root_in(&base.join("oscar")), &tmp).unwrap()
+    }
+
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
     /// The sign-in settings (secret values) are gone once Claude Code has
     /// read them, and the program's end removes every private folder by
     /// its path: also one a turn in flight still holds, which is never
     /// dropped when the program ends under it.
     #[test]
     fn the_sign_in_file_goes_once_read_and_the_programs_end_removes_what_is_left() {
-        let dir = PrivateDir::new().unwrap();
-        let path = dir.0.clone();
+        let _alone = alone();
+        let base = oscar_testkit::TempDir::new("cc-private-end");
+        let dir = private(&base);
+        let (path, run) = (dir.files.clone(), dir.run.clone());
         for name in ["system.md", SIGN_IN_FILE, "mcp.json"] {
             write_private(&path.join(name), "{}").unwrap();
         }
@@ -3372,38 +3867,797 @@ mod tests {
         assert!(!path.join("system.md").exists());
         assert!(path.join("mcp.json").exists(), "Claude Code may reconnect");
 
-        // A turn is in flight: its folder is still held (`dir` lives), a
+        // A turn is in flight: its folders are still held (`dir` lives), a
         // new sign-in file was written for a process that has not read
         // it yet, and the program ends.
         write_private(&path.join(SIGN_IN_FILE), "{}").unwrap();
         shutdown();
         assert!(!path.exists(), "left behind: {}", path.display());
+        assert!(!run.exists(), "left behind: {}", run.display());
         // Dropping it later (or never) is harmless.
         drop(dir);
         assert!(!path.exists());
 
-        // A folder dropped in the ordinary way is no longer listed.
-        let dir = PrivateDir::new().unwrap();
-        let path = dir.0.clone();
-        assert!(live_dirs().contains(&path));
+        // Folders dropped in the ordinary way are no longer listed.
+        let dir = private(&base);
+        let (path, run) = (dir.files.clone(), dir.run.clone());
+        assert!(live_dirs().contains(&path) && live_dirs().contains(&run));
         drop(dir);
         assert!(!path.exists() && !live_dirs().contains(&path));
+        assert!(!run.exists() && !live_dirs().contains(&run));
+    }
+
+    /// The private files are in Oscar's home (`run/claude-code`), in a
+    /// folder of the conversation's own that only the user can open and
+    /// that was not there before; among the temporary files there is only
+    /// the folder Claude Code runs in, with nothing to read in it.
+    #[test]
+    fn the_private_files_are_in_oscars_home_and_nothing_to_read_is_in_tmp() {
+        let _alone = alone();
+        let base = oscar_testkit::TempDir::new("cc-private-home");
+        let home = base.join("oscar");
+        let dir = private(&base);
+        let root = home.join("run").join("claude-code");
+        assert_eq!(dir.files.parent(), Some(root.as_path()));
+        assert_eq!(dir.run.parent(), Some(base.join("tmp").as_path()));
+        let name = dir.files.file_name().unwrap().to_str().unwrap().to_string();
+        assert_eq!(folder_pid(&name), Some(std::process::id()), "{name}");
+        assert_eq!(
+            dir.run.file_name().unwrap().to_str().unwrap(),
+            format!("{DIR_PREFIX}{name}")
+        );
+        for folder in [&home.join("run"), &root, &dir.files, &dir.run] {
+            assert_eq!(mode(folder), 0o700, "{}", folder.display());
+        }
+        assert_eq!(mode(&dir.files.join(LOCK_FILE)), 0o600);
+        for name in ["system.md", SIGN_IN_FILE, "mcp.json"] {
+            write_private(&dir.files.join(name), "{}").unwrap();
+            assert_eq!(mode(&dir.files.join(name)), 0o600, "{name}");
+            // Made new: a file that is there already is not written.
+            assert!(write_private(&dir.files.join(name), "{}").is_err());
+        }
+        // Among the temporary files: the lock of the folder Claude Code
+        // runs in, which is empty, and nothing else.
+        assert_eq!(
+            names_in(&dir.run),
+            [LOCK_FILE],
+            "nothing to read among the temporary files"
+        );
+        assert_eq!(mode(&dir.run.join(LOCK_FILE)), 0o600);
+        assert_eq!(std::fs::metadata(dir.run.join(LOCK_FILE)).unwrap().len(), 0);
+        // Each folder has its lock held, and neither is left under the
+        // name it was made with.
+        for folder in [&dir.files, &dir.run] {
+            assert!(held(folder), "{}", folder.display());
+        }
+        for place in [&root, &base.join("tmp")] {
+            for name in names_in(place) {
+                assert!(!name.contains(MAKING), "still in the making: {name}");
+            }
+        }
+        // Another conversation gets folders of its own, and a name that
+        // is taken is not reused.
+        let other = private(&base);
+        assert_ne!(other.files, dir.files);
+        assert_ne!(other.run, dir.run);
+        assert!(
+            std::fs::DirBuilder::new().create(&dir.files).is_err(),
+            "made only where nothing was"
+        );
+        let taken = make_held(&root, "", &name).expect_err("the name is taken");
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(
+            taken.to_string().contains(dir.files.to_str().unwrap()),
+            "{taken}"
+        );
+        assert!(
+            dir.files.join(LOCK_FILE).exists(),
+            "the folder there is kept"
+        );
+        assert!(!root.join(format!("{MAKING}{name}")).exists());
+        assert!(live_dirs().contains(&dir.files), "still this process's own");
+        // A program that named no home: `OSCAR_HOME`'s, never the
+        // temporary files.
+        assert_eq!(
+            private_root_in(Path::new("/srv/oscar")),
+            Path::new("/srv/oscar/run/claude-code")
+        );
+    }
+
+    /// Make a private folder look as old as one a process left behind.
+    fn aged(folder: &Path) {
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::open(folder)
+            .and_then(|f| f.set_modified(then))
+            .unwrap();
+    }
+
+    /// The names in a folder, in order.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A folder for a sweep to find: `name` in `dir`, mode 0700.
+    fn folder_in(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = dir.join(name);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        path
+    }
+
+    /// The same with a lock file in it that nobody holds: what an Oscar
+    /// that is gone leaves.
+    fn left_in(dir: &Path, name: &str) -> PathBuf {
+        let path = folder_in(dir, name);
+        write_private(&path.join(LOCK_FILE), "").unwrap();
+        path
+    }
+
+    /// Take the lock of a private folder as its Oscar does: held until
+    /// the file is dropped (as when that Oscar is killed).
+    fn hold(folder: &Path) -> std::fs::File {
+        let lock = std::fs::File::open(folder.join(LOCK_FILE)).unwrap();
+        lock.lock().unwrap();
+        lock
+    }
+
+    /// Whether the lock of a private folder is held.
+    fn held(folder: &Path) -> bool {
+        let lock = std::fs::File::open(folder.join(LOCK_FILE)).unwrap();
+        matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    }
+
+    /// Starting a conversation sweeps what an Oscar that is gone left
+    /// behind, in Oscar's home and among the temporary files (where
+    /// 0.1.33 kept everything), and nothing else: not the folders of a
+    /// conversation that is running, in this process or in another Oscar
+    /// that shares the home or the temporary files, not a folder that is
+    /// just being made, and not what only looks like one. The lock says
+    /// which is which, in both places: not how lately a folder changed,
+    /// and not the process in its name.
+    #[test]
+    fn folders_left_behind_are_swept_in_oscars_home_and_in_tmp() {
+        let _alone = alone();
+        let base = oscar_testkit::TempDir::new("cc-private-sweep");
+        let root = private_root_in(&base.join("oscar"));
+        let tmp = base.join("tmp");
+        // No process has this number (above the largest `pid_max`).
+        let dead = u32::MAX - 7;
+        let me = std::process::id();
+
+        // In Oscar's home: left a moment ago by a process that is gone,
+        // with its sign-in file still there.
+        let left = left_in(&root, &format!("{dead}-0123456789abcdef"));
+        write_private(&left.join(SIGN_IN_FILE), "{}").unwrap();
+        // Left by a process that had this one's number (another
+        // container's process 1, or this number used again).
+        let same_number = left_in(&root, &format!("{me}-00000000000000aa"));
+        aged(&same_number);
+        // Half removed: its lock file is gone, the rest is not.
+        let no_lock = folder_in(&root, &format!("{dead}-00000000000000bb"));
+        write_private(&no_lock.join(SIGN_IN_FILE), "{}").unwrap();
+        // Held by an Oscar that cannot be seen from here: its process is
+        // not in `/proc`, its lock is held.
+        let unseen = left_in(&root, &format!("{dead}-00000000000000cc"));
+        let holder = hold(&unseen);
+        aged(&unseen);
+        // Being made right now by another Oscar: under the name a folder
+        // is made with, and no lock yet.
+        let making = folder_in(&root, &format!("{MAKING}{dead}-00000000000000dd"));
+        // Left like that long ago: its Oscar died while making it.
+        let never_made = folder_in(&root, &format!("{MAKING}{dead}-00000000000000de"));
+        aged(&never_made);
+        // Like that for long, and its Oscar is still there (stopped for
+        // a while): it holds the lock.
+        let slow = left_in(&root, &format!("{MAKING}{dead}-00000000000000df"));
+        let slow_holder = hold(&slow);
+        aged(&slow);
+        // Not a private folder at all.
+        let other = folder_in(&root, "notes");
+        let other_shape = folder_in(&root, &format!("{dead}-xyz"));
+        aged(&other);
+        aged(&other_shape);
+        let file = root.join(format!("{dead}-00000000000000ee"));
+        write_private(&file, "").unwrap();
+
+        // Among the temporary files: what 0.1.33 left (no lock, and a
+        // sign-in file) by a process that is gone, and a folder of a
+        // 0.1.33 that still runs (no lock, and its process is there).
+        let old = folder_in(&tmp, &format!("{DIR_PREFIX}{dead}-0123456789abcdef"));
+        write_private(&old.join(SIGN_IN_FILE), "{}").unwrap();
+        let old_running = folder_in(&tmp, &format!("{DIR_PREFIX}{me}-0123456789abcdef"));
+        // Left by an Oscar whose number another process has by now
+        // (this one, and process 1): the process is there, the lock is
+        // free.
+        let reused = left_in(&tmp, &format!("{DIR_PREFIX}{me}-00000000000000a1"));
+        let reused_by_one = left_in(&tmp, &format!("{DIR_PREFIX}1-00000000000000a2"));
+        // Held by an Oscar that cannot be seen from here (another
+        // container with the same temporary files): no such process,
+        // and its lock is held.
+        let unseen_tmp = left_in(&tmp, &format!("{DIR_PREFIX}{dead}-00000000000000a3"));
+        let tmp_holder = hold(&unseen_tmp);
+        // Being made right now, and left in the making long ago.
+        let making_tmp = folder_in(
+            &tmp,
+            &format!("{DIR_PREFIX}{MAKING}{dead}-00000000000000a4"),
+        );
+        let never_made_tmp = folder_in(
+            &tmp,
+            &format!("{DIR_PREFIX}{MAKING}{dead}-00000000000000a5"),
+        );
+        aged(&never_made_tmp);
+        // A symbolic link with the name of a private folder, to a
+        // folder with a free lock in it: someone else's doing.
+        let linked_to = left_in(&base, "linked-to");
+        let link = tmp.join(format!("{DIR_PREFIX}{dead}-00000000000000a6"));
+        std::os::unix::fs::symlink(&linked_to, &link).unwrap();
+        // Another program's.
+        let theirs = folder_in(&tmp, "oscar-jail-1");
+
+        // A conversation of this process, running.
+        let live = PrivateDir::new_in(&root, &tmp).unwrap();
+        aged(&live.files);
+        // The next conversation starts: it sweeps.
+        let next = PrivateDir::new_in(&root, &tmp).unwrap();
+
+        for gone in [
+            &left,
+            &same_number,
+            &no_lock,
+            &never_made,
+            &old,
+            &reused,
+            &reused_by_one,
+            &never_made_tmp,
+        ] {
+            assert!(!gone.exists(), "left behind: {}", gone.display());
+        }
+        for kept in [
+            &unseen,
+            &making,
+            &slow,
+            &other,
+            &other_shape,
+            &file,
+            &old_running,
+            &unseen_tmp,
+            &making_tmp,
+            &linked_to.join(LOCK_FILE),
+            &theirs,
+            &live.files,
+            &live.run,
+            &next.files,
+            &next.run,
+        ] {
+            assert!(kept.exists(), "swept: {}", kept.display());
+        }
+        assert!(link.symlink_metadata().is_ok(), "the link was removed");
+        // Once its Oscar is gone (the lock is free), each of those goes
+        // too, at once.
+        drop((holder, slow_holder, tmp_holder));
+        sweep_stale_files(&root);
+        sweep_stale(&tmp);
+        for gone in [&unseen, &slow, &unseen_tmp] {
+            assert!(!gone.exists(), "left behind: {}", gone.display());
+        }
+        for kept in [&live.files, &live.run, &next.files, &next.run] {
+            assert!(held(kept), "swept: {}", kept.display());
+        }
+    }
+
+    /// The start of the program sweeps too, so what a killed Oscar left
+    /// does not lie there until a Claude Code conversation starts: the
+    /// folders in Oscar's home and the ones among the temporary files,
+    /// each one whose lock nobody holds, however lately it was in use.
+    /// It makes nothing, and deletes nothing through a symbolic link.
+    #[test]
+    fn the_start_of_the_program_sweeps_what_was_left_behind() {
+        let _alone = alone();
+        let base = oscar_testkit::TempDir::new("cc-private-start");
+        let tmp = base.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dead = u32::MAX - 7;
+        let me = std::process::id();
+        // A home with no `run` yet: nothing is made there.
+        let fresh = private_root_in(&base.join("fresh"));
+        sweep_left_behind(&fresh, &tmp);
+        assert!(!base.join("fresh").exists());
+
+        let root = private_root_in(&base.join("oscar"));
+        // Killed this moment: its sign-in file is still there, its lock
+        // is free.
+        let killed = left_in(&root, &format!("{dead}-0123456789abcdef"));
+        write_private(&killed.join(SIGN_IN_FILE), "{}").unwrap();
+        // An Oscar that runs (it shares the home, and cannot be seen
+        // from here): its lock is held.
+        let running = left_in(&root, &format!("{dead}-00000000000000cc"));
+        write_private(&running.join(SIGN_IN_FILE), "{}").unwrap();
+        let holder = hold(&running);
+        // A folder that Oscar is making right now.
+        let making = folder_in(&root, &format!("{MAKING}{dead}-00000000000000dd"));
+        // Among the temporary files: a folder of 0.1.33 whose process is
+        // gone, one of a killed Oscar whose number this process has now,
+        // one of an Oscar that runs, and another program's.
+        let old = folder_in(&tmp, &format!("{DIR_PREFIX}{dead}-0123456789abcdef"));
+        write_private(&old.join(SIGN_IN_FILE), "{}").unwrap();
+        let reused = left_in(&tmp, &format!("{DIR_PREFIX}{me}-00000000000000a1"));
+        let running_tmp = left_in(&tmp, &format!("{DIR_PREFIX}{dead}-00000000000000a2"));
+        let tmp_holder = hold(&running_tmp);
+        let theirs = folder_in(&tmp, "oscar-jail-1");
+        sweep_left_behind(&root, &tmp);
+        assert!(!killed.exists(), "the folder a killed Oscar left");
+        assert!(
+            !old.exists(),
+            "the folder of 0.1.33 among the temporary files"
+        );
+        assert!(!reused.exists(), "kept for a process that is not its own");
+        assert!(running.join(SIGN_IN_FILE).exists(), "a running Oscar's");
+        assert!(running_tmp.exists(), "a running Oscar's");
+        assert!(making.exists() && theirs.exists());
+        // That Oscar is killed as well: the next start removes its
+        // folders, with no wait.
+        drop((holder, tmp_holder));
+        sweep_left_behind(&root, &tmp);
+        assert!(!running.exists() && !running_tmp.exists());
+
+        // `run/claude-code` is a symbolic link to a folder of someone
+        // else's making: nothing in it is deleted.
+        let elsewhere = folder_in(&base, "elsewhere");
+        let victim = left_in(&elsewhere, &format!("{dead}-00000000000000ee"));
+        let linked = base.join("linked");
+        std::fs::create_dir_all(linked.join("run")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, linked.join("run").join("claude-code")).unwrap();
+        sweep_left_behind(&private_root_in(&linked), &tmp);
+        assert!(victim.exists(), "swept through a symbolic link");
+        // And the same with `run` itself a link.
+        let linked_run = base.join("linked-run");
+        std::fs::create_dir_all(&linked_run).unwrap();
+        let target = folder_in(&base, "target");
+        let victim_two = left_in(
+            &target.join("claude-code"),
+            &format!("{dead}-00000000000000ff"),
+        );
+        std::os::unix::fs::symlink(&target, linked_run.join("run")).unwrap();
+        sweep_left_behind(&private_root_in(&linked_run), &tmp);
+        assert!(victim_two.exists(), "swept through a symbolic link");
+    }
+
+    /// A conversation's folders are never taken for ones left behind
+    /// while they are made: each has its lock held before it has its
+    /// name. Another Oscar that shares the home and the temporary files
+    /// sweeps them without rest (it knows none of the folders as its
+    /// own, and waits for none), and every conversation still starts
+    /// with its folders whole.
+    #[test]
+    fn a_folder_being_made_is_never_swept_by_another_oscar() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        /// Ends the other Oscar's sweeping, also when a check fails.
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let _alone = alone();
+        let base = oscar_testkit::TempDir::new("cc-private-making");
+        let root = private_root_in(&base.join("oscar"));
+        let tmp = base.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let another = || {
+            sweep_but(&root, "", Unlocked::LeftBehind, &[]);
+            sweep_but(&tmp, DIR_PREFIX, Unlocked::ByItsProcess, &[]);
+        };
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let _stop = Stop(&done);
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    another();
+                }
+            });
+            for _ in 0..300 {
+                let dir = PrivateDir::new_in(&root, &tmp).unwrap();
+                for folder in [&dir.files, &dir.run] {
+                    assert!(held(folder), "{}", folder.display());
+                }
+                write_private(&dir.files.join(SIGN_IN_FILE), "{}").unwrap();
+                assert!(dir.files.join(SIGN_IN_FILE).exists());
+            }
+        });
+        // And what those conversations may have left when they ended
+        // under a sweep is gone after one more.
+        another();
+        assert_eq!(names_in(&root), [""; 0]);
+    }
+
+    /// `run` and `run/claude-code` may have been there before the first
+    /// conversation: they are used only as folders of the user's own
+    /// that nobody else may enter. A symbolic link in their place is
+    /// refused, and nothing is made or written through it; so is a file
+    /// there; a folder that is the user's own and merely open to others
+    /// is closed; one of another user's is refused, and nothing is made
+    /// in it. A refusal says where and why, and leaves Oscar's home as
+    /// it was.
+    #[test]
+    fn the_folders_in_oscars_home_are_used_only_as_the_users_own_closed_folders() {
+        use std::io::ErrorKind;
+        use std::os::unix::fs::PermissionsExt;
+        let _alone = alone();
+        let base = oscar_testkit::TempDir::new("cc-private-owned");
+        let tmp = base.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let count = |dir: &Path| std::fs::read_dir(dir).map_or(0, Iterator::count);
+        let open = |dir: &Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // A conversation in `home` is refused for what stands at `at`,
+        // and says so: where, and why. Nothing is left for Claude Code
+        // to run in.
+        let refused = |home: &Path, at: &Path, why: &str, kind: ErrorKind| {
+            let error = PrivateDir::new_in(&private_root_in(home), &tmp)
+                .err()
+                .unwrap_or_else(|| panic!("{} is no private folder", at.display()));
+            let said = error.to_string();
+            assert!(
+                said.starts_with(&format!("{} {why}", at.display())),
+                "{said}"
+            );
+            assert_eq!(error.kind(), kind, "{said}");
+            assert_eq!(count(&tmp), 0, "a folder for Claude Code was left behind");
+        };
+
+        // A home with nothing in it, not there itself: each folder is
+        // made, the user's own and closed, and the conversation starts.
+        let home = base.join("new").join("home");
+        let root = private_root_in(&home);
+        let dir = PrivateDir::new_in(&root, &tmp).unwrap();
+        for folder in [&home, &home.join("run"), &root, &dir.files] {
+            assert_eq!(mode(folder), 0o700, "{}", folder.display());
+        }
+        drop(dir);
+
+        // `run/claude-code` is a symbolic link to a folder that is open
+        // to everyone: refused, and nothing is put in what it leads to.
+        // `run`, open to others, is not closed for a conversation that
+        // does not start.
+        let elsewhere = base.join("elsewhere");
+        open(&elsewhere);
+        let home = base.join("link");
+        open(&home.join("run"));
+        std::os::unix::fs::symlink(&elsewhere, home.join("run").join("claude-code")).unwrap();
+        refused(
+            &home,
+            &home.join("run").join("claude-code"),
+            "is a symbolic link:",
+            ErrorKind::NotADirectory,
+        );
+        assert_eq!(count(&elsewhere), 0, "written through the link");
+        assert_eq!(
+            mode(&elsewhere),
+            0o755,
+            "the folder behind the link was changed"
+        );
+        assert_eq!(mode(&home.join("run")), 0o755, "changed, and then refused");
+
+        // `run` itself is one: nothing is made in what it leads to, not
+        // even an empty `claude-code`.
+        let target = base.join("target");
+        open(&target);
+        let home = base.join("link-run");
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&target, home.join("run")).unwrap();
+        refused(
+            &home,
+            &home.join("run"),
+            "is a symbolic link:",
+            ErrorKind::NotADirectory,
+        );
+        assert_eq!(mode(&target), 0o755);
+        assert!(
+            !target.join("claude-code").exists(),
+            "made through the link"
+        );
+        assert_eq!(count(&target), 0, "written through the link");
+
+        // A link to nothing: what it names is not made.
+        let home = base.join("link-nowhere");
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(base.join("nowhere"), home.join("run")).unwrap();
+        refused(
+            &home,
+            &home.join("run"),
+            "is a symbolic link:",
+            ErrorKind::NotADirectory,
+        );
+        assert!(!base.join("nowhere").exists(), "made through the link");
+
+        // A file where `run` is to be, and one where `run/claude-code`
+        // is: refused, and left as they are.
+        let home = base.join("file-run");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("run"), "mine").unwrap();
+        refused(
+            &home,
+            &home.join("run"),
+            "is not a folder:",
+            ErrorKind::NotADirectory,
+        );
+        assert_eq!(std::fs::read_to_string(home.join("run")).unwrap(), "mine");
+        let home = base.join("file-root");
+        open(&home.join("run"));
+        let root = private_root_in(&home);
+        std::fs::write(&root, "mine").unwrap();
+        refused(&home, &root, "is not a folder:", ErrorKind::NotADirectory);
+        assert_eq!(std::fs::read_to_string(&root).unwrap(), "mine");
+        assert_eq!(mode(&home.join("run")), 0o755, "changed, and then refused");
+
+        // The user's own folders, open to others (made by hand, or with
+        // another umask): closed, and used.
+        let home = base.join("lax");
+        let root = private_root_in(&home);
+        open(&home.join("run"));
+        open(&root);
+        let dir = PrivateDir::new_in(&root, &tmp).unwrap();
+        for folder in [&home.join("run"), &root, &dir.files] {
+            assert_eq!(mode(folder), 0o700, "{}", folder.display());
+        }
+        drop(dir);
+
+        // What the system refuses is said with the place too. Oscar's
+        // home is a link to nothing, and a path through a file.
+        let home = base.join("home-nowhere");
+        std::os::unix::fs::symlink(base.join("no-home"), &home).unwrap();
+        let failed = PrivateDir::new_in(&private_root_in(&home), &tmp)
+            .err()
+            .expect("there is no such home");
+        assert_eq!(failed.kind(), ErrorKind::AlreadyExists, "{failed}");
+        assert!(
+            failed
+                .to_string()
+                .starts_with(&format!("could not make the folder {}: ", home.display())),
+            "{failed}"
+        );
+        assert!(!base.join("no-home").exists(), "made through the link");
+        assert_eq!(count(&tmp), 0);
+        let home = base.join("file-run").join("run").join("home");
+        let failed = PrivateDir::new_in(&private_root_in(&home), &tmp)
+            .err()
+            .expect("a file is no home");
+        assert_eq!(failed.kind(), ErrorKind::NotADirectory, "{failed}");
+        assert!(
+            failed.to_string().starts_with(&format!(
+                "could not look at {}: ",
+                home.join("run").display()
+            )),
+            "{failed}"
+        );
+        assert_eq!(count(&tmp), 0);
+
+        // Another user's folder: refused, with nothing made in it. Only
+        // root can give a folder away to make one; any other user is
+        // refused that, and what a folder of another user's is taken
+        // for is checked by itself
+        // (`only_a_folder_of_the_users_own_is_a_place_for_private_files`).
+        // `run` is another user's (Oscar run as root in a user's home):
+        // no `claude-code` of root's is left in it.
+        let home = base.join("their-run");
+        let run = home.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if std::os::unix::fs::chown(&run, Some(54321), None).is_ok() {
+            refused(
+                &home,
+                &run,
+                "is owned by another user (uid 54321; Oscar runs as uid ",
+                ErrorKind::PermissionDenied,
+            );
+            assert_eq!(count(&run), 0, "a folder was left in it");
+        }
+        // `run/claude-code` is.
+        let home = base.join("theirs");
+        let root = private_root_in(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if std::os::unix::fs::chown(&root, Some(54321), None).is_ok() {
+            refused(
+                &home,
+                &root,
+                "is owned by another user (uid 54321; Oscar runs as uid ",
+                ErrorKind::PermissionDenied,
+            );
+            assert_eq!(count(&root), 0, "a folder was left in it");
+        }
+    }
+
+    /// What stands in the place of `run` or `run/claude-code` is used
+    /// only when it is a folder of the user Oscar runs as: not a
+    /// symbolic link (whoever made it), not a file, and not a folder of
+    /// another user's, be that the user's for an Oscar run as root or
+    /// root's for the user. Each refusal has its reason.
+    #[test]
+    fn only_a_folder_of_the_users_own_is_a_place_for_private_files() {
+        use std::io::ErrorKind;
+        use std::os::unix::fs::MetadataExt;
+        // A folder of the user's own, closed or open (an open one is
+        // closed before it is used), for a user and for root.
+        for (mode, us) in [(0o040700, 1000), (0o040755, 1000), (0o040700, 0)] {
+            assert_eq!(unfit(mode, us, us), None, "{mode:o} of {us}");
+        }
+        for (mode, open) in [
+            (0o040700, false),
+            (0o040500, false),
+            (0o040755, true),
+            (0o040750, true),
+            (0o040701, true),
+            (0o040770, true),
+        ] {
+            assert_eq!(open_to_others(mode), open, "{mode:o}");
+        }
+        // Another user's: the user's when Oscar runs as root, root's
+        // when the user runs it, another user's. Closed to others or
+        // not.
+        for (owner, us) in [(1000, 0), (0, 1000), (1001, 1000)] {
+            for mode in [0o040700, 0o040777] {
+                assert_eq!(
+                    unfit(mode, owner, us),
+                    Some((
+                        ErrorKind::PermissionDenied,
+                        format!("is owned by another user (uid {owner}; Oscar runs as uid {us})")
+                    ))
+                );
+            }
+        }
+        // A symbolic link, the user's own or not.
+        for owner in [1000, 0] {
+            assert_eq!(
+                unfit(0o120777, owner, 1000),
+                Some((ErrorKind::NotADirectory, "is a symbolic link".to_string()))
+            );
+        }
+        // A file, a socket, a pipe, a device.
+        for mode in [0o100600, 0o140600, 0o010600, 0o020600, 0o060600] {
+            assert_eq!(
+                unfit(mode, 1000, 1000),
+                Some((ErrorKind::NotADirectory, "is not a folder".to_string())),
+                "{mode:o}"
+            );
+        }
+        // And what the system says of real ones, which is what is
+        // looked at: a folder, a file, a link to that folder.
+        let base = oscar_testkit::TempDir::new("cc-private-unfit");
+        let folder = base.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(base.join("file"), "").unwrap();
+        std::os::unix::fs::symlink(&folder, base.join("link")).unwrap();
+        let why = |name: &str, other: u32| {
+            let meta = std::fs::symlink_metadata(base.join(name)).unwrap();
+            unfit(meta.mode(), meta.uid(), meta.uid() + other).map(|(_, why)| why)
+        };
+        assert_eq!(why("folder", 0), None);
+        assert!(why("folder", 1).is_some_and(|why| why.starts_with("is owned by another user")));
+        assert_eq!(why("file", 0).as_deref(), Some("is not a folder"));
+        assert_eq!(why("link", 0).as_deref(), Some("is a symbolic link"));
+    }
+
+    /// Whether a folder was left behind is for its lock to say, and for
+    /// nothing else: not the process it is named after, and not how
+    /// lately it changed. A folder whose lock file cannot be opened is
+    /// not taken for one that was left behind; one with no lock file is
+    /// in Oscar's home (half removed), and among the temporary files is
+    /// a folder of 0.1.33, which goes by its process.
+    #[test]
+    fn a_lock_file_that_cannot_be_opened_is_not_a_folder_left_behind() {
+        let _alone = alone();
+        let base = oscar_testkit::TempDir::new("cc-private-lock");
+        let dead = u32::MAX - 7;
+        let me = std::process::id();
+        let both = [Unlocked::LeftBehind, Unlocked::ByItsProcess];
+        // No lock file at all, a moment ago: left behind in Oscar's
+        // home; among the temporary files, when its process is gone.
+        let none = folder_in(&base, "none");
+        assert!(abandoned(&none, dead, Unlocked::LeftBehind));
+        assert!(abandoned(&none, me, Unlocked::LeftBehind));
+        assert_eq!(abandoned(&none, dead, Unlocked::ByItsProcess), gone(dead));
+        assert!(!abandoned(&none, me, Unlocked::ByItsProcess));
+        // Something that cannot be opened as one stands in its place.
+        let odd = folder_in(&base, "odd");
+        std::fs::create_dir(odd.join(LOCK_FILE)).unwrap();
+        // A lock nobody holds: left behind, whoever has its number now.
+        let free = left_in(&base, "free");
+        // A lock that is held: in use, though no such process is seen.
+        let used = left_in(&base, "used");
+        let holder = hold(&used);
+        aged(&used);
+        // A link to that free lock where the lock file is to be: not
+        // followed, and no word on the folder.
+        let linked = folder_in(&base, "linked");
+        std::os::unix::fs::symlink(free.join(LOCK_FILE), linked.join(LOCK_FILE)).unwrap();
+        for unlocked in both {
+            for pid in [dead, me, 1] {
+                assert!(
+                    !abandoned(&odd, pid, unlocked),
+                    "an unreadable lock is no free lock"
+                );
+                assert!(!abandoned(&linked, pid, unlocked), "a link is no lock");
+                assert!(abandoned(&free, pid, unlocked), "a free lock, for {pid}");
+                assert!(!abandoned(&used, pid, unlocked), "a held lock, for {pid}");
+            }
+        }
+        drop(holder);
+        assert!(abandoned(&used, dead, Unlocked::ByItsProcess));
+    }
+
+    /// Where the system lists no processes (no `/proc`), none is taken
+    /// to be gone: another Oscar's folders among the temporary files are
+    /// not deleted on the word of a file that is never there.
+    #[test]
+    fn without_a_process_list_no_process_is_taken_to_be_gone() {
+        let base = oscar_testkit::TempDir::new("cc-private-proc");
+        let dead = u32::MAX - 7;
+        // No list at all, and an empty one.
+        assert!(!gone_in(&base.join("missing"), dead));
+        assert!(!gone_in(&base, dead));
+        // A list that has this process and not that one.
+        std::fs::create_dir_all(base.join("self")).unwrap();
+        std::fs::create_dir_all(base.join("77")).unwrap();
+        assert!(gone_in(&base, dead));
+        assert!(!gone_in(&base, 77));
+        assert!(!gone_in(&base, std::process::id()));
+        // The real one, where there is one.
+        if Path::new("/proc/self").exists() {
+            assert!(gone(dead));
+            assert!(!gone(std::process::id()));
+        }
     }
 
     /// While the sign-in settings are on disk, the approval gate takes
     /// them for the credential file they are: the file tools do not read
-    /// them, and a shell command that does asks a person. It knows the
-    /// file by the names this module gives the folder and the file.
+    /// or write them, and a shell command that reads them is refused
+    /// (`oscar-approval`'s `secret_stores` test). It knows the file by
+    /// the names this module gives the folders and the file, in Oscar's
+    /// home and (for what 0.1.33 left) among the temporary files.
     #[test]
     fn the_sign_in_file_is_a_credential_file_to_the_approval_gate() {
-        let dir = PrivateDir::new().unwrap();
-        let guard = oscar_core::PathGuard::process_default();
-        let sign_in = dir.0.join(SIGN_IN_FILE);
+        let _alone = alone();
+        let base = oscar_testkit::TempDir::new("cc-private-gate");
+        let dir = private(&base);
+        let guard = oscar_core::PathGuard::for_home(base.join("user"))
+            .with_oscar_home(base.join("oscar"))
+            .with_temp_dir(base.join("tmp"));
+        let sign_in = dir.files.join(SIGN_IN_FILE);
         let refusal = guard.read_block(&sign_in);
         assert!(refusal.is_some(), "{} is read", sign_in.display());
+        assert!(guard.write_block(&sign_in).is_some());
         assert!(guard.secret_store(&sign_in).is_some());
-        // What else the folder holds has no secrets.
-        assert!(guard.read_block(&dir.0.join("mcp.json")).is_none());
+        // What else the folder holds (the system prompt, the MCP settings,
+        // the lock) is Oscar's own as well: no tool reads or writes what
+        // a running conversation works from, and none of it elsewhere.
+        for name in ["mcp.json", "system.md", LOCK_FILE] {
+            let file = dir.files.join(name);
+            assert!(guard.read_block(&file).is_some(), "{}", file.display());
+            assert!(guard.write_block(&file).is_some(), "{}", file.display());
+        }
+        assert!(guard.write_block(&dir.files).is_some());
+        assert!(
+            guard
+                .read_block(&base.join("oscar").join("run").join("notes.txt"))
+                .is_none()
+        );
+        assert!(guard.read_block(&dir.run.join("mcp.json")).is_none());
+        // A folder of 0.1.33 among the temporary files had the file too.
+        let old = dir.run.join(SIGN_IN_FILE);
+        assert!(guard.read_block(&old).is_some(), "{}", old.display());
+        assert!(guard.secret_store(&old).is_some());
     }
 
     /// Every provider Claude Code can be switched to works under Oscar:

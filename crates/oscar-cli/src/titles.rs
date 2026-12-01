@@ -167,7 +167,12 @@ fn models(cfg: &Cfg, provider: Arc<dyn Provider>, model: &str) -> Vec<(Arc<dyn P
             out.push((provider, model.to_string()));
             return out;
         }
-        Some(Err(e)) => tracing::debug!("title_model unusable for titles: {e}"),
+        Some(Err(e)) => {
+            crate::notes::warn_once(&format!(
+                "the model for session titles (title_model, else aux_model) is unusable, \
+                 another writes them: {e}"
+            ));
+        }
         None => {}
     }
     let side = cfg

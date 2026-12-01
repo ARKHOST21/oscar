@@ -154,3 +154,50 @@ done
     assert!(err.contains("OPENAI_API_KEY"), "{err}");
     assert!(!err.contains("sk-the-users-key"), "{err}");
 }
+
+/// A secret mcp.json takes from the environment or `credentials.env`
+/// (by its name: a token, a key, a password) is one Oscar masks from then
+/// on, whatever it looks like; other values are left alone.
+#[tokio::test]
+async fn secrets_handed_to_servers_are_known_to_the_masking() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let pairs: BTreeMap<String, String> = [
+        ("MCP_ALPHA_TOKEN", "f3a9c1d27b6e4a58c0de"),
+        ("ALPHA_API_KEY", "0123-alpha-key-4567"),
+        ("db_password", "correct horse battery"),
+        // No secrets by their names, and one too short to be one.
+        ("DOCS_ROOT", "/srv/docs-root-folder"),
+        ("MONKEY_BUSINESS", "bananas-and-more"),
+        ("PIN_TOKEN", "1234567"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let values = pairs.clone();
+    let lookup: oscar_mcp::Lookup = Arc::new(move |name: &str| pairs.get(name).cloned());
+    let manager = McpManager::new(Default::default()).with_lookup(lookup);
+    for value in values.values() {
+        assert!(
+            !oscar_core::holds_secret(&format!("--x={value}")),
+            "{value}"
+        );
+    }
+    for name in values.keys() {
+        assert_eq!((manager.lookup())(name).as_ref(), values.get(name));
+    }
+    assert_eq!((manager.lookup())("NOT_SET_TOKEN"), None);
+    for name in ["MCP_ALPHA_TOKEN", "ALPHA_API_KEY", "db_password"] {
+        let line = format!("server --arg={} --verbose", values[name]);
+        assert_eq!(
+            oscar_core::redact(&line),
+            "server --arg=<redacted:secret> --verbose",
+            "{name}"
+        );
+    }
+    for name in ["DOCS_ROOT", "MONKEY_BUSINESS", "PIN_TOKEN"] {
+        let line = format!("server --arg={}", values[name]);
+        assert_eq!(oscar_core::redact(&line), line, "{name}");
+    }
+}

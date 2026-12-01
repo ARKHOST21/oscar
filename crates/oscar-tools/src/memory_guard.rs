@@ -228,6 +228,10 @@ impl Tool for ScrubArgs {
         self.0.parallel_safe(args)
     }
 
+    fn needs_human(&self, args: &Value) -> Option<String> {
+        self.0.needs_human(args)
+    }
+
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         // On the arguments as the model wrote them: a credential is
         // refused like in the built-in memory, not stored redacted.
@@ -260,6 +264,10 @@ impl Tool for MirroredMemory {
 
     fn parallel_safe(&self, args: &Value) -> bool {
         self.inner.parallel_safe(args)
+    }
+
+    fn needs_human(&self, args: &Value) -> Option<String> {
+        self.inner.needs_human(args)
     }
 
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {

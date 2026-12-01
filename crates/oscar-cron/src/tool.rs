@@ -70,9 +70,10 @@ fn text_setting(args: &Value, key: &str) -> Option<Option<String>> {
     }
 }
 
-/// `wrap`: true/false, `on`/`off`, or null/`inherit` for the default.
-fn wrap_setting(args: &Value) -> Result<Option<Option<bool>>, String> {
-    Ok(match args.get("wrap") {
+/// A switch a job may set or leave to the global setting (`wrap`, `fast`):
+/// true/false, `on`/`off`, or null/`inherit` for the default.
+fn switch_setting(args: &Value, key: &str) -> Result<Option<Option<bool>>, String> {
+    Ok(match args.get(key) {
         None => None,
         Some(Value::Null) => Some(None),
         Some(Value::Bool(b)) => Some(Some(*b)),
@@ -80,9 +81,9 @@ fn wrap_setting(args: &Value) -> Result<Option<Option<bool>>, String> {
             "on" | "true" | "yes" => Some(true),
             "off" | "false" | "no" => Some(false),
             "" | "inherit" | "default" => None,
-            other => return Err(format!("wrap `{other}` is not on, off or inherit")),
+            other => return Err(format!("{key} `{other}` is not on, off or inherit")),
         }),
-        Some(other) => return Err(format!("wrap `{other}` is not on, off or inherit")),
+        Some(other) => return Err(format!("{key} `{other}` is not on, off or inherit")),
     })
 }
 
@@ -111,7 +112,8 @@ fn settings_from(args: &Value) -> Result<oscar_state::JobSettings, String> {
         script: text("script"),
         check: text("check"),
         context_from: text("context_from"),
-        wrap: wrap_setting(args)?.flatten(),
+        wrap: switch_setting(args, "wrap")?.flatten(),
+        fast: switch_setting(args, "fast")?.flatten(),
     })
 }
 
@@ -128,7 +130,8 @@ fn changes_from(args: &Value) -> Result<Changes, String> {
         script: text_setting(args, "script"),
         check: text_setting(args, "check"),
         context_from: text_setting(args, "context_from"),
-        wrap: wrap_setting(args)?,
+        wrap: switch_setting(args, "wrap")?,
+        fast: switch_setting(args, "fast")?,
         ..Default::default()
     })
 }
@@ -432,7 +435,8 @@ impl Tool for CronTool {
                  Optional per job: skills (loaded for the run), model (`model` or \
                  `provider:model`), reasoning, workdir (a folder in the workspace), timezone, \
                  toolsets (e.g. `web,files`), wrap (false: deliver the answer without the \
-                 header and footer), context_from (a job whose last result is put before the \
+                 header and footer), fast (false: never priority processing for its runs, \
+                 whatever fast_mode says), context_from (a job whose last result is put before the \
                  prompt; `self` for the job's own last result), check (a shell command run \
                  first: exit 0 wakes the model with its output as context, exit 1 or a last \
                  line {{\"wake\": false}} skips the run quietly), script (a shell command run \
@@ -461,6 +465,7 @@ impl Tool for CronTool {
                     "grace_minutes": {"type": ["integer", "null"], "description": "With catch_up false: how late a missed run may still start"},
                     "toolsets": {"type": ["string", "null"], "description": "Tools for the runs, e.g. web,files or -bash"},
                     "wrap": {"type": ["boolean", "string", "null"], "description": "false: deliver the answer alone (no header or footer); null: the default"},
+                    "fast": {"type": ["boolean", "string", "null"], "description": "Priority processing for the runs (billed at priority rates): false never, true where the provider offers it; null: as fast_mode says"},
                     "context_from": {"type": ["string", "null"], "description": "A job id whose last result goes before the prompt, or self"},
                     "check": {"type": ["string", "null"], "description": "Shell command run before the model; exit 1 or {\"wake\": false} skips the run"},
                     "script": {"type": ["string", "null"], "description": "Shell command run instead of the model; its output is the result"}

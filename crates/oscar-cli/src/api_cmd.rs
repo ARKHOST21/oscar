@@ -158,6 +158,10 @@ async fn serve(
     if let Some(key) = &key {
         oscar_core::register_secret(key);
     }
+    // Nothing here runs on Claude Code: not the served model, not a model
+    // a client names, and no fallback, side task (summaries, titles, the
+    // judge, vision) or helper either.
+    crate::config::refuse_claude_code(CLAUDE_CODE_REFUSED);
     let (provider, model) = cfg.provider()?;
     if provider.name() == oscar_providers::claude_code::ID {
         anyhow::bail!("{CLAUDE_CODE_REFUSED}");
@@ -295,8 +299,8 @@ impl Approver for RunApprover {
             }
             _ => {}
         }
-        let offer_session = oscar_approval::SessionAllows::scope(prompt).is_some();
-        match self.link.approval(prompt, offer_session).await {
+        let session = self.allows.offer(prompt);
+        match self.link.approval(prompt, session.as_ref()).await {
             Some(oscar_api::ApprovalAnswer::Allow) => Decision::Allow,
             Some(oscar_api::ApprovalAnswer::AllowSession) => {
                 self.allows.remember(prompt);
@@ -325,21 +329,25 @@ impl OscarBackend {
             .unwrap_or_default()
     }
 
-    /// The provider and model for a turn: the served ones, or the model
-    /// the client named.
+    /// The provider and model for a turn, and the settings they come from:
+    /// the served ones, or those of the model the client named.
     fn provider_for(
         &self,
         asked: Option<&str>,
-    ) -> std::result::Result<(Arc<dyn Provider>, String), String> {
+    ) -> std::result::Result<(Arc<dyn Provider>, String, crate::config::Settings), String> {
         match asked {
-            None => Ok((self.provider.clone(), self.model.clone())),
+            None => Ok((
+                self.provider.clone(),
+                self.model.clone(),
+                self.cfg.settings.clone(),
+            )),
             Some(spec) => {
-                let (provider, model) =
-                    crate::model_switch::room_settings(&self.cfg, spec).and_then(|s| s.build())?;
+                let settings = crate::model_switch::room_settings(&self.cfg, spec)?;
+                let (provider, model) = settings.build()?;
                 if provider.name() == oscar_providers::claude_code::ID {
                     return Err(CLAUDE_CODE_REFUSED.to_string());
                 }
-                Ok((Arc::from(provider), model))
+                Ok((Arc::from(provider), model, settings))
             }
         }
     }
@@ -367,9 +375,15 @@ impl OscarBackend {
         events: Option<tokio::sync::mpsc::UnboundedSender<AgentEvent>>,
         link: Option<oscar_api::RunLink>,
     ) -> std::result::Result<oscar_api::Reply, String> {
-        let cfg = &self.cfg;
         let session = turn.session.clone();
-        let (provider, model) = self.provider_for(turn.model.as_deref())?;
+        let (provider, model, settings) = self.provider_for(turn.model.as_deref())?;
+        // The whole turn is built from the settings of the model it runs on
+        // (a client may name one of another provider): its limits, what it
+        // can see, its helpers, the provider it is told it runs on. Side
+        // tasks' and helpers' models named without a provider stay on the
+        // served model's.
+        let turn_cfg = self.cfg.on_model(settings);
+        let cfg = &turn_cfg;
         if !turn.resume {
             ensure_session(&self.store, &session, &model, cfg).map_err(|e| e.to_string())?;
             // The client's earlier messages, stored, so continuing the
@@ -476,10 +490,10 @@ impl OscarBackend {
             session.clone(),
         )))
         .with_conversation(session.clone())
-        .with_provider_label(provider_label(cfg))
-        .with_compression(oscar_core::CompressionPolicy::default());
+        .with_provider_label(provider_label(cfg));
         // Nobody watches: the finite default budget, the strict repeat
-        // guard; recovery and the watchdog as configured.
+        // guard; recovery and the watchdog as configured. The output cap,
+        // reasoning and compression as a chat on this model has them.
         let agent = crate::tuning::guard(agent, cfg, &model, crate::tuning::Pace::Unattended);
         let mut agent = attach_memory(agent, cfg);
         let (history, note) =
@@ -549,7 +563,7 @@ impl oscar_api::Backend for OscarBackend {
     /// provider's `<name>:<model>` or an alias, when it builds (like
     /// `/model`). Its key comes from the configuration, never the request.
     fn resolve_model(&self, asked: &str) -> Option<std::result::Result<String, String>> {
-        Some(self.provider_for(Some(asked)).map(|(_, model)| model))
+        Some(self.provider_for(Some(asked)).map(|(_, model, _)| model))
     }
 
     fn models(&self) -> Vec<String> {

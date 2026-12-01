@@ -12,12 +12,15 @@
 pub mod aliases;
 pub mod content;
 pub mod oscar_self;
+mod outputs;
 pub mod paths;
 mod reads;
 pub mod rules;
+pub mod session;
 
 pub use paths::{PathGuard, StoreHit};
 pub use rules::{Rule, Rules};
+pub use session::SessionAllows;
 
 use std::collections::BTreeSet;
 
@@ -37,9 +40,10 @@ pub enum Tier {
 pub struct Verdict {
     pub tier: Tier,
     pub reason: String,
-    /// For a dangerous ([`Tier::Confirm`]) command: a human may allow this
-    /// exact command for the rest of a session. Only when every danger in
-    /// it is one of [`SESSION_DANGERS`]; anything else asks every time.
+    /// For a dangerous ([`Tier::Confirm`]) command: every danger in it is
+    /// one of [`SESSION_DANGERS`], work in a folder of the kind a task
+    /// repeats. It decides how the reason ends ([`EVERY_TIME`]); what a
+    /// grant for a session covers is decided in [`session`].
     pub session: bool,
 }
 
@@ -60,13 +64,13 @@ impl Verdict {
     }
 }
 
-/// The dangers a human may allow "for this session", for the exact command
-/// they were shown: work in a folder or a repository that is deleted,
-/// rewritten or re-owned, the kind of step a task repeats (cleaning a
-/// build folder, resetting a checkout, pushing a rebased branch, making
-/// one folder of this machine the copy of another with `rsync --delete`).
+/// The dangers that are work in a folder or a repository: something there
+/// is deleted, rewritten or re-owned, the kind of step a task repeats
+/// (cleaning a build folder, resetting a checkout, pushing a rebased
+/// branch, making one folder of this machine the copy of another with
+/// `rsync --delete`).
 ///
-/// Everything else that is dangerous keeps asking every time: reading
+/// Everything else that is dangerous is marked [`EVERY_TIME`]: reading
 /// credential stores, Oscar's own settings, overwriting or shredding data
 /// in place (`dd`, `shred`, `wipefs`), a danger behind `sudo`, `eval` or a
 /// substitution, anything behind `xargs` (its targets come from a list
@@ -90,23 +94,28 @@ pub const SESSION_DANGERS: &[&str] = &[
     RSYNC_HERE,
 ];
 
-/// How the reason of a dangerous command ends when it asks every time
-/// (see [`SESSION_DANGERS`]); one that may be allowed for a session ends
-/// in [`MUST_APPROVE`] alone.
+/// The longest command the policy reads, in bytes: 8 MiB. A longer one is
+/// dangerous as it stands (see [`Policy::evaluate_from`]).
+///
+/// The policy reads a command in a time that grows with its length, so
+/// this is a net and not a fence: no text, however long, keeps the gate
+/// busy without end. It is far above what runs. Linux starts no program
+/// with an argument over 128 KiB (`MAX_ARG_STRLEN`), which is what `sh -c
+/// COMMAND` is given; macOS takes 1 MiB for all of them; and the longest
+/// commands this crate's own tests judge are files written with a
+/// here-document, 4 MiB of them (`captured_heredocs.rs`), which stay
+/// what they were.
+pub const MAX_COMMAND_BYTES: usize = 8 << 20;
+
+/// How the reason of a dangerous command ends when one of its dangers is
+/// not in [`SESSION_DANGERS`]; one that is only work in a folder ends in
+/// [`MUST_APPROVE`] alone. `oscar_core::gate` leaves these words out of
+/// what a person is shown: every dangerous command may be allowed for a
+/// session, as [`session`] says.
 pub const EVERY_TIME: &str = ", every time";
 
 /// How the reason of every dangerous command reads after the danger.
 pub const MUST_APPROVE: &str = " — a human must approve";
-
-/// What "allow for this session" covers for a dangerous command run in
-/// `folder`, as the prompt says it: this command there, not its kind and
-/// not the same words elsewhere.
-pub fn dangerous_scope(folder: &str) -> String {
-    format!(
-        "this exact dangerous command in {folder} for the rest of the session: it then runs \
-         again without asking"
-    )
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Segment {
@@ -308,6 +317,8 @@ impl Policy {
     /// with all that is in it (`rm -rf ~/.config`). A path that is
     /// written without its folder (`.npmrc`) is the project's own.
     fn guarded_delete(&self, base: &str, args: &[String]) -> Option<String> {
+        let closed = without_closing(args);
+        let args = closed.as_deref().unwrap_or(args);
         let plain = |arg: &&String| !arg.starts_with('-');
         let short = |c: char| {
             args.iter()
@@ -330,6 +341,13 @@ impl Policy {
             ),
             _ => return None,
         };
+        let narrowed = base == "find"
+            && args.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "-name" | "-iname" | "-path" | "-ipath" | "-wholename" | "-regex" | "-iregex"
+                )
+            });
         for target in targets {
             let shown = target.trim();
             if let Some(kind) = self.guard.word_credential_folder(target) {
@@ -357,16 +375,15 @@ impl Policy {
             }
             // All there is in a home folder: `find ~ -delete` is `rm -rf
             // ~`. With a name to look for, a person answers as before.
-            let narrowed = args.iter().any(|arg| {
-                matches!(
-                    arg.as_str(),
-                    "-name" | "-iname" | "-path" | "-ipath" | "-wholename" | "-regex" | "-iregex"
-                )
-            });
             if base == "find" && !narrowed && self.names_a_home(target) {
-                return Some(format!(
-                    "{base} deletes all there is in {shown}, a home directory"
-                ));
+                let whole = deleted_whole(target);
+                let kind = match whole.as_deref() {
+                    _ if home_itself(target) => "a home directory",
+                    Some("/") => "the filesystem root",
+                    Some(folder) if self.guard.word_is_home(folder) => "a home directory",
+                    _ => "a folder that holds home directories",
+                };
+                return Some(format!("{base} deletes all there is in {shown}, {kind}"));
             }
         }
         None
@@ -421,7 +438,26 @@ impl Policy {
 
     /// The credential location `program args` writes, if any.
     fn credential_write(&self, base: &str, args: &[String]) -> Option<String> {
-        let named = |word: &str| self.guard.word_credential(word);
+        // The parenthesis that closes a shell around the command is no
+        // part of its last word (`(cp x ~/.ssh/config)`).
+        let closed = without_closing(args);
+        let args = closed.as_deref().unwrap_or(args);
+        // Also where the last name is a glob that may match one (`tee
+        // ~/.netr?`), for a program that writes through the word. What
+        // a delete or a move takes away is judged as it was (see
+        // `guarded_delete` and `catastrophic_rm`).
+        let through = COPIERS.contains(&base)
+            || matches!(
+                base,
+                "tee" | "touch" | "chmod" | "chown" | "chgrp" | "sed" | "perl"
+            );
+        let named = |word: &str| {
+            self.guard.word_credential(word).or_else(|| {
+                through
+                    .then(|| self.guard.word_credential_matched(word))
+                    .flatten()
+            })
+        };
         let short = |c: char| {
             args.iter()
                 .any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(c))
@@ -527,9 +563,20 @@ impl Policy {
                 }
             }
         }
+        // The file an option of its own names, and the folder it puts
+        // files into (`curl -o`, `wget -O`, `wget -P`, `sort -o`,
+        // `sponge`, `git clone`).
+        if outputs::fetches(base)
+            && let Some(why) = self.output_write(base, args, None)
+        {
+            return Some(why);
+        }
         // An archive unpacked into such a folder: the names in it are
         // not in the command (`tar -C ~/.kube -xf x.tar`, `unzip -d`).
-        let unpacked = match base {
+        // Each `-C` of a `tar` (it goes into one after the other, and a
+        // later one written from the root or the home folder is where it
+        // unpacks: `tar xzf a.tgz -C build -C ~/.ssh`).
+        let unpacked: Vec<&str> = match base {
             "tar" | "gtar" | "bsdtar" => {
                 // `-x`, `-xzf`, `--extract`, and `xzf` as the first word.
                 let extracts = args.iter().any(|arg| {
@@ -538,19 +585,26 @@ impl Policy {
                 }) || args
                     .first()
                     .is_some_and(|mode| !mode.starts_with('-') && mode.contains('x'));
-                let folder = args.iter().enumerate().find_map(|(i, arg)| {
+                let folders = args.iter().enumerate().filter_map(|(i, arg)| {
                     match arg.strip_prefix("--directory=") {
                         Some(folder) => Some(folder),
                         None if arg == "--directory" => args.get(i + 1).map(String::as_str),
                         None => short_value(args, i, 'C'),
                     }
                 });
-                folder.filter(|_| extracts)
+                match extracts {
+                    true => folders.collect(),
+                    false => Vec::new(),
+                }
             }
-            "unzip" => (0..args.len()).find_map(|i| short_value(args, i, 'd')),
-            _ => None,
+            "unzip" => (0..args.len())
+                .find_map(|i| short_value(args, i, 'd'))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
         };
-        if let Some(folder) = unpacked {
+        for folder in unpacked {
+            crate::work(reads::PATH_STEPS);
             let kind = named(folder).or_else(|| self.credential_folder(folder));
             if let Some(kind) = kind {
                 return Some(format!("{base} unpacks into {folder}, {kind}"));
@@ -564,14 +618,247 @@ impl Policy {
     /// `~/.claude` in a user's home. What is put into such a folder, or
     /// in its place, may be one of the files it is kept for.
     fn credential_folder(&self, folder: &str) -> Option<&'static str> {
+        // The work for the command is used up (see `work_for`): nothing
+        // more is looked up, and `evaluate_from` says so. Nor where only
+        // the words of the command are judged ([`as_written`]).
+        if out_of_work() || as_written() {
+            return None;
+        }
+        work(FOLDER_STEPS);
         let folder = folder.trim().trim_end_matches('/');
         let folder = folder.strip_suffix("/.").unwrap_or(folder);
-        if folder.is_empty() || folder.contains(['*', '?', '[', '$', '`']) {
+        // A folder the shell works out is none this knows; one under a
+        // home variable is written out (`$HOME/.kube`).
+        if folder.is_empty()
+            || folder.contains(['*', '?', '[', '`'])
+            || (folder.contains('$') && !under_home_variable(folder))
+        {
             return None;
         }
         self.guard
             .word_credential_folder(folder)
             .or_else(|| self.guard.word_credential(folder))
+    }
+
+    /// The credential location `base args` writes through an option of
+    /// its own, for the programs [`outputs::outputs`] knows: the file it
+    /// names (`curl -o ~/.ssh/authorized_keys`, `wget -O`, `sort -o`,
+    /// `sponge`), a file it puts into a folder under a name the command
+    /// shows (`wget -P ~ https://…/.netrc`), and a folder kept for
+    /// credentials it puts files into, judged like a copy there (see
+    /// [`credential_write`](Self::credential_write)): refused whatever
+    /// the names, or, where the folder holds ordinary files too
+    /// (`~/.claude`), for names the command does not show (`git clone …
+    /// ~/.claude`).
+    ///
+    /// `folder`: where the command stands, after `cd` (see
+    /// [`written_from`](Self::written_from)). A name alone is a name
+    /// there, and so is what `curl -O` and `wget` save under the last
+    /// name of a URL.
+    fn output_write(&self, base: &str, args: &[String], folder: Option<&str>) -> Option<String> {
+        let closed = without_closing(args);
+        let args = closed.as_deref().unwrap_or(args);
+        let written = outputs::outputs(base, args)?;
+        let named = |word: &str| {
+            self.guard
+                .word_credential(word)
+                .or_else(|| self.guard.word_credential_matched(word))
+        };
+        let here = |word: &str| match folder {
+            Some(folder) if !word.starts_with(['/', '~', '$']) => format!(
+                "{}/{}",
+                folder.trim_end_matches('/'),
+                word.trim_start_matches("./")
+            ),
+            _ => word.to_string(),
+        };
+        for file in &written.files {
+            let made = here(file);
+            if let Some(kind) = named(&made) {
+                return Some(format!("{base} writes {made}, {kind}"));
+            }
+            // A name the command does not show, in a folder that is
+            // kept for credentials (`cd ~/.claude && curl -o "$name"`).
+            if let Some(folder) = folder
+                && !file.starts_with(['/', '~', '-'])
+                && file.contains(['$', '`', '*', '?'])
+                && let Some(kind) = self.credential_folder(folder)
+            {
+                return Some(format!(
+                    "{base} writes {} in {folder}, a folder of {kind}: which file is not in \
+                     the command",
+                    shown(file)
+                ));
+            }
+        }
+        for into in &written.folders {
+            let dir = match (&into.folder, folder) {
+                (Some(dir), _) => here(dir),
+                (None, Some(folder)) => folder.to_string(),
+                // Where the command stands, which is not known here: a
+                // name it shows is read like any word with no folder
+                // (`curl -O https://…/.netrc` like `tee .netrc`).
+                (None, None) => {
+                    if let Some((name, kind)) = into
+                        .names
+                        .iter()
+                        .find_map(|name| Some((name, named(name)?)))
+                    {
+                        return Some(format!("{base} writes {name}, {kind}"));
+                    }
+                    continue;
+                }
+            };
+            let kept = match dir.trim_end_matches('/') {
+                "" => "/",
+                kept => kept,
+            };
+            for name in &into.names {
+                let made = format!("{}/{name}", kept.trim_end_matches('/'));
+                if let Some(kind) = named(&made) {
+                    return Some(format!("{base} writes {made}, {kind}"));
+                }
+            }
+            if let Some(kind) = named(kept).or_else(|| self.credential_folder(kept))
+                && (into.unseen
+                    || into.names.is_empty()
+                    || !self.guard.word_mixed_credential_folder(kept))
+            {
+                return Some(format!("{base} writes into {dir}, a folder of {kind}"));
+            }
+        }
+        None
+    }
+
+    /// Why a recursive delete that follows `cd folder` on its line is
+    /// refused: what it names is all there is in the folder the line has
+    /// moved to, and `rm` or `find` is refused for that folder when it is
+    /// named (`cd ~ && rm -rf *` is `rm -rf ~/*`, `cd / && rm -rf .` is
+    /// `rm -rf /`, `cd ~ && find . -delete` is `find ~ -delete`). The
+    /// names are read from that folder and judged by the rules for a path
+    /// that is written out ([`catastrophic_rm`](Self::catastrophic_rm),
+    /// [`guarded_delete`](Self::guarded_delete)): a folder or a file
+    /// named there is judged as it was (`cd ~ && rm -rf projects/old` is
+    /// `rm -rf ~/projects/old`), and so is a delete in any other folder
+    /// (`cd /tmp/x && rm -rf *`).
+    fn deleted_from(&self, folder: &str, program: &str, args: &[String]) -> Option<String> {
+        // Also as the first command of a function (`f() { rm -rf *`).
+        let body = behind_headers(program, args);
+        let (base, rest) = match &body {
+            Some(body) => {
+                let (first, rest) = body.split_first()?;
+                wrapped_command(first, rest)?
+            }
+            None => wrapped_command(program, args)?,
+        };
+        let from = folder.trim_end_matches('/');
+        let here = |word: &String| -> String {
+            // `$PWD/*`, `"$(pwd)"/*`: where the line stands.
+            let stands = ["${PWD}", "$PWD", "$(pwd)", "`pwd`"]
+                .iter()
+                .find_map(|pwd| word.strip_prefix(pwd))
+                .filter(|rest| rest.is_empty() || rest.starts_with('/'));
+            // `.` is the folder itself, `./x` a name in it.
+            let mut name = word.as_str();
+            while let Some(rest) = name.strip_prefix("./") {
+                name = rest.trim_start_matches('/');
+            }
+            match stands {
+                Some("") if from.is_empty() => "/".to_string(),
+                Some(rest) => format!("{from}{rest}"),
+                None if word.starts_with(['/', '~', '$', '`', '-']) => word.clone(),
+                None if (name.is_empty() || name == ".") && from.is_empty() => "/".to_string(),
+                None if name.is_empty() || name == "." => from.to_string(),
+                None => format!("{from}/{name}"),
+            }
+        };
+        let after = |why: String| format!("{why}: the command runs after cd {folder}");
+        match base.as_str() {
+            "rm" if dangerous("rm", &rest) == Some("recursive delete") => {
+                let moved: Vec<String> = rest.iter().map(here).collect();
+                if moved == rest {
+                    return None;
+                }
+                self.catastrophic_rm(&moved).map(after)
+            }
+            "find" if dangerous("find", &rest) == Some("find deletes files") => {
+                // The folders it starts from stand behind `-H`, `-L`,
+                // `-P`, `-O<n>` and `-D <what>`; with none, it starts
+                // from where it runs.
+                let mut at = 0usize;
+                while let Some(option) = rest.get(at) {
+                    at += match option.as_str() {
+                        "-H" | "-L" | "-P" => 1,
+                        "-D" => 2,
+                        option if option.starts_with("-O") => 1,
+                        _ => break,
+                    };
+                }
+                let at = at.min(rest.len());
+                let starts = rest[at..]
+                    .iter()
+                    .take_while(|word| {
+                        !word.starts_with('-') && !matches!(word.as_str(), "(" | "!" | "\\(")
+                    })
+                    .count();
+                let named = &rest[at..at + starts];
+                let mut moved: Vec<String> = named.iter().map(here).collect();
+                if moved.is_empty() {
+                    moved.push(folder.to_string());
+                } else if moved == named {
+                    return None;
+                }
+                moved.extend(rest[at + starts..].iter().cloned());
+                self.guarded_delete("find", &moved).map(after)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`deleted_from`](Self::deleted_from) for a command that calls a
+    /// function of the line: the body of a function runs where it is
+    /// called, not where it is written, so what it deletes is judged
+    /// here (`clean() { rm -rf *; }; cd ~; clean`), and nowhere else
+    /// (`cd ~; clean() { rm -rf *; }; cd /tmp/x; clean`). Only a function
+    /// the line defined before the call, and only what its own commands
+    /// delete, not what the functions it calls do.
+    ///
+    /// `called`: the calls judged so far. The same function in the same
+    /// folder is judged once, and a line with more calls than a person
+    /// writes is not followed further: its deletes are judged as they are
+    /// written, as they were before.
+    fn deleted_by_call(
+        &self,
+        line: &Line<'_>,
+        folder: &str,
+        program: &str,
+        args: &[String],
+        called: &mut Vec<(String, String)>,
+    ) -> Option<String> {
+        /// How many calls of a line are followed.
+        const CALLS: usize = 16;
+        let functions = line.functions;
+        if functions.defined.is_empty() || functions.headers.binary_search(&line.at).is_ok() {
+            return None;
+        }
+        let (name, ..) = command_of(program, args)?;
+        let bodies = functions.defined.get(name)?;
+        if called.len() >= CALLS || called.iter().any(|(n, f)| n == name && f == folder) {
+            return None;
+        }
+        called.push((name.to_string(), folder.to_string()));
+        let segments = &line.read.parsed.segments;
+        bodies
+            .iter()
+            .filter(|body| body.start < line.at)
+            .flat_map(|body| {
+                &segments[body.start.min(segments.len())..body.end.min(segments.len())]
+            })
+            .find_map(|segment| match segment {
+                Segment::Program { program, args } => self.deleted_from(folder, program, args),
+                Segment::Redirect { .. } => None,
+            })
+            .map(|why| format!("{why}, where the line calls {name}"))
     }
 
     /// Why a command that follows `cd folder` on its line writes a
@@ -590,23 +877,21 @@ impl Policy {
                 word.trim_start_matches("./")
             ),
         };
-        // The program that writes: the first word that is one, behind
-        // `sudo`, `env` and the like.
         let words: Vec<&str> = std::iter::once(program)
             .chain(args.iter().map(String::as_str))
             .collect();
-        let writes = |base: &str| {
-            WRITERS.contains(&base)
-                || COPIERS.contains(&base)
-                || INTO_FOLDERS.contains(&base)
-                || matches!(base, "tar" | "gtar" | "bsdtar" | "unzip")
-        };
-        let base_of = |word: &str| {
-            let word = word.trim_start_matches(['(', '\\']);
-            word.rsplit('/').next().unwrap_or(word).to_string()
-        };
-        let at = words.iter().position(|word| writes(&base_of(word)))?;
-        let base = base_of(words[at]);
+        // The file an option of its own names, and what `curl -O`, `wget`
+        // and `git clone` put where the command stands. Each word that
+        // names such a program is tried: the name of another may stand
+        // among the words of the one that runs (`sudo -u git curl -O …`,
+        // `curl -o config https://…/install`).
+        if let Some(why) = fetchers_among(&words).find_map(|(at, base)| {
+            self.output_write(base, &args[at.min(args.len())..], Some(folder))
+        }) {
+            return Some(why);
+        }
+        let (at, base) = writer_among(&words)?;
+        let base = base.to_string();
         let mut moved: Vec<String> = words[at + 1..]
             .iter()
             .map(|word| match word.split_once('=') {
@@ -668,13 +953,116 @@ impl Policy {
     /// SSH private key, a `.env` file outside the workspace; see `reads`)
     /// is dangerous: a human answers every time. Oscar's own keys are out
     /// of reach for tools, like the rest of its home: refused.
+    ///
+    /// A command longer than [`MAX_COMMAND_BYTES`] is not read at all: it
+    /// is dangerous as it stands, and a person decides.
     pub fn evaluate_from(&self, command: &str, workdir: Option<&str>) -> Verdict {
+        if command.len() > MAX_COMMAND_BYTES {
+            if let Some(word) = reads::oscars_own_spelled(&self.guard, command) {
+                return Verdict::new(Tier::Deny, not_read_and_oscars_own(&word));
+            }
+            return Verdict::new(
+                Tier::Confirm,
+                format!(
+                    "the command is {} bytes long, more than the {MAX_COMMAND_BYTES} this \
+                     policy reads: too long to judge, so a person decides",
+                    command.len()
+                ),
+            );
+        }
         budget(Some(command.len()));
         WHOLE.with(|whole| *whole.borrow_mut() = command.to_string());
-        let verdict = self.judge(command, workdir, Reading::FULL);
+        let mut verdict = self.judge(command, workdir, Reading::FULL);
+        // Judging took more work than a command may (see `work_for`):
+        // what was found is not all there is to find, so a person
+        // decides. A refusal found on the way stands, and so does one
+        // the words of the command spell out as they stand.
+        if out_of_work() && verdict.tier != Tier::Deny {
+            verdict = match reads::oscars_own_named(&self.guard, command, workdir) {
+                // Never Oscar's own keys, read to the end or not.
+                Some(read) => Verdict::new(
+                    Tier::Deny,
+                    format!(
+                        "{}: Oscar's own data is out of reach for tools, in every approval mode",
+                        read.reason
+                    ),
+                ),
+                None => self
+                    .refused_as_written(command)
+                    .unwrap_or_else(|| Verdict::new(Tier::Confirm, TOO_MUCH)),
+            };
+        }
+        // Not read to its end, for whichever reason (more work than a
+        // command may take, nested too deep, more folders or variables
+        // than are followed): a word that may name Oscar's own keys,
+        // however it is written, is refused all the same.
+        let unread = out_of_work()
+            || [
+                TOO_DEEP,
+                TOO_MUCH,
+                reads::TOO_MANY_FOLDERS,
+                reads::TOO_MANY_VARIABLES,
+            ]
+            .iter()
+            .any(|why| verdict.reason.contains(why));
+        if unread
+            && verdict.tier != Tier::Deny
+            && let Some(word) = reads::oscars_own_spelled(&self.guard, command)
+        {
+            verdict = Verdict::new(Tier::Deny, not_read_and_oscars_own(&word));
+        }
         WHOLE.with(|whole| whole.borrow_mut().clear());
         budget(None);
+        // What the command writes or deletes it writes or deletes in the
+        // folder it starts in: judged once more as the line it amounts
+        // to, `cd workdir && command`, and refused where that is (`tee
+        // config` started in `~/.kube`, `rm -rf *` started in `~`).
+        let started = workdir
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty() && *dir != ".");
+        if verdict.tier < Tier::Deny
+            && let Some(dir) = started
+        {
+            let line = format!("cd {} && {command}", shell_word(dir));
+            if line.len() <= MAX_COMMAND_BYTES {
+                budget(Some(line.len()));
+                WHOLE.with(|whole| *whole.borrow_mut() = line.clone());
+                let there = self.judge(&line, None, Reading::FULL);
+                WHOLE.with(|whole| whole.borrow_mut().clear());
+                budget(None);
+                if there.tier == Tier::Deny {
+                    return there;
+                }
+            }
+        }
         verdict
+    }
+
+    /// The refusal the words of `command` spell out as they stand, for a
+    /// command that took more work to judge than a command may (see
+    /// `work_for`): `rm -rf /` and a write into `~/.ssh` are refused in
+    /// front of a megabyte of substitutions that never close as they are
+    /// alone. The command is read once more for its words only (what it
+    /// substitutes is not followed, which is what took the work: one
+    /// pass, with the steps one pass takes), and each of its commands is
+    /// then judged as it is written, from the first on, with an eighth
+    /// of the work a command may take: a refusal found that way stands,
+    /// and nothing else that is found does. Where the line stands is not
+    /// followed for this (see [`as_written`]): the folders of a thousand
+    /// `cd`s would take the work before the first command is judged.
+    fn refused_as_written(&self, command: &str) -> Option<Verdict> {
+        budget(Some(command.len()));
+        let one_pass = 100_000 + (TURN_STEPS as u64 + 1) * command.len() as u64;
+        WORK_LIMIT.with(|limit| limit.set(one_pass));
+        AS_WRITTEN.with(|only| only.set(true));
+        let read = read_text(command, Shell::Bash, Way::Exact, false, 0, true);
+        WORK.with(|work| work.set(0));
+        WORK_LIMIT.with(|limit| limit.set(work_for(command.len()) / 8));
+        let verdict = Reading::FULL
+            .deeper()
+            .map(|how| self.evaluate_read(command, &read, how));
+        AS_WRITTEN.with(|only| only.set(false));
+        verdict.filter(|verdict| verdict.tier == Tier::Deny)
     }
 
     /// [`evaluate_from`](Self::evaluate_from), read as `how` says (see
@@ -728,6 +1116,14 @@ impl Policy {
 
     /// [`judge`](Self::judge), for a text not judged before.
     fn judge_text(&self, command: &str, workdir: Option<&str>, how: Reading) -> Verdict {
+        // The work for the command is used up (see `work_for`): no text
+        // in it is judged any more. (Never the command itself, which is
+        // the first to be judged: what it reads is still looked for
+        // below.)
+        if out_of_work() {
+            return Verdict::new(Tier::Confirm, TOO_MUCH);
+        }
+        work(TEXT_STEPS);
         spend(command.len());
         let Some(how) = how.deeper().filter(|_| !overspent()) else {
             return Verdict::new(Tier::Confirm, TOO_DEEP);
@@ -886,6 +1282,15 @@ impl Policy {
             if body.trim().is_empty() || body.len() >= command.len() {
                 continue;
             }
+            // More was read for the command than may be: what is left is
+            // not read, each of them would be told so, and the line is
+            // dangerous as it stands.
+            if overspent() || out_of_work() {
+                session = false;
+                worst = worst.max(Tier::Confirm);
+                reasons.push(format!("inside a substitution: {TOO_DEEP}"));
+                break;
+            }
             let inner = self.judge(body, None, captured);
             if inner.tier >= Tier::Confirm {
                 session = false;
@@ -944,36 +1349,62 @@ impl Policy {
         // <<EOF | sh`), so they are judged as the commands they read as.
         // The functions the line defines.
         let functions = Functions::of(command, &parsed.segments);
+        // What the program a here-document feeds is, found once for each
+        // program: a command may have many of them (`cmd <<A <<B …`).
+        struct Fed<'a> {
+            /// An interpreter among its words (`python3 <<EOF`).
+            interpreter: Option<&'a str>,
+            /// A database client among them (`psql <<EOF`).
+            client: bool,
+            /// It runs its input as commands, or as code.
+            shell: bool,
+            code: bool,
+        }
+        let mut feeds: std::collections::HashMap<usize, Fed<'_>> = std::collections::HashMap::new();
         for heredoc in &read.heredocs {
             session = false;
             if heredoc.text {
                 continue;
             }
             let fed = heredoc.program.and_then(|at| match &parsed.segments[at] {
-                Segment::Program { program, args } => Some((program, args)),
+                Segment::Program { program, args } => Some((at, program, args)),
                 Segment::Redirect { .. } => None,
             });
-            // Code for an interpreter (`python3 <<EOF`).
-            let interpreter = fed.and_then(|(program, args)| {
-                std::iter::once(program)
-                    .chain(args)
-                    .map(|word| word.rsplit('/').next().unwrap_or(word))
-                    .find(|base| interpreter_options(base).is_some())
+            let known = fed.map(|(at, program, args)| {
+                &*feeds.entry(at).or_insert_with(|| {
+                    let bases = || {
+                        std::iter::once(program)
+                            .chain(args)
+                            .map(|word| word.rsplit('/').next().unwrap_or(word))
+                    };
+                    let client =
+                        bases().any(|base| SQL_CLIENTS.iter().any(|(client, ..)| *client == base));
+                    let (plain, _) = here_strings(args);
+                    let plain = plain.as_deref().unwrap_or(args);
+                    let function = command_of(program, plain)
+                        .and_then(|(name, ..)| functions.called(name, at, false));
+                    Fed {
+                        interpreter: bases().find(|base| interpreter_options(base).is_some()),
+                        client,
+                        shell: runs_its_input(program, plain, 0)
+                            || function.is_some_and(|f| f.feeds),
+                        code: reads_input(program, plain, true, 0)
+                            || function.is_some_and(|f| f.code)
+                            || client,
+                    }
+                })
             });
-            if let Some(base) = interpreter
+            // Code for an interpreter (`python3 <<EOF`).
+            if let Some(base) = known.and_then(|known| known.interpreter)
                 && let Some(why) = self.code_danger(&heredoc.body)
             {
                 worst = worst.max(Tier::Confirm);
                 reasons.push(format!("{base} is given code that {why}"));
             }
             // SQL for a database client (`psql <<EOF`).
-            let client = fed.is_some_and(|(program, args)| {
-                std::iter::once(program)
-                    .chain(args)
-                    .map(|word| word.rsplit('/').next().unwrap_or(word))
-                    .any(|base| SQL_CLIENTS.iter().any(|(client, ..)| *client == base))
-            });
-            if client && let Some(why) = destructive_sql(&heredoc.body) {
+            if known.is_some_and(|known| known.client)
+                && let Some(why) = destructive_sql(&heredoc.body)
+            {
                 worst = worst.max(Tier::Confirm);
                 reasons.push(why.to_string());
             }
@@ -983,17 +1414,9 @@ impl Policy {
             // the command line (`sh <<EOF` with `$cmd` in it, `ssh host
             // <<EOF` with `$(cat script)`), like `sh -c "$cmd"`.
             if !heredoc.literal
-                && let (Some(at), Some((program, args))) = (heredoc.program, fed)
+                && let (Some((_, program, _)), Some(known)) = (fed, known)
             {
-                let (plain, _) = here_strings(args);
-                let plain = plain.as_deref().unwrap_or(args);
-                let function = command_of(program, plain)
-                    .and_then(|(name, ..)| functions.called(name, at, false));
-                let shell = runs_its_input(program, plain, 0) || function.is_some_and(|f| f.feeds);
-                let code = reads_input(program, plain, true, 0)
-                    || function.is_some_and(|f| f.code)
-                    || client;
-                let unseen = match (shell, code) {
+                let unseen = match (known.shell, known.code) {
                     (true, _) => unseen_command(&heredoc.body, false),
                     (false, true) => expanded_line(&heredoc.body).map(str::to_string),
                     (false, false) => None,
@@ -1011,81 +1434,331 @@ impl Policy {
         }
 
         // What the line itself assigned to a variable, written out.
-        let mut assigned: Vec<(String, String)> = Vec::new();
+        let mut assigned: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        // And what it set to a path under a home variable, which the
+        // shell computes (`f=$HOME/.ssh/authorized_keys`): for what the
+        // line writes through the variable.
+        let mut held: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         // The variables among them whose value is certain where the line
         // uses them, once that is asked for.
         let mut certain: Option<Certain> = None;
         // The line says how the shell splits what it expands into words.
         let splits = command.contains("IFS");
         // The folder the line has moved to with `cd`, where that is
-        // written out: what it writes after that, it writes there.
+        // written out: what it writes after that, it writes there. As
+        // the last `cd` in front of a command says it; used only where
+        // the line stands in more folders than are followed (below).
         let mut folder: Option<String> = None;
         // The line has set what `$1` and `"$@"` hold (`set -- …`).
         let mut reset = false;
+        // Where the line stands for what it deletes there (`cd ~ && rm
+        // -rf *`): `folder` as the shell that runs each command has it
+        // (see [`Standing`]). A `cd` in a function of the line moves the
+        // line whenever that is called: nothing is known of such a line.
+        // Followed only in a line that moves at all, which most do not.
+        // (`popd` alone leads nowhere that is written.)
+        let moves = parsed.segments.iter().any(|segment| match segment {
+            Segment::Program { program, args } => std::iter::once(program)
+                .chain(args)
+                .any(|word| matches!(word.trim_start_matches('('), "cd" | "pushd")),
+            Segment::Redirect { .. } => false,
+        });
+        let mut stands =
+            (moves && !functions.moves(&parsed.segments)).then(|| Standing::new(read, &functions));
+        // Where the line may stand at each of its commands, for what it
+        // writes there (`cd ~/.kube && echo … > config`): followed as the
+        // shell runs the line (see `reads::Scan::folders`), so a `cd` in
+        // a shell of its own that has ended, or one a later `cd &&` has
+        // left, counts no more, and one that may have failed leaves both
+        // folders. Each segment of the line with the folders it writes
+        // in.
+        //
+        // The text of an `eval` moves the line as well (`eval 'cd
+        // ~/.ssh'; touch x`).
+        let evaluated = || {
+            parsed.segments.iter().any(|segment| match segment {
+                Segment::Program { program, args } => {
+                    let mut words = std::iter::once(program).chain(args);
+                    words
+                        .clone()
+                        .any(|word| word.trim_start_matches(['(', '{', '\\']) == "eval")
+                        && words.any(|word| {
+                            let said = reads::spelled(word, &[]);
+                            said.contains("cd") || said.contains("pushd") || word.contains("$'")
+                        })
+                }
+                Segment::Redirect { .. } => false,
+            })
+        };
+        // A program whose name the shell works out may be `cd`, and a
+        // variable whose name it works out `CDPATH` (`{cd,} ~/.ssh`,
+        // `export CD$x=…`): the line is followed.
+        let odd = || {
+            parsed.segments.iter().any(|segment| match segment {
+                Segment::Program { program, args } => {
+                    odd_program(program, args)
+                        || std::iter::once(program).chain(args).any(|word| {
+                            word.split_once('=')
+                                .is_some_and(|(name, _)| name.contains(['$', '`', '{', '*', '?']))
+                        })
+                }
+                Segment::Redirect { .. } => false,
+            })
+        };
+        let follows = moves || may_move(command, &parsed.segments) || evaluated() || odd();
+        let stood: Option<std::collections::HashMap<usize, FolderNames>> = follows
+            .then(|| {
+                let placing = placing(read.clone(), command);
+                let stood = reads::stood(&self.guard, command, &placing)?;
+                let mut by_segment = std::collections::HashMap::new();
+                for (index, placed) in placing.commands.iter().enumerate() {
+                    by_segment.insert(placed.segment, stood.commands[index][0].clone());
+                }
+                for (segment, owner, bare) in &placing.owners {
+                    let folders = match stood.commands.get(*owner) {
+                        Some(places) => places[1 + usize::from(*bare)].clone(),
+                        None => stood.last.clone(),
+                    };
+                    by_segment.insert(*segment, folders);
+                }
+                Some(by_segment)
+            })
+            .flatten();
+        // Each write is judged in each of those folders, which costs the
+        // one times the other: a line with more of that than is followed
+        // ([`WRITES_FOLLOWED`]) is judged by its last `cd`, as before, and
+        // in the folders of credentials and the home folders among
+        // those it may stand in.
+        //
+        // A line that may stand in more folders than are followed at all
+        // is judged by its last `cd` and in the folders of that kind its
+        // `cd`s name as they are written ([`named_folders`]): the ones in
+        // front of the write, or all of them where the line runs
+        // something later than it is written (a loop, a function, a
+        // trap).
+        let is_hot = |folder: &str| {
+            self.credential_folder(folder).is_some()
+                || self.guard.word_home_or_above(folder)
+                || system_path(folder).is_some()
+        };
+        let mut stood = WriteFolders {
+            stood,
+            hot: None,
+            named: Vec::new(),
+            ordered: true,
+        };
+        if follows && stood.stood.is_none() {
+            stood.named = named_folders(&parsed.segments)
+                .into_iter()
+                .filter(|(_, folder)| is_hot(folder))
+                .collect();
+            let later = |word: &str| {
+                word.split(|c: char| c.is_whitespace() || c == ';')
+                    .any(|word| {
+                        let word = word.trim_start_matches(['(', '{']);
+                        matches!(
+                            word,
+                            "for" | "while" | "until" | "select" | "function" | "trap" | "coproc"
+                        ) || word.contains("()")
+                    })
+            };
+            stood.ordered = functions.known.is_empty()
+                && !parsed.segments.iter().any(|segment| match segment {
+                    Segment::Program { program, args } => {
+                        std::iter::once(program).chain(args).any(|word| later(word))
+                    }
+                    Segment::Redirect { .. } => false,
+                });
+        }
+        if let Some(by_segment) = &stood.stood {
+            let mut judged = 0usize;
+            for (at, segment) in parsed.segments.iter().enumerate() {
+                let writes = match segment {
+                    Segment::Redirect { .. } => true,
+                    Segment::Program { program, args } => {
+                        let words: Vec<&str> = std::iter::once(program.as_str())
+                            .chain(args.iter().map(String::as_str))
+                            .collect();
+                        writer_among(&words).is_some()
+                    }
+                };
+                if writes {
+                    judged += by_segment.get(&at).map_or(0, |folders| folders.len());
+                }
+            }
+            if judged > WRITES_FOLLOWED {
+                let mut seen = std::collections::HashSet::new();
+                let mut hot = std::collections::HashSet::new();
+                for folder in by_segment.values().flat_map(|folders| folders.iter()) {
+                    if seen.insert(&**folder) && is_hot(folder) {
+                        hot.insert(folder.clone());
+                    }
+                }
+                stood.hot = Some(hot);
+            }
+        }
+        let stood = stood;
+        // The functions of the line it has called so far, each with where
+        // the line stood (see `deleted_by_call`).
+        let mut called: Vec<(String, String)> = Vec::new();
         for (at, segment) in parsed.segments.iter().enumerate() {
+            // The work for the command is used up (see `work_for`): the
+            // rest is not judged, and `evaluate_from` says so.
+            if out_of_work() {
+                break;
+            }
+            work(COMMAND_STEPS);
             let verdict = match segment {
                 Segment::Redirect { operator, target } => {
-                    if target.trim().is_empty() {
-                        Verdict::new(Tier::Ask, format!("redirect {operator} has no target"))
-                    } else if target.trim() == "/dev/null" || is_fd_dup(target) {
-                        Verdict::new(Tier::Allow, "discarded or duplicated output")
-                    } else if let Some(kind) = self.guard.word_credential(target) {
-                        Verdict::new(
-                            Tier::Deny,
-                            format!("redirect {operator} writes {}, {kind}", target.trim()),
-                        )
-                    } else if let Some((made, kind)) = folder
-                        .as_deref()
-                        .filter(|_| !target.trim().starts_with(['/', '~', '$', '&']))
-                        .map(|folder| format!("{}/{}", folder.trim_end_matches('/'), target.trim()))
-                        .and_then(|made| {
-                            let kind = self.guard.word_credential(&made)?;
+                    // The folders it may be opened in, or the folder the
+                    // last `cd` named where those are not followed; with
+                    // none of them, the target as it is written.
+                    let folders: Vec<Option<&str>> = stood
+                        .at(at, folder.as_deref())
+                        .into_iter()
+                        .map(Some)
+                        .collect();
+                    // Each is held against the folders of credentials
+                    // as long as it is (`cd d1; cd d2; …` makes a path of
+                    // thousands of names where the line is not followed).
+                    work(
+                        folders
+                            .iter()
+                            .flatten()
+                            .map(|folder| folder.len())
+                            .sum::<usize>()
+                            / 2,
+                    );
+                    let folders = match folders.is_empty() {
+                        true => vec![None],
+                        false => folders,
+                    };
+                    let redirect = |target: &str, folder: Option<&str>| {
+                        if target.trim().is_empty() {
+                            Verdict::new(Tier::Ask, format!("redirect {operator} has no target"))
+                        } else if target.trim() == "/dev/null" || is_fd_dup(target) {
+                            Verdict::new(Tier::Allow, "discarded or duplicated output")
+                        } else if let Some(kind) = self.guard.word_credential(target) {
+                            Verdict::new(
+                                Tier::Deny,
+                                format!("redirect {operator} writes {}, {kind}", target.trim()),
+                            )
+                        } else if let Some((made, kind)) = folder
+                            .filter(|_| !target.trim().starts_with(['/', '~', '$', '&']))
+                            .map(|folder| {
+                                format!("{}/{}", folder.trim_end_matches('/'), target.trim())
+                            })
+                            .and_then(|made| {
+                                let kind = self.guard.word_credential(&made)?;
+                                Some((made, kind))
+                            })
+                        {
+                            Verdict::new(
+                                Tier::Deny,
+                                format!("redirect {operator} writes {made}, {kind}"),
+                            )
+                        } else if let Some((folder, kind)) = folder
+                            .filter(|_| {
+                                let target = target.trim();
+                                !target.starts_with(['/', '~', '&'])
+                                    && !target.starts_with("$HOME")
+                                    && !target.starts_with("${HOME}")
+                                    && target.contains(['$', '`'])
+                            })
+                            .and_then(|folder| Some((folder, self.credential_folder(folder)?)))
+                        {
+                            Verdict::new(
+                                Tier::Deny,
+                                format!(
+                                    "redirect {operator} writes {} in {folder}, a folder of {kind}: \
+                                 which file is not in the command",
+                                    shown(target.trim())
+                                ),
+                            )
+                        } else if let Some(system) = system_path(target) {
+                            Verdict::new(
+                                Tier::Deny,
+                                format!("redirect {operator} writes to protected path {system}"),
+                            )
+                        } else if target.starts_with(".git/") || target.contains("/.git/") {
+                            Verdict::new(
+                                Tier::Ask,
+                                format!(
+                                    "redirect {operator} writes into .git/ (hooks are executable)"
+                                ),
+                            )
+                        } else if is_outside_or_absolute(target) {
+                            Verdict::new(
+                                Tier::Ask,
+                                format!(
+                                    "redirect {operator} writes to an absolute or outside path"
+                                ),
+                            )
+                        } else {
+                            // Writing a file is a mutation even inside the
+                            // workspace; `write_file` asks for the same thing.
+                            Verdict::new(Tier::Ask, "redirect writes a file")
+                        }
+                    };
+                    // `> "${HOME:-/root}/.bashrc"`: also the file it is
+                    // with the word, and with the variable (see
+                    // `paths::respelled`). The strictest counts.
+                    let mut verdict = redirect(target, folders[0]);
+                    let mut spellings = paths::respelled(target.trim());
+                    // `f=~/.ssh/authorized_keys; echo k >> "$f"`: also the
+                    // file it is with what the line assigned in place of
+                    // the variable.
+                    if let Some(words) = with_assigned(target.trim(), &[], &assigned) {
+                        spellings.extend(words);
+                    }
+                    for folder in &folders {
+                        for spelling in std::iter::once(target.as_str())
+                            .chain(spellings.iter().map(String::as_str))
+                        {
+                            let other = redirect(spelling, *folder);
+                            if other.tier > verdict.tier {
+                                verdict = other;
+                            }
+                        }
+                    }
+                    // `> ~/.netr?`: a glob that may match a credential
+                    // file is put in its place by the shell.
+                    if verdict.tier < Tier::Deny
+                        && paths::has_glob(target)
+                        && let Some((made, kind)) = folders.iter().find_map(|folder| {
+                            let target = target.trim();
+                            let made = match folder {
+                                Some(folder) if !target.starts_with(['/', '~', '$', '&']) => {
+                                    format!("{}/{target}", folder.trim_end_matches('/'))
+                                }
+                                _ => target.to_string(),
+                            };
+                            let kind = self.guard.word_credential_matched(&made)?;
                             Some((made, kind))
                         })
                     {
-                        Verdict::new(
+                        verdict = Verdict::new(
                             Tier::Deny,
                             format!("redirect {operator} writes {made}, {kind}"),
-                        )
-                    } else if let Some((folder, kind)) = folder
-                        .as_deref()
-                        .filter(|_| {
-                            let target = target.trim();
-                            !target.starts_with(['/', '~', '&'])
-                                && !target.starts_with("$HOME")
-                                && !target.starts_with("${HOME}")
-                                && target.contains(['$', '`'])
-                        })
-                        .and_then(|folder| Some((folder, self.credential_folder(folder)?)))
-                    {
-                        Verdict::new(
-                            Tier::Deny,
-                            format!(
-                                "redirect {operator} writes {} in {folder}, a folder of {kind}: \
-                                 which file is not in the command",
-                                shown(target.trim())
-                            ),
-                        )
-                    } else if let Some(system) = system_path(target) {
-                        Verdict::new(
-                            Tier::Deny,
-                            format!("redirect {operator} writes to protected path {system}"),
-                        )
-                    } else if target.starts_with(".git/") || target.contains("/.git/") {
-                        Verdict::new(
-                            Tier::Ask,
-                            format!("redirect {operator} writes into .git/ (hooks are executable)"),
-                        )
-                    } else if is_outside_or_absolute(target) {
-                        Verdict::new(
-                            Tier::Ask,
-                            format!("redirect {operator} writes to an absolute or outside path"),
-                        )
-                    } else {
-                        // Writing a file is a mutation even inside the
-                        // workspace; `write_file` asks for the same thing.
-                        Verdict::new(Tier::Ask, "redirect writes a file")
+                        );
                     }
+                    // `f=~/.ssh/authorized_keys; echo k >> "$f"`: also
+                    // the file the line set the variable to. Only a
+                    // refusal counts: the redirect is a write as it is.
+                    if verdict.tier < Tier::Deny
+                        && target.contains('$')
+                        && let Some(words) =
+                            with_held("", std::slice::from_ref(target), &assigned, &held)
+                        && let Some(value) = words.get(1)
+                        && let Some(refused) = folders
+                            .iter()
+                            .map(|folder| redirect(value, *folder))
+                            .find(|other| other.tier == Tier::Deny)
+                    {
+                        verdict = refused;
+                    }
+                    verdict
                 }
                 Segment::Program { program, args } => {
                     // Whatever the reading of the words below makes of it:
@@ -1106,6 +1779,9 @@ impl Policy {
                         splits,
                         reset,
                     };
+                    let closed = stands
+                        .as_mut()
+                        .map_or(0, |stands| stands.enter(at, program, args));
                     let mut verdict = self.simple_command(&line, program, args, true, how);
                     // `a=rm; $a -rf x`: also read with what the line
                     // assigned in place of the variable. Never for a
@@ -1122,25 +1798,78 @@ impl Policy {
                             .for_a_session(false);
                         let certain =
                             certain.get_or_insert_with(|| certain_variables(command, read));
-                        let known = |name: &str| {
-                            certain.holds(name, at)
-                                && assigned.iter().any(|(known, _)| known == name)
-                        };
+                        let known =
+                            |name: &str| certain.holds(name, at) && assigned.contains_key(name);
                         verdict = match uses_only(program, args, known) {
                             true => with_values,
                             false => stricter(verdict, with_values),
                         };
                     }
+                    // `rm -rf "${HOME:-/root}"`: a word that names a
+                    // variable with a word to use in its place is also
+                    // read with that word, and with the variable alone
+                    // (see `paths::respelled`): which of them the shell
+                    // takes is decided when the command runs. Never
+                    // milder than the words as written.
+                    if verdict.tier < Tier::Deny {
+                        for words in respelled_words(program, args) {
+                            let Some((program_now, args_now)) = words.split_first() else {
+                                continue;
+                            };
+                            let other = self
+                                .simple_command(&line, program_now, args_now, false, how)
+                                .for_a_session(false);
+                            verdict = stricter(verdict, other);
+                        }
+                    }
+                    // `f=$HOME/.ssh/authorized_keys; cp new "$f"`: what
+                    // the line set to a path under a home variable
+                    // stands in for the variable too. Only a refusal
+                    // counts.
+                    if verdict.tier < Tier::Deny
+                        && !held.is_empty()
+                        && let Some(words) = with_held(program, args, &assigned, &held)
+                        && let Some((program_now, args_now)) = words.split_first()
+                    {
+                        let other = self.simple_command(&line, program_now, args_now, false, how);
+                        if other.tier == Tier::Deny {
+                            verdict = other;
+                        }
+                    }
                     // `l\s`: a name written with an escape inside was not
                     // a program this policy knew, and is still asked about.
-                    if read.escaped.contains(&at) && verdict.tier < Tier::Ask {
+                    if noted(&read.escaped, &at) && verdict.tier < Tier::Ask {
                         verdict =
                             Verdict::new(Tier::Ask, "the program name is written with an escape");
                     }
-                    // After `cd folder`: a name it writes is a name there.
+                    // After `cd folder`: a name it writes is a name there,
+                    // in each folder the line may stand in.
+                    if verdict.tier < Tier::Deny {
+                        let here = stood.at(at, folder.as_deref());
+                        // Held against the folders of credentials as
+                        // long as each is, where the command writes at
+                        // all.
+                        let words: Vec<&str> = std::iter::once(program.as_str())
+                            .chain(args.iter().map(String::as_str))
+                            .collect();
+                        if writer_among(&words).is_some() || fetchers_among(&words).next().is_some()
+                        {
+                            work(here.iter().map(|folder| folder.len()).sum::<usize>() / 2);
+                        }
+                        if let Some(why) = here
+                            .iter()
+                            .find_map(|folder| self.written_from(folder, program, args))
+                        {
+                            verdict = Verdict::new(Tier::Deny, why);
+                        }
+                    }
+                    // And all there is in that folder is the folder's:
+                    // `cd ~ && rm -rf *` is `rm -rf ~/*`.
                     if verdict.tier < Tier::Deny
-                        && let Some(folder) = folder.as_deref()
-                        && let Some(why) = self.written_from(folder, program, args)
+                        && let Some(folder) = stands.as_ref().and_then(|stands| stands.folder())
+                        && let Some(why) = self.deleted_from(folder, program, args).or_else(|| {
+                            self.deleted_by_call(&line, folder, program, args, &mut called)
+                        })
                     {
                         verdict = Verdict::new(Tier::Deny, why);
                     }
@@ -1159,38 +1888,30 @@ impl Policy {
                             .any(|arg| arg == "--" || !arg.starts_with(['-', '+']));
                     }
                     if let Some((word @ ("cd" | "pushd" | "popd"), rest, _)) = ran {
-                        let to = rest
-                            .iter()
-                            .map(|arg| arg.trim_end_matches(')'))
-                            .find(|arg| !arg.starts_with('-') || *arg == "-");
-                        // `$HOME` is a folder that is known; any other
-                        // variable is not.
-                        let computed = |to: &str| {
-                            let rest = to
-                                .strip_prefix("${HOME}")
-                                .or_else(|| to.strip_prefix("$HOME"))
-                                .unwrap_or(to);
-                            rest.contains(['$', '`', '*', '?'])
-                        };
-                        folder = match to {
-                            _ if word == "popd" => None,
-                            None if word == "cd" => Some("~".to_string()),
-                            Some(to) if to == "-" || computed(to) => None,
-                            Some(to) if to.starts_with("$HOME") || to.starts_with("${HOME}") => {
-                                Some(to.to_string())
-                            }
-                            Some(to) if to.starts_with(['/', '~']) => Some(to.to_string()),
-                            Some(to) => Some(match folder.as_deref() {
-                                Some(from) => format!("{}/{to}", from.trim_end_matches('/')),
-                                None => to.to_string(),
-                            }),
-                            None => None,
-                        };
+                        folder = folder_after(word, rest, folder.as_deref());
+                        if let Some(stands) = stands.as_mut() {
+                            stands.moved(word, rest);
+                        }
                     }
-                    let set = set_in(program, args, |word| read.literal.contains(&(at, word)));
+                    if let Some(stands) = stands.as_mut() {
+                        stands.leave(closed);
+                    }
+                    let set = set_in(program, args, |word| noted(&read.literal, &(at, word)));
+                    // A value the shell computes from a home variable
+                    // alone is kept as it is written.
+                    let computed = set.iter().any(|(_, value)| value.is_none());
                     for (name, value) in set {
-                        assigned.retain(|(known, _)| *known != name);
+                        assigned.remove(&name);
+                        held.remove(&name);
                         assigned.extend(value.map(|value| (name, value)));
+                    }
+                    if computed {
+                        held.extend(set_in(program, args, |_| true).into_iter().filter_map(
+                            |(name, value)| {
+                                let value = value.filter(|value| under_home_variable(value))?;
+                                (!assigned.contains_key(&name)).then_some((name, value))
+                            },
+                        ));
                     }
                     verdict
                 }
@@ -1251,7 +1972,7 @@ impl Policy {
         } = *line;
         // A `$` or a backtick in this word (the program counted) is one
         // the shell expands when the command runs.
-        let live = |word: usize| !(written && read.literal.contains(&(at, word)));
+        let live = |word: usize| !(written && noted(&read.literal, &(at, word)));
         // Inside a function whose every call is judged where it is made:
         // not once the line has set `$1` and `"$@"` itself.
         let how = Reading {
@@ -1872,6 +2593,11 @@ impl Policy {
 
     /// The words of one simple command, as they are.
     fn classify_words(&self, program: &str, args: &[String], how: Reading) -> Verdict {
+        // The work for the command is used up (see `work_for`).
+        if out_of_work() {
+            return Verdict::new(Tier::Confirm, TOO_MUCH);
+        }
+        work(WORD_STEPS * (1 + args.len()));
         // `env env env …`: a command inside a command, one level each.
         let Some(how) = how.deeper() else {
             return Verdict::new(Tier::Confirm, TOO_DEEP);
@@ -2011,6 +2737,9 @@ impl Policy {
     /// word is a whole command (`tmux new 'rm -rf x'`, `su root -c '…'`).
     /// Such a line asks a human every time.
     fn hidden_danger(&self, words: &[String]) -> Option<String> {
+        // The words without the `)` that close a subshell behind them,
+        // made once, when a word first opens one.
+        let mut closed: Option<Vec<String>> = None;
         for (i, word) in words.iter().enumerate() {
             let base = word.rsplit('/').next().unwrap_or(word);
             if let Some(why) = dangerous(base, &words[i + 1..]) {
@@ -2023,19 +2752,14 @@ impl Policy {
             if inside.is_empty() || inside.len() == word.len() {
                 continue;
             }
-            let rest: Vec<String> = words[i + 1..]
-                .iter()
-                .map(|arg| {
-                    let open = arg.matches('(').count();
-                    let mut arg = arg.as_str();
-                    while arg.ends_with(')') && arg.matches(')').count() > open {
-                        arg = &arg[..arg.len() - 1];
-                    }
-                    arg.to_string()
-                })
-                .collect();
+            let closed = closed.get_or_insert_with(|| {
+                words
+                    .iter()
+                    .map(|arg| arg[..arg.len() - unmatched_closes(arg)].to_string())
+                    .collect()
+            });
             let base = inside.rsplit('/').next().unwrap_or(inside);
-            if let Some(why) = dangerous(base, &rest) {
+            if let Some(why) = dangerous(base, &closed[i + 1..]) {
                 return Some(why.to_string());
             }
         }
@@ -2648,7 +3372,15 @@ impl Policy {
         if self.ask.contains(base) {
             return Verdict::new(Tier::Ask, format!("{base} can modify state"));
         }
-        Verdict::new(Tier::Ask, format!("unrecognised program '{base}'"))
+        // Without what closes a shell around it: a parenthesis (`ls)`),
+        // the backtick of a substitution that opened in front of the
+        // word.
+        let name = &base[..base.len() - unmatched_closes(base)];
+        let name = match name.strip_suffix('`') {
+            Some(open) if !open.contains('`') => open,
+            _ => name,
+        };
+        Verdict::new(Tier::Ask, format!("unrecognised program '{name}'"))
     }
 }
 
@@ -2986,7 +3718,13 @@ fn is_outside_or_absolute(target: &str) -> bool {
 }
 
 fn system_path(target: &str) -> Option<String> {
-    let t = target.trim();
+    // `//etc/x` and `/etc//x` are `/etc/x`.
+    let mut t = String::with_capacity(target.len());
+    for c in target.trim().chars() {
+        if c != '/' || !t.ends_with('/') {
+            t.push(c);
+        }
+    }
     const PROTECTED: [&str; 9] = [
         "/etc", "/usr", "/bin", "/sbin", "/boot", "/lib", "/var", "/dev", "/proc",
     ];
@@ -3057,6 +3795,33 @@ fn ansi_c_quoted(chars: &mut Cursor<'_>, buf: &mut String) -> bool {
     false
 }
 
+/// `text` with each `$'…'` in it as bash reads one (`$'\x2eoscar'` is
+/// `.oscar`), whatever stands around it: for a text that is searched for
+/// a name with no trust in its quotes, not read as a line. One that never
+/// closes is the characters it is.
+pub(crate) fn ansi_c_decoded(text: &str) -> String {
+    let all: Vec<char> = text.chars().collect();
+    let mut chars = Cursor::new(&all);
+    let mut out = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        if c != '$' || chars.peek() != Some(&'\'') {
+            out.push(c);
+            continue;
+        }
+        let from = chars.at;
+        chars.next();
+        let mut word = String::new();
+        match ansi_c_quoted(&mut chars, &mut word) {
+            true => out.push_str(&word),
+            false => {
+                chars.rewind(from);
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 /// Which shell reads a line. They differ in one quote: bash decodes
 /// `$'…'`, and `sh` (dash, where commands sent to a container or another
 /// machine often run) has no such thing: there the `$` is a character and
@@ -3108,10 +3873,12 @@ struct Cursor<'a> {
     /// text whose output is used as a command, and for one where `cat`
     /// may be something else.
     texts: bool,
-    /// Up to where the text was searched for `((` and `$[`, and whether
-    /// one stands on the line that place is in (see
-    /// [`arithmetic_before`](Self::arithmetic_before)).
-    opener: (usize, bool),
+    /// Where `((` and `$[` stand in the text (the second character of
+    /// each), and where its lines end, once that was asked for (see
+    /// [`arithmetic_before`](Self::arithmetic_before)). Every reader of
+    /// the same text shares what was found, the ones that read ahead in
+    /// it included.
+    openers: std::rc::Rc<std::cell::OnceCell<(Vec<usize>, Vec<usize>)>>,
 }
 
 /// How many openings that never close are followed to the end of the text.
@@ -3140,33 +3907,37 @@ impl<'a> Cursor<'a> {
             doubts: 0,
             depth: 0,
             texts: false,
-            opener: (0, false),
+            openers: std::rc::Rc::default(),
         }
     }
 
     /// Whether `((` or `$[` stands in front of `at` on its line: a `<<`
-    /// there may be a shift, whatever this reader took it for. Asked for
-    /// places further and further on, the text is searched once.
+    /// there may be a shift, whatever this reader took it for. The text
+    /// is searched once, wherever in it this is asked, and in whatever
+    /// order.
     fn arithmetic_before(&mut self, at: usize) -> bool {
         let at = at.min(self.all.len());
-        let (mut upto, mut found) = self.opener;
-        if upto > at {
-            // The reader went back: from where the line starts.
-            upto = self.all[..at]
-                .iter()
-                .rposition(|c| *c == '\n')
-                .map_or(0, |line| line + 1);
-            found = false;
-        }
-        for i in upto..at {
-            match (i.checked_sub(1).map(|prev| self.all[prev]), self.all[i]) {
-                (_, '\n') => found = false,
-                (Some('('), '(') | (Some('$'), '[') => found = true,
-                _ => {}
+        let all = self.all;
+        let (openers, line_ends) = self.openers.get_or_init(|| {
+            let mut openers = Vec::new();
+            let mut line_ends = Vec::new();
+            for (i, c) in all.iter().enumerate() {
+                match (i.checked_sub(1).map(|prev| all[prev]), c) {
+                    (_, '\n') => line_ends.push(i),
+                    (Some('('), '(') | (Some('$'), '[') => openers.push(i),
+                    _ => {}
+                }
             }
-        }
-        self.opener = (at, found);
-        found
+            (openers, line_ends)
+        });
+        // The last of them in front of `at`, and whether a line ends
+        // between it and `at`.
+        let Some(opener) = openers[..openers.partition_point(|i| *i < at)].last() else {
+            return false;
+        };
+        line_ends[..line_ends.partition_point(|i| *i < at)]
+            .last()
+            .is_none_or(|line_end| line_end < opener)
     }
 
     fn peek(&self) -> Option<&char> {
@@ -3197,15 +3968,17 @@ impl<'a> Cursor<'a> {
     /// The text from `from` up to `to`.
     fn text(&self, from: usize, to: usize) -> String {
         let to = to.min(self.all.len());
+        work(1 + (to - from.min(to)) / PER_STEP);
         self.all[from.min(to)..to].iter().collect()
     }
 
     /// [`matching`] in this text, as long as there is doubt to spare.
     fn matching(&mut self, from: usize, open: char, close: char) -> Option<usize> {
-        if self.doubts >= DOUBTS {
+        if self.doubts >= DOUBTS || out_of_work() {
             return None;
         }
         let found = matching(self.all, from, open, close);
+        work(1 + found.unwrap_or(self.all.len()).saturating_sub(from) / PER_STEP);
         self.doubts += usize::from(found.is_none());
         found
     }
@@ -3216,6 +3989,8 @@ impl<'a> Cursor<'a> {
     fn rewind(&mut self, to: usize) {
         if self.doubts < DOUBTS {
             self.doubts += 1;
+            // What is read once more.
+            work(self.at.saturating_sub(to) / PER_STEP);
             self.at = to;
         }
     }
@@ -3289,7 +4064,7 @@ fn case_ends(chars: &Cursor<'_>, start: usize, end: usize) -> Vec<String> {
             && at.checked_sub(1).is_none_or(|prev| !letter(&body[prev]))
             && body.get(at + 4).is_none_or(|next| !letter(next))
     });
-    if !named {
+    if !named || out_of_work() {
         return Vec::new();
     }
     let mut ends: Vec<usize> = all
@@ -3310,6 +4085,7 @@ fn case_ends(chars: &Cursor<'_>, start: usize, end: usize) -> Vec<String> {
     if line > last + 1 {
         ends.push(line);
     }
+    work(line.saturating_sub(end) / PER_STEP);
     ends.into_iter().map(|to| chars.text(start, to)).collect()
 }
 
@@ -3366,6 +4142,20 @@ struct Heredoc {
     message: bool,
     /// Where its lines stand in the command, in characters.
     at: std::ops::Range<usize>,
+}
+
+/// What stands between a command and the one in front of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// Nothing that ties them: the start of the text, `;`, a new line,
+    /// the `&` that puts a list in the background.
+    Start,
+    /// `&&`.
+    And,
+    /// `||`.
+    Or,
+    /// `|`, `|&`.
+    Pipe,
 }
 
 /// A command line as a shell reads it.
@@ -3431,9 +4221,749 @@ struct Read {
     /// the line to decide when it runs (`test -f x && a=1`, `a=1 | cat`,
     /// `a=1 &`).
     joined: Vec<usize>,
+    /// The parentheses that stand outside quotes in the words of the
+    /// program segments, in the order they are written (see [`Parens`]):
+    /// those are the shell's own, where `echo ")"` and `grep '(a|b'` have
+    /// characters.
+    parens: Vec<Parens>,
+    /// The runs of program segments that a shell of their own runs,
+    /// start to end: a command that feeds a pipe (`a | …`, with the
+    /// compound command it ends when it ends one), and the commands a
+    /// `&` puts in the background (`a && b &`). Where such a run moves
+    /// to is over when it ends.
+    apart: Vec<std::ops::Range<usize>>,
+    /// The program segments that stand right behind a `|`: the command
+    /// that starts there, simple or compound, runs in a shell of its own.
+    piped: Vec<usize>,
+    /// The segments the lines of each here-document make, the ones in the
+    /// lines of another included: whatever runs them is not the shell
+    /// that runs the line.
+    documents: Vec<std::ops::Range<usize>>,
+    /// The segments that are lines of a here-document of
+    /// [`heredocs`](Self::heredocs), as runs that do not meet, in order
+    /// (see [`settle`](Self::settle)).
+    lines: Vec<std::ops::Range<usize>>,
+    /// The program segments that stand right behind a `&&`, with nothing
+    /// but that between them and the command before: such a command runs
+    /// only when the one before it did what it was asked (`cd a && make`).
+    after_and: Vec<usize>,
+    /// The program segments that stand right behind a `||`: such a
+    /// command is passed over when the one before it did what it was
+    /// asked, and what follows it runs all the same (`a || cd x && b`).
+    after_or: Vec<usize>,
+    /// The redirect segments that stand behind `&>` or `&>>`: each is
+    /// the redirect of the command in front of it, whose words the `&`
+    /// ended (`make &> log`). Every other redirect segment stands in
+    /// front of the command it belongs to.
+    behind: Vec<usize>,
+    /// The redirect segments of commands that are a redirect and no
+    /// program (`> file`, which empties the file), each with whether the
+    /// command stands right behind a `&&`.
+    bare: Vec<(usize, bool)>,
+}
+
+/// The parentheses outside quotes in one word of a program segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Parens {
+    segment: usize,
+    /// Which word, the program counted; `usize::MAX` for the target of a
+    /// redirect, which is no word of the command.
+    word: usize,
+    opens: u32,
+    closes: u32,
+}
+
+impl Parens {
+    /// How many parentheses the word opens and how many it closes, beyond
+    /// those it closes or opens itself (`$(date)` none, `(cd` one, `x)`
+    /// one).
+    fn net(&self) -> (usize, usize) {
+        (
+            self.opens.saturating_sub(self.closes) as usize,
+            self.closes.saturating_sub(self.opens) as usize,
+        )
+    }
+}
+
+/// A compound command of the shell, as far as where a line stands goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Compound {
+    /// `{ …; }`.
+    Group,
+    /// `if`, `while`, `until`, `for`, `select`: what is in it may or may
+    /// not run.
+    Branch,
+    /// `case`: the same, and the `)` after each pattern closes nothing.
+    Case,
+}
+
+/// What one of the shell's own words at the start of a simple command
+/// does to the compound commands around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Open(Compound),
+    /// `else`, `elif`: another branch of the same `if`.
+    Other,
+    /// The pattern of a `case` arm (`a)`, `(a)`): its parentheses are no
+    /// shell's, and another arm begins.
+    Arm,
+    Close(Compound),
+}
+
+/// Whether `word` may be the name in the header of a function, as far as
+/// telling a header from a command goes.
+fn function_name(word: &str) -> bool {
+    !word.is_empty() && !word.contains(['$', '`', '=', '(', ')', '{', '}', '"', '\''])
+}
+
+/// The [`Step`]s of a simple command, each with the word that makes it:
+/// the shell's own words in front of what the command runs (`{`, `if`,
+/// `then`, `!`, `(`, the header of a function), also one behind the other
+/// (`{ if x`, `then if y`, `( while z`), and the word that ends a compound
+/// command where a command starts (`fi`, `done`, `esac`, `}`, with the `)`
+/// of a subshell behind it or without: `esac)`).
+///
+/// `parens`: the parentheses outside quotes in these words. `in_case`: the
+/// command stands where a pattern of a `case` may (`b) cmd`, `done) cmd`).
+fn compound_steps(
+    program: &str,
+    args: &[String],
+    parens: &[Parens],
+    in_case: bool,
+) -> Vec<(usize, Step)> {
+    compound_walk(program, args, parens, in_case).0
+}
+
+/// [`compound_steps`], and the word the command starts at behind the
+/// shell's own words: the one a program's name stands at (`cd` in `{ cd
+/// x`, in `a) cd x`, in `f() { cd x`), or the shell's word that is all
+/// there is (`for`, `fi`, `}`). The number of words where there is none
+/// (`then`, `{`).
+fn compound_walk(
+    program: &str,
+    args: &[String],
+    parens: &[Parens],
+    in_case: bool,
+) -> (Vec<(usize, Step)>, usize) {
+    let word = |at: usize| match at {
+        0 => Some(program),
+        _ => args.get(at - 1).map(String::as_str),
+    };
+    // A `)` at the end of a word is the shell's when it stands outside
+    // quotes. The parentheses of a word are looked up: they come in the
+    // order of the words.
+    let of = |at: usize| {
+        parens[parens.partition_point(|known| known.word < at)..]
+            .iter()
+            .take_while(move |known| known.word == at)
+    };
+    let closes = |at: usize| of(at).map(|known| known.closes).sum::<u32>();
+    let opens = |at: usize| of(at).map(|known| known.opens).sum::<u32>();
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    // The pattern of a later arm, in front of its first command.
+    if in_case {
+        let bare = program.trim_start_matches('(');
+        let lead = (program.len() - bare.len()) as u32;
+        if bare.ends_with(')')
+            && bare.trim_end_matches(')') != "esac"
+            && !bare.contains(['$', '`'])
+            && closes(0) >= 1
+            && lead <= 1
+            && opens(0) == lead
+        {
+            out.push((0, Step::Arm));
+            at = 1;
+        }
+    }
+    while let Some(raw) = word(at) {
+        // Behind the parenthesis that opens a subshell or a substitution
+        // (`(if`, `x=$(case`), a command starts.
+        let bare = match opens(at) > closes(at) {
+            true => raw.rsplit('(').next().unwrap_or(raw),
+            false => raw.trim_start_matches('('),
+        };
+        match bare {
+            "" | "!" | "then" | "do" => at += 1,
+            "{" => {
+                out.push((at, Step::Open(Compound::Group)));
+                at += 1;
+            }
+            "time" => {
+                at += 1;
+                while word(at).is_some_and(|option| option == "-p" || option == "--") {
+                    at += 1;
+                }
+            }
+            "else" | "elif" => {
+                out.push((at, Step::Other));
+                at += 1;
+            }
+            "if" | "while" | "until" => {
+                out.push((at, Step::Open(Compound::Branch)));
+                at += 1;
+            }
+            "for" | "select" => {
+                out.push((at, Step::Open(Compound::Branch)));
+                break;
+            }
+            "case" => {
+                out.push((at, Step::Open(Compound::Case)));
+                // The pattern of its first arm stands behind `in`, and
+                // the first command of that arm behind the pattern.
+                let Some(after) = (at + 1..=args.len()).find(|i| word(*i) == Some("in")) else {
+                    break;
+                };
+                let Some(pattern) = (after + 1..=args.len())
+                    .find(|i| word(*i).is_some_and(|w| w.ends_with(')')) && closes(*i) >= 1)
+                else {
+                    break;
+                };
+                out.push((pattern, Step::Arm));
+                at = pattern + 1;
+            }
+            // The header of a function: its body follows.
+            "function" => {
+                at += 2;
+                at += header_parentheses(&args[(at - 1).min(args.len())..]);
+            }
+            _ if bare
+                .split_once("()")
+                .is_some_and(|(name, glued)| function_name(name) && matches!(glued, "" | "{")) =>
+            {
+                if bare.ends_with('{') {
+                    out.push((at, Step::Open(Compound::Group)));
+                }
+                at += 1;
+            }
+            _ if function_name(bare) && header_parentheses(&args[at.min(args.len())..]) > 0 => {
+                at += 1 + header_parentheses(&args[at.min(args.len())..]);
+            }
+            _ => {
+                // What ends a compound command, where a command starts.
+                let ended = bare.trim_end_matches(')');
+                if ended.len() == bare.len() || closes(at) >= 1 {
+                    match ended {
+                        "fi" | "done" => out.push((at, Step::Close(Compound::Branch))),
+                        "esac" => out.push((at, Step::Close(Compound::Case))),
+                        "}" => out.push((at, Step::Close(Compound::Group))),
+                        _ => {}
+                    }
+                }
+                break;
+            }
+        }
+    }
+    (out, at.min(args.len() + 1))
+}
+
+/// A parenthesis or a `case` around the simple commands of a line, for
+/// which shell runs each of them (see [`placed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// A parenthesis opens. `true`: one that stands where a command
+    /// starts (`(cd x`, `( `, `((`), so what it holds runs in a shell of
+    /// its own, or is arithmetic, and moves the shell around it nowhere.
+    /// `false`: one inside a word (`x=(a`, `@(a|b)`, `$((`): the words up
+    /// to where it closes are a list and no commands.
+    Opens(bool),
+    /// One closes.
+    Closes,
+    /// A `case` opens: a `)` in it may end a pattern and close nothing.
+    Case,
+    /// `esac`.
+    Esac,
+    /// A loop opens (`while`, `until`, `for`, `select`): what is in it
+    /// may run again, behind what follows it in the loop.
+    Loop,
+    /// `done`.
+    Done,
+    /// An `if` opens: what is in it may not run.
+    If,
+    /// `fi`.
+    Fi,
+}
+
+/// One simple command of a line, with what the line says of the shell
+/// that runs it (see [`placed`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Placed {
+    /// Its words, the program first.
+    pub words: Vec<String>,
+    /// Which segment of the line it is.
+    pub segment: usize,
+    /// The word the command starts at, behind the shell's own words
+    /// ([`compound_walk`]).
+    pub start: usize,
+    /// What its words open and close, in the order they stand: the ones
+    /// in front of where the command starts, and the ones behind.
+    pub before: Vec<Mark>,
+    pub after: Vec<Mark>,
+    /// It stands right behind a `&&`, a `||`, a `|`.
+    pub after_and: bool,
+    pub after_or: bool,
+    pub piped: bool,
+    /// It is a line of a here-document: whatever that feeds runs it.
+    pub document: bool,
+    /// A here-document whose lines are read as commands feeds it.
+    pub feeds: bool,
+    /// It stands in a function of the line: it runs where that is
+    /// called.
+    pub in_function: bool,
+    /// The name of that function, where the line says it: `"$@"` and
+    /// `$1` in there are what the line calls it with.
+    pub function: Option<std::rc::Rc<str>>,
+    /// The files its redirects write (`> file`, `2>> file`, `&> file`):
+    /// not `/dev/null`, not a descriptor (`>&2`).
+    pub redirects: Vec<String>,
+    /// The files that the redirects with no program behind it write (`cd
+    /// x && > file`), each with whether it stands right behind a `&&`:
+    /// they run where this command leaves the line, inside whatever its
+    /// words close.
+    pub bare: Vec<(String, bool)>,
+    /// Its words, or the redirects in front of it, have parentheses that
+    /// are not among [`before`](Self::before) and [`after`](Self::after):
+    /// quoted ones, those of arithmetic (`(( … ))`), any the reader did
+    /// not take for the shell's own. Whether one of them opens or closes
+    /// a shell is then not known.
+    pub unsure: bool,
+    /// A parenthesis that closes stands behind one of its words
+    /// (`make)`): a redirect written behind that is the redirect of the
+    /// shell that closes (`(cd a && make) > log`), not the command's.
+    pub closes_behind_word: bool,
+}
+
+/// The simple commands of a line with what is around them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Placing {
+    pub commands: Vec<Placed>,
+    /// The files the redirects of a line with no program at all write
+    /// (`> file`).
+    pub redirects: Vec<String>,
+    /// Each redirect segment of the line with the command (by its place
+    /// in [`commands`](Self::commands)) whose it is, and whether it is
+    /// one with no program behind that command (see [`Placed::bare`]).
+    /// The number of commands for one with no command behind it.
+    pub owners: Vec<(usize, usize, bool)>,
+    /// A function of the line has a `cd`, `pushd` or `popd` in it, or the
+    /// line gives one of those names another meaning (a function, an
+    /// alias): where a command of the line stands is not what the `cd`s
+    /// in front of it say.
+    pub moved_otherwise: bool,
+    /// The text of each here-document of a line that reads its input
+    /// into a variable (`read`, `mapfile`, `readarray`), with the
+    /// segment of the command it feeds: what such a variable holds.
+    pub bodies: Vec<(usize, String)>,
+}
+
+/// How much of a here-document is kept as what a variable may hold (see
+/// [`Placing::bodies`]).
+const BODY_BYTES: usize = 16 * 1024;
+
+/// The simple commands of `command` as [`parse_lines`] reads them, each
+/// with what `reads` needs to follow the folder the line stands in: the
+/// parentheses outside quotes around it, what ties it to the command in
+/// front of it, and whether it is a line of a here-document. `captured`
+/// as for [`parse_lines`].
+pub(crate) fn placed(command: &str, captured: bool) -> Placing {
+    placing(read(command, Shell::Bash, Way::Exact, !captured), command)
+}
+
+/// Whether a line may move to another folder at all, which most do not:
+/// by what it says as the shell reads it (`c''d`, `c\d`, `c$""d`), and by
+/// its words as the reader took them (`$'c\x64'`, a `cd` in a text the
+/// shell runs: `eval 'cd x'`, `source /dev/stdin <<< 'cd x'`), never by
+/// its characters alone. A program whose name the shell works out may be
+/// `cd` (`{cd,} x`, `$go x`, `builtin c{d,} x`).
+fn may_move(command: &str, segments: &[Segment]) -> bool {
+    let said = reads::spelled(command, &[]);
+    ["cd", "pushd", "popd"]
+        .iter()
+        .any(|name| said.contains(name))
+        || segments.iter().any(|segment| match segment {
+            Segment::Program { program, args } => {
+                odd_program(program, args)
+                    || std::iter::once(program).chain(args).any(|word| {
+                        word.contains("cd") || word.contains("pushd") || word.contains("popd")
+                    })
+            }
+            Segment::Redirect { .. } => false,
+        })
+}
+
+/// [`placed`] for a line that is read already.
+fn placing(read: Read, command: &str) -> Placing {
+    // Where a line stands is followed only where it moves at all, which
+    // most lines do not: what that needs is not worked out for the rest.
+    // By what the line says as the shell reads it (`c''d`, `c\d`).
+    // And by its words as the reader took them: never by its characters
+    // alone. A program whose name the shell works out may be `cd`.
+    let moves = may_move(command, &read.parsed.segments);
+    let functions = match moves {
+        true => Functions::of(command, &read.parsed.segments),
+        false => Functions::default(),
+    };
+    let renamed = ["cd", "pushd", "popd"]
+        .iter()
+        .any(|name| functions.known.contains_key(*name) || functions.aliases.contains_key(*name));
+    let moved_otherwise = renamed || functions.moves(&read.parsed.segments);
+    let feeds: std::collections::HashSet<usize> = read
+        .heredocs
+        .iter()
+        .filter(|heredoc| !heredoc.lines.is_empty())
+        .filter_map(|heredoc| heredoc.program)
+        .collect();
+    let reads_input = ["read", "mapfile", "readarray"]
+        .iter()
+        .any(|name| command.contains(name));
+    let bodies: Vec<(usize, String)> = match reads_input {
+        true => read
+            .heredocs
+            .iter()
+            .filter_map(|heredoc| {
+                let mut end = heredoc.body.len().min(BODY_BYTES);
+                while !heredoc.body.is_char_boundary(end) {
+                    end -= 1;
+                }
+                Some((heredoc.program?, heredoc.body[..end].to_string()))
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+    // Each function of the line by where it stands, for the commands in
+    // it.
+    let mut bodies_of: Vec<(std::ops::Range<usize>, std::rc::Rc<str>)> = functions
+        .defined
+        .iter()
+        .flat_map(|(name, runs)| {
+            let name: std::rc::Rc<str> = std::rc::Rc::from(name.as_str());
+            runs.iter().map(move |run| (run.clone(), name.clone()))
+        })
+        .collect();
+    bodies_of.sort_by_key(|(run, _)| run.start);
+    let mut region = 0usize;
+    let mut paren = 0usize;
+    // The compound commands that are open, and whether each is a `case`:
+    // followed as `Reader::note_levels` follows them, for the patterns
+    // of a `case`.
+    let mut levels: Vec<bool> = Vec::new();
+    let mut unkept = 0usize;
+    let mut commands: Vec<Placed> = Vec::new();
+    let mut redirects = Vec::new();
+    let mut owners: Vec<(usize, usize, bool)> = Vec::new();
+    // What a word opens and closes by its characters alone: the
+    // parentheses it has more of one kind than of the other.
+    let written = |word: &str| {
+        let net = word.bytes().fold(0i64, |net, byte| match byte {
+            b'(' => net + 1,
+            b')' => net - 1,
+            _ => net,
+        });
+        (net.max(0) as usize, (-net).max(0) as usize)
+    };
+    // Those of the redirects in front of the command being read.
+    let mut front = (0usize, 0usize);
+    let Read {
+        parsed,
+        parens: all,
+        piped,
+        after_and,
+        after_or,
+        lines,
+        behind,
+        bare,
+        ..
+    } = read;
+    for (at, segment) in parsed.segments.into_iter().enumerate() {
+        let (program, args) = match segment {
+            Segment::Program { program, args } => (program, args),
+            Segment::Redirect { target, .. } => {
+                let (opens, closes) = written(&target);
+                let file = target.trim();
+                let writes = !file.is_empty() && file != "/dev/null" && !is_fd_dup(file);
+                let alone = bare
+                    .binary_search_by_key(&at, |(at, _)| *at)
+                    .ok()
+                    .map(|found| bare[found].1);
+                // Behind `&>`: the redirect of the command before it.
+                // With no program: a command of its own behind that one.
+                let last = commands.len();
+                match commands
+                    .last_mut()
+                    .filter(|_| noted(&behind, &at) || alone.is_some())
+                {
+                    Some(before) => {
+                        owners.push((at, last - 1, alone.is_some()));
+                        before.unsure |= opens + closes > 0;
+                        match alone {
+                            Some(after_and) if writes => before.bare.push((target, after_and)),
+                            None if writes => before.redirects.push(target),
+                            _ => {}
+                        }
+                    }
+                    None => {
+                        owners.push((at, last, false));
+                        front = (front.0 + opens, front.1 + closes);
+                        if writes {
+                            redirects.push(target);
+                        }
+                    }
+                }
+                continue;
+            }
+        };
+        while all.get(paren).is_some_and(|known| known.segment < at) {
+            paren += 1;
+        }
+        let from = paren;
+        while all.get(paren).is_some_and(|known| known.segment == at) {
+            paren += 1;
+        }
+        let parens = &all[from..paren];
+        while functions
+            .regions
+            .get(region)
+            .is_some_and(|body| body.end <= at)
+        {
+            region += 1;
+        }
+        let before_run = lines.partition_point(|run| run.end <= at);
+        let mut placed = Placed {
+            words: Vec::new(),
+            segment: at,
+            start: 0,
+            before: Vec::new(),
+            after: Vec::new(),
+            after_and: noted(&after_and, &at),
+            after_or: noted(&after_or, &at),
+            piped: noted(&piped, &at),
+            document: lines.get(before_run).is_some_and(|run| run.start <= at),
+            feeds: feeds.contains(&at),
+            in_function: functions
+                .regions
+                .get(region)
+                .is_some_and(|body| body.start <= at),
+            function: {
+                let behind = bodies_of.partition_point(|(run, _)| run.start <= at);
+                bodies_of[..behind]
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .find(|(run, _)| run.contains(&at))
+                    .map(|(_, name)| name.clone())
+            },
+            redirects: std::mem::take(&mut redirects),
+            bare: Vec::new(),
+            unsure: false,
+            closes_behind_word: false,
+        };
+        // The parentheses its words have by their characters, and the
+        // ones the reader noted for it: the pattern of a `case` arm has
+        // its own, which close nothing.
+        let mut texts = std::mem::take(&mut front);
+        let mut marked = (0usize, 0usize);
+        let mut arms: Vec<usize> = Vec::new();
+        if !parens.is_empty() || may_step(&program) {
+            let in_case = levels.last().copied().unwrap_or(false);
+            let (steps, start) = compound_walk(&program, &args, parens, in_case);
+            placed.start = start;
+            arms.extend(
+                steps
+                    .iter()
+                    .filter(|(_, step)| *step == Step::Arm)
+                    .map(|(word, _)| *word),
+            );
+            let raw = |word: usize| match word {
+                0 => program.as_str(),
+                _ => args.get(word - 1).map_or("", String::as_str),
+            };
+            let open = |levels: &mut Vec<bool>, unkept: &mut usize, case: bool| {
+                if levels.len() < Standing::DEPTH {
+                    levels.push(case);
+                } else {
+                    *unkept += 1;
+                }
+            };
+            let close = |levels: &mut Vec<bool>, unkept: &mut usize| {
+                if *unkept > 0 {
+                    *unkept -= 1;
+                } else {
+                    levels.pop();
+                }
+            };
+            // In the order of the words, as [`compound_events`] has
+            // them: what a word opens, the step it makes, what it closes.
+            let (mut known, mut next) = (0usize, 0usize);
+            loop {
+                let word = match (parens.get(known), steps.get(next)) {
+                    (Some(paren), Some((at, _))) => paren.word.min(*at),
+                    (Some(paren), None) => paren.word,
+                    (None, Some((at, _))) => *at,
+                    (None, None) => break,
+                };
+                let step = steps
+                    .get(next)
+                    .filter(|(at, _)| *at == word)
+                    .map(|(_, step)| *step);
+                let front = word <= start;
+                let mut closes = 0usize;
+                while let Some(paren) = parens.get(known).filter(|paren| paren.word == word) {
+                    known += 1;
+                    if step == Some(Step::Arm) {
+                        continue;
+                    }
+                    let (opened, closed) = paren.net();
+                    // The target of a redirect is written without the
+                    // parenthesis behind it (`2>/dev/null)`).
+                    if paren.word != usize::MAX {
+                        marked = (marked.0 + opened, marked.1 + closed);
+                    }
+                    // `(cd`, `(`, `((`: nothing but the parentheses in
+                    // front of what the word says.
+                    let own = front && {
+                        let text = raw(word);
+                        text.starts_with('(') && !text.trim_start_matches('(').contains('(')
+                    };
+                    for _ in 0..opened.min(Standing::DEPTH + 1) {
+                        match front {
+                            true => placed.before.push(Mark::Opens(own)),
+                            false => placed.after.push(Mark::Opens(own)),
+                        }
+                        open(&mut levels, &mut unkept, false);
+                    }
+                    closes += closed;
+                }
+                if let Some(step) = step {
+                    next += 1;
+                    let said = raw(word).trim_start_matches('(');
+                    let mark = match step {
+                        Step::Open(compound) => {
+                            open(&mut levels, &mut unkept, compound == Compound::Case);
+                            match compound {
+                                Compound::Case => Some(Mark::Case),
+                                Compound::Branch
+                                    if matches!(said, "while" | "until" | "for" | "select") =>
+                                {
+                                    Some(Mark::Loop)
+                                }
+                                Compound::Branch if said == "if" => Some(Mark::If),
+                                _ => None,
+                            }
+                        }
+                        Step::Close(compound) => {
+                            close(&mut levels, &mut unkept);
+                            match compound {
+                                Compound::Case => Some(Mark::Esac),
+                                Compound::Branch if said.starts_with("done") => Some(Mark::Done),
+                                Compound::Branch if said.starts_with("fi") => Some(Mark::Fi),
+                                _ => None,
+                            }
+                        }
+                        Step::Other | Step::Arm => None,
+                    };
+                    if let Some(mark) = mark {
+                        match front {
+                            true => placed.before.push(mark),
+                            false => placed.after.push(mark),
+                        }
+                    }
+                }
+                placed.closes_behind_word |= closes > 0 && word >= start && word != usize::MAX;
+                for _ in 0..closes.min(Standing::DEPTH + 1) {
+                    match word < start {
+                        true => placed.before.push(Mark::Closes),
+                        false => placed.after.push(Mark::Closes),
+                    }
+                    if levels.len() + unkept > 0 {
+                        close(&mut levels, &mut unkept);
+                    }
+                }
+            }
+        }
+        placed.words = std::iter::once(program).chain(args).collect();
+        if moves {
+            for (word, text) in placed.words.iter().enumerate() {
+                if !arms.contains(&word) {
+                    let (opens, closes) = written(text);
+                    texts = (texts.0 + opens, texts.1 + closes);
+                }
+            }
+            placed.unsure = texts != marked;
+        }
+        commands.push(placed);
+    }
+    Placing {
+        commands,
+        redirects,
+        owners,
+        moved_otherwise,
+        bodies,
+    }
+}
+
+/// How many `)` at the end of `word` close no `(` of the word itself
+/// (`$(date)` none, `x)` one, `f(a))` one): the ones that close what
+/// opened in front of the word. Counted in one pass, however long the
+/// word is.
+fn unmatched_closes(word: &str) -> usize {
+    let (opens, closes) = word
+        .bytes()
+        .fold((0usize, 0usize), |(opens, closes), byte| match byte {
+            b'(' => (opens + 1, closes),
+            b')' => (opens, closes + 1),
+            _ => (opens, closes),
+        });
+    let behind = word.len() - word.trim_end_matches(')').len();
+    behind.min(closes.saturating_sub(opens))
+}
+
+/// Whether `sorted` (see [`Read::settle`]) holds `wanted`.
+fn noted<T: Ord>(sorted: &[T], wanted: &T) -> bool {
+    sorted.binary_search(wanted).is_ok()
 }
 
 impl Read {
+    /// Put what was noted of the segments in order, once the text is
+    /// read: each is then looked up in a time that does not grow with
+    /// how many there are (see [`noted`]), so a line of a thousand
+    /// commands is not looked through a thousand times.
+    fn settle(&mut self) {
+        self.fed.sort_unstable();
+        self.fed.dedup();
+        self.escaped.sort_unstable();
+        self.joined.sort_unstable();
+        self.joined.dedup();
+        self.piped.sort_unstable();
+        self.after_and.sort_unstable();
+        self.after_or.sort_unstable();
+        self.behind.sort_unstable();
+        self.posted.sort_unstable();
+        self.literal.sort_unstable();
+        // The segments that are lines of a here-document, as runs that
+        // do not meet.
+        let mut lines: Vec<std::ops::Range<usize>> = self
+            .heredocs
+            .iter()
+            .map(|heredoc| heredoc.lines.clone())
+            .filter(|lines| !lines.is_empty())
+            .collect();
+        lines.sort_by_key(|lines| (lines.start, std::cmp::Reverse(lines.end)));
+        self.lines.clear();
+        for run in lines {
+            match self.lines.last_mut() {
+                Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
+                _ => self.lines.push(run),
+            }
+        }
+    }
+
+    /// Whether segment `at` is one of the lines of a here-document that
+    /// are read as commands ([`Heredoc::lines`]).
+    fn in_a_document(&self, at: usize) -> bool {
+        let before = self.lines.partition_point(|run| run.end <= at);
+        self.lines.get(before).is_some_and(|run| run.start <= at)
+    }
+
     /// Whether the command may run the lines of a here-document that
     /// `cat` or `tee` prints, so that none of them is only text: it makes
     /// `cat` something else (a function, an alias, another place to look
@@ -3466,14 +4996,14 @@ impl Read {
             .iter()
             .enumerate()
             .any(|(at, segment)| {
-                let in_a_document = self.heredocs.iter().any(|h| h.lines.contains(&at));
+                let in_a_document = self.in_a_document(at);
                 match segment {
                     Segment::Program { program, args } if !in_a_document => {
                         std::iter::once(program)
                             .chain(args)
                             .enumerate()
                             .any(|(word_at, word)| {
-                                !self.posted.contains(&(at, word_at))
+                                !noted(&self.posted, &(at, word_at))
                                     && (word.contains("()")
                                         || word.contains("PATH")
                                         || matches!(
@@ -3577,6 +5107,20 @@ struct Reader {
     joins: bool,
     /// The program segment the command that just ended made, if any.
     ended: Option<usize>,
+    /// The last program segment made so far.
+    last: Option<usize>,
+    /// The `&` of `&>` was read: the redirect that follows is the one of
+    /// the command it ended ([`Read::behind`]).
+    amp: bool,
+    /// The target being read is a descriptor (`2>&1`, `>&-`): digits and
+    /// a `-` as they are written, up to what ends the word. A `)` behind
+    /// it closes what is open around the command (`(ls 2>&1)`).
+    duplicates: bool,
+    /// What stands in front of the command being read ([`Link`]), and how
+    /// many segments there were when that was read: a command, or the
+    /// redirect of one without a program, has made one more since.
+    link: Link,
+    linked: usize,
     /// How many compound commands (`if`, `while`, `{`, `(`) are open in
     /// what a pipe feeds.
     fed_depth: i32,
@@ -3611,6 +5155,30 @@ struct Reader {
     /// is such a message: it goes into the word in place of the
     /// substitution, as the shell would put it there.
     text: Option<String>,
+    /// The parentheses outside quotes in the word so far: how many open,
+    /// how many close.
+    opened: u32,
+    closed: u32,
+    /// Those of the words of the command so far ([`Read::parens`]; the
+    /// segment is known when the command ends).
+    parens: Vec<Parens>,
+    /// The program segment the list being read starts with (`a && b | c`
+    /// up to a `;`, a newline or a `&`), and the one the command being
+    /// read starts with, simple or compound (up to any operator): what a
+    /// `&` puts in the background, and what a `|` takes its input from
+    /// ([`Read::apart`]). `None` where the next command starts one.
+    list: Option<usize>,
+    element: Option<usize>,
+    /// For each compound command and each parenthesis that is open: the
+    /// list and the command it stands in, which go on where it closes;
+    /// and whether it is a `case`.
+    levels: Vec<(Option<usize>, Option<usize>, bool)>,
+    /// How many more are open than [`levels`](Self::levels) holds
+    /// ([`Standing::DEPTH`] at most are kept).
+    unkept: usize,
+    /// The texts in [`Read::bodies`], to look one up in (see
+    /// [`keep`](Self::keep)).
+    kept: std::collections::HashSet<String>,
 }
 
 /// A here-document a line announced: its lines start after the line ends.
@@ -3643,6 +5211,11 @@ impl Reader {
             piped: false,
             joins: false,
             ended: None,
+            last: None,
+            amp: false,
+            duplicates: false,
+            link: Link::Start,
+            linked: 0,
             fed_depth: 0,
             out: Read::default(),
             words: Vec::new(),
@@ -3657,6 +5230,14 @@ impl Reader {
             posting: Vec::new(),
             literal: Vec::new(),
             text: None,
+            opened: 0,
+            closed: 0,
+            parens: Vec::new(),
+            list: None,
+            element: None,
+            levels: Vec::new(),
+            unkept: 0,
+            kept: std::collections::HashSet::new(),
         }
     }
 
@@ -3922,9 +5503,21 @@ impl Reader {
         }
         self.out.spans.push(span);
         for body in bodies {
-            if !body.trim().is_empty() && !self.out.bodies.contains(&body) {
-                self.out.bodies.push(body);
+            if !body.trim().is_empty() {
+                self.keep(body);
             }
+        }
+    }
+
+    /// Keep `body` as one of the texts the line runs
+    /// ([`Read::bodies`]), unless it is one already: looked up, so that
+    /// a line of a thousand substitutions does not compare each with
+    /// all the others.
+    fn keep(&mut self, body: String) {
+        work(1 + body.len() / PER_STEP);
+        if !self.kept.contains(&body) {
+            self.kept.insert(body.clone());
+            self.out.bodies.push(body);
         }
     }
 
@@ -4003,6 +5596,12 @@ impl Reader {
     /// noted. `false` when `c` starts none. `posted` as for
     /// [`double_quoted`](Self::double_quoted).
     fn expansion(&mut self, c: char, chars: &mut Cursor<'_>, posted: bool) -> bool {
+        // No more work may be done for the command (see `work_for`):
+        // what starts here is not followed.
+        if out_of_work() {
+            self.out.too_deep = true;
+            return false;
+        }
         let starts = match c {
             '`' => true,
             '$' => {
@@ -4074,7 +5673,10 @@ impl Reader {
                 self.expands = true;
                 match nested {
                     true => self.word.push(c),
-                    false => self.word.extend(&chars.all[from..chars.at]),
+                    false => {
+                        work((chars.at - from) / PER_STEP);
+                        self.word.extend(&chars.all[from..chars.at])
+                    }
                 }
             }
         }
@@ -4138,6 +5740,7 @@ impl Reader {
             }
             None => {
                 let inner = read_lines(chars, self.shell, self.way, true, false);
+                work((chars.at - start) / PER_STEP);
                 self.out.sh_differs |= inner.sh_differs;
                 self.out.too_deep |= inner.too_deep;
                 self.out.renewed |= inner.renewed;
@@ -4254,6 +5857,11 @@ impl Reader {
     /// that close are noted, and one that does not is read on as text, a
     /// few times at most (the rest of the text is noted already).
     fn expansions(&mut self, body: &str, process: bool, closed_only: bool) {
+        if out_of_work() {
+            self.out.too_deep = true;
+            return;
+        }
+        work(body.len() / PER_STEP);
         let all: Vec<char> = body.chars().collect();
         let mut chars = Cursor::new(&all);
         let mut scan = Reader::new(self.shell, self.way, false, true);
@@ -4290,9 +5898,7 @@ impl Reader {
         self.out.sh_differs |= scan.out.sh_differs;
         self.out.too_deep |= scan.out.too_deep;
         for body in scan.out.bodies {
-            if !self.out.bodies.contains(&body) {
-                self.out.bodies.push(body);
-            }
+            self.keep(body);
         }
     }
 
@@ -4382,7 +5988,7 @@ impl Reader {
                 Some((at, Segment::Program { program, args })) => (
                     matches!(program.as_str(), "cat" | "tee"),
                     known.literal
-                        && !self.out.fed.contains(&at)
+                        && self.out.fed.binary_search(&at).is_err()
                         && message_from_input(program, args),
                 ),
                 _ => (false, false),
@@ -4443,6 +6049,32 @@ impl Reader {
             self.out.heredocs.extend(inner);
             self.out.parsed.segments.extend(lines.parsed.segments);
             self.out.fed.extend(lines.fed.iter().map(|at| at + first));
+            self.out
+                .piped
+                .extend(lines.piped.iter().map(|at| at + first));
+            // A redirect behind `&>` in these lines is the redirect of
+            // the command in front of it there, and one with no program
+            // a command of its own there: not of the first command behind
+            // the here-document (`sh <<EOF`, `cd ~/.ssh; echo x &> key`,
+            // `EOF`, `cd /tmp` wrote `key` in `/tmp` for all this knew).
+            self.out
+                .behind
+                .extend(lines.behind.iter().map(|at| at + first));
+            self.out
+                .bare
+                .extend(lines.bare.iter().map(|(at, and)| (at + first, *and)));
+            self.out
+                .parens
+                .extend(lines.parens.iter().map(|known| Parens {
+                    segment: known.segment + first,
+                    ..*known
+                }));
+            let moved = |run: &std::ops::Range<usize>| run.start + first..run.end + first;
+            self.out.apart.extend(lines.apart.iter().map(moved));
+            self.out.documents.extend(lines.documents.iter().map(moved));
+            self.out
+                .documents
+                .push(first..self.out.parsed.segments.len());
             self.out.parsed.has_pipe |= lines.parsed.has_pipe;
             self.out.sh_differs |= lines.sh_differs;
             self.out.too_deep |= lines.too_deep;
@@ -4457,9 +6089,7 @@ impl Reader {
                     .map(|span| (span.start + start).min(limit)..(span.end + start).min(limit)),
             );
             for body in lines.bodies {
-                if !self.out.bodies.contains(&body) {
-                    self.out.bodies.push(body);
-                }
+                self.keep(body);
             }
             if record && !self.out.heredocs[awaited.heredoc].literal {
                 self.heredoc_expansions(&body, true);
@@ -4479,30 +6109,49 @@ impl Reader {
         {
             self.regex = Some((0, false));
         }
+        // The parentheses of the word that ends here: a word of the
+        // command's, or the target of a redirect (`2>/dev/null)`).
+        let (opened, closed) = (
+            std::mem::take(&mut self.opened),
+            std::mem::take(&mut self.closed),
+        );
+        // An empty word in quotes is kept behind `cd` (`cd ""`).
+        let kept = self.in_word && !self.plain && self.word.is_empty() && self.moves();
+        let mut parens = |word: usize| {
+            if opened > 0 || closed > 0 {
+                self.parens.push(Parens {
+                    segment: 0,
+                    word,
+                    opens: opened,
+                    closes: closed,
+                });
+            }
+        };
         if self.in_word
             && let Some(operator) = self.redirect.take()
         {
+            parens(usize::MAX);
             let mut target = std::mem::take(&mut self.word);
             // Where a substitution or a subshell is read as part of the
             // line around it, what closes it stands right behind the last
             // word in it and is no part of that word: `x=$(cmd
             // 2>/dev/null)` discards output, `` `cmd 2>/dev/null` `` too.
             // Only as it is written by itself: a quoted `)` is a name's.
-            if self.plain && !self.nested {
-                while target.ends_with(')')
-                    && target.matches(')').count() > target.matches('(').count()
-                {
-                    target.pop();
-                }
+            let duplicates = std::mem::take(&mut self.duplicates);
+            if (self.plain || duplicates) && !self.nested {
+                target.truncate(target.len() - unmatched_closes(&target));
                 if target.ends_with('`') && target.matches('`').count() == 1 {
                     target.pop();
                 }
+            }
+            if std::mem::take(&mut self.amp) && !self.nested && self.words.is_empty() {
+                self.out.behind.push(self.out.parsed.segments.len());
             }
             self.out.parsed.segments.push(Segment::Redirect {
                 operator: operator.to_string(),
                 target,
             });
-        } else if !self.word.is_empty() || (self.nested && self.in_word) {
+        } else if !self.word.is_empty() || (self.nested && self.in_word) || kept {
             if self.words.is_empty() {
                 self.program_escaped = self.escaped;
             }
@@ -4516,12 +6165,22 @@ impl Reader {
             if !self.expands && self.word.contains(['$', '`']) {
                 self.literal.push(self.words.len());
             }
+            parens(self.words.len());
             self.words.push(std::mem::take(&mut self.word));
         }
         self.in_word = false;
         self.plain = true;
         self.escaped = false;
         self.expands = false;
+    }
+
+    /// A `cd` or `pushd` stands among the words of the command being
+    /// read: an empty word behind it is kept (`cd ""` moves nowhere,
+    /// where `cd` goes home).
+    fn moves(&self) -> bool {
+        self.words
+            .iter()
+            .any(|word| matches!(word.trim_start_matches(['(', '{', '\\']), "cd" | "pushd"))
     }
 
     fn end_command(&mut self) {
@@ -4559,25 +6218,223 @@ impl Reader {
             if std::mem::take(&mut self.joins) {
                 self.out.joined.push(at);
             }
+            if !self.nested {
+                match self.link {
+                    Link::And => self.out.after_and.push(at),
+                    Link::Or => self.out.after_or.push(at),
+                    Link::Start | Link::Pipe => {}
+                }
+            }
             self.ended = Some(at);
             // What a pipe feeds, and every command of it when it is a
             // compound one (`… | while read x; do sh; done`).
-            if std::mem::take(&mut self.piped) || self.fed_depth > 0 {
+            let piped = std::mem::take(&mut self.piped);
+            if piped || self.fed_depth > 0 {
                 self.out.fed.push(at);
                 self.fed_depth = (self.fed_depth + compound_depth(&self.words)).max(0);
             }
+            self.note_levels(at, piped);
+            self.last = Some(at);
             let program = self.words.remove(0);
             self.out.parsed.segments.push(Segment::Program {
                 program,
                 args: std::mem::take(&mut self.words),
             });
+        } else if !self.nested && self.out.parsed.segments.len() > self.linked {
+            // A redirect with no program is a command of its own: the
+            // redirects that stand right in front of what ends it.
+            let after_and = self.link == Link::And;
+            let from = self
+                .out
+                .bare
+                .last()
+                .map_or(0, |(last, _)| last + 1)
+                .max(self.linked);
+            let end = self.out.parsed.segments.len();
+            let mut first = end;
+            while first > from
+                && matches!(
+                    self.out.parsed.segments[first - 1],
+                    Segment::Redirect { .. }
+                )
+                && self.out.behind.last() != Some(&(first - 1))
+            {
+                first -= 1;
+            }
+            self.out.bare.extend((first..end).map(|at| (at, after_and)));
+        }
+        if self.words.is_empty()
+            && !self.nested
+            && !self.parens.is_empty()
+            && let Some(last) = self.last
+        {
+            // A redirect with no command of its own: the one behind `&>`
+            // is the redirect of the command before it (`(cd x && make
+            // &> log)`), and the parenthesis behind its target closes
+            // what that command stands in.
+            let mut closes = 0usize;
+            for known in &mut self.parens {
+                known.segment = last;
+                known.word = usize::MAX;
+                closes += known.net().1;
+            }
+            self.out.parens.append(&mut self.parens);
+            for _ in 0..closes.min(self.levels.len() + self.unkept) {
+                if self.unkept > 0 {
+                    self.unkept -= 1;
+                } else if let Some((list, element, _)) = self.levels.pop() {
+                    self.list = list.or(self.list);
+                    self.element = element.or(self.element);
+                }
+            }
         }
         self.heredocs.clear();
         self.posting.clear();
         self.literal.clear();
+        self.parens.clear();
         self.program_escaped = false;
         self.prefix = 0;
     }
+
+    /// The command that ends here is program segment `at`: note its
+    /// parentheses, and follow the compound commands it opens and closes
+    /// for where the list and the command it stands in start (see
+    /// [`list`](Self::list)). `piped`: it stands right behind a `|`.
+    fn note_levels(&mut self, at: usize, piped: bool) {
+        if self.nested {
+            return;
+        }
+        if piped {
+            self.out.piped.push(at);
+        }
+        self.list.get_or_insert(at);
+        self.element.get_or_insert(at);
+        if self.parens.is_empty() && !self.words.first().is_some_and(|word| may_step(word)) {
+            return;
+        }
+        let in_case = self.levels.last().is_some_and(|(.., case)| *case);
+        // In the order of the words (the target of a redirect last).
+        self.parens.sort_by_key(|known| known.word);
+        let steps = compound_steps(&self.words[0], &self.words[1..], &self.parens, in_case);
+        let events = compound_events(&self.parens, &steps);
+        for known in &mut self.parens {
+            known.segment = at;
+        }
+        self.out.parens.append(&mut self.parens);
+        // What stands behind an opening starts a list of its own, here;
+        // the one around it goes on where that closes.
+        let open = |reader: &mut Self, case: bool| {
+            if reader.levels.len() < Standing::DEPTH {
+                reader.levels.push((reader.list, reader.element, case));
+            } else {
+                reader.unkept += 1;
+            }
+            reader.list = Some(at);
+            reader.element = Some(at);
+        };
+        let close = |reader: &mut Self| {
+            if reader.unkept > 0 {
+                reader.unkept -= 1;
+            } else if let Some((list, element, _)) = reader.levels.pop() {
+                reader.list = list.or(reader.list);
+                reader.element = element.or(reader.element);
+            }
+        };
+        for event in events {
+            match event {
+                Event::Opens(count) => {
+                    for _ in 0..count.min(Standing::DEPTH + 1) {
+                        open(self, false);
+                    }
+                }
+                Event::Step(Step::Open(compound)) => open(self, compound == Compound::Case),
+                Event::Step(Step::Close(_)) => close(self),
+                Event::Step(Step::Other | Step::Arm) => {}
+                Event::Closes(count) => {
+                    for _ in 0..count.min(self.levels.len() + self.unkept) {
+                        close(self);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The parentheses and the [`Step`]s of a simple command, in the order
+/// its words have them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Event {
+    /// A word opens this many parentheses.
+    Opens(usize),
+    Step(Step),
+    /// A word closes this many.
+    Closes(usize),
+}
+
+/// The [`Event`]s of a simple command with these parentheses (in the
+/// order they are written) and these [`compound_steps`]. The parentheses
+/// of the pattern of a `case` arm are none.
+fn compound_events(parens: &[Parens], steps: &[(usize, Step)]) -> Vec<Event> {
+    let mut out = Vec::new();
+    let (mut paren, mut next) = (0usize, 0usize);
+    loop {
+        let word = match (parens.get(paren), steps.get(next)) {
+            (Some(known), Some((at, _))) => known.word.min(*at),
+            (Some(known), None) => known.word,
+            (None, Some((at, _))) => *at,
+            (None, None) => break,
+        };
+        let step = steps
+            .get(next)
+            .filter(|(at, _)| *at == word)
+            .map(|(_, step)| *step);
+        let mut closes = 0usize;
+        while let Some(known) = parens.get(paren).filter(|known| known.word == word) {
+            paren += 1;
+            if step != Some(Step::Arm) {
+                let (opened, closed) = known.net();
+                if opened > 0 {
+                    out.push(Event::Opens(opened));
+                }
+                closes += closed;
+            }
+        }
+        if let Some(step) = step {
+            out.push(Event::Step(step));
+            next += 1;
+        }
+        if closes > 0 {
+            out.push(Event::Closes(closes));
+        }
+    }
+    out
+}
+
+/// Whether a simple command that starts with `word` may open or close a
+/// compound command (see [`compound_steps`]): one of the shell's own
+/// words, or the header of a function. Any other is a program, and most
+/// are.
+fn may_step(word: &str) -> bool {
+    matches!(
+        word,
+        "{" | "}"
+            | "!"
+            | "if"
+            | "then"
+            | "else"
+            | "elif"
+            | "fi"
+            | "for"
+            | "select"
+            | "while"
+            | "until"
+            | "do"
+            | "done"
+            | "case"
+            | "esac"
+            | "time"
+            | "function"
+    ) || word.contains("()")
 }
 
 /// How many compound commands the words of a simple command leave open
@@ -4690,8 +6547,9 @@ pub(crate) fn substituted(command: &str, captured: bool) -> Vec<String> {
     let bash = read(command, Shell::Bash, Way::Exact, !captured);
     let mut out = bash.bodies;
     if bash.sh_differs {
+        let mut known: std::collections::HashSet<String> = out.iter().cloned().collect();
         for body in read(command, Shell::Sh, Way::Exact, !captured).bodies {
-            if !out.contains(&body) {
+            if known.insert(body.clone()) {
                 out.push(body);
             }
         }
@@ -4730,13 +6588,23 @@ fn read_text(
     depth: usize,
     texts: bool,
 ) -> Read {
+    // No more work may be done for the command (see `work_for`): the
+    // text is left unread, and whoever asked is told so.
+    if out_of_work() {
+        return Read {
+            too_deep: true,
+            ..Read::default()
+        };
+    }
     let all: Vec<char> = command.chars().collect();
     let mut texts = texts;
     loop {
         let mut chars = Cursor::new(&all);
         chars.depth = depth;
         chars.texts = texts;
-        let out = read_lines(&mut chars, shell, way, false, record);
+        work(all.len() / PER_STEP);
+        let mut out = read_lines(&mut chars, shell, way, false, record);
+        out.settle();
         // Each opening that never closed was followed to the end of the
         // text.
         spend(all.len().saturating_mul(1 + chars.doubts));
@@ -4772,10 +6640,24 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
     // `<<` before it has lines after it.
     let mut last_line: Option<Option<usize>> = None;
     let before = way == Way::AsBefore;
+    // No more work may be done for the command (see `work_for`): the
+    // text is left unread, and whoever asked is told so.
+    if out_of_work() {
+        chars.at = chars.all.len();
+        r.out.too_deep = true;
+    }
 
     while let Some(c) = chars.next() {
         let at = chars.at - 1;
         r.here = at;
+        work(TURN_STEPS);
+        // The work for the command is used up in the middle of a text
+        // (see `work_for`): the rest of it is left unread.
+        if at.is_multiple_of(256) && out_of_work() {
+            chars.at = chars.all.len();
+            r.out.too_deep = true;
+            break;
+        }
         // A backslash at the end of a line joins the next line to it: what
         // follows this character is what follows it there (`$`, backslash,
         // newline, `(` is a substitution). Looked for after the characters
@@ -4921,7 +6803,10 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                     let after_operator = at
                         .checked_sub(1)
                         .is_some_and(|prev| matches!(chars.all[prev], '<' | '>'));
-                    if before && after_operator && r.notes(at) {
+                    // Each is followed to the end of the text: a few at
+                    // most (see [`DOUBTS`]).
+                    if before && after_operator && r.notes(at) && chars.doubts < DOUBTS {
+                        chars.doubts += 1;
                         r.heredoc_expansions(&chars.text(at, chars.all.len()), true);
                     }
                     r.out.renewed |= after_operator;
@@ -5015,6 +6900,52 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                     r.out.joined.extend(r.ended);
                     r.joins = true;
                 }
+                // What runs in a shell of its own ([`Read::apart`]): the
+                // command a `|` takes its input from, and the list a `&`
+                // puts in the background. Not `||` and `&&`, and not the
+                // `&` of a redirect (`&>file`, `<&3`).
+                let background = c == '&'
+                    && !matches!(chars.peek(), Some('&' | '>'))
+                    && !at
+                        .checked_sub(1)
+                        .is_some_and(|before| matches!(chars.all[before], '<' | '&' | '|'));
+                if !nested && let Some(ended) = r.ended {
+                    let run = match c {
+                        '|' if chars.peek() != Some(&'|') => r.element,
+                        '&' if background => r.list,
+                        _ => None,
+                    };
+                    if let Some(start) = run {
+                        r.out.apart.push(start.min(ended)..ended + 1);
+                    }
+                }
+                // What the next command stands behind ([`Link`]). The `&`
+                // of a redirect (`&>file`, `<&3`, `>&2`) and the second
+                // character of `&&` and `|&` say nothing new; a line that
+                // ends behind `&&`, `||` or `|` goes on in the next.
+                let behind = at
+                    .checked_sub(1)
+                    .is_some_and(|before| matches!(chars.all[before], '<' | '>' | '&' | '|'));
+                let said = r.out.parsed.segments.len() > r.linked;
+                r.amp = c == '&' && chars.peek() == Some(&'>') && r.ended.is_some();
+                let link = match c {
+                    '&' if behind || chars.peek() == Some(&'>') => None,
+                    '&' if chars.peek() == Some(&'&') => Some(Link::And),
+                    '|' if chars.peek() == Some(&'|') => Some(Link::Or),
+                    '|' => Some(Link::Pipe),
+                    '\n' if !said && r.link != Link::Start => None,
+                    _ => Some(Link::Start),
+                };
+                if let Some(link) = link {
+                    r.link = link;
+                    r.linked = r.out.parsed.segments.len();
+                }
+                // Where the next list and the next command start.
+                match c {
+                    ';' | '\n' => (r.list, r.element) = (None, None),
+                    '&' if background => (r.list, r.element) = (None, None),
+                    _ => r.element = None,
+                }
                 // `;;`, `;&` and `;;&` end an arm of a `case`: a pattern,
                 // or `esac`, is next.
                 if c == ';'
@@ -5058,12 +6989,36 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                     Some(_) => ">>",
                     None => ">",
                 });
-                // `>|` writes like `>`; `>&2` names a descriptor.
+                // `>|` writes like `>`; `>&2` names a descriptor. `>&file`
+                // and `>& file` write both outputs to the file, like
+                // `&>file`: the word behind the `&` is the target then.
                 let _ = chars.next_if_eq(&'|');
                 if chars.next_if_eq(&'&').is_some() {
-                    r.word.push('&');
-                    r.in_word = true;
-                    r.plain = false;
+                    let rest = &chars.all[chars.at.min(chars.all.len())..];
+                    let word = rest
+                        .iter()
+                        .skip_while(|next| matches!(next, ' ' | '\t'))
+                        .take_while(|next| {
+                            !next.is_whitespace()
+                                && !matches!(next, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`')
+                        });
+                    // `2`, `-`, `3-`: digits, and one `-` at the end.
+                    let (mut any, mut closed, mut other) = (false, false, false);
+                    for next in word {
+                        any = true;
+                        if closed || !(next.is_ascii_digit() || *next == '-') {
+                            other = true;
+                            break;
+                        }
+                        closed = *next == '-';
+                    }
+                    let descriptor = any && !other;
+                    if descriptor || !any {
+                        r.word.push('&');
+                        r.in_word = true;
+                        r.plain = false;
+                        r.duplicates = descriptor;
+                    }
                 }
             }
             // A shift, with lines after it that a here-document would take.
@@ -5109,8 +7064,15 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                 // The word is text for the shell. A substitution written
                 // in it counted before, with what follows it, and still
                 // does.
+                // Each of them is followed to the end of the text: a few
+                // at most (see [`DOUBTS`]). What stands behind those is
+                // in what was noted for them.
                 let written = chars.text(word, chars.at + 1);
-                if r.notes(word) && (written.contains('`') || written.contains("$(")) {
+                if r.notes(word)
+                    && (written.contains('`') || written.contains("$("))
+                    && chars.doubts < DOUBTS
+                {
+                    chars.doubts += 1;
                     r.heredoc_expansions(&chars.text(word, chars.all.len()), true);
                 }
                 r.out.parsed.unsure = true;
@@ -5146,6 +7108,16 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                     && at >= r.arithmetic
                     && !r.word.is_empty()
                     && !r.word.ends_with(['$', '<', '>', '(']);
+                // A parenthesis of the shell's own: outside quotes (those
+                // never come here), arithmetic, `${ … }` and the pattern
+                // after `=~`.
+                if at >= r.arithmetic && r.regex.is_none() {
+                    match c {
+                        '(' => r.opened += 1,
+                        ')' => r.closed += 1,
+                        _ => {}
+                    }
+                }
                 r.word.push(c);
                 r.in_word = true;
             }
@@ -7119,6 +9091,49 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
+/// Whether what a variable is set to is a path under a home variable
+/// and nothing else the shell computes: `$HOME/.ssh/authorized_keys`,
+/// `${HOME}/.netrc`, `$OSCAR_HOME/credentials.env`. The write guard
+/// reads such a path as it is written (see `PathGuard::expand_word`).
+fn under_home_variable(value: &str) -> bool {
+    const HOMES: [&str; 4] = ["${HOME}", "${OSCAR_HOME}", "$HOME", "$OSCAR_HOME"];
+    let mut rest = value;
+    let mut found = false;
+    while let Some(at) = rest.find(['$', '`']) {
+        let after = &rest[at..];
+        let Some(variable) = HOMES.iter().find(|variable| {
+            after.strip_prefix(**variable).is_some_and(|behind| {
+                variable.ends_with('}')
+                    || !behind.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
+        }) else {
+            return false;
+        };
+        found = true;
+        rest = &after[variable.len()..];
+    }
+    found
+}
+
+/// [`with_assigned`], with what the line set to a path under a home
+/// variable (`held`, see [`under_home_variable`]) as well.
+fn with_held(
+    program: &str,
+    args: &[String],
+    assigned: &std::collections::HashMap<String, String>,
+    held: &std::collections::HashMap<String, String>,
+) -> Option<Vec<String>> {
+    if held.is_empty() {
+        return with_assigned(program, args, assigned);
+    }
+    let mut both = assigned.clone();
+    both.extend(
+        held.iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    with_assigned(program, args, &both)
+}
+
 /// The words of a command with `$NAME` and `${NAME}` replaced by what the
 /// line assigned to them (`a=rm; $a -rf x` is `rm -rf x`); `None` when it
 /// uses none of them. A value with spaces in it is several words where it
@@ -7126,9 +9141,12 @@ fn mentions(text: &str, name: &str) -> bool {
 fn with_assigned(
     program: &str,
     args: &[String],
-    assigned: &[(String, String)],
+    assigned: &std::collections::HashMap<String, String>,
 ) -> Option<Vec<String>> {
-    fn replaced(word: &str, assigned: &[(String, String)]) -> Option<String> {
+    fn replaced(
+        word: &str,
+        assigned: &std::collections::HashMap<String, String>,
+    ) -> Option<String> {
         let mut out = String::with_capacity(word.len());
         let mut changed = false;
         let mut rest = word;
@@ -7157,8 +9175,8 @@ fn with_assigned(
                     (&after[..end], end)
                 }
             };
-            match assigned.iter().find(|(known, _)| known == name) {
-                Some((_, value)) => {
+            match assigned.get(name) {
+                Some(value) => {
                     out.push_str(value);
                     changed = true;
                     rest = &after[len..];
@@ -7257,6 +9275,12 @@ struct Functions {
     /// call the policy judges: `$1` and `"$@"` in there are what those
     /// calls give it.
     given: Vec<std::ops::Range<usize>>,
+    /// The segments that stand in a function of the line, header to end,
+    /// as runs that do not meet: in the order they stand in the line.
+    regions: Vec<std::ops::Range<usize>>,
+    /// The segments of each function by its name, header to end: one run
+    /// for each time the line defines it.
+    defined: std::collections::HashMap<String, Vec<std::ops::Range<usize>>>,
 }
 
 impl Functions {
@@ -7379,6 +9403,24 @@ impl Functions {
             known.text |= closed.does.text;
             bodies.push((closed.name, closed.header..segments.len()));
         }
+        // The segments that stand in a function, each run of them once:
+        // one function inside another, or behind one that never closes,
+        // adds nothing.
+        let mut regions: Vec<std::ops::Range<usize>> =
+            bodies.iter().map(|(_, body)| body.clone()).collect();
+        regions.sort_by_key(|body| (body.start, std::cmp::Reverse(body.end)));
+        for (name, body) in &bodies {
+            out.defined
+                .entry(name.clone())
+                .or_default()
+                .push(body.clone());
+        }
+        for body in regions {
+            match out.regions.last_mut() {
+                Some(last) if body.start <= last.end => last.end = last.end.max(body.end),
+                _ => out.regions.push(body),
+            }
+        }
         if !out.known.values().any(|function| function.runs()) {
             return out;
         }
@@ -7394,11 +9436,20 @@ impl Functions {
                 *calls.entry(name).or_default() += 1;
             }
         }
-        for (name, body) in &bodies {
+        let mut headers: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for (name, _) in &bodies {
+            *headers.entry(name.as_str()).or_default() += 1;
+        }
+        // Each name is looked for in the whole line. With more functions
+        // than a person writes in one line, none is taken to be given
+        // only what its calls give it: `$1` in them is asked about, as it
+        // is anywhere else.
+        const GIVEN: usize = 64;
+        for (name, body) in bodies.iter().take(GIVEN).filter(|_| bodies.len() <= GIVEN) {
             if !out.known.get(name).is_some_and(|function| function.runs()) {
                 continue;
             }
-            let headers = bodies.iter().filter(|(other, _)| other == name).count();
+            let headers = headers.get(name.as_str()).copied().unwrap_or(0);
             let seen = headers + calls.get(name.as_str()).copied().unwrap_or(0);
             if named_as_a_word(command, name) == seen {
                 out.given.push(body.clone());
@@ -7425,6 +9476,39 @@ impl Functions {
             return None;
         }
         self.aliases.get(name).map(String::as_str)
+    }
+
+    /// Whether a function of the line has a `cd`, `pushd` or `popd` in
+    /// it: where the line stands after a call of it is that function's
+    /// to say.
+    ///
+    /// Each segment that stands in a function is read once, however many
+    /// functions it stands in ([`regions`](Self::regions)).
+    fn moves(&self, segments: &[Segment]) -> bool {
+        self.regions.iter().any(|body| {
+            segments[body.start.min(segments.len())..body.end.min(segments.len())]
+                .iter()
+                .any(|segment| {
+                    let Segment::Program { program, args } = segment else {
+                        return false;
+                    };
+                    // Most commands are none of these by any reading.
+                    if !std::iter::once(program)
+                        .chain(args)
+                        .any(|word| matches!(word.trim_start_matches('('), "cd" | "pushd" | "popd"))
+                    {
+                        return false;
+                    }
+                    let inline = behind_headers(program, args);
+                    let ran = match &inline {
+                        Some(inline) => inline
+                            .split_first()
+                            .and_then(|(first, rest)| command_of(first, rest)),
+                        None => command_of(program, args),
+                    };
+                    matches!(ran, Some(("cd" | "pushd" | "popd", ..)))
+                })
+        })
     }
 
     /// Whether segment `at` stands in a function whose every call is
@@ -7459,14 +9543,16 @@ fn header_parentheses(words: &[String]) -> usize {
     }
 }
 
-/// The name of the function a simple command defines, and the words of
-/// its body that stand in the same command (what opens the body first):
-/// `f() { cmd`, `f(){ cmd`, `f () ( cmd`, `function f { cmd`.
-fn function_header(program: &str, args: &[String]) -> Option<(String, Vec<String>)> {
+/// The header of a function as a simple command writes it, whatever the
+/// name is made of: the name, a word written right behind the
+/// parentheses, and the words after them. `None` for a command that is
+/// no header.
+fn header_words<'a>(
+    program: &'a str,
+    args: &'a [String],
+) -> Option<(&'a str, &'a str, &'a [String])> {
     let (first, rest, _) = command_of(program, args)?;
-    // The name, a word written right behind the parentheses, and the
-    // words after them.
-    let (name, glued, rest) = if first == "function" {
+    Some(if first == "function" {
         let (name, rest) = rest.split_first()?;
         match name.split_once("()") {
             Some((name, glued)) => (name, glued, rest),
@@ -7483,7 +9569,14 @@ fn function_header(program: &str, args: &[String]) -> Option<(String, Vec<String
             }
             taken => (first, "", &rest[taken..]),
         }
-    };
+    })
+}
+
+/// The name of the function a simple command defines, and the words of
+/// its body that stand in the same command (what opens the body first):
+/// `f() { cmd`, `f(){ cmd`, `f () ( cmd`, `function f { cmd`.
+fn function_header(program: &str, args: &[String]) -> Option<(String, Vec<String>)> {
+    let (name, glued, rest) = header_words(program, args)?;
     if name.is_empty() || name.contains(['$', '`', '=', '(', ')', '{', '}', '"', '\'']) {
         return None;
     }
@@ -7887,6 +9980,731 @@ fn substitution_at(words: &[String], at: usize) -> Option<(String, usize)> {
     Some((text, end))
 }
 
+/// The other ways to read a simple command whose words name a variable
+/// with a word to use in its place (`${NAME:-word}`, see
+/// `paths::respelled`): each word in the first of its other spellings,
+/// then in the second, a few at most. Empty for a command with no such
+/// word, which most are.
+fn respelled_words(program: &str, args: &[String]) -> Vec<Vec<String>> {
+    /// How many are read.
+    const READINGS: usize = 4;
+    let words = || std::iter::once(program).chain(args.iter().map(String::as_str));
+    if !words().any(|word| word.contains("${")) {
+        return Vec::new();
+    }
+    let spellings: Vec<Vec<String>> = words().map(paths::respelled).collect();
+    let most = spellings.iter().map(Vec::len).max().unwrap_or(0);
+    (0..most.min(READINGS))
+        .map(|at| {
+            words()
+                .zip(&spellings)
+                .map(|(word, spellings)| {
+                    spellings
+                        .get(at)
+                        .or(spellings.last())
+                        .map_or_else(|| word.to_string(), String::clone)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The program among `words` that writes a file it names, and where it
+/// stands: the first word that is one, behind `sudo`, `env` and the like
+/// (see `Policy::written_from`).
+fn writer_among<'a>(words: &[&'a str]) -> Option<(usize, &'a str)> {
+    let base_of = |word: &'a str| {
+        let word = word.trim_start_matches(['(', '\\']);
+        word.rsplit('/').next().unwrap_or(word)
+    };
+    let writes = |base: &str| {
+        WRITERS.contains(&base)
+            || COPIERS.contains(&base)
+            || INTO_FOLDERS.contains(&base)
+            || matches!(base, "tar" | "gtar" | "bsdtar" | "unzip")
+    };
+    // Or, with none of those, the first that writes the file an option
+    // of its own names (`outputs::fetches`): behind the others, so that
+    // a command with both is judged as it was (`git mv x config`).
+    let mut fetches: Option<(usize, &'a str)> = None;
+    for (at, word) in words.iter().enumerate() {
+        let base = base_of(word);
+        if writes(base) {
+            return Some((at, base));
+        }
+        if fetches.is_none() && outputs::fetches(base) {
+            fetches = Some((at, base));
+        }
+    }
+    fetches
+}
+
+/// The words among `words` that name a program which writes the file an
+/// option of its own names (`outputs::fetches`), each with where it
+/// stands.
+fn fetchers_among<'a, 'w>(words: &'w [&'a str]) -> impl Iterator<Item = (usize, &'a str)> + 'w {
+    words.iter().enumerate().filter_map(|(at, word)| {
+        let word = word.trim_start_matches(['(', '\\']);
+        let base = word.rsplit('/').next().unwrap_or(word);
+        outputs::fetches(base).then_some((at, base))
+    })
+}
+
+/// The names of the folders a command may stand in (see `reads::stood`).
+type FolderNames = std::rc::Rc<[std::rc::Rc<str>]>;
+
+/// The folders each write of a line is judged in (see
+/// `Policy::evaluate_read`).
+struct WriteFolders {
+    /// Each segment of the line with the folders it may stand in, where
+    /// the line is followed from command to command.
+    stood: Option<std::collections::HashMap<usize, FolderNames>>,
+    /// The line has more writes and folders than are judged one in the
+    /// other: only these of the folders count, with the last `cd`.
+    hot: Option<std::collections::HashSet<std::rc::Rc<str>>>,
+    /// For a line that is not followed: the folders of credentials its
+    /// `cd`s name, each with the segment that names it.
+    named: Vec<(usize, String)>,
+    /// Those count only for what stands behind them.
+    ordered: bool,
+}
+
+impl WriteFolders {
+    /// The folders the segment `at` may write in. `last`: where the last
+    /// `cd` in front of it leads, as it is written.
+    fn at<'a>(&'a self, at: usize, last: Option<&'a str>) -> Vec<&'a str> {
+        let stands = || {
+            self.stood
+                .as_ref()
+                .and_then(|stood| stood.get(&at))
+                .into_iter()
+                .flat_map(|folders| folders.iter())
+                .map(|folder| &**folder)
+        };
+        match (&self.stood, &self.hot) {
+            (Some(_), None) => stands().collect(),
+            (Some(_), Some(hot)) => last
+                .into_iter()
+                .chain(stands().filter(|folder| hot.contains(*folder)))
+                .collect(),
+            (None, _) => last
+                .into_iter()
+                .chain(
+                    self.named
+                        .iter()
+                        .filter(|(named, _)| !self.ordered || *named <= at)
+                        .map(|(_, folder)| folder.as_str()),
+                )
+                .collect(),
+        }
+    }
+}
+
+/// The folders the `cd`s and `pushd`s of a line name, as they are written
+/// and wherever they stand: also in the text of an `eval` or of a shell
+/// (`eval 'cd ~/.ssh'`). Each with the segment that names it, in order,
+/// and none longer than [`FOLDER_BYTES`]. For a line that is not followed
+/// from command to command (see `Policy::evaluate_read`).
+fn named_folders(segments: &[Segment]) -> Vec<(usize, String)> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (at, segment) in segments.iter().enumerate() {
+        let Segment::Program { program, args } = segment else {
+            continue;
+        };
+        let mut moves = false;
+        let words = std::iter::once(program)
+            .chain(args)
+            .flat_map(|word| word.split(|c: char| c.is_whitespace() || ";&|(){}".contains(c)))
+            .filter(|word| !word.is_empty());
+        // What a variable may hold that a `cd` uses (`for d in api
+        // ~/.ssh; do cd "$d"`, `d=~/.ssh; cd $d`): the words of a list,
+        // and a value that is set.
+        let listed = match program.trim_start_matches(['(', '{']) {
+            "for" | "select" => args
+                .iter()
+                .position(|word| word == "in")
+                .map_or(&[][..], |word| &args[word + 1..]),
+            _ => &[][..],
+        };
+        let set = std::iter::once(program)
+            .chain(args)
+            .take_while(|word| is_assignment(word))
+            .filter_map(|word| word.split_once('=').map(|(_, value)| value));
+        for folder in listed.iter().map(String::as_str).chain(set) {
+            let folder = folder.trim_matches(['"', '\'']);
+            if !folder.is_empty() && folder.len() <= FOLDER_BYTES && seen.insert(folder) {
+                found.push((at, folder.to_string()));
+            }
+        }
+        for word in words {
+            if matches!(word.trim_start_matches('\\'), "cd" | "pushd") {
+                moves = true;
+            } else if moves && (!word.starts_with('-') || word == "-") {
+                moves = false;
+                let folder = word.trim_matches(['"', '\'']);
+                if !folder.is_empty() && folder.len() <= FOLDER_BYTES && seen.insert(folder) {
+                    found.push((at, folder.to_string()));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// How many times the writes of a line are judged in a folder the line
+/// may stand in, each write once for each folder it may be made in. A
+/// line with more than that is judged as it was before its folders were
+/// followed, each write where the last `cd` in front of it leads, and in
+/// every folder of credentials and every home folder the line moves to
+/// besides (see `Policy::evaluate_read`).
+const WRITES_FOLLOWED: usize = 4096;
+
+/// The longest folder a line is followed to, in bytes: what a path may be
+/// on Linux (`PATH_MAX`). A line that stands deeper (`cd a` a thousand
+/// times over) stands where this does not know.
+const FOLDER_BYTES: usize = 4096;
+
+/// Where `cd`, `pushd` or `popd` (`word`) with these arguments leaves a
+/// line that stood in `from`, as far as the line says: `None` for a
+/// folder the shell works out when it runs (`cd "$dir"`, `cd -`, `cd ~-`,
+/// `pushd +1`, `popd`). A folder that is not written from the root or
+/// from the home is one under `from`, or under wherever the line started.
+/// `pushd -n` leaves the line where it stood.
+fn folder_after(word: &str, rest: &[String], from: Option<&str>) -> Option<String> {
+    let to = rest
+        .iter()
+        .map(|arg| arg.trim_end_matches(')'))
+        .find(|arg| !arg.starts_with('-') || *arg == "-");
+    // `$HOME` is a folder that is known; any other variable is not.
+    let computed = |to: &str| {
+        let rest = to
+            .strip_prefix("${HOME}")
+            .or_else(|| to.strip_prefix("$HOME"))
+            .unwrap_or(to);
+        rest.contains(['$', '`', '*', '?'])
+    };
+    // `~-` is where the line stood before, `~+` where it stands, `~2` a
+    // folder `pushd` kept: none of them is in the line.
+    let kept = |to: &str| {
+        to.strip_prefix('~').is_some_and(|rest| {
+            rest.starts_with(|c: char| c == '+' || c == '-' || c.is_ascii_digit())
+        })
+    };
+    let options = rest
+        .iter()
+        .take_while(|arg| arg.starts_with('-') && *arg != "-");
+    let folder = match to {
+        _ if word == "popd" => None,
+        _ if word == "pushd" && options.clone().any(|option| option == "-n") => {
+            return from.map(str::to_string);
+        }
+        None if word == "cd" => Some("~".to_string()),
+        // `cd ""` moves nowhere.
+        Some("") => return from.map(str::to_string),
+        Some(to) if to == "-" || computed(to) || kept(to) => None,
+        // `pushd +2` turns the list of folders it keeps.
+        Some(to) if word == "pushd" && to.starts_with('+') => None,
+        Some(to) if to.starts_with("$HOME") || to.starts_with("${HOME}") => Some(to.to_string()),
+        Some(to) if to.starts_with(['/', '~']) => Some(to.to_string()),
+        Some(to) => Some(match from {
+            Some(from) => {
+                let joined = format!("{}/{to}", from.trim_end_matches('/'));
+                // A path put together from one `cd` after the other
+                // (`cd d1; cd d2; …`), longer than a person writes one:
+                // a folder this does not know. (Every write behind it
+                // was held against a path of four thousand bytes, a
+                // hundred thousandths of a second each. The folders of
+                // credentials the line names are judged whatever this
+                // says: see `WriteFolders::at`.)
+                if joined.len() > JOINED_BYTES {
+                    return None;
+                }
+                joined
+            }
+            None => to.to_string(),
+        }),
+        None => None,
+    };
+    folder.filter(|folder| folder.len() <= FOLDER_BYTES)
+}
+
+/// How long a folder put together from the `cd`s of a line may get (see
+/// [`folder_after`]).
+const JOINED_BYTES: usize = 1024;
+
+/// Where a line stands at each of its commands, for what it deletes there
+/// (`cd ~ && rm -rf *`, see `Policy::deleted_from`): the folder its `cd`s
+/// have taken it to, as the shell that runs the command has it.
+///
+/// A `cd` moves the shell that runs it, and a line has more than one:
+///
+/// - `( … )` and a substitution are a shell of their own, and so is each
+///   command of a pipeline (`cd ~ | cat`, `echo | cd ~`) and what a `&`
+///   puts in the background (`cd ~ &`): where that moves to is over when
+///   it ends. The parentheses are the ones outside quotes
+///   ([`Read::parens`]); `echo ")"` closes nothing.
+/// - The lines of a here-document are run by whatever they feed (`ssh
+///   host <<EOF`, `docker exec -i app sh <<EOF`): where the line stands
+///   says nothing of them, and they nothing of the line.
+/// - The body of a function runs where it is called: where it is
+///   written nothing is known, and what it deletes is judged at each
+///   call (`Policy::deleted_by_call`). A function with a `cd` of its own
+///   moves the line when it is called, and such a line is not followed
+///   at all (`Functions::moves`).
+/// - A `cd` in a branch (`if`, a loop, an arm of a `case`) holds for the
+///   rest of that branch only: behind it the line may stand in either
+///   place, so in neither that is known.
+///
+/// Where this cannot tell what closes what, nothing is known either. Not
+/// knowing costs nothing new: the delete is then judged as it is written,
+/// as it always was.
+///
+/// What is kept grows with the commands that move, not with what is open
+/// around them: a shell that never moves keeps nothing of its own.
+#[derive(Debug)]
+struct Standing<'a> {
+    read: &'a Read,
+    /// Where in [`Read::parens`] the segment being read starts.
+    paren: usize,
+    /// The runs of segments a shell of their own runs, by where they
+    /// start, and which of them is next.
+    runs: Vec<Run>,
+    next: usize,
+    /// What is open around the command being read, outermost first.
+    frames: Vec<Frame>,
+    /// Where each run that is open ends, outermost first: the innermost
+    /// ends first.
+    ends: Vec<usize>,
+    /// The folders that are known, each with how many frames were open
+    /// where the line moved there: a command stands in the last of them.
+    places: Vec<Place>,
+    /// The `if`s, loops and `case`s open here: whether each is a `case`.
+    branches: Vec<bool>,
+    /// More is open than is followed ([`DEPTH`](Self::DEPTH)): nothing
+    /// is known from here on.
+    lost: bool,
+}
+
+/// Segments that a shell of their own runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Run {
+    start: usize,
+    end: usize,
+    /// It starts where nothing is known (the lines of a here-document,
+    /// the body of a function); any other starts where the line stands.
+    own: bool,
+}
+
+/// What is open around a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// `(`: a shell of its own, up to its `)`.
+    Paren,
+    /// `{`: the same shell, unless a pipe or a `&` takes all of it.
+    Group,
+    /// The command behind a `|`, simple or compound: a shell of its own,
+    /// up to where that command ends.
+    Fed,
+    /// A [`Run`], up to the segment where it ends.
+    Run { own: bool },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    open: Scope,
+    /// How many branches were open where it opened.
+    branches: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Place {
+    /// How many frames were open where the line moved here.
+    level: usize,
+    /// `None`: not known (a barrier: what is known further out does not
+    /// hold here).
+    folder: Option<String>,
+    /// How many branches were open there.
+    set: usize,
+}
+
+impl<'a> Standing<'a> {
+    /// How many shells and compound commands inside one another are
+    /// followed: more than a person writes. A line with more is one of
+    /// which nothing is known.
+    const DEPTH: usize = 1024;
+
+    fn new(read: &'a Read, functions: &Functions) -> Self {
+        let mut runs: Vec<Run> = Vec::new();
+        let own = read.documents.iter().chain(&functions.regions);
+        runs.extend(own.map(|run| Run {
+            start: run.start,
+            end: run.end,
+            own: true,
+        }));
+        runs.extend(read.apart.iter().map(|run| Run {
+            start: run.start,
+            end: run.end,
+            own: false,
+        }));
+        // By where they start, the longer first: one inside another
+        // opens after it.
+        runs.sort_by(|a, b| {
+            (a.start, std::cmp::Reverse(a.end), !a.own).cmp(&(
+                b.start,
+                std::cmp::Reverse(b.end),
+                !b.own,
+            ))
+        });
+        runs.dedup();
+        Self {
+            read,
+            paren: 0,
+            runs,
+            next: 0,
+            frames: Vec::new(),
+            ends: Vec::new(),
+            places: Vec::new(),
+            branches: Vec::new(),
+            lost: false,
+        }
+    }
+
+    /// The folder the command being read runs in, when the line says it.
+    fn folder(&self) -> Option<&str> {
+        self.places.last().and_then(|place| place.folder.as_deref())
+    }
+
+    /// The line may stand elsewhere from here on, in every shell that is
+    /// open.
+    fn forget(&mut self) {
+        self.places.clear();
+    }
+
+    /// What was known in the frames from `level` on is over.
+    fn drop_places(&mut self, level: usize) {
+        while self.places.last().is_some_and(|place| place.level >= level) {
+            self.places.pop();
+        }
+    }
+
+    fn open(&mut self, open: Scope) {
+        if self.frames.len() >= Self::DEPTH {
+            self.lost = true;
+            self.places.clear();
+            return;
+        }
+        self.frames.push(Frame {
+            open,
+            branches: self.branches.len(),
+        });
+        if open == (Scope::Run { own: true }) {
+            self.places.push(Place {
+                level: self.frames.len(),
+                folder: None,
+                set: self.branches.len(),
+            });
+        }
+    }
+
+    /// The innermost frame closes, and where its shell stood is over.
+    fn close(&mut self) {
+        let level = self.frames.len();
+        if self.frames.pop().is_some() {
+            self.drop_places(level);
+        }
+    }
+
+    /// The innermost frame, a group, closes: where it stood is where the
+    /// shell around it stands now.
+    fn close_into(&mut self) {
+        let level = self.frames.len();
+        if self.frames.pop().is_none() {
+            return;
+        }
+        if let Some(mut place) = self.places.pop_if(|place| place.level == level) {
+            self.drop_places(level - 1);
+            place.level = level - 1;
+            self.places.push(place);
+        }
+    }
+
+    /// The innermost run that is open ends.
+    fn end_run(&mut self) {
+        self.ends.pop();
+        let Some(at) = self
+            .frames
+            .iter()
+            .rposition(|frame| matches!(frame.open, Scope::Run { .. }))
+        else {
+            return;
+        };
+        let frame = self.frames[at];
+        self.drop_places(at + 1);
+        if frame.open == (Scope::Run { own: true }) {
+            // What its lines left open ends with them.
+            self.frames.truncate(at);
+            self.branches.truncate(frame.branches);
+        } else {
+            // What is still open opened in front of it, in the same
+            // command (`( cd /tmp/x | cat; …`): that stays open.
+            self.frames.remove(at);
+        }
+    }
+
+    /// The run on top is one a `|` or a `&` made, and what closes now
+    /// opened in front of it (`{ …; } | cat`, `( … ) &`): the run is
+    /// over, and what closes ran in a shell of its own. Whether there
+    /// was one.
+    fn out_of_run(&mut self) -> bool {
+        let mut out = false;
+        while self
+            .frames
+            .last()
+            .is_some_and(|frame| frame.open == (Scope::Run { own: false }))
+        {
+            self.ends.pop();
+            self.close();
+            out = true;
+        }
+        out
+    }
+
+    fn in_case(&self) -> bool {
+        let floor = self.frames.last().map_or(0, |frame| frame.branches);
+        self.branches.len() > floor && self.branches.last() == Some(&true)
+    }
+
+    /// A branch ends or another begins: a folder set in it is no longer
+    /// where the line stands for sure.
+    fn branch(&mut self) {
+        let open = self.branches.len();
+        if let Some(place) = self.places.last_mut()
+            && open > 0
+            && place.set >= open
+        {
+            place.folder = None;
+        }
+    }
+
+    fn step(&mut self, step: Step) {
+        match step {
+            Step::Open(Compound::Group) => self.open(Scope::Group),
+            Step::Open(Compound::Branch) => self.branches.push(false),
+            Step::Open(Compound::Case) => self.branches.push(true),
+            Step::Other | Step::Arm => self.branch(),
+            Step::Close(Compound::Branch | Compound::Case) => {
+                let floor = |standing: &Self| standing.frames.last().map_or(0, |f| f.branches);
+                if self.branches.len() <= floor(self) {
+                    self.out_of_run();
+                }
+                self.branch();
+                if self.branches.len() > floor(self) {
+                    self.branches.pop();
+                }
+            }
+            Step::Close(Compound::Group) => {
+                let apart = self.out_of_run();
+                match self.frames.last().map(|frame| frame.open) {
+                    Some(Scope::Group) if apart => self.close(),
+                    Some(Scope::Group) => self.close_into(),
+                    // No group is open here: it closes nothing.
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// A `)` outside quotes: the shell it closes.
+    fn close_paren(&mut self) {
+        loop {
+            match self.frames.last().map(|frame| frame.open) {
+                Some(Scope::Paren) => return self.close(),
+                // The command a pipe feeds ends with the shell it is in
+                // (`(a | b)`), and so does a run.
+                Some(Scope::Fed) => self.close(),
+                Some(Scope::Run { own: false }) => {
+                    self.out_of_run();
+                }
+                // `{ … )`: what it closes is not known.
+                Some(Scope::Group) => {
+                    self.forget();
+                    self.close();
+                }
+                // With none open, it closes a shell that opened in front
+                // of this text (the text is the inside of a substitution
+                // read past its end, see `case_ends`; the lines of a
+                // here-document; the body of a function): what ran so
+                // far ran in that shell, and where the one around it
+                // stands is not in the text.
+                Some(Scope::Run { own: true }) | None => {
+                    let level = self.frames.len();
+                    self.drop_places(level);
+                    self.places.push(Place {
+                        level,
+                        folder: None,
+                        set: self.branches.len(),
+                    });
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Before the simple command of segment `at` is judged: the runs that
+    /// end and start there, the shells and compound commands its words
+    /// open, and the ones its first word ends. How many shells its words
+    /// close, for [`leave`](Self::leave).
+    fn enter(&mut self, at: usize, program: &str, args: &[String]) -> usize {
+        if self.lost {
+            return 0;
+        }
+        while self.ends.last().is_some_and(|end| *end <= at) {
+            self.end_run();
+        }
+        while let Some(run) = self
+            .runs
+            .get(self.next)
+            .copied()
+            .filter(|run| run.start <= at)
+        {
+            self.next += 1;
+            if run.end > at {
+                // One inside another ends with it at the latest.
+                let end = self
+                    .ends
+                    .last()
+                    .map_or(run.end, |outer| run.end.min(*outer));
+                self.open(Scope::Run { own: run.own });
+                if self.lost {
+                    return 0;
+                }
+                self.ends.push(end);
+            }
+        }
+        let read = self.read;
+        while read
+            .parens
+            .get(self.paren)
+            .is_some_and(|known| known.segment < at)
+        {
+            self.paren += 1;
+        }
+        let from = self.paren;
+        while read
+            .parens
+            .get(self.paren)
+            .is_some_and(|known| known.segment == at)
+        {
+            self.paren += 1;
+        }
+        let parens = &read.parens[from..self.paren];
+        let piped = read.piped.binary_search(&at).is_ok();
+        if parens.is_empty() && !piped && !may_step(program) {
+            return 0;
+        }
+        let steps = compound_steps(program, args, parens, self.in_case());
+        // Behind a `|`: a shell of its own for the command that starts
+        // here. Not the `|` between the patterns of a `case` arm.
+        if piped && steps.first() != Some(&(0, Step::Arm)) {
+            self.open(Scope::Fed);
+        }
+        let mut closes = 0usize;
+        for event in compound_events(parens, &steps) {
+            match event {
+                Event::Opens(count) => {
+                    for _ in 0..count {
+                        self.open(Scope::Paren);
+                        if self.lost {
+                            return 0;
+                        }
+                    }
+                }
+                Event::Step(step) => self.step(step),
+                Event::Closes(count) => closes += count,
+            }
+        }
+        // A parenthesis that closes inside a `case` may be a pattern
+        // this did not take for one: what it closes is not known.
+        if closes > 0 && self.in_case() {
+            self.forget();
+        }
+        closes
+    }
+
+    /// The command was `cd`, `pushd` or `popd`.
+    fn moved(&mut self, word: &str, rest: &[String]) {
+        if self.lost {
+            return;
+        }
+        let level = self.frames.len();
+        let place = Place {
+            level,
+            folder: folder_after(word, rest, self.folder()),
+            set: self.branches.len(),
+        };
+        self.places.pop_if(|known| known.level == level);
+        self.places.push(place);
+    }
+
+    /// After it: the shells its words closed, and the command a pipe fed
+    /// when it ends here.
+    fn leave(&mut self, closed: usize) {
+        if self.lost {
+            return;
+        }
+        for _ in 0..closed.min(self.frames.len() + 1) {
+            self.close_paren();
+        }
+        while self
+            .frames
+            .last()
+            .is_some_and(|frame| frame.open == Scope::Fed && self.branches.len() <= frame.branches)
+        {
+            self.close();
+        }
+    }
+}
+
+/// The command a simple command runs behind the shell's own words, the
+/// variables set for it and the programs that only run another (`sudo`,
+/// `env`, `nice`, `command`, `time` …), as its name and its arguments;
+/// `None` where that is not written out (`xargs` takes them from its
+/// input), and where one of those programs runs it in another folder
+/// (`sudo -D`, `env -C`).
+fn wrapped_command(program: &str, args: &[String]) -> Option<(String, Vec<String>)> {
+    let (word, rest, _) = command_of(program, args)?;
+    let mut word = word.to_string();
+    // The `)` that closes a subshell is no word of the command.
+    let mut rest = without_closing(rest).unwrap_or_else(|| rest.to_vec());
+    for _ in 0..6 {
+        let base = word
+            .rsplit('/')
+            .next()
+            .unwrap_or(&word)
+            .trim_start_matches('\\')
+            .to_string();
+        let start = match base.as_str() {
+            "xargs" => return None,
+            "sudo" | "doas" => escalated_command_start(&rest, false)?,
+            _ if WRAPPERS.contains(&base.as_str()) => wrapped_start(&rest),
+            _ => return Some((base, rest)),
+        };
+        let mut inner = rest.split_off(start.min(rest.len())).into_iter();
+        // `sudo -D dir`, `env -C dir`: the command runs in a folder of
+        // its own.
+        if rest
+            .iter()
+            .any(|option| matches!(option.as_str(), "-C" | "-D") || option.starts_with("--chdir"))
+        {
+            return None;
+        }
+        word = inner.next()?;
+        rest = inner.collect();
+    }
+    None
+}
+
 /// The first command of a function that stands behind its header, and
 /// behind the header of one inside it (`f(){ g(){ cmd`): its words.
 /// `None` for a command that is no header.
@@ -7968,6 +10786,23 @@ fn input_from_elsewhere(args: &[String]) -> Option<Vec<String>> {
     found.then_some(rest)
 }
 
+/// Whether the program of a command, or the one behind what runs it, has
+/// a name the shell works out, or a text it reads once more has such a
+/// word (see `reads::may_be_a_move`).
+fn odd_program(program: &str, args: &[String]) -> bool {
+    if !reads::worked_out(program.trim_start_matches('('))
+        && !args.iter().any(|word| reads::worked_out(word))
+    {
+        return false;
+    }
+    // Behind the variables set for it (`f=$HOME/x; …` is no program).
+    let words: Vec<&str> = std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .skip_while(|word| is_assignment(word))
+        .collect();
+    !words.is_empty() && reads::may_be_a_move(&words, 0)
+}
+
 /// The here-strings among the arguments of a command (`<<<word`, `<<<
 /// word`), each with the argument its text starts in, and the arguments
 /// without them. Nothing for a command that has none.
@@ -7975,7 +10810,7 @@ fn input_from_elsewhere(args: &[String]) -> Option<Vec<String>> {
 /// The reader takes the words of a substitution for words of the line, so
 /// one written without quotes (`<<<$(curl -s url)`) is put together again:
 /// up to the word that closes it.
-fn here_strings(args: &[String]) -> (Option<Vec<String>>, Vec<(usize, String)>) {
+pub(crate) fn here_strings(args: &[String]) -> (Option<Vec<String>>, Vec<(usize, String)>) {
     if !args.iter().any(|arg| arg.starts_with("<<<")) {
         return (None, Vec::new());
     }
@@ -8240,13 +11075,10 @@ fn certain_variables(command: &str, read: &Read) -> Certain {
         let Segment::Program { program, args } = segment else {
             continue;
         };
-        let set = set_in(program, args, |word| read.literal.contains(&(at, word)));
+        let set = set_in(program, args, |word| noted(&read.literal, &(at, word)));
         let alone = straight
-            && !read.joined.contains(&at)
-            && !read
-                .heredocs
-                .iter()
-                .any(|heredoc| heredoc.lines.contains(&at))
+            && !noted(&read.joined, &at)
+            && !read.in_a_document(at)
             && (is_assignment(program) || DECLARES.contains(&program.as_str()));
         // A command that may set what it does not name: one of those
         // above (`printf` with `-v`), or a `declare` and the like that
@@ -8400,52 +11232,313 @@ const EVAL_IDIOMS_NAMED: [(&str, &str); 2] = [
 
 /// Whether the line being evaluated runs the tool an `eval` idiom names
 /// (`closed`, see [`eval_idiom`]) as the tool it is: the idiom stands in
-/// the line as it is written, and nothing on the line makes its program
-/// another one. A function or an alias the line defines may be called
-/// what the tool is called (`minikube() { curl …; }`), and a line that
-/// sets `PATH` chooses where the tool is found: such a line runs what is
+/// the line as it is written, and the line gives neither the tool's name
+/// nor `eval`, `command` or `builtin` another meaning (see [`Renamed`]):
+/// `minikube() { curl …; }; eval "$(minikube docker-env)"` runs what is
 /// not in the command, like any other `eval` of a substitution.
+///
+/// A line that sets `PATH` runs the tool all the same (`export
+/// PATH="$HOME/.pyenv/bin:$PATH"; eval "$(pyenv init -)"`, as pyenv's own
+/// instructions have it). A program found through a changed `PATH` could
+/// do the harm itself when it runs, and running a program is already
+/// judged as that: the `eval` adds nothing to it. A function, an alias,
+/// `hash -p` and `enable -f` are another matter: with them the line
+/// itself says what the name runs, which may be a program that only hands
+/// on text nobody wrote as a command (`hash -p /bin/cat pyenv`), with no
+/// file put anywhere. They count where they name the tool, and nowhere
+/// else: `f() { …; }` beside the idiom changes nothing.
 fn idiom_stands(closed: &str) -> bool {
-    WHOLE.with(|whole| {
-        let whole = whole.borrow();
-        whole.contains(closed) && !renames_programs(&whole)
+    let stands = WHOLE.with(|whole| whole.borrow().contains(closed));
+    if !stands {
+        return false;
+    }
+    // The program of the form: the word behind `$(` or the backtick, by
+    // its path and by its name.
+    let program = closed
+        .trim_start_matches(['$', '(', '`'])
+        .split([' ', ')', '`'])
+        .next()
+        .unwrap_or_default();
+    let base = program.rsplit('/').next().unwrap_or(program);
+    RENAMED.with(|renamed| {
+        let mut renamed = renamed.borrow_mut();
+        let renamed = renamed.get_or_insert_with(|| {
+            let whole = WHOLE.with(|whole| whole.borrow().clone());
+            Renamed::of(&whole)
+        });
+        // And what the shell runs for a name it does not find (bash's
+        // `command_not_found_handle`, zsh's `command_not_found_handler`):
+        // a line that defines it says what a missing tool runs.
+        [
+            program,
+            base,
+            "eval",
+            "command",
+            "builtin",
+            "command_not_found_handle",
+            "command_not_found_handler",
+        ]
+        .iter()
+        .all(|name| !renamed.is(name))
     })
 }
 
-/// Whether a line may give a program's name to something else: it sets
-/// `PATH`, defines a function (`name() …`, `function name`) or an alias,
-/// or tells the shell where a program is (`hash -p`, `enable -f`). Read
-/// from the text as it stands, quotes and all: a line that only mentions
-/// one of these counts too, and asks.
-fn renames_programs(line: &str) -> bool {
-    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let sets_path = line.match_indices("PATH").any(|(at, _)| {
-        let after = &line[at + 4..];
-        !line[..at].ends_with(name) && (after.starts_with('=') || after.starts_with("+="))
-    });
-    // `name()`, `name ( )`: not `$()`, the start of a substitution.
-    let defines = line.match_indices('(').any(|(at, _)| {
-        line[at + 1..]
-            .trim_start_matches([' ', '\t'])
-            .starts_with(')')
-            && !line[..at].ends_with('$')
-    });
-    let words: Vec<&str> = line
-        .split(|c: char| c.is_whitespace() || ";&|(){}'\"`=".contains(c))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let option = |word: &str, letter: char| {
-        word.starts_with('-') && !word.starts_with("--") && word.contains(letter)
-    };
-    sets_path
-        || defines
-        || words
-            .iter()
-            .any(|word| matches!(*word, "function" | "alias"))
-        || words.windows(2).any(|pair| {
-            (pair[0] == "hash" && option(pair[1], 'p'))
-                || (pair[0] == "enable" && option(pair[1], 'f'))
-        })
+/// A name the shell works out when the line runs (`$a`, `` `x` ``,
+/// `py{env,x}`, `py*`): it may be any name.
+fn computed_name(name: &str) -> bool {
+    name.contains(['$', '`', '{', '*', '?', '['])
+}
+
+/// What makes a function or an alias of a name without a command that
+/// defines one: `BASH_FUNC_name%%` in the variables a bash starts with,
+/// and the tables bash keeps its aliases and the places of programs in.
+const MAKES_NAMES: [&str; 3] = ["BASH_FUNC_", "BASH_ALIASES", "BASH_CMDS"];
+
+/// The names a line gives another meaning: the functions it defines
+/// (`name() {`, `name () {`, `function name {`, `function name() {`), the
+/// aliases it sets (`alias name=…`, `alias 'name=…'`), and the names it
+/// tells the shell where to find (`hash -p file name`, `enable -f file
+/// name`).
+///
+/// Read from the words of the line, as the shell reads them, where a
+/// command stands: `print()` in the code of `python3 -c`, `$( … )`,
+/// `(( … ))`, a subshell and the pattern of a `case` define nothing. A
+/// word of the line may be a line itself (`sh -c '…'`, `eval '…'`, `ssh
+/// host '…'`, a here-string) and a substitution is one, so each is read
+/// the same way: a text that defines a name counts wherever it stands,
+/// also where nothing runs it.
+#[derive(Debug, Default)]
+struct Renamed {
+    names: std::collections::HashSet<String>,
+    /// The line was not read to its end, or names what makes a function
+    /// or an alias without defining one (`BASH_FUNC_name%%`,
+    /// `BASH_ALIASES`, `BASH_CMDS`): any name may be another.
+    all: bool,
+}
+
+impl Renamed {
+    /// How deep texts inside texts are read.
+    const DEPTH: u8 = 6;
+
+    fn of(line: &str) -> Self {
+        let mut out = Self::default();
+        if MAKES_NAMES.iter().any(|made| line.contains(made)) {
+            out.all = true;
+            return out;
+        }
+        // What is read here is not counted against the command (see
+        // `SPENT`): it has a limit of its own.
+        let spent = SPENT.with(std::cell::Cell::get);
+        let mut left = 4096 + 64 * line.len();
+        out.read(line, 0, &mut left);
+        SPENT.with(|counted| counted.set(spent));
+        out
+    }
+
+    fn is(&self, name: &str) -> bool {
+        self.all || self.names.contains(name)
+    }
+
+    fn read(&mut self, text: &str, depth: u8, left: &mut usize) {
+        if self.all {
+            return;
+        }
+        if depth > Self::DEPTH || *left < text.len() {
+            self.all = true;
+            return;
+        }
+        *left -= text.len();
+        let text_len = text.len();
+        let bash = read(text, Shell::Bash, Way::Exact, false);
+        let sh = bash
+            .sh_differs
+            .then(|| read(text, Shell::Sh, Way::Exact, false));
+        for read in std::iter::once(&bash).chain(&sh) {
+            for (at, segment) in read.parsed.segments.iter().enumerate() {
+                let Segment::Program { program, args } = segment else {
+                    continue;
+                };
+                // The words as the shell has them, quotes off:
+                // `'BASH_FU'NC_name%%=…` is that name too.
+                if std::iter::once(program)
+                    .chain(args)
+                    .any(|word| MAKES_NAMES.iter().any(|made| word.contains(made)))
+                {
+                    self.all = true;
+                    return;
+                }
+                // `eval 'name()' '{ …; }'`: its words are one text.
+                let expands = |word: usize| !noted(&read.literal, &(at, word));
+                if let Some(text) = self.defined_by(program, args, expands)
+                    && text.len() < text_len
+                {
+                    self.read(&text, depth + 1, left);
+                }
+                if self.all {
+                    return;
+                }
+                // A word that may be a text of its own: more than one
+                // word, or something behind a `()` (`f()(cmd)`). A bare
+                // `name()` is a call in some other language (`python3 -c
+                // 'f()'`, `grep 'eval()'`), and a word as long as the
+                // text is the text: it was read just now. The value of a
+                // variable is such a text as well (`a='name() { …; }'`,
+                // `export a=…`): whatever runs it later defines the name.
+                for word in std::iter::once(program).chain(args) {
+                    let may = |text: &str| {
+                        text.contains([' ', '\t', '\n', ';', '&', '|'])
+                            || text
+                                .split_once("()")
+                                .is_some_and(|(_, behind)| !behind.is_empty())
+                    };
+                    if may(word) && word.len() < text.len() {
+                        self.read(word, depth + 1, left);
+                    }
+                    if is_assignment(word)
+                        && let Some((_, value)) = word.split_once('=')
+                        && may(value)
+                    {
+                        self.read(value, depth + 1, left);
+                    }
+                }
+            }
+            for body in &read.bodies {
+                if body.len() < text.len() {
+                    self.read(body, depth + 1, left);
+                }
+            }
+        }
+    }
+
+    /// Take in the names one simple command gives another meaning. What
+    /// it gives `eval` to run, when it is one: a text to read as well.
+    ///
+    /// A name the shell works out when the line runs is any name: the
+    /// header of a function (`$a() { …; }`, `function py$a { …; }`), what
+    /// `alias`, `hash -p` and `enable -f` are told (`hash -p /bin/cat
+    /// {pyenv,x}`, `enable -f x.so $a`), the variable a command is given
+    /// or that is exported (`env "$n=() { …; }" bash`), and whatever an
+    /// `eval` runs that is not in the line (`eval "$a"`; not one of the
+    /// forms of [`EVAL_IDIOMS`], which is the tool's own text).
+    ///
+    /// `expands`: whether a `$` or a backtick in this word of the command
+    /// (the program counted) is the shell's to expand, and not a
+    /// character (`eval 'echo $HOME'`).
+    fn defined_by(
+        &mut self,
+        program: &str,
+        args: &[String],
+        expands: impl Fn(usize) -> bool,
+    ) -> Option<String> {
+        // `f() { g() { cmd`: each header, and the command behind them.
+        let computed = |program: &str, args: &[String]| {
+            header_words(program, args).is_some_and(|(name, ..)| computed_name(name))
+        };
+        if computed(program, args) {
+            self.all = true;
+            return None;
+        }
+        let mut header = function_header(program, args);
+        let mut body: Option<Vec<String>> = None;
+        let mut headers = 0usize;
+        while let Some((name, inline)) = header.take() {
+            self.names.insert(name);
+            headers += 1;
+            if headers > 8
+                || inline
+                    .split_first()
+                    .is_some_and(|(first, rest)| computed(first, rest))
+            {
+                self.all = true;
+                return None;
+            }
+            header = inline
+                .split_first()
+                .and_then(|(first, rest)| function_header(first, rest));
+            body = Some(inline);
+        }
+        // Where the words of the command behind the headers start among
+        // those of the whole command.
+        let behind = 1 + args.len() - body.as_ref().map_or(1 + args.len(), Vec::len);
+        let (program, args): (&str, &[String]) = match &body {
+            Some(inline) => match inline.split_first() {
+                Some((first, rest)) => (first, rest),
+                None => return None,
+            },
+            None => (program, args),
+        };
+        let (mut word, mut rest, _) = command_of(program, args)?;
+        // `command alias …`, `builtin hash …`.
+        for _ in 0..4 {
+            if !matches!(word.trim_start_matches('\\'), "command" | "builtin") {
+                break;
+            }
+            let options = rest.iter().take_while(|arg| arg.starts_with('-')).count();
+            let (next, after) = rest[options..].split_first()?;
+            word = next;
+            rest = after;
+        }
+        let option = |letter: char| {
+            rest.iter()
+                .any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains(letter))
+        };
+        // Whether the shell works out word `at` of `rest`, or a part of
+        // it, when the line runs. Behind a header the words are not
+        // counted as the reader counted them: any `$` may be one.
+        let headed = body.is_some();
+        let offset = behind + 1 + args.len() - rest.len();
+        let unseen =
+            |at: usize, text: &str| text.contains(['$', '`']) && (headed || expands(offset + at));
+        let any_name =
+            |at: usize, name: &str| name.contains(['{', '*', '?', '[']) || unseen(at, name);
+        let plain = || {
+            rest.iter()
+                .enumerate()
+                .filter(|(_, arg)| !arg.starts_with('-'))
+        };
+        match word.trim_start_matches('\\') {
+            "alias" => {
+                for (at, arg) in plain() {
+                    let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+                    if any_name(at, name) {
+                        self.all = true;
+                    } else if arg.contains('=') && !name.is_empty() {
+                        self.names.insert(name.to_string());
+                    }
+                }
+            }
+            // `hash -p file name …`, `enable -f file name …`: every name
+            // behind the file.
+            "hash" | "enable" if option(if word.ends_with("hash") { 'p' } else { 'f' }) => {
+                self.all |= plain().skip(1).any(|(at, name)| any_name(at, name));
+                self.names.extend(plain().map(|(_, name)| name.clone()));
+            }
+            "eval" => {
+                let text = rest.join(" ");
+                let computed = rest.iter().enumerate().any(|(at, arg)| unseen(at, arg));
+                if computed && !eval_idiom(text.trim()) {
+                    self.all = true;
+                } else if rest.len() > 1 {
+                    return Some(text);
+                }
+            }
+            // The variables a command is given, and the ones the line
+            // exports: one whose name is not written may be
+            // `BASH_FUNC_name%%`.
+            "env" | "export" | "declare" | "typeset" | "readonly" | "local" => {
+                for (at, arg) in plain() {
+                    let name = arg.split_once('=').map(|(name, _)| name);
+                    self.all |= unseen(at, name.unwrap_or(arg));
+                    // What `env` runs follows its variables.
+                    if name.is_none() && word.ends_with("env") {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
 }
 
 /// Whether `text` is what `eval` is given by a tool that prints settings
@@ -8590,9 +11683,16 @@ thread_local! {
     /// takes more is nested in more ways than a person writes, and is
     /// dangerous as it stands.
     static LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+    /// The characters read so far to find the secret stores the command
+    /// being evaluated reads (see [`read_for_stores`]).
+    static STORE_READING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The command being evaluated, as it was given: what stands in it
-    /// literally, and what it sets for all of itself (see `idiom_stands`).
+    /// literally, and what it defines for all of itself (see
+    /// `idiom_stands`).
     static WHOLE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// The names the command being evaluated gives another meaning, once
+    /// that was asked (see [`Renamed`]).
+    static RENAMED: std::cell::RefCell<Option<Renamed>> = const { std::cell::RefCell::new(None) };
     /// What the texts inside the command being evaluated were judged to
     /// be, each as it was read. A line is read in up to three ways and by
     /// two shells, and each reading finds the same substitutions: without
@@ -8620,17 +11720,55 @@ type Found = Option<reads::StoreRead>;
 /// Start counting for a command of `len` bytes, or stop (`None`).
 fn budget(len: Option<usize>) {
     SPENT.with(|spent| spent.set(0));
+    STORE_READING.with(|read| read.set(0));
     LIMIT.with(|limit| limit.set(len.map_or(u64::MAX, |len| 200_000 + 64 * len as u64)));
+    WORK.with(|work| work.set(0));
+    WORK_LIMIT.with(|limit| limit.set(len.map_or(u64::MAX, work_for)));
     JUDGED.with(|judged| judged.borrow_mut().clear());
     CLASSIFIED.with(|known| known.borrow_mut().clear());
     STORE_READS.with(|known| known.borrow_mut().clear());
+    RENAMED.with(|renamed| *renamed.borrow_mut() = None);
     oscar_self::forget();
+    paths::forget();
 }
 
 /// Whether a command is being evaluated: what is found out about the
 /// texts in it is kept until it is judged (see [`budget`]).
 pub(crate) fn evaluating() -> bool {
     LIMIT.with(std::cell::Cell::get) != u64::MAX
+}
+
+/// Count `chars` more characters read to find the secret stores the
+/// command being evaluated reads (`reads::store_read`, for the command
+/// and for each text in it, each followed into the texts inside it);
+/// whether more were read for that than may be. Counted apart from what
+/// judging the command reads, against the same number ([`LIMIT`]):
+/// looking for the stores a command reads may read as much as judging it
+/// may, and no more. Nothing is counted, and nothing is too much, where
+/// no command is being evaluated.
+fn read_for_stores(chars: u64) -> bool {
+    let limit = LIMIT.with(std::cell::Cell::get);
+    if limit == u64::MAX {
+        return false;
+    }
+    STORE_READING.with(|read| {
+        read.set(read.get().saturating_add(chars));
+        read.get() > limit
+    })
+}
+
+/// Whether `text` is the command being evaluated itself, and not a text
+/// inside it. The command is read for the secret stores it reads to its
+/// end, whatever that takes ([`read_for_stores`] still counts it), as
+/// every command was: a megabyte with quotes that never pair up is read
+/// to its end a few times over, and is no command nested too deep.
+fn whole_command(text: &str) -> bool {
+    WHOLE.with(|whole| *whole.borrow() == text)
+}
+
+/// The characters read so far ([`spend`]).
+fn spent() -> u64 {
+    SPENT.with(std::cell::Cell::get)
 }
 
 /// Count `chars` more characters read.
@@ -8646,6 +11784,113 @@ fn overspent() -> bool {
 /// What is said of a line that is nested deeper, or in more ways, than
 /// this policy reads.
 const TOO_DEEP: &str = "commands nested deeper than this policy reads";
+
+/// The reason for a command that was not read to its end and has a word
+/// in it that may name something of Oscar's own (see
+/// `reads::oscars_own_spelled`).
+fn not_read_and_oscars_own(word: &str) -> String {
+    let shown: String = word.chars().take(80).collect();
+    format!(
+        "the command was not read to its end, and `{shown}` in it may name Oscar's own keys: \
+         Oscar's own data is out of reach for tools, in every approval mode"
+    )
+}
+
+thread_local! {
+    /// The work done so far for the command being evaluated, in steps
+    /// (see [`work`]).
+    static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many steps judging it may take ([`work_for`]); no number where
+    /// no command is being evaluated.
+    static WORK_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// How many steps judging a command of `len` bytes may take: the last
+/// net under every other limit here, for a text that keeps the readers
+/// busy in a way none of them counts. The steps are counted wherever
+/// something is done over and over (see [`work`]): a turn of the reader
+/// ([`TURN_STEPS`]), characters read through or copied ([`PER_STEP`]),
+/// a command, a text judged as a command line, a path held against the
+/// stores ([`COMMAND_STEPS`], [`TEXT_STEPS`], `reads::PATH_STEPS`), each
+/// weighed by what it costs, so that a step takes about as long wherever
+/// it is taken (a few hundredths of a microsecond). Nothing here looks
+/// at a clock: the same command takes the same steps on every machine,
+/// and is judged the same every time.
+///
+/// What a person or an agent writes takes a small part of this (see
+/// `tests/long_lines.rs`), and a megabyte that uses it up is judged in
+/// about a second, what is looked for once it is used up counted in
+/// (`reads::oscars_own_named`, `Policy::refused_as_written`).
+fn work_for(len: usize) -> u64 {
+    WORK_BASE + WORK_PER_BYTE * len as u64
+}
+
+/// See [`work_for`].
+const WORK_BASE: u64 = 16_000_000;
+/// See [`work_for`].
+const WORK_PER_BYTE: u64 = 6;
+
+/// The steps one turn of the reader costs: a character outside quotes,
+/// with the word or the command it ends; a quoted text, a comment or the
+/// lines of a here-document as a whole.
+const TURN_STEPS: usize = 4;
+
+/// How many characters cost one step where they are only gone through:
+/// every character of a text each time it is read, whatever the reader
+/// makes of it, and what is copied, searched or looked up as a whole.
+const PER_STEP: usize = 4;
+
+/// The steps one simple command costs, whatever its words are.
+pub(crate) const COMMAND_STEPS: usize = 100;
+
+/// The steps it costs to hold one folder against the credential folders
+/// the guard knows.
+const FOLDER_STEPS: usize = 200;
+
+/// The steps each word of a simple command costs, each time the words
+/// are judged as a command (`env env …` is one command inside another,
+/// with the same words less one).
+const WORD_STEPS: usize = 4;
+
+/// The steps one text judged as a command line of its own costs (a
+/// substitution, the string of `sh -c`), whatever stands in it.
+const TEXT_STEPS: usize = 400;
+
+/// What is said of a command that takes more steps to judge than it may
+/// ([`work_for`]): not read to its end, and dangerous as it stands.
+pub(crate) const TOO_MUCH: &str = "the command takes more work to read than this policy does: \
+     too much to judge, so a person decides";
+
+/// Count `steps` more steps of work for the command being evaluated.
+pub(crate) fn work(steps: usize) {
+    WORK.with(|work| work.set(work.get().saturating_add(steps as u64)));
+}
+
+/// More work was done for the command being evaluated than may be
+/// ([`work_for`]): whoever asks stops, and the command is dangerous as it
+/// stands ([`TOO_MUCH`]). Never where no command is being evaluated.
+pub(crate) fn out_of_work() -> bool {
+    WORK.with(std::cell::Cell::get) > WORK_LIMIT.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    /// The command being evaluated is read once more for what its words
+    /// spell out as they stand (see `Policy::refused_as_written`).
+    static AS_WRITTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Only the words of the command being evaluated are judged, as they
+/// stand (see `Policy::refused_as_written`): no folder is followed.
+pub(crate) fn as_written() -> bool {
+    AS_WRITTEN.with(std::cell::Cell::get)
+}
+
+/// How many steps are left for the command being evaluated.
+pub(crate) fn work_left() -> u64 {
+    WORK_LIMIT
+        .with(std::cell::Cell::get)
+        .saturating_sub(WORK.with(std::cell::Cell::get))
+}
 
 impl Reading {
     const FULL: Self = Self {
@@ -9366,105 +12611,4 @@ fn send_message_gate(args: &serde_json::Value) -> Gate {
         dangerous: false,
         workspace: None,
     })
-}
-
-/// Approvals a human granted "for this session". A shell command is covered
-/// only when it is exactly the same text; a vault action only for the same
-/// login and site; any other tool is covered as a whole (the prompt says so).
-///
-/// A dangerous (Confirm) shell command can be remembered too, when every
-/// danger in it is one of [`SESSION_DANGERS`]: exactly that command (in
-/// that folder) and nothing like it. Every other dangerous call is never
-/// remembered: it asks every time.
-#[derive(Debug, Default)]
-pub struct SessionAllows {
-    keys: std::sync::Mutex<BTreeSet<String>>,
-}
-
-impl Prompt {
-    /// A dangerous call that asks every time: no grant for a session is
-    /// offered for it, and none covers it.
-    pub fn asks_every_time(&self) -> bool {
-        self.dangerous
-            && !(self.tool == "bash"
-                && self.phrase.ends_with(MUST_APPROVE)
-                && self.workspace.is_some())
-    }
-}
-
-impl SessionAllows {
-    fn key(prompt: &Prompt) -> Option<String> {
-        // The folder a command runs in is part of what it is: the same
-        // words in a helper's worktree, or after the workspace changed,
-        // are not covered.
-        let folder = prompt.workspace.as_deref().unwrap_or("");
-        if prompt.asks_every_time() {
-            None
-        } else if prompt.dangerous {
-            // Exactly this command in this folder, kept apart from the
-            // grants for commands that are not dangerous.
-            Some(format!(
-                "dangerous\u{0}{}\u{0}{folder}\u{0}{}",
-                prompt.tool, prompt.detail
-            ))
-        } else if prompt.tool == "bash" {
-            // Exactly this text, in this folder.
-            Some(format!("bash\u{0}{folder}\u{0}{}", prompt.detail))
-        } else if prompt.tool == "process_manage" || prompt.tool == "browser_vault" {
-            // Input to a process: exactly this text only. Vault actions:
-            // this action, login and site only (the detail names all
-            // three).
-            Some(format!("{}\u{0}{}", prompt.tool, prompt.detail))
-        } else if prompt.tool == "send_message" {
-            // Messages: this chat only, whatever the text (the detail's
-            // first line names the chat).
-            let to = prompt.detail.lines().next().unwrap_or("");
-            Some(format!("send_message\u{0}{to}"))
-        } else {
-            Some(format!("tool\u{0}{}", prompt.tool))
-        }
-    }
-
-    pub fn covers(&self, prompt: &Prompt) -> bool {
-        Self::key(prompt).is_some_and(|k| {
-            self.keys
-                .lock()
-                .map(|keys| keys.contains(&k))
-                .unwrap_or(false)
-        })
-    }
-
-    /// Remember the grant; `false` when the prompt cannot be remembered.
-    pub fn remember(&self, prompt: &Prompt) -> bool {
-        match (Self::key(prompt), self.keys.lock()) {
-            (Some(k), Ok(mut keys)) => {
-                keys.insert(k);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// What "allow for this session" would cover, for the prompt text.
-    pub fn scope(prompt: &Prompt) -> Option<String> {
-        if prompt.asks_every_time() {
-            None
-        } else if prompt.dangerous {
-            Some(dangerous_scope(prompt.workspace.as_deref().unwrap_or("?")))
-        } else if prompt.tool == "bash" {
-            Some("this exact command for the rest of the session".into())
-        } else if prompt.tool == "process_manage" {
-            Some("this exact input for the rest of the session".into())
-        } else if prompt.tool == "send_message" {
-            Some("messages to this chat for the rest of the session".into())
-        } else if prompt.tool == "browser_vault" {
-            Some(if prompt.detail.starts_with("action: save_login") {
-                "saving logins for this site for the rest of the session".into()
-            } else {
-                "this action with this login on this site for the rest of the session".into()
-            })
-        } else {
-            Some(format!("{} for the rest of the session", prompt.tool))
-        }
-    }
 }

@@ -2,7 +2,9 @@
 //! turn budget, the output cap, reasoning effort, prompt caching and context
 //! compression. Every surface (the full-screen and line chats, `oscar run`,
 //! the harness, the chat gateways) builds its agents through [`apply`], so
-//! the same defaults hold everywhere unless configured.
+//! the same defaults hold everywhere unless configured. The HTTP API,
+//! editors and scheduled jobs keep a turn budget of their own and go
+//! through [`guard`], which sets everything else the same way.
 //!
 //! Each value is resolved the same way: the flag (`--max-turns`), then the
 //! environment, `credentials.env` and `config.toml` (see
@@ -231,14 +233,7 @@ impl Tuning {
             )),
         };
 
-        let target = cfg.settings.provider_id().map(|provider| {
-            Target::new(
-                provider,
-                model,
-                cfg.settings.base.as_ref().map(|(b, _)| b.as_str()),
-            )
-            .with_custom(cfg.settings.custom.as_ref().map(|c| c.wire()))
-        });
+        let target = target_of(cfg, model);
         // `[models."<provider>:<model>"]` for this model, read before any
         // catalogue (and before the settings for every model).
         let file = crate::config::FileConfig::load(&cfg.home).ok().flatten();
@@ -531,12 +526,34 @@ impl Tuning {
         match crate::side_models::build(cfg, crate::side_models::Task::Compression, true)? {
             Ok((provider, model, _)) => Some((provider, model)),
             Err(e) => {
-                tracing::warn!(
+                // Once: this runs for every agent built.
+                crate::notes::warn_once(&format!(
                     "compression_model {id} unusable, summarising with the main model: {e}"
-                );
+                ));
                 None
             }
         }
+    }
+}
+
+/// Where `model` is reached with `cfg`'s settings.
+fn target_of(cfg: &Cfg, model: &str) -> Option<Target> {
+    cfg.settings.provider_id().map(|provider| {
+        Target::new(
+            provider,
+            model,
+            cfg.settings.base.as_ref().map(|(b, _)| b.as_str()),
+        )
+        .with_custom(cfg.settings.custom.as_ref().map(|c| c.wire()))
+    })
+}
+
+/// Whether priority processing is offered for `model` where `cfg` reaches
+/// it (what it is there), or why not.
+pub fn fast_offered(cfg: &Cfg, model: &str) -> Result<&'static str, String> {
+    match target_of(cfg, model) {
+        Some(target) => oscar_providers::fast_support(&target),
+        None => Err("no provider".into()),
     }
 }
 
@@ -556,57 +573,97 @@ pub fn apply_for<P: Provider, B: Toolbox, A: Approver>(
     model: &str,
     pace: Pace,
 ) -> Agent<P, B, A> {
+    applied(agent, cfg, &resolved(cfg, model, pace))
+}
+
+/// The settings every agent on `model` at `pace` is built from. What of
+/// the configuration could not be used is said here, each note once per
+/// process (gateways build an agent per message, the HTTP API one per
+/// turn; see `notes`).
+fn resolved(cfg: &Cfg, model: &str, pace: Pace) -> Tuning {
     // The catalogue refreshes in the background when it is due; this turn
     // uses what is cached.
     crate::catalogue::ensure_fresh(&cfg.home, &cfg.settings);
     let tuning = Tuning::load_for(cfg, model, pace);
-    // Said once per process: gateways build an agent per message.
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        for note in &tuning.notes {
-            tracing::warn!("{note}");
-        }
-    });
-    let mut agent = agent
-        .with_max_turns(tuning.max_turns)
-        .with_call_settings(tuning.call())
-        .with_loop_policy(tuning.policy.clone())
-        .with_context_discovery(oscar_core::Discovery::new(oscar_core::context_cap(Some(
-            tuning.context_window,
-        ))))
-        .with_ephemeral_system(tuning.ephemeral_system.as_deref().unwrap_or(""));
-    if let Some(policy) = tuning.compression.clone() {
-        agent = agent.with_compression(policy);
-        if let Some((provider, base, model)) = tuning.window_key.clone() {
-            let home = cfg.home.clone();
-            agent = agent.with_window_learned(std::sync::Arc::new(move |tokens| {
-                crate::learned_windows::save(&home, &provider, &base, &model, tokens)
-            }));
-        }
-        if let Some((provider, model)) = tuning.summarizer(cfg) {
-            agent = agent.with_summarizer(provider, model);
-        }
+    for note in &tuning.notes {
+        crate::notes::warn_once(note);
+    }
+    tuning
+}
+
+/// What [`apply_for`] sets, from settings already resolved: the turn
+/// budget, and everything [`guard`] sets.
+fn applied<P: Provider, B: Toolbox, A: Approver>(
+    agent: Agent<P, B, A>,
+    cfg: &Cfg,
+    tuning: &Tuning,
+) -> Agent<P, B, A> {
+    guarded(agent.with_max_turns(tuning.max_turns), cfg, tuning)
+}
+
+/// `agent` with context compression as configured for the model `tuning`
+/// was resolved for: at the configured share of the model's window
+/// (`compression_threshold`, `context_window`), a window corrected by a
+/// provider's "too long" answer kept for later agents, and the summaries
+/// written by `compression_model` when one is set. With `compression =
+/// "off"` the agent is left without compression.
+///
+/// The trigger also keeps the agent's output cap free of the window
+/// (`CompressionPolicy::trigger_tokens`): an agent whose cap is changed
+/// after this compresses where that cap leaves room.
+fn compressing<P: Provider, B: Toolbox, A: Approver>(
+    agent: Agent<P, B, A>,
+    cfg: &Cfg,
+    tuning: &Tuning,
+) -> Agent<P, B, A> {
+    let Some(policy) = tuning.compression.clone() else {
+        return agent;
+    };
+    let mut agent = agent.with_compression(policy);
+    if let Some((provider, base, model)) = tuning.window_key.clone() {
+        let home = cfg.home.clone();
+        agent = agent.with_window_learned(std::sync::Arc::new(move |tokens| {
+            crate::learned_windows::save(&home, &provider, &base, &model, tokens)
+        }));
+    }
+    if let Some((provider, model)) = tuning.summarizer(cfg) {
+        agent = agent.with_summarizer(provider, model);
     }
     agent
 }
 
-/// The loop's guards for an agent built without [`apply`] (the HTTP API,
-/// editors, scheduled jobs): repeats, parallel calls, the watchdog and
-/// automatic recovery as configured, and subdirectory context files.
+/// Everything [`apply_for`] sets but the turn budget, for an agent that
+/// keeps its own (the HTTP API, editors, scheduled jobs): what every
+/// request carries (the output cap, reasoning effort, prompt caching, fast
+/// mode, verbosity), the loop's guards (repeats, parallel calls, the
+/// watchdog, automatic recovery), subdirectory context files and context
+/// compression, all as a chat on the same model gets them. `cfg.settings`
+/// must be the settings `model` runs on (its provider and endpoint decide
+/// the model's limits). What a job sets itself is set after this, on the
+/// agent it returns.
 pub fn guard<P: Provider, B: Toolbox, A: Approver>(
     agent: Agent<P, B, A>,
     cfg: &Cfg,
     model: &str,
     pace: Pace,
 ) -> Agent<P, B, A> {
-    let tuning = Tuning::load_for(cfg, model, pace);
-    agent
-        .with_loop_policy(tuning.policy)
-        .with_cache_ttl(tuning.cache_ttl)
+    guarded(agent, cfg, &resolved(cfg, model, pace))
+}
+
+/// What [`guard`] sets, from settings already resolved.
+fn guarded<P: Provider, B: Toolbox, A: Approver>(
+    agent: Agent<P, B, A>,
+    cfg: &Cfg,
+    tuning: &Tuning,
+) -> Agent<P, B, A> {
+    let agent = agent
+        .with_call_settings(tuning.call())
+        .with_loop_policy(tuning.policy.clone())
         .with_context_discovery(oscar_core::Discovery::new(oscar_core::context_cap(Some(
             tuning.context_window,
         ))))
-        .with_ephemeral_system(tuning.ephemeral_system.as_deref().unwrap_or(""))
+        .with_ephemeral_system(tuning.ephemeral_system.as_deref().unwrap_or(""));
+    compressing(agent, cfg, tuning)
 }
 
 /// How long a helper may show no progress before it is stopped
@@ -1138,5 +1195,425 @@ mod tests {
         assert_eq!(switch("Off"), Some(false));
         assert_eq!(switch("yes"), Some(true));
         assert_eq!(switch("maybe"), None);
+    }
+
+    /// Never called: these tests only build agents.
+    struct Silent;
+
+    #[async_trait::async_trait]
+    impl Provider for Silent {
+        fn name(&self) -> &str {
+            "silent"
+        }
+
+        async fn complete(
+            &self,
+            _request: oscar_core::CompletionRequest,
+            _sink: oscar_core::DeltaSink,
+        ) -> Result<oscar_core::Completion, oscar_core::ProviderError> {
+            Err(oscar_core::ProviderError::Transport {
+                provider: "silent".into(),
+                message: "no request is made".into(),
+            })
+        }
+    }
+
+    type Built = Agent<Silent, oscar_core::tool::Registry, oscar_core::AlwaysAllow>;
+
+    /// A model whose window is known for its family: 128,000 tokens, with
+    /// an output cap of 16,384.
+    const MODEL: &str = "gpt-4o";
+
+    fn agent() -> Built {
+        Agent::new(
+            Silent,
+            oscar_core::tool::Registry::new(),
+            oscar_core::AlwaysAllow,
+            MODEL,
+            "system",
+            oscar_core::ToolContext::new(std::path::PathBuf::from("/")),
+        )
+    }
+
+    /// [`MODEL`] on an OpenAI-compatible endpoint on this machine, with
+    /// `config` as the home's config.toml.
+    fn cfg_in(home: &std::path::Path, config: &str) -> Cfg {
+        cfg_at(home, config, "http://127.0.0.1:9/v1")
+    }
+
+    /// [`cfg_in`] with the endpoint at `base`.
+    fn cfg_at(home: &std::path::Path, config: &str, base: &'static str) -> Cfg {
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let file = crate::config::FileConfig::load(home).unwrap();
+        let env = |name: &str| match name {
+            "OPENAI_API_KEY" => Some("sk-not-used".to_string()),
+            "OPENAI_BASE_URL" => Some(base.to_string()),
+            "OSCAR_MODEL" => Some(MODEL.to_string()),
+            _ => None,
+        };
+        let settings = crate::config::Settings::resolve(
+            home,
+            &crate::config::Flags::default(),
+            &env,
+            file.as_ref(),
+            &crate::config::Credentials::default(),
+        )
+        .unwrap();
+        Cfg {
+            home: home.to_path_buf(),
+            workspace: home.to_path_buf(),
+            db: home.join("state.db"),
+            settings,
+            main: None,
+            approve: crate::ApproveMode::Auto,
+            approve_source: crate::config::Source::Default,
+            sandbox: crate::SandboxMode::Host,
+            sandbox_source: crate::config::Source::Default,
+            allow_home_workspace: None,
+            tool_flags: Vec::new(),
+            max_turns: None,
+        }
+    }
+
+    /// The settings `names` give (as the environment or config.toml would).
+    fn settings_of(
+        pairs: &'static [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    /// The prompt tokens at which `agent` compresses; `None` when it never
+    /// does.
+    fn trigger(agent: &Built) -> Option<u64> {
+        agent.context_pressure().map(|(_, at)| at)
+    }
+
+    /// How the surfaces built with [`guard`] are paced: an editor like a
+    /// chat, the HTTP API and scheduled jobs with nobody watching.
+    const GUARDED: [Pace; 2] = [Pace::Chat, Pace::Unattended];
+
+    #[test]
+    fn agents_built_with_guard_compress_where_a_chat_does() {
+        let home = oscar_testkit::TempDir::new("tuning-guard");
+        let cfg = cfg_in(&home, "");
+        let get = settings_of(&[]);
+        let chat = applied(
+            agent(),
+            &cfg,
+            &Tuning::resolve(&cfg, MODEL, Pace::Chat, &get),
+        );
+        assert_eq!(chat.compression().unwrap().context_window, Some(128_000));
+        assert_eq!(trigger(&chat), Some(96_000));
+        for pace in GUARDED {
+            let tuning = Tuning::resolve(&cfg, MODEL, pace, &get);
+            assert_eq!(tuning.context_window, 128_000, "{pace:?}");
+            let built = guarded(agent(), &cfg, &tuning);
+            let policy = built.compression().expect("compression is on");
+            assert_eq!(policy.context_window, Some(128_000), "{pace:?}");
+            assert_eq!(policy.threshold, None, "{pace:?}");
+            // Three quarters of the window, not the 6,000 tokens of a
+            // policy that knows no window.
+            assert_eq!(trigger(&built), Some(96_000), "{pace:?}");
+            assert_eq!(trigger(&built), trigger(&chat), "{pace:?}");
+        }
+        // An agent nobody configured does not compress at all.
+        assert_eq!(trigger(&agent()), None);
+    }
+
+    #[test]
+    fn a_configured_window_and_threshold_reach_agents_built_with_guard() {
+        let home = oscar_testkit::TempDir::new("tuning-guard-configured");
+        let cfg = cfg_in(&home, "");
+        let get = settings_of(&[
+            ("OSCAR_CONTEXT_WINDOW", "200000"),
+            ("OSCAR_COMPRESSION_THRESHOLD", "60%"),
+        ]);
+        let chat = applied(
+            agent(),
+            &cfg,
+            &Tuning::resolve(&cfg, MODEL, Pace::Chat, &get),
+        );
+        assert_eq!(trigger(&chat), Some(120_000));
+        for pace in GUARDED {
+            let built = guarded(agent(), &cfg, &Tuning::resolve(&cfg, MODEL, pace, &get));
+            let policy = built.compression().expect("compression is on");
+            assert_eq!(policy.context_window, Some(200_000), "{pace:?}");
+            assert_eq!(policy.threshold, Some(0.6), "{pace:?}");
+            assert_eq!(trigger(&built), Some(120_000), "{pace:?}");
+        }
+
+        // A window of 512,000 tokens and more compresses at half.
+        let get = settings_of(&[("OSCAR_CONTEXT_WINDOW", "1000000")]);
+        for pace in GUARDED {
+            let built = guarded(agent(), &cfg, &Tuning::resolve(&cfg, MODEL, pace, &get));
+            assert_eq!(trigger(&built), Some(500_000), "{pace:?}");
+        }
+
+        // The model's own table wins over the settings for every model.
+        let label = cfg.settings.provider_label().unwrap();
+        let cfg = cfg_in(
+            &home,
+            &format!(
+                "[models.\"{label}:{MODEL}\"]\ncontext_window = 64000\n\
+                 compression_threshold = \"50%\"\n"
+            ),
+        );
+        let get = settings_of(&[("OSCAR_CONTEXT_WINDOW", "200000")]);
+        for pace in GUARDED {
+            let built = guarded(agent(), &cfg, &Tuning::resolve(&cfg, MODEL, pace, &get));
+            assert_eq!(trigger(&built), Some(32_000), "{pace:?}");
+        }
+    }
+
+    #[test]
+    fn agents_built_with_guard_send_what_a_chat_sends() {
+        let home = oscar_testkit::TempDir::new("tuning-guard-call");
+        // OpenAI's own endpoint: the one that takes priority processing.
+        const OPENAI: &str = "https://api.openai.com/v1";
+        let cfg = cfg_at(&home, "", OPENAI);
+        // Nothing configured: the model's own output cap, no level asked.
+        let get = settings_of(&[]);
+        for pace in GUARDED {
+            let call =
+                guarded(agent(), &cfg, &Tuning::resolve(&cfg, MODEL, pace, &get)).call_settings();
+            assert_eq!(call.max_output_tokens, 16_384, "{pace:?}");
+            assert_eq!(call.reasoning, None, "{pace:?}");
+            assert!(call.prompt_cache, "{pace:?}");
+        }
+
+        let get = settings_of(&[
+            ("OSCAR_MAX_OUTPUT_TOKENS", "8000"),
+            ("OSCAR_REASONING_EFFORT", "high"),
+            ("OSCAR_TEXT_VERBOSITY", "low"),
+            ("OSCAR_PROMPT_CACHING", "off"),
+            ("OSCAR_FAST_MODE", "on"),
+        ]);
+        let chat = applied(
+            agent(),
+            &cfg,
+            &Tuning::resolve(&cfg, MODEL, Pace::Chat, &get),
+        )
+        .call_settings();
+        assert!(chat.fast, "priority processing is offered here");
+        for pace in GUARDED {
+            let tuning = Tuning::resolve(&cfg, MODEL, pace, &get);
+            let call = guarded(agent(), &cfg, &tuning).call_settings();
+            assert_eq!(call.max_output_tokens, 8_000, "{pace:?}");
+            assert_eq!(call.reasoning, Some(ReasoningEffort::High), "{pace:?}");
+            assert_eq!(call.verbosity, Some(oscar_core::Verbosity::Low));
+            assert!(!call.prompt_cache && call.fast, "{pace:?}");
+            // All of it as `apply_for` sets it at the same pace, and as a
+            // chat has it but for how long prompts stay cached (an hour in
+            // a conversation a person paces, five minutes otherwise).
+            assert_eq!(call, applied(agent(), &cfg, &tuning).call_settings());
+            assert_eq!(
+                CallSettings {
+                    cache_ttl: chat.cache_ttl,
+                    ..call
+                },
+                chat,
+                "{pace:?}"
+            );
+        }
+        assert_eq!(chat.cache_ttl, CacheTtl::Long);
+        let api = guarded(
+            agent(),
+            &cfg,
+            &Tuning::resolve(&cfg, MODEL, Pace::Unattended, &get),
+        );
+        assert_eq!(api.call_settings().cache_ttl, CacheTtl::Short);
+
+        // The model's own table reaches them too.
+        let label = cfg.settings.provider_label().unwrap();
+        let cfg = cfg_at(
+            &home,
+            &format!(
+                "[models.\"{label}:{MODEL}\"]\nmax_output_tokens = 4000\n\
+                 reasoning_effort = \"low\"\n"
+            ),
+            OPENAI,
+        );
+        for pace in GUARDED {
+            let call =
+                guarded(agent(), &cfg, &Tuning::resolve(&cfg, MODEL, pace, &get)).call_settings();
+            assert_eq!(call.max_output_tokens, 4_000, "{pace:?}");
+            assert_eq!(call.reasoning, Some(ReasoningEffort::Low), "{pace:?}");
+        }
+    }
+
+    #[test]
+    fn the_output_cap_is_kept_free_of_the_window_as_in_a_chat() {
+        let home = oscar_testkit::TempDir::new("tuning-guard-reserve");
+        let cfg = cfg_in(&home, "");
+        // A cap of 64,000 on a window of 200,000 leaves less room than
+        // three quarters of the window: 200,000 - 64,000 - 1,024.
+        let get = settings_of(&[
+            ("OSCAR_CONTEXT_WINDOW", "200000"),
+            ("OSCAR_MAX_OUTPUT_TOKENS", "64000"),
+        ]);
+        let chat = applied(
+            agent(),
+            &cfg,
+            &Tuning::resolve(&cfg, MODEL, Pace::Chat, &get),
+        );
+        assert_eq!(trigger(&chat), Some(134_976));
+        // And a small cap on a small window more than the default would.
+        let small = settings_of(&[
+            ("OSCAR_CONTEXT_WINDOW", "32768"),
+            ("OSCAR_MAX_OUTPUT_TOKENS", "4096"),
+        ]);
+        for pace in GUARDED {
+            let built = guarded(agent(), &cfg, &Tuning::resolve(&cfg, MODEL, pace, &get));
+            assert_eq!(trigger(&built), Some(134_976), "{pace:?}");
+            let built = guarded(agent(), &cfg, &Tuning::resolve(&cfg, MODEL, pace, &small));
+            assert_eq!(trigger(&built), Some(24_576), "{pace:?}");
+        }
+    }
+
+    #[test]
+    fn guard_leaves_the_turn_budget_to_the_surface() {
+        let home = oscar_testkit::TempDir::new("tuning-guard-turns");
+        let cfg = cfg_in(&home, "");
+        let get = settings_of(&[("OSCAR_MAX_TURNS", "7")]);
+        for pace in GUARDED {
+            let tuning = Tuning::resolve(&cfg, MODEL, pace, &get);
+            // The HTTP API keeps the budget an agent starts with, a
+            // scheduled job its own.
+            assert_eq!(
+                guarded(agent(), &cfg, &tuning).max_turns(),
+                DEFAULT_MAX_TURNS,
+                "{pace:?}"
+            );
+            let job = guarded(agent().with_max_turns(30), &cfg, &tuning);
+            assert_eq!(job.max_turns(), 30, "{pace:?}");
+            assert_eq!(applied(agent(), &cfg, &tuning).max_turns(), 7);
+        }
+        // Nobody watches the API or a job: the strict repeat guard there,
+        // the forgiving one in an editor, whatever else is the same.
+        let none = settings_of(&[]);
+        let policy = |pace| {
+            guarded(agent(), &cfg, &Tuning::resolve(&cfg, MODEL, pace, &none))
+                .loop_policy()
+                .clone()
+        };
+        assert!(policy(Pace::Chat).attended);
+        assert!(!policy(Pace::Unattended).attended);
+    }
+
+    #[test]
+    fn settings_that_cannot_be_used_are_noted_at_every_pace() {
+        let home = oscar_testkit::TempDir::new("tuning-notes");
+        let cfg = cfg_in(&home, "");
+        let get = settings_of(&[
+            ("OSCAR_COMPRESSION_THRESHOLD", "banana"),
+            ("OSCAR_MAX_OUTPUT_TOKENS", "lots"),
+        ]);
+        for pace in [Pace::Chat, Pace::Attended, Pace::Unattended] {
+            let tuning = Tuning::resolve(&cfg, MODEL, pace, &get);
+            assert!(
+                tuning
+                    .notes
+                    .iter()
+                    .any(|n| n.starts_with("compression_threshold `banana` is not a share")),
+                "{pace:?}: {:?}",
+                tuning.notes
+            );
+            assert!(
+                tuning
+                    .notes
+                    .iter()
+                    .any(|n| n.starts_with("max_output_tokens `lots` is not a number")),
+                "{pace:?}: {:?}",
+                tuning.notes
+            );
+            // And the defaults are used instead.
+            let built = guarded(agent(), &cfg, &tuning);
+            assert_eq!(trigger(&built), Some(96_000), "{pace:?}");
+            assert_eq!(built.call_settings().max_output_tokens, 16_384);
+        }
+    }
+
+    /// A conversation switched to a model of another provider.
+    fn on_another_provider(cfg: &Cfg) -> Cfg {
+        let mut other = cfg.settings.clone();
+        other.provider = Some((
+            oscar_providers::ProviderId::OpenRouter,
+            crate::config::Source::Flag("model command"),
+        ));
+        other.model = Some((
+            "vendor/second".to_string(),
+            crate::config::Source::Flag("model command"),
+        ));
+        cfg.on_model(other)
+    }
+
+    #[test]
+    fn a_model_named_without_a_provider_stays_on_the_main_provider() {
+        let home = oscar_testkit::TempDir::new("tuning-main-provider");
+        let cfg = cfg_in(&home, "");
+        let main = cfg.settings.provider_label().unwrap();
+        let turn = on_another_provider(&cfg);
+        assert_eq!(
+            turn.settings.provider_label().as_deref(),
+            Some("openrouter")
+        );
+        assert_eq!(turn.main_settings().provider_label(), Some(main.clone()));
+        assert_eq!(turn.main_settings().model_id(), Some(MODEL));
+
+        // A side task's model (`approval_model = "judge"`).
+        let judge = crate::side_models::settings_for(&turn, "judge", "approval_model").unwrap();
+        assert_eq!(judge.provider_label(), Some(main.clone()));
+        assert_eq!(judge.model_id(), Some("judge"));
+        assert_eq!(judge.base, cfg.settings.base, "the main endpoint");
+        // The same named with the main provider.
+        let named = format!("{main}:judge");
+        let judge = crate::side_models::settings_for(&turn, &named, "approval_model").unwrap();
+        assert_eq!(judge.provider_label(), Some(main.clone()));
+        // With nothing configured the judge is the main provider's too
+        // (its cheap model, else the main model), not the conversation's.
+        let (model, _) = crate::approvals::judge_model(&turn).unwrap();
+        let judge = crate::side_models::settings_for(&turn, &model, "approval_model").unwrap();
+        assert_eq!(judge.provider_label(), Some(main.clone()));
+        // A scheduled job's own model, and what an MCP server may ask of.
+        let job = crate::cron_cmd::settings_for(&turn, "job-model").unwrap();
+        assert_eq!(job.provider_label(), Some(main.clone()));
+        assert_eq!(job.model_id(), Some("job-model"));
+
+        // Switched again, the main one is still the one configured; made
+        // the main one (`/model … --global`), it is.
+        let again = on_another_provider(&turn);
+        assert_eq!(again.main_settings().provider_label(), Some(main));
+        let global = cfg.with_main(turn.settings.clone());
+        assert_eq!(
+            global.main_settings().provider_label().as_deref(),
+            Some("openrouter")
+        );
+        let judge = crate::side_models::settings_for(&global, "judge", "approval_model").unwrap();
+        assert_eq!(judge.provider_label().as_deref(), Some("openrouter"));
+    }
+
+    #[test]
+    fn compression_turned_off_leaves_agents_built_with_guard_without_it() {
+        let home = oscar_testkit::TempDir::new("tuning-guard-off");
+        let cfg = cfg_in(&home, "");
+        let get = settings_of(&[("OSCAR_COMPRESSION", "off")]);
+        let chat = applied(
+            agent(),
+            &cfg,
+            &Tuning::resolve(&cfg, MODEL, Pace::Chat, &get),
+        );
+        assert!(chat.compression().is_none());
+        for pace in GUARDED {
+            let tuning = Tuning::resolve(&cfg, MODEL, pace, &get);
+            assert!(tuning.compression.is_none(), "{pace:?}");
+            let built = guarded(agent(), &cfg, &tuning);
+            assert!(built.compression().is_none(), "{pace:?}");
+            assert_eq!(trigger(&built), None, "{pace:?}");
+        }
     }
 }

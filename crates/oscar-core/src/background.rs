@@ -1199,6 +1199,10 @@ impl Toolbox for WithHelperReports {
         self.inner.parallel_safe(call)
     }
 
+    fn needs_human(&self, call: &crate::message::ToolCall) -> Option<String> {
+        self.inner.needs_human(call)
+    }
+
     fn system_note(&self) -> Option<String> {
         self.inner.system_note()
     }

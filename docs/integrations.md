@@ -11,6 +11,12 @@ one. Without the file the MCP tools are not registered. `oscar mcp disable
 mcp enable <name>` back on; a server's trust stays as it is (an untrusted
 server's tools that do not say they only read ask a person every time).
 
+A tool that takes a file as base64 or as a `data:` URL gets a local file by
+reference: the model writes `oscar-file+base64:<path>` or
+`oscar-file+data:<path>` as the whole argument value and Oscar sends the
+file's content, reading only what `read_file` may read. The conversation
+keeps the reference ([connectors](connectors.md#mcp-servers)).
+
 ## Oscar as an MCP server
 `oscar mcp serve` lets another MCP client (an editor, another agent) use
 Oscar's sessions, over stdio:

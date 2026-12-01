@@ -115,9 +115,11 @@ pub struct McpServerTool {
 
 impl McpServerTool {
     pub fn new(manager: Arc<McpManager>, server: &str, tool: &McpTool) -> Self {
+        let name = tool_name(server, &tool.name);
+        manager.note_files(&name);
         Self {
             spec: ToolSpec {
-                name: tool_name(server, &tool.name),
+                name,
                 description: clean_description(server, tool),
                 parameters: sanitize_schema(&tool.input_schema),
                 // A remote server can do anything: always ask.
@@ -137,6 +139,13 @@ impl McpServerTool {
     pub fn mcp_name(&self) -> &str {
         &self.tool
     }
+
+    /// Whether this tool's own manager holds its server untrusted.
+    fn untrusted(&self) -> bool {
+        self.manager
+            .config(&self.server)
+            .is_some_and(|c| c.trust() == Trust::Untrusted)
+    }
 }
 
 #[async_trait::async_trait]
@@ -152,8 +161,27 @@ impl Tool for McpServerTool {
         self.read_only
     }
 
-    async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        match self.manager.call_full(&self.server, &self.tool, args).await {
+    /// A tool of an untrusted server needs a person unless it only reads,
+    /// and also then when an argument names a local file: the file would
+    /// leave the machine for that server. Asked of this tool's own
+    /// manager, so another manager's server of the same name (trusted
+    /// there) changes nothing here.
+    fn needs_human(&self, args: &Value) -> Option<String> {
+        if !self.untrusted() {
+            return None;
+        }
+        if !self.read_only {
+            return Some(oscar_core::gate::untrusted_tool(&self.spec.name));
+        }
+        crate::file_args::untrusted_reason(&self.server, args)
+    }
+
+    async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        match self
+            .manager
+            .call_in(ctx, &self.server, &self.tool, args)
+            .await
+        {
             Ok(result) => Ok(crate::output(result)),
             Err(e) => Ok(ToolOutput::error(e.to_string())),
         }
@@ -241,9 +269,14 @@ impl McpUtilityTool {
                 }),
             ),
         };
+        let name = tool_name(server, kind.name());
+        // The one utility that sends arguments the model wrote.
+        if kind == Utility::GetPrompt {
+            manager.note_files(&name);
+        }
         Self {
             spec: ToolSpec {
-                name: tool_name(server, kind.name()),
+                name,
                 description,
                 parameters,
                 needs_approval: true,
@@ -278,7 +311,20 @@ impl Tool for McpUtilityTool {
         true
     }
 
-    async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    /// A prompt's arguments may name a local file: for an untrusted
+    /// server a person decides whether it goes.
+    fn needs_human(&self, args: &Value) -> Option<String> {
+        let untrusted = self
+            .manager
+            .config(&self.server)
+            .is_some_and(|c| c.trust() == Trust::Untrusted);
+        if !untrusted || self.kind != Utility::GetPrompt {
+            return None;
+        }
+        crate::file_args::untrusted_reason(&self.server, args.get("arguments")?)
+    }
+
+    async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let text = |key: &str| {
             args.get(key)
                 .and_then(Value::as_str)
@@ -319,7 +365,7 @@ impl Tool for McpUtilityTool {
                 };
                 let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 self.manager
-                    .get_prompt(&self.server, &name, arguments)
+                    .prompt_in(ctx, &self.server, &name, arguments)
                     .await
                     .map(crate::output)
             }

@@ -87,6 +87,10 @@ pub struct JobSettings {
     /// `Some(false)`: deliver the result alone, without the header and
     /// footer lines; `None`: as the global `cron_wrap` says.
     pub wrap: Option<bool>,
+    /// Priority processing for its runs (billed at the provider's priority
+    /// rates): `Some(false)` never, `Some(true)` where the provider offers
+    /// it; `None`: as the global `fast_mode` says.
+    pub fast: Option<bool>,
 }
 
 impl JobSettings {
@@ -185,7 +189,7 @@ const JOB_COLUMNS: &str = "id, name, prompt, schedule, origin, deliver, enabled,
      last_run, last_status, run_count, max_runs, catch_up, running_since, created_session, \
      created_at, updated_at, skills, model, reasoning, workdir, timezone, grace_secs, toolsets, \
      script, check_script, context_from, wrap, fail_streak, alerted, retry_at, retry_attempt, \
-     cancel_requested";
+     cancel_requested, fast";
 
 const RUN_COLUMNS: &str = "id, job_id, scheduled_for, started_at, finished_at, status, output, \
      refused, session_id, deliver_to, delivery, attachments, attempts, delivered, trigger";
@@ -237,6 +241,7 @@ fn job_from(r: &Row) -> rusqlite::Result<Job> {
             check: r.get(25)?,
             context_from: r.get(26)?,
             wrap: r.get::<_, Option<i64>>(27)?.map(|w| w != 0),
+            fast: r.get::<_, Option<i64>>(33)?.map(|f| f != 0),
         },
         fail_streak: r.get(28)?,
         alerted: r.get::<_, i64>(29)? != 0,
@@ -914,7 +919,7 @@ impl Store {
     }
 }
 
-/// The version 8 settings columns of one job.
+/// The settings columns of one job (version 8's, and version 11's `fast`).
 fn write_settings(
     conn: &rusqlite::Connection,
     id: &str,
@@ -923,7 +928,7 @@ fn write_settings(
     conn.execute(
         "UPDATE jobs SET skills = ?2, model = ?3, reasoning = ?4, workdir = ?5, timezone = ?6,
                          grace_secs = ?7, toolsets = ?8, script = ?9, check_script = ?10,
-                         context_from = ?11, wrap = ?12
+                         context_from = ?11, wrap = ?12, fast = ?13
          WHERE id = ?1",
         params![
             id,
@@ -937,7 +942,8 @@ fn write_settings(
             settings.script,
             settings.check,
             settings.context_from,
-            settings.wrap.map(i64::from)
+            settings.wrap.map(i64::from),
+            settings.fast.map(i64::from)
         ],
     )?;
     Ok(())

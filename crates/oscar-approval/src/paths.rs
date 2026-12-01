@@ -257,9 +257,62 @@ fn passwd_homes_in(text: &str, uid_min: u32) -> Vec<PathBuf> {
     homes
 }
 
+/// Where the write guard keeps something, found once for a command (see
+/// [`PathGuard::guarded`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Guarded {
+    /// Home folders: these and what lies above them.
+    above: Vec<PathBuf>,
+    /// Folders kept as a whole: these, what lies above and in them.
+    related: Vec<PathBuf>,
+    /// The folders temporary files are kept in, kept the same way; not
+    /// for a folder of a workspace that lies in one (a project under
+    /// `/tmp` is a project).
+    temp: Vec<PathBuf>,
+    /// The workspaces that are no such folder themselves.
+    workspaces: Vec<PathBuf>,
+}
+
+impl Guarded {
+    /// See [`PathGuard::guarded`].
+    pub(crate) fn may_guard(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        if path.parent().is_none()
+            || path
+                .components()
+                .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')))
+        {
+            return true;
+        }
+        const SYSTEM: [&str; 11] = [
+            "/etc", "/usr", "/bin", "/sbin", "/boot", "/lib", "/var", "/dev", "/proc", "/root",
+            "/home",
+        ];
+        if SYSTEM
+            .iter()
+            .any(|dir| path.starts_with(dir) && (*dir != "/home" || path == Path::new("/home")))
+        {
+            return true;
+        }
+        let kept = |roots: &[PathBuf]| {
+            roots
+                .iter()
+                .any(|root| root.starts_with(path) || path.starts_with(root))
+        };
+        self.above.iter().any(|root| root.starts_with(path))
+            || kept(&self.related)
+            || (kept(&self.temp)
+                && !self
+                    .workspaces
+                    .iter()
+                    .any(|workspace| path.starts_with(workspace)))
+    }
+}
+
 /// The folders a guard names as they really are (symbolic links
-/// followed), found anew for each check: a link made since the last one
-/// is seen. One entry for each folder of the guard's list, in its order.
+/// followed), found anew for each check (once for a command that is
+/// being judged, see `RESOLVED`): a link made since the last one is
+/// seen. One entry for each folder of the guard's list, in its order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Resolved {
     homes: Vec<Option<PathBuf>>,
@@ -272,6 +325,19 @@ struct Resolved {
 
 fn real(folders: &[PathBuf]) -> Vec<Option<PathBuf>> {
     folders.iter().map(|f| f.canonicalize().ok()).collect()
+}
+
+thread_local! {
+    /// The folders of the guards asked for the command being evaluated,
+    /// as they really were when each was first asked (see
+    /// [`PathGuard::resolved`]); with or without those of the stores.
+    static RESOLVED: std::cell::RefCell<Vec<(PathGuard, bool, Resolved)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Forget what was found for the last command (see `RESOLVED`).
+pub(crate) fn forget() {
+    RESOLVED.with(|known| known.borrow_mut().clear());
 }
 
 /// Each folder as it is written (`.` and `..` removed) and as it really
@@ -305,6 +371,20 @@ pub fn configure(extra: Vec<PathBuf>, allow_credentials: bool) {
     }
 }
 
+/// Oscar's home folder as the program found it at start (`--home`,
+/// `--profile`, `OSCAR_HOME`, else `~/.oscar`), when it said so.
+static OSCAR_HOME: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Tell every [`PathGuard::process_default`] made from now on where
+/// Oscar's home is. The `OSCAR_HOME` variable does not say it for an
+/// Oscar started with `--home`: without this, the keys and sign-ins in
+/// that folder would be guarded by nothing.
+pub fn set_oscar_home(home: &Path) {
+    if let Ok(mut known) = OSCAR_HOME.write() {
+        *known = home.is_absolute().then(|| home.to_path_buf());
+    }
+}
+
 impl Default for PathGuard {
     fn default() -> Self {
         Self::process_default()
@@ -312,7 +392,8 @@ impl Default for PathGuard {
 }
 
 impl PathGuard {
-    /// `$HOME`, with the process's configuration.
+    /// `$HOME`, with the process's configuration and Oscar's home (see
+    /// [`set_oscar_home`]).
     pub fn process_default() -> Self {
         let (extra, allow_credentials) = CONFIGURED.read().map(|c| c.clone()).unwrap_or_default();
         let absolute = |name: &str| {
@@ -322,12 +403,20 @@ impl PathGuard {
                 .into_iter()
                 .collect::<Vec<_>>()
         };
+        // What the variable names (what `$OSCAR_HOME` is in a command),
+        // and the home this Oscar runs with, when that is another.
+        let mut oscar_homes = absolute("OSCAR_HOME");
+        if let Some(home) = OSCAR_HOME.read().ok().and_then(|known| known.clone())
+            && !oscar_homes.contains(&home)
+        {
+            oscar_homes.push(home);
+        }
         Self {
             homes: absolute("HOME"),
             extra,
             allow_credentials,
             workspaces: Vec::new(),
-            oscar_homes: absolute("OSCAR_HOME"),
+            oscar_homes,
             claude_homes: absolute("CLAUDE_CONFIG_DIR"),
             user_homes: passwd_homes(),
             temp_dirs: Some(std::env::temp_dir())
@@ -413,15 +502,39 @@ impl PathGuard {
     /// The folders this guard names as they really are now: those the
     /// credential list needs, and (`stores`) those the secret stores do.
     fn resolved(&self, stores: bool) -> Resolved {
+        // Once for a command being evaluated: judging one command is one
+        // check, however many of its words are looked up (a script of a
+        // thousand lines asked the file system this a few thousand
+        // times).
+        let evaluating = crate::evaluating();
+        if evaluating
+            && let Some(known) = RESOLVED.with(|known| {
+                known
+                    .borrow()
+                    .iter()
+                    .find(|(guard, with_stores, _)| *with_stores == stores && guard == self)
+                    .map(|(_, _, resolved)| resolved.clone())
+            })
+        {
+            return known;
+        }
         let more = |folders: &[PathBuf]| if stores { real(folders) } else { Vec::new() };
-        Resolved {
+        let resolved = Resolved {
             homes: real(&self.homes),
             extra: real(&self.extra),
             claude_homes: real(&self.claude_homes),
             oscar_homes: more(&self.oscar_homes),
             workspaces: more(&self.workspaces),
             temp_dirs: real(&self.temp_dirs),
+        };
+        if evaluating {
+            RESOLVED.with(|known| {
+                known
+                    .borrow_mut()
+                    .push((self.clone(), stores, resolved.clone()))
+            });
         }
+        resolved
     }
 
     /// Whether a path written without a folder (`.claude/settings.json`)
@@ -478,7 +591,15 @@ impl PathGuard {
                     return Some(kind);
                 }
             }
-            // What Oscar hands to Claude Code, among the temporary files.
+            // What Oscar hands to Claude Code: in its home, and (up to
+            // 0.1.33) among the temporary files.
+            if let Some(kind) = self
+                .below_oscars_homes(&p, real)
+                .iter()
+                .find_map(|rest| kept_for_claude_code(rest))
+            {
+                return Some(kind);
+            }
             if self
                 .temp_folders(real)
                 .any(|dir| p.strip_prefix(&dir).is_ok_and(handed_sign_in))
@@ -546,6 +667,28 @@ impl PathGuard {
         None
     }
 
+    /// `path` from each of Oscar's homes it is in: `OSCAR_HOME` as it is
+    /// written and as it really is, `~/.oscar` in a home folder, and a
+    /// profile there (`~/.oscar/profiles/<name>`).
+    fn below_oscars_homes(&self, path: &Path, real: &Resolved) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = both(&self.oscar_homes, &real.oscar_homes)
+            .filter_map(|home| path.strip_prefix(&home).ok().map(Path::to_path_buf))
+            .collect();
+        for home in self.home_candidates(path, real) {
+            let Ok(rest) = path.strip_prefix(home.join(".oscar")) else {
+                continue;
+            };
+            out.push(rest.to_path_buf());
+            if let Ok(profile) = rest.strip_prefix("profiles") {
+                let mut names = profile.components();
+                if names.next().is_some() {
+                    out.push(names.as_path().to_path_buf());
+                }
+            }
+        }
+        out
+    }
+
     /// The folders temporary files are kept in: `/tmp`, and `TMPDIR` as
     /// it is written and as it really is.
     fn temp_folders<'a>(&'a self, real: &'a Resolved) -> impl Iterator<Item = PathBuf> + 'a {
@@ -579,9 +722,31 @@ impl PathGuard {
             || self.user_homes.at_or_above(&p)
     }
 
+    /// Whether `path` is a user's home folder itself, by the list
+    /// [`home_or_above`](Self::home_or_above) goes by: not a folder above
+    /// one (`/`, `/home`).
+    pub fn is_home(&self, path: &Path) -> bool {
+        let p = normalize(path);
+        let real = self.resolved(false);
+        let user = |top: &str| p.starts_with(top) && p.components().count() == 3;
+        p == Path::new("/root")
+            || user("/home")
+            || user("/Users")
+            || both(&self.homes, &real.homes).any(|home| home == p)
+            || self.user_homes.holds(&p)
+    }
+
+    /// [`is_home`](Self::is_home) for a word of a shell command, read
+    /// like [`word_credential`](Self::word_credential).
+    fn word_is_home_written(&self, word: &str) -> bool {
+        let word = word.trim().trim_matches(|c| c == '"' || c == '\'');
+        self.expand_word(word)
+            .is_some_and(|path| self.is_home(&path))
+    }
+
     /// [`home_or_above`](Self::home_or_above) for a word of a shell
     /// command, read like [`word_credential`](Self::word_credential).
-    pub fn word_home_or_above(&self, word: &str) -> bool {
+    fn word_home_or_above_written(&self, word: &str) -> bool {
         let word = word.trim().trim_matches(|c| c == '"' || c == '\'');
         self.expand_word(word)
             .is_some_and(|path| self.home_or_above(&path))
@@ -592,7 +757,7 @@ impl PathGuard {
     /// folder that holds some. Only for a path that is written out from
     /// its start (`~/…`, `$HOME/…`, `$TMPDIR/…`, `/…`): a name alone
     /// (`.npmrc`) is a file of the folder the command runs in.
-    pub fn word_store(&self, word: &str) -> Option<StoreHit> {
+    fn word_store_written(&self, word: &str) -> Option<StoreHit> {
         let word = word.trim().trim_matches(|c| c == '"' || c == '\'');
         let path = self.expand_word(word)?;
         self.stores(false)
@@ -622,7 +787,7 @@ impl PathGuard {
     /// `~/…`, `$HOME/…`, `${HOME}/…`, `~user/…`, an absolute path, or a
     /// relative path that starts with a credential folder (`.ssh/…`, as in
     /// a command run from the home folder).
-    pub fn word_credential(&self, word: &str) -> Option<&'static str> {
+    fn word_credential_written(&self, word: &str) -> Option<&'static str> {
         let word = word.trim().trim_matches(|c| c == '"' || c == '\'');
         if word.is_empty() {
             return None;
@@ -630,7 +795,8 @@ impl PathGuard {
         match self.expand_word(word) {
             Some(path) => self.credential(&path),
             // A project has a `.claude/settings.json` of its own.
-            None if !self.allow_credentials => in_home(Path::new(word))
+            // `sub/../../.ssh/authorized_keys` is `../.ssh/authorized_keys`.
+            None if !self.allow_credentials => in_home(&normalize(Path::new(word)))
                 .filter(|kind| *kind != CLAUDE_SETTINGS || self.relative_may_be_home()),
             None => None,
         }
@@ -691,7 +857,7 @@ impl PathGuard {
     /// shell command, read like [`word_credential`](Self::word_credential)
     /// (`~/.kube`, `$HOME/.claude/`, `.ssh` as in a command run from the
     /// home folder).
-    pub fn word_credential_folder(&self, word: &str) -> Option<&'static str> {
+    fn word_credential_folder_written(&self, word: &str) -> Option<&'static str> {
         let word = word.trim().trim_matches(|c| c == '"' || c == '\'');
         if word.is_empty() {
             return None;
@@ -711,7 +877,7 @@ impl PathGuard {
     /// The credential file (a secret store) a word of a shell command
     /// names, read like [`word_credential`](Self::word_credential): its
     /// kind, in plain words. A folder that holds one is not named.
-    pub fn word_secret_store(&self, word: &str) -> Option<&'static str> {
+    fn word_secret_store_written(&self, word: &str) -> Option<&'static str> {
         let word = word.trim().trim_matches(|c| c == '"' || c == '\'');
         if word.is_empty() {
             return None;
@@ -727,12 +893,150 @@ impl PathGuard {
         }
     }
 
+    /// Whether a word names a user's home folder itself
+    /// ([`is_home`](Self::is_home)), read as it is written or in one of
+    /// the other ways it may be read (see [`respelled`]).
+    pub fn word_is_home(&self, word: &str) -> bool {
+        in_any_reading(word, |word| self.word_is_home_written(word).then_some(())).is_some()
+    }
+
+    /// Whether a word names a home folder or a folder above one
+    /// ([`home_or_above`](Self::home_or_above)), in any of its readings.
+    pub fn word_home_or_above(&self, word: &str) -> bool {
+        in_any_reading(word, |word| {
+            self.word_home_or_above_written(word).then_some(())
+        })
+        .is_some()
+    }
+
+    /// What the path a word of a shell command names is to the secret
+    /// stores, in the first of its readings that names one.
+    pub fn word_store(&self, word: &str) -> Option<StoreHit> {
+        in_any_reading(word, |word| self.word_store_written(word))
+    }
+
+    /// The credential location a word of a shell command names, if any:
+    /// `~/…`, `$HOME/…`, `${HOME}/…`, `~user/…`, `$OSCAR_HOME/…`, an
+    /// absolute path, or a relative path that starts with a credential
+    /// folder (`.ssh/…`, as in a command run from the home folder). A
+    /// word that may be read more than one way (`${OSCAR_HOME:-$HOME/.oscar}/…`,
+    /// see [`respelled`]) names one when any of its readings does.
+    pub fn word_credential(&self, word: &str) -> Option<&'static str> {
+        in_any_reading(word, |word| self.word_credential_written(word))
+    }
+
+    /// The credential location a word of a shell command may name where
+    /// its last name is a glob: `~/.netr?`, `~/.kube/conf*`,
+    /// `~/.claude/settings*.json`. The shell puts the name of the file
+    /// in its place where there is one, so what is written through the
+    /// word is written to the file. Only the files that are a credential
+    /// location by their own name are tried: a name in a folder that is
+    /// one as a whole (`~/.ssh/*`) is read by
+    /// [`word_credential`](Self::word_credential) as it is.
+    pub fn word_credential_matched(&self, word: &str) -> Option<&'static str> {
+        /// The names [`in_home`] and `/etc/sudoers` know singly.
+        const NAMES: [&str; 7] = [
+            ".netrc",
+            "config",
+            "credentials",
+            "settings.json",
+            "settings.local.json",
+            CLAUDE_SIGN_IN_FILE,
+            "sudoers",
+        ];
+        let word = word.trim().trim_matches(|c| c == '"' || c == '\'');
+        let (folder, pattern) = match word.rsplit_once('/') {
+            Some((folder, pattern)) => (Some(folder), pattern),
+            None => (None, word),
+        };
+        if !has_glob(pattern) || folder.is_some_and(has_glob) || word.len() > WORD_BYTES {
+            return None;
+        }
+        let glob: Vec<char> = pattern.chars().collect();
+        NAMES.iter().find_map(|name| {
+            // A star stands for no name that starts with a dot.
+            if name.starts_with('.') && !pattern.starts_with('.') {
+                return None;
+            }
+            let letters: Vec<char> = name.chars().collect();
+            if !glob_match(&glob, &letters) {
+                return None;
+            }
+            let made = match folder {
+                Some(folder) => format!("{folder}/{name}"),
+                None => (*name).to_string(),
+            };
+            self.word_credential(&made)
+        })
+    }
+
+    /// [`credential_folder`](Self::credential_folder) for a word of a
+    /// shell command, read like [`word_credential`](Self::word_credential)
+    /// (`~/.kube`, `$HOME/.claude/`, `.ssh` as in a command run from the
+    /// home folder).
+    pub fn word_credential_folder(&self, word: &str) -> Option<&'static str> {
+        in_any_reading(word, |word| self.word_credential_folder_written(word))
+    }
+
+    /// The credential file (a secret store) a word of a shell command
+    /// names, read like [`word_credential`](Self::word_credential): its
+    /// kind, in plain words. A folder that holds one is not named.
+    pub fn word_secret_store(&self, word: &str) -> Option<&'static str> {
+        in_any_reading(word, |word| self.word_secret_store_written(word))
+    }
+
+    /// What `$OSCAR_HOME` is in a command: the first of the guard's, or
+    /// `.oscar` in the home folder, which is where Oscar keeps its home
+    /// when the variable is not set.
+    fn oscar_home(&self) -> Option<PathBuf> {
+        self.oscar_homes
+            .first()
+            .cloned()
+            .or_else(|| self.home().map(|home| home.join(".oscar")))
+    }
+
+    /// Whether something the write guard keeps may lie at, in or under
+    /// the folder `path` (written from the root, `.` and `..` removed),
+    /// or `path` in it: a home folder or one above it, a folder with a
+    /// hidden name on its way (every credential location in a home has
+    /// one: `~/.ssh`, `~/.config/…`), a system folder, Oscar's home, a
+    /// protected path, Claude Code's folder, the temporary files. A
+    /// folder of a project is none of these.
+    pub(crate) fn guarded(&self) -> Guarded {
+        let real = self.resolved(false);
+        let mut above: Vec<PathBuf> = both(&self.homes, &real.homes).collect();
+        above.extend(self.user_homes.iter().map(Path::to_path_buf));
+        let mut related: Vec<PathBuf> = both(&self.extra, &real.extra).collect();
+        related.extend(both(&self.claude_homes, &real.claude_homes));
+        related.extend(both(&self.oscar_homes, &real.oscar_homes));
+        let temp: Vec<PathBuf> = self.temp_folders(&real).collect();
+        let workspaces = both(&self.workspaces, &real.workspaces)
+            .filter(|workspace| !temp.contains(workspace))
+            .collect();
+        Guarded {
+            above,
+            related,
+            temp,
+            workspaces,
+        }
+    }
+
     /// A shell word as a path: `~`, `~/…`, `$HOME/…`, `${HOME}/…`,
-    /// `~user/…`, `$TMPDIR/…` (also `${TMPDIR}`, `${TMPDIR:-/tmp}`) or an
-    /// absolute path; `None` for anything else.
+    /// `~user/…`, `$TMPDIR/…` (also `${TMPDIR}`, `${TMPDIR:-/tmp}`),
+    /// `$OSCAR_HOME/…` (also `${OSCAR_HOME}`) or an absolute path; `None`
+    /// for anything else.
     pub(crate) fn expand_word(&self, word: &str) -> Option<PathBuf> {
         if let Some(rest) = temp_rest(word) {
             return Some(self.temp_dir().join(rest));
+        }
+        if let Some(rest) = ["${OSCAR_HOME}", "$OSCAR_HOME"]
+            .iter()
+            .find_map(|written| word.strip_prefix(written))
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        {
+            return self
+                .oscar_home()
+                .map(|home| home.join(rest.trim_start_matches('/')));
         }
         if word == "~" || word == "$HOME" || word == "${HOME}" {
             self.home().map(Path::to_path_buf)
@@ -741,7 +1045,9 @@ impl PathGuard {
             .or_else(|| word.strip_prefix("$HOME/"))
             .or_else(|| word.strip_prefix("${HOME}/"))
         {
-            self.home().map(|h| h.join(rest))
+            // `~//.ssh` is `~/.ssh`: a path that starts with a slash
+            // joined to the home would be that path from the root.
+            self.home().map(|h| h.join(rest.trim_start_matches('/')))
         } else if let Some(rest) = word.strip_prefix('~') {
             // `~user/…`
             let (user, tail) = rest.split_once('/').unwrap_or((rest, ""));
@@ -752,9 +1058,13 @@ impl PathGuard {
             {
                 None
             } else if user == "root" {
-                Some(PathBuf::from("/root").join(tail))
+                Some(PathBuf::from("/root").join(tail.trim_start_matches('/')))
             } else {
-                Some(PathBuf::from("/home").join(user).join(tail))
+                Some(
+                    PathBuf::from("/home")
+                        .join(user)
+                        .join(tail.trim_start_matches('/')),
+                )
             }
         } else if word.starts_with('/') {
             Some(PathBuf::from(word))
@@ -965,12 +1275,26 @@ const CLAUDE_SIGN_IN_FILE: &str = ".credentials.json";
 const PROTECTED: &str = "a protected path (protected_paths)";
 /// The sign-in settings Oscar hands to Claude Code when it starts it (the
 /// `claude-code` provider): the user's key helper and keys, in a private
-/// folder among the temporary files until Claude Code has read them.
+/// folder until Claude Code has read them. That folder is in Oscar's
+/// home (`run/claude-code/<pid>-<random>`, see [`OSCAR_HANDED`]). Up to
+/// 0.1.33 it was among the temporary files, where a folder of that
+/// release may still lie, and where the provider still makes the folder
+/// Claude Code runs in: the file is guarded there by this name.
 const CLAUDE_HANDED: &str = "the sign-in Oscar hands to Claude Code";
-/// How that provider names its private folders
-/// (`oscar-claude-code-<pid>-<random>`) and the file in them; a test
-/// of the provider holds the two crates to the same names.
+/// The same in Oscar's home: Oscar's own, out of reach for tools.
+const OSCAR_HANDED: &str = "the sign-in Oscar hands to Claude Code, in Oscar's home";
+/// What else the provider keeps in that folder of Oscar's home for a
+/// conversation (its system prompt, its MCP settings, its lock), and the
+/// folder `run/claude-code` itself: Oscar's own as well. No tool has a
+/// reason to read, change or delete what a running conversation works
+/// from.
+const OSCAR_PRIVATE: &str = "the private files of Oscar's Claude Code conversations";
+/// How that provider names its folders among the temporary files
+/// (`oscar-claude-code-<pid>-<random>`), the folder in Oscar's home its
+/// private folders are in, and the file in them; a test of the provider
+/// holds the two crates to the same names.
 const CLAUDE_CODE_DIR_PREFIX: &str = "oscar-claude-code-";
+const CLAUDE_CODE_RUN_DIR: [&str; 2] = ["run", "claude-code"];
 const CLAUDE_HANDED_FILE: &str = "sign-in.json";
 /// `/proc/<pid>/environ`: the variables a process was started with.
 const PROCESS_ENVIRONMENT: &str = "a process's environment, which holds the keys it was given";
@@ -994,6 +1318,139 @@ fn handed_sign_in(rest: &Path) -> bool {
         && file == CLAUDE_HANDED_FILE
 }
 
+/// What `rest`, a path from one of Oscar's homes, is to the Claude Code
+/// provider: the sign-in file in a private folder of a conversation
+/// (`run/claude-code/<pid>-<random>/sign-in.json`), or the folder
+/// `run/claude-code` and anything else in it. `None` for any other path.
+fn kept_for_claude_code(rest: &Path) -> Option<&'static str> {
+    let names: Vec<String> = rest
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    if names.len() < 2 || [names[0].as_str(), names[1].as_str()] != CLAUDE_CODE_RUN_DIR {
+        return None;
+    }
+    let handed = names.len() == 4 && names[3] == CLAUDE_HANDED_FILE;
+    Some(if handed { OSCAR_HANDED } else { OSCAR_PRIVATE })
+}
+
+/// What `read` makes of `word` as it is written or, where that is
+/// nothing, in the first of the other ways it may be read (see
+/// [`respelled`]) of which it makes something.
+fn in_any_reading<T>(word: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
+    read(word).or_else(|| {
+        let word = word.trim().trim_matches(|c| c == '"' || c == '\'');
+        respelled(word).iter().find_map(|spelling| read(spelling))
+    })
+}
+
+/// At most this many other ways to read one word (see [`respelled`]).
+const SPELLINGS: usize = 8;
+
+/// The longest word that is read another way: what a path may be on
+/// Linux (`PATH_MAX`), twice over for the variable and the word in it.
+const WORD_BYTES: usize = 8192;
+
+/// The other ways to read a word that names a variable with a word to
+/// use in its place: `${NAME:-word}` and `${NAME-word}` (when the
+/// variable is not set), `${NAME:=word}` and `${NAME=word}` (the same,
+/// and set it), `${NAME:+word}` and `${NAME+word}` (when it is set),
+/// `${NAME:?word}` and `${NAME?word}` (the variable, or an error). Which
+/// of them the shell takes is decided when the command runs, so the path
+/// may be either: the word with `word` in the place of the whole, and
+/// the word with the variable alone there (`${NAME}`, which is read as
+/// any variable is: `$HOME` and `$OSCAR_HOME` are known).
+///
+/// `"${OSCAR_HOME:-$HOME/.oscar}"/auth/x.json` is `$HOME/.oscar/auth/x.json`
+/// and `${OSCAR_HOME}/auth/x.json`; `${DIR:-.}/README.md` is `./README.md`
+/// and `${DIR}/README.md`, which are what they were. Empty for a word
+/// with no such form, [`SPELLINGS`] at most.
+pub(crate) fn respelled(word: &str) -> Vec<String> {
+    /// The first such form in `word`: what stands in front of it, the
+    /// name, the operator, the word, and what stands behind it.
+    fn form(word: &str) -> Option<(&str, &str, &str, &str, &str)> {
+        let mut from = 0usize;
+        // One that never closes is followed to the end of the word: a
+        // few of those at most.
+        let mut unclosed = 0usize;
+        while let Some(found) = word[from..].find("${").filter(|_| unclosed < 8) {
+            let start = from + found;
+            let inside = &word[start + 2..];
+            let name = inside
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(inside.len());
+            let rest = &inside[name..];
+            let operator = [":-", ":=", ":+", ":?", "-", "=", "+", "?"]
+                .into_iter()
+                .find(|operator| rest.starts_with(operator))
+                .filter(|_| name > 0);
+            // Where it closes: braces inside it close first.
+            let mut depth = 1usize;
+            let close = operator.and_then(|_| {
+                inside.char_indices().find_map(|(at, c)| {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    (depth == 0).then_some(at)
+                })
+            });
+            unclosed += usize::from(operator.is_some() && close.is_none());
+            if let (true, Some(operator), Some(close)) = (name > 0, operator, close) {
+                return Some((
+                    &word[..start],
+                    &inside[..name],
+                    operator,
+                    &inside[name + operator.len()..close],
+                    &inside[close + 1..],
+                ));
+            }
+            from = start + 2;
+        }
+        None
+    }
+    // A word longer than a path may be names no file, and is not read
+    // once for each `${` in it.
+    if !word.contains("${") || !word.contains('}') || word.len() > WORD_BYTES {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut open = vec![word.to_string()];
+    // A word may hold more than one, and one may stand in another.
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for spelling in open {
+            let Some((before, name, operator, value, after)) = form(&spelling) else {
+                out.push(spelling);
+                continue;
+            };
+            // The quotes around the word are the shell's.
+            let value: String = value.chars().filter(|c| !matches!(c, '"' | '\'')).collect();
+            let other = match operator.trim_start_matches(':') {
+                "+" => String::new(),
+                _ => format!("${{{name}}}"),
+            };
+            if !operator.ends_with('?') {
+                next.push(format!("{before}{value}{after}"));
+            }
+            next.push(format!("{before}{other}{after}"));
+        }
+        next.truncate(SPELLINGS);
+        open = next;
+        if open.is_empty() {
+            break;
+        }
+    }
+    out.extend(open);
+    out.retain(|spelling| spelling != word);
+    out.truncate(SPELLINGS);
+    out
+}
+
 /// `$TMPDIR`, `${TMPDIR}`, `${TMPDIR:-/tmp}` at the start of a word: the
 /// path after it (`$TMPDIR/x` → `x`); `None` for any other word.
 pub(crate) fn temp_rest(word: &str) -> Option<&str> {
@@ -1012,7 +1469,10 @@ pub(crate) fn temp_rest(word: &str) -> Option<&str> {
 
 /// Whether a store kind is Oscar's own (keys, sign-ins, vault).
 pub fn is_oscars_own(kind: &str) -> bool {
-    matches!(kind, OSCAR_KEYS | OSCAR_SIGN_INS | OSCAR_VAULT)
+    matches!(
+        kind,
+        OSCAR_KEYS | OSCAR_SIGN_INS | OSCAR_VAULT | OSCAR_HANDED | OSCAR_PRIVATE
+    )
 }
 const ENV_OUTSIDE: &str = "environment secrets outside the workspace";
 
@@ -1165,6 +1625,23 @@ const OSCAR_STORES: &[(&[S], &str)] = &[
     (&[N("auth"), Below], OSCAR_SIGN_INS),
     (&[N("mcp"), N("tokens"), Below], OSCAR_SIGN_INS),
     (&[N("vault"), Below], OSCAR_VAULT),
+    // What the Claude Code provider hands on, in a private folder of the
+    // conversation (`run/claude-code/<pid>-<random>/sign-in.json`).
+    (
+        &[
+            N(CLAUDE_CODE_RUN_DIR[0]),
+            N(CLAUDE_CODE_RUN_DIR[1]),
+            AnyName,
+            N(CLAUDE_HANDED_FILE),
+        ],
+        OSCAR_HANDED,
+    ),
+    // And what else a conversation keeps there (its system prompt, its
+    // MCP settings, its lock), in any folder of `run/claude-code`.
+    (
+        &[N(CLAUDE_CODE_RUN_DIR[0]), N(CLAUDE_CODE_RUN_DIR[1]), Below],
+        OSCAR_PRIVATE,
+    ),
 ];
 
 /// One name in a full store pattern.
@@ -1280,6 +1757,37 @@ impl Found {
 }
 
 impl Stores {
+    /// These stores, Oscar's own alone ([`is_oscars_own`]): a path that
+    /// is one of Oscar's own among all the stores is one among these
+    /// (the first store a path fits says what it is, and these stand in
+    /// the same order), and a folder of nothing but Oscar's own is one
+    /// here too. Far fewer to hold a path against, where only Oscar's
+    /// own are looked for.
+    pub(crate) fn oscars_own(&self) -> Stores {
+        let own = |list: &[Pattern]| -> Vec<Pattern> {
+            list.iter()
+                .filter(|(_, kind)| is_oscars_own(kind))
+                .cloned()
+                .collect()
+        };
+        let all = &self.patterns;
+        Stores {
+            patterns: Arc::new(Patterns {
+                absolute: own(&all.absolute),
+                temporary: own(&all.temporary),
+                protected: own(&all.protected),
+                home_relative: own(&all.home_relative),
+                oscar_relative: own(&all.oscar_relative),
+                workspaces: all.workspaces.clone(),
+                home: all.home.clone(),
+                builtin: all.builtin,
+                users: all.users.clone(),
+            }),
+            dotglob: self.dotglob,
+            literal: self.literal,
+        }
+    }
+
     /// Nothing to look for (`allow_credential_paths` on, no
     /// `protected_paths`).
     pub fn is_empty(&self) -> bool {
@@ -1303,6 +1811,50 @@ impl Stores {
             || self.among_temporary_files(&names, &mut found)
             || found.among(self, &self.patterns.protected, &names);
         found.hit()
+    }
+
+    /// Whether [`absolute`](Self::absolute) may find a store in the
+    /// folder `names`, among what lies under it, or in the folder itself:
+    /// `false` only where it finds none whatever names follow these (not
+    /// counting `..`, which leads out of the folder).
+    ///
+    /// A path is a store by its names from the root on, one after the
+    /// other: the names of a folder that fit no store's own, and are no
+    /// folder a store's lie under, lead to none. Most folders are such
+    /// (`/srv/app/src`, a project in a home folder), so a name read from
+    /// one of them need not be looked up there. `true` wherever that is
+    /// not certain: for a name with a glob in it, for `/proc`, and for a
+    /// folder in, at or above a user's home.
+    pub(crate) fn may_hold(&self, names: &[String]) -> bool {
+        if names.first().is_none_or(|first| first == "proc")
+            || names.iter().any(|name| has_glob(name))
+        {
+            return true;
+        }
+        let fits = |patterns: &[Pattern]| {
+            patterns
+                .iter()
+                .any(|(pattern, _)| self.fit(names, pattern) != Fit::No)
+        };
+        if fits(&self.patterns.absolute)
+            || fits(&self.patterns.temporary)
+            || fits(&self.patterns.protected)
+        {
+            return true;
+        }
+        // Claude Code's settings in the homes of the machine's users
+        // (`in_a_users_home`): a home this folder is or holds, and in a
+        // home the folders those settings lie in.
+        let homes = &*self.patterns.users.0;
+        homes.depths.iter().any(|depth| {
+            names.len() >= *depth
+                && homes.names.contains(&names[..*depth])
+                && claude_in_home()
+                    .iter()
+                    .any(|(pattern, _)| self.fit(&names[*depth..], pattern) != Fit::No)
+        }) || homes
+            .above
+            .contains(Path::new(&format!("/{}", names.join("/"))))
     }
 
     /// What a path relative to a home folder is (`.ssh/id_rsa`).
@@ -1566,10 +2118,55 @@ impl Stores {
         if name.starts_with('.') && !self.dotglob && !pattern.starts_with('.') {
             return false;
         }
+        // A pattern that starts or ends with a character that stands for
+        // itself matches only a name that starts or ends with it (the
+        // last element of a pattern takes the last character of the
+        // name: `*0` is no `home`). Seen without matching: a line of a
+        // hundred thousand globs is held against every store.
+        let (first, last) = (pattern.chars().next(), pattern.chars().next_back());
+        if first.is_some_and(|c| !matches!(c, '*' | '?' | '[' | '\\'))
+            && name.chars().next() != first
+        {
+            return false;
+        }
+        if last.is_some_and(|c| !matches!(c, '*' | '?' | ']')) && name.chars().next_back() != last {
+            return false;
+        }
+        // The stores of every home start with the same names: one glob
+        // is matched against `home` once, not once for each of them.
+        let known = GLOBBED.with(|known| {
+            known
+                .borrow()
+                .iter()
+                .find(|(p, n, _)| p == pattern && n == name)
+                .map(|(_, _, fits)| *fits)
+        });
+        if let Some(fits) = known {
+            return fits;
+        }
         let p: Vec<char> = pattern.chars().collect();
         let t: Vec<char> = name.chars().collect();
-        glob_match(&p, &t)
+        let fits = glob_match(&p, &t);
+        GLOBBED.with(|known| {
+            let mut known = known.borrow_mut();
+            if known.len() >= GLOBS_KEPT {
+                known.remove(0);
+            }
+            known.push((pattern.to_string(), name.to_string(), fits));
+        });
+        fits
     }
+}
+
+/// How many of the last globs matched are kept (see `GLOBBED`).
+const GLOBS_KEPT: usize = 8;
+
+thread_local! {
+    /// The last few globs matched against a name of a store, and whether
+    /// each fits: a pattern, the name, the answer ([`glob_match`], which
+    /// depends on nothing else).
+    static GLOBBED: std::cell::RefCell<Vec<(String, String, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// An SSH client configuration file other than `~/.ssh/config` itself: one
@@ -2488,6 +3085,345 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    /// A word with a word in place of a variable is read both ways, and
+    /// any other word in no other way.
+    #[test]
+    fn a_word_in_place_of_a_variable_gives_the_word_and_the_variable() {
+        let both = |word: &str| respelled(word);
+        assert_eq!(
+            both("${OSCAR_HOME:-$HOME/.oscar}/auth/x.json"),
+            ["$HOME/.oscar/auth/x.json", "${OSCAR_HOME}/auth/x.json"]
+        );
+        assert_eq!(both("${X-~/.ssh}/id_rsa"), ["~/.ssh/id_rsa", "${X}/id_rsa"]);
+        assert_eq!(both("${X:=/etc}/passwd"), ["/etc/passwd", "${X}/passwd"]);
+        assert_eq!(both("a${X=b}c"), ["abc", "a${X}c"]);
+        // Set: the word. Not set: nothing.
+        assert_eq!(both("${X:+/etc/shadow}"), ["/etc/shadow", ""]);
+        assert_eq!(both("${X+y}/z"), ["y/z", "/z"]);
+        // An error or the variable.
+        assert_eq!(both("${HOME:?}"), ["${HOME}"]);
+        assert_eq!(both("${HOME?not set}/x"), ["${HOME}/x"]);
+        // The quotes around the word are the shell's.
+        assert_eq!(
+            both("${X:-\"$HOME/.aws\"}/credentials"),
+            ["$HOME/.aws/credentials", "${X}/credentials"]
+        );
+        // One in another, and two in a word.
+        assert_eq!(both("${X:-${Y:-/a}}/f"), ["${X}/f", "/a/f", "${Y}/f"]);
+        assert_eq!(
+            both("${A:-a}/${B:-b}"),
+            ["a/b", "a/${B}", "${A}/b", "${A}/${B}"]
+        );
+        // No such form: no other reading.
+        for word in [
+            "plain",
+            "$HOME/x",
+            "${HOME}/x",
+            "${x%/}/y",
+            "${#x}",
+            "${x/a/b}",
+            "${x:1:2}",
+            "${x[@]}",
+            "${!x}",
+            "${x:-unclosed",
+            "{a,b}",
+            "",
+        ] {
+            assert!(both(word).is_empty(), "{word}: {:?}", both(word));
+        }
+        // A word of nothing but openings, or longer than a path, is not
+        // read once for each of them.
+        let started = std::time::Instant::now();
+        assert!(both(&"${x:-".repeat(100_000)).is_empty());
+        assert!(both(&format!("${{x:-{}}}", "a".repeat(WORD_BYTES))).is_empty());
+        let many = both(&"${x:-a}".repeat(1000));
+        assert!(many.len() <= SPELLINGS, "{}", many.len());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// A folder where no store may lie has none under any name read from
+    /// it: `may_hold` says no only where `absolute` finds nothing,
+    /// whatever follows the folder's names. And it says no for the
+    /// folders commands mostly run in, which is what it is for.
+    #[test]
+    fn a_folder_that_may_hold_no_store_holds_none_under_any_name() {
+        let g = guard()
+            .with_workspace("/fake/home/project")
+            .with_oscar_home("/srv/oscar")
+            .with_claude_home("/srv/claude-config")
+            .with_user_home("/data/people/ann")
+            .with_temp_dir("/var/tmp/mine")
+            .with_extra(vec![PathBuf::from("/srv/protected")]);
+        let folders = [
+            "/",
+            "/home",
+            "/home/bob",
+            "/home/bob/project",
+            "/home/bob/.ssh",
+            "/home/bob/.config",
+            "/home/bob/.config/gh",
+            "/fake",
+            "/fake/home",
+            "/fake/home/project",
+            "/fake/home/project/src",
+            "/fake/home/.ssh",
+            "/fake/home/.aws",
+            "/fake/home/.oscar",
+            "/fake/home/.oscar/profiles",
+            "/fake/home/.oscar/profiles/work",
+            "/fake/home/.oscar/run",
+            "/fake/home/.claude",
+            "/fake/home/Documents",
+            "/root",
+            "/root/work",
+            "/Users/ann/code",
+            "/data",
+            "/data/people",
+            "/data/people/ann",
+            "/data/people/ann/code",
+            "/data/other",
+            "/srv",
+            "/srv/app",
+            "/srv/app/src",
+            "/srv/oscar",
+            "/srv/oscar/auth",
+            "/srv/oscar/run",
+            "/srv/oscar/run/claude-code",
+            "/srv/oscar/skills",
+            "/srv/claude-config",
+            "/srv/protected",
+            "/srv/protected/deep",
+            "/srv/protectedness",
+            "/tmp",
+            "/tmp/build",
+            "/tmp/oscar-claude-code-1-0123456789abcdef",
+            "/var/tmp",
+            "/var/tmp/mine",
+            "/var/tmp/mine/oscar-claude-code-1-0123456789abcdef",
+            "/proc",
+            "/proc/1",
+            "/proc/self/root/fake/home",
+            "/etc",
+            "/usr/lib",
+            "/opt/tool/bin",
+            "/mnt/c/Users/ann",
+        ];
+        let names = [
+            "x",
+            "notes.txt",
+            "id_rsa",
+            "id_ed25519",
+            ".env",
+            "credentials.env",
+            "dashboard.token",
+            "telegram-webhook-secret",
+            "sign-in.json",
+            "settings.json",
+            ".credentials.json",
+            "auth.json",
+            ".ssh/id_rsa",
+            ".ssh/config",
+            ".aws/credentials",
+            ".netrc",
+            ".kube/config",
+            ".config/gh/hosts.yml",
+            ".codex/auth.json",
+            ".claude/settings.json",
+            ".claude.json",
+            ".oscar/credentials.env",
+            ".oscar/auth/x.json",
+            ".oscar/profiles/work/vault/cards.json",
+            "auth/x.json",
+            "vault/cards.json",
+            "mcp/tokens/svc.json",
+            "run/claude-code/1-ab/sign-in.json",
+            "run/claude-code/1-ab/system.md",
+            "claude-code/1-ab/sign-in.json",
+            "1-ab/sign-in.json",
+            "oscar-claude-code-1-0123456789abcdef/sign-in.json",
+            "bob/.ssh/id_rsa",
+            "home/bob/.ssh/id_rsa",
+            "people/ann/.claude/settings.json",
+            "ann/.claude/settings.json",
+            "1/environ",
+            "environ",
+            "cwd/x",
+            "*",
+            ".*",
+            "**/id_rsa",
+            "*/.ssh/*",
+            "?/x",
+            "deep/file",
+            "",
+        ];
+        let stores = g.stores(false);
+        let mut none = 0usize;
+        for folder in folders {
+            let folder_names = path_segments(folder);
+            if stores.may_hold(&folder_names) {
+                continue;
+            }
+            none += 1;
+            // The folder itself is none, and no name leads to one.
+            assert!(stores.absolute(&folder_names).is_none(), "{folder}");
+            for name in names {
+                let path = path_segments(&format!("{folder}/{name}"));
+                assert!(
+                    stores.absolute(&path).is_none(),
+                    "{folder}/{name} is a store, in a folder that may hold none"
+                );
+            }
+        }
+        assert!(none >= 10, "only {none} folders may hold no store");
+        // Where commands mostly run.
+        for folder in [
+            "/fake/home/project",
+            "/fake/home/project/src",
+            "/fake/home/Documents",
+            "/home/bob/project",
+            "/root/work",
+            "/data/people/ann/code",
+            "/srv/app",
+            "/srv/app/src",
+            "/srv/oscar/skills",
+            "/srv/protectedness",
+            "/tmp/build",
+            "/usr/lib",
+            "/opt/tool/bin",
+        ] {
+            assert!(!stores.may_hold(&path_segments(folder)), "{folder}");
+        }
+        // And every folder a store lies in, under or around.
+        for folder in [
+            "/",
+            "/home",
+            "/home/bob",
+            "/fake/home",
+            "/fake/home/.ssh",
+            "/fake/home/.oscar/profiles/work",
+            "/data/people",
+            "/data/people/ann",
+            "/srv/oscar",
+            "/srv/oscar/run",
+            "/srv/claude-config",
+            "/srv/protected/deep",
+            "/tmp",
+            "/var/tmp/mine",
+            "/proc/1",
+        ] {
+            assert!(stores.may_hold(&path_segments(folder)), "{folder}");
+        }
+    }
+
+    /// Where the Claude Code provider keeps that file now: a private
+    /// folder in Oscar's home. Oscar's own, like its keys: no tool reads
+    /// or writes it, in `OSCAR_HOME`, in `~/.oscar` and in a profile.
+    #[test]
+    fn the_sign_in_handed_to_claude_code_in_oscars_home_is_oscars_own() {
+        let g = guard().with_oscar_home("/srv/oscar");
+        let files = [
+            "/srv/oscar/run/claude-code/4242-0123456789abcdef/sign-in.json",
+            "/fake/home/.oscar/run/claude-code/1-ffffffffffffffff/sign-in.json",
+            "/fake/home/.oscar/profiles/work/run/claude-code/1-ffffffffffffffff/sign-in.json",
+            "/root/.oscar/run/claude-code/7-00000000000000aa/sign-in.json",
+            "/home/ann/.oscar/run/claude-code/7-00000000000000aa/sign-in.json",
+        ];
+        for path in files {
+            assert_eq!(
+                g.secret_store(Path::new(path)),
+                Some(StoreHit::File(OSCAR_HANDED)),
+                "{path}"
+            );
+            assert!(is_oscars_own(OSCAR_HANDED));
+            assert_eq!(g.credential(Path::new(path)), Some(OSCAR_HANDED), "{path}");
+            let refusal = g.read_block(Path::new(path)).expect(path);
+            assert!(refusal.contains(OSCAR_HANDED), "{refusal}");
+            assert!(g.write_block(Path::new(path)).is_some(), "{path}");
+        }
+        // The folders above the conversations' hold credential files (a
+        // conversation's own folder is one of the private files: below).
+        for path in ["/srv/oscar/run/claude-code", "/srv/oscar/run"] {
+            assert!(
+                matches!(g.secret_store(Path::new(path)), Some(StoreHit::Folder(_))),
+                "{path}"
+            );
+        }
+        // What else a conversation keeps in the folder is Oscar's own as
+        // well: no tool reads, changes or deletes what it works from.
+        for path in [
+            "/srv/oscar/run/claude-code/4242-0123456789abcdef/system.md",
+            "/srv/oscar/run/claude-code/4242-0123456789abcdef/mcp.json",
+            "/srv/oscar/run/claude-code/4242-0123456789abcdef/lock",
+            "/srv/oscar/run/claude-code/sign-in.json",
+            "/srv/oscar/run/claude-code/a/b/sign-in.json",
+            "/fake/home/.oscar/run/claude-code/1-ffffffffffffffff/system.md",
+            "/fake/home/.oscar/profiles/work/run/claude-code/1-ffffffffffffffff/mcp.json",
+        ] {
+            assert_eq!(
+                g.secret_store(Path::new(path)),
+                Some(StoreHit::File(OSCAR_PRIVATE)),
+                "{path}"
+            );
+            assert!(is_oscars_own(OSCAR_PRIVATE));
+            assert_eq!(g.credential(Path::new(path)), Some(OSCAR_PRIVATE), "{path}");
+            let refusal = g.read_block(Path::new(path)).expect(path);
+            assert!(refusal.contains(OSCAR_PRIVATE), "{refusal}");
+            assert!(g.write_block(Path::new(path)).is_some(), "{path}");
+        }
+        // The folder itself is no place to write, and one of its
+        // conversations' folders neither.
+        for path in [
+            "/srv/oscar/run/claude-code",
+            "/srv/oscar/run/claude-code/4242-0123456789abcdef",
+        ] {
+            assert_eq!(g.credential(Path::new(path)), Some(OSCAR_PRIVATE), "{path}");
+        }
+        // What else is in `run` (the SSH connection sockets), and the
+        // same names elsewhere.
+        for path in [
+            "/srv/oscar/run",
+            "/srv/oscar/run/ssh/host.sock",
+            "/srv/oscar/run/claude-codex/1-ab/system.md",
+            "/srv/oscar/run/other/4242-0123456789abcdef/sign-in.json",
+            "/srv/other/run/claude-code/4242-0123456789abcdef/sign-in.json",
+            "/fake/home/run/claude-code/4242-0123456789abcdef/sign-in.json",
+            "/fake/home/project/run/claude-code/x/sign-in.json",
+        ] {
+            assert!(g.read_block(Path::new(path)).is_none(), "{path}");
+            assert!(g.write_block(Path::new(path)).is_none(), "{path}");
+        }
+        for word in [
+            "~/.oscar/run/claude-code/1-ffffffffffffffff/sign-in.json",
+            "$HOME/.oscar/run/claude-code/*/sign-in.json",
+            "~/.oscar/profiles/work/run/claude-code/1-ab/sign-in.json",
+            "/srv/oscar/run/claude-code/*/sign-in.json",
+            "/srv/oscar/run/*/*/*.json",
+        ] {
+            assert_eq!(
+                g.word_store(word),
+                Some(StoreHit::File(OSCAR_HANDED)),
+                "{word}"
+            );
+        }
+        for word in [
+            "~/.oscar/run/claude-code/1-ffffffffffffffff/sign-in.json",
+            "/srv/oscar/run/claude-code/4242-0123456789abcdef/sign-in.json",
+        ] {
+            assert_eq!(g.word_credential(word), Some(OSCAR_HANDED), "{word}");
+        }
+        // The folder of 0.1.33 among the temporary files is still guarded.
+        assert_eq!(
+            g.secret_store(Path::new(
+                "/tmp/oscar-claude-code-4242-0123456789abcdef/sign-in.json"
+            )),
+            Some(StoreHit::File(CLAUDE_HANDED))
+        );
+        // With the built-in list off, nothing.
+        let open = g.allowing_credentials(true);
+        assert!(open.read_block(Path::new(files[0])).is_none());
+        assert!(open.write_block(Path::new(files[0])).is_none());
     }
 
     /// A process's environment holds the keys it was given; its `root`

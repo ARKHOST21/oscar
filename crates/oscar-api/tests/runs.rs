@@ -98,8 +98,24 @@ impl Backend for Fake {
             .unwrap()
             .entry(turn.session.clone())
             .or_default();
+        // What "for the session" would cover, as the backend's grants say
+        // it: an hour for a dangerous command, none for a payment card.
+        let offer = |covers: &str, minutes| oscar_core::SessionOffer {
+            covers: covers.into(),
+            minutes,
+        };
+        let session = if input.contains("card") {
+            None
+        } else if input.contains("danger") {
+            Some(offer("recursive delete in /srv/app", Some(60)))
+        } else {
+            Some(offer("this exact command", None))
+        };
         let text = if input.contains("approve-me") {
-            match link.approval(&prompt(input.contains("danger")), true).await {
+            match link
+                .approval(&prompt(input.contains("danger")), session.as_ref())
+                .await
+            {
                 Some(ApprovalAnswer::Allow) => "approval: allow".to_string(),
                 Some(ApprovalAnswer::AllowSession) => "approval: session".to_string(),
                 Some(ApprovalAnswer::Deny(why)) => format!("approval: deny ({why})"),
@@ -348,6 +364,8 @@ async fn a_run_waits_for_an_approval_answered_over_the_api() {
     assert_eq!(pending["kind"], "approval");
     assert_eq!(pending["tool"], "bash");
     assert_eq!(pending["offer_session"], true);
+    assert_eq!(pending["session_scope"], "this exact command");
+    assert!(pending["session_minutes"].is_null(), "{pending}");
     // What is shown is redacted.
     assert!(
         !waiting.to_string().contains("abcdefghijklmnopqrstuvwxyz"),
@@ -406,6 +424,40 @@ async fn a_run_waits_for_an_approval_answered_over_the_api() {
 }
 
 #[tokio::test]
+async fn a_dangerous_call_can_be_allowed_for_the_session_over_the_api() {
+    let api = Api::new(start(Arc::default(), keyed()).await);
+    // A dangerous command is offered "for the session" too: the request
+    // says what that covers and for how many minutes.
+    let (_, v) = api
+        .post("/v1/runs", json!({"input": "approve-me danger"}))
+        .await;
+    let run = v["run_id"].as_str().unwrap().to_string();
+    let waiting = api
+        .wait_for(&run, |v| v["status"] == "waiting_for_approval")
+        .await;
+    let pending = &waiting["pending"][0];
+    assert_eq!(pending["dangerous"], true);
+    assert_eq!(pending["offer_session"], true);
+    assert_eq!(pending["session_scope"], "recursive delete in /srv/app");
+    assert_eq!(pending["session_minutes"], 60);
+    let (s, _) = api
+        .post(
+            &format!("/v1/runs/{run}/approve"),
+            json!({"scope": "session"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let done = api.wait_for(&run, |v| v["status"] == "completed").await;
+    assert_eq!(done["output"], "approval: session");
+    let events = api.events(&run, None).await;
+    let resolved = events
+        .iter()
+        .find(|(_, k, _)| k == "approval.resolved")
+        .unwrap();
+    assert_eq!(resolved.2["decision"], "allow_session");
+}
+
+#[tokio::test]
 async fn denials_session_grants_and_the_wait_limit() {
     let api = Api::new(
         start(
@@ -436,9 +488,10 @@ async fn denials_session_grants_and_the_wait_limit() {
         "{done}"
     );
 
-    // A dangerous command is never offered "for the session".
+    // Where the backend offers none (a payment card), "session" is not
+    // taken.
     let (_, v) = api
-        .post("/v1/runs", json!({"input": "approve-me danger"}))
+        .post("/v1/runs", json!({"input": "approve-me danger card"}))
         .await;
     let run = v["run_id"].as_str().unwrap().to_string();
     let waiting = api
@@ -446,6 +499,7 @@ async fn denials_session_grants_and_the_wait_limit() {
         .await;
     assert_eq!(waiting["pending"][0]["dangerous"], true);
     assert_eq!(waiting["pending"][0]["offer_session"], false);
+    assert!(waiting["pending"][0]["session_scope"].is_null());
     let (s, _) = api
         .post(
             &format!("/v1/runs/{run}/approve"),

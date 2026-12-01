@@ -741,6 +741,80 @@ starts for real when its first tool is called.
   Oscar lists the tools again and updates the cache; the new tools are
   offered from the next turn.
 
+**Passing a local file to a tool.** Tools that edit an image or read a
+document take the file as base64 or as a `data:` URL. A model cannot copy a
+file into an argument (thousands of tokens of base64, slowly, with bytes
+going wrong), so it writes a reference and Oscar puts the file in when it
+sends the call:
+
+| The argument's value | What the server gets |
+|---|---|
+| `oscar-file+base64:<path>` | the file's bytes in base64 |
+| `oscar-file+data:<path>` | `data:<type>;base64,<bytes>`; the type is read from the file's first bytes (PNG, JPEG, GIF, WebP, PDF, audio, video …), else from its name, else `text/plain` for text and `application/octet-stream` |
+
+```json
+{"prompt": "make it night", "image_urls": ["oscar-file+data:art/scene.png"]}
+```
+
+- The reference must be the **whole** string value, anywhere in the
+  arguments (in an object, in a list). The same words inside a longer text,
+  with a space in front or in any other spelling are sent as written. It
+  works for every server (local and remote), for `mcp_call`, and for a
+  prompt's arguments.
+- `<path>` is absolute, relative to the workspace, or starts with `~/`
+  (your home folder); blanks between the colon and the path are ignored.
+  With `sandbox = "ssh"` the file is the remote machine's and `~` is not
+  expanded there: write the whole path.
+- **It reads what `read_file` reads, and nothing more**: the workspace only
+  in the `workspace` and `docker` sandboxes, the remote machine's files
+  with `sandbox = "ssh"`, any path but Oscar's own folder in host mode.
+  Credential files, secret stores, `.env` files and `protected_paths` are
+  refused with the refusal `read_file` gives, and no approval mode changes
+  that
+  ([approvals](approvals-and-sandbox.md#credential-files-and-protected-paths)).
+  On this machine a link is judged as the file it leads to. Over ssh a
+  path is judged as it is written, as for `read_file` there: a link on
+  the remote machine is not followed before the check.
+  The tool call itself still asks as any MCP tool call does; the question
+  shows the reference, so you see which file would be sent. For an
+  untrusted server (below) a call with a file always asks a person.
+- Only a regular file, up to 20 MiB (40 MiB for all the files of one call).
+- **A file that holds what looks like a key or token is not sent** (the
+  token shapes Oscar masks everywhere, and the secrets it knows: your
+  `credentials.env`, a server's own `${TOKEN}`). `read_file` would show
+  the model such text masked, or not show the file at all; a file argument
+  would carry it as it is. Every file is searched, whatever it looks like:
+  text with colour codes or odd bytes in it, UTF-16, text after a
+  picture's or a PDF's first bytes, the arguments of a running program
+  (`/proc/<pid>/cmdline`, where a local server's token is), and the text
+  of a PDF or an office document, where it is compressed. `send_file`
+  refuses the same files. What is not found: a key inside an archive, in a
+  picture's pixels, or in a document whose text cannot be read.
+- When a file is missing, a folder, too large or refused, the tool answers
+  with the reason and **nothing is sent** — not the other arguments either.
+- **The conversation keeps the reference.** The call as it is stored in
+  the session, written to the approvals audit log, shown in the chat and
+  sent back to the model is the short string the model wrote; the file's
+  content is put in only in the message to the server.
+- **A server that sends the file back does not put it there either.** Some
+  servers repeat what they got, in an error or in a result. A stretch of
+  the answer that is 64 or more base64 characters of a file the call
+  carried is replaced by a note naming the reference — as the file was
+  sent, in lines (76 columns and others), with `/` written `\/` or `+`
+  written `\u002B`, in the URL-safe alphabet, percent-encoded, cut short,
+  or from the middle of the file on. So neither the model, nor the session,
+  nor the large outputs Oscar saves (`.oscar/outputs`) get megabytes of a
+  file they already have by name. What a tool made itself is not touched:
+  a new image in base64 keeps every character, also when a part of it is
+  the same as in the file sent (two JPEGs share their tables); a run of
+  base64 is only taken for the file sent back when at least half of it is
+  that file. Fewer than 64 characters of the file stay as they are.
+- Each file that goes is in the log (`oscar logs agent`, or the gateway's
+  log): the server, the tool, the reference, the file's real path, its
+  size and its SHA-256, never what is in it.
+- The model is told about this in one short paragraph of the system prompt,
+  only while MCP tools are offered to it.
+
 **Trust.** A server you add is `trusted`: its tools ask as any other tool
 does — in `auto` mode they run (with an audit line), in `ask` mode they ask.
 Mark a server `"trust": "untrusted"` (or `oscar mcp add … --trust untrusted`,
@@ -748,11 +822,20 @@ or `oscar mcp untrust <name>` later; `oscar mcp trust <name>` vouches for one,
 such as a server `oscar import` brought in untrusted)
 and every one of its tools that does not declare itself read-only
 (`readOnlyHint: true`) **always asks a person**, even in `auto` mode, is never
-covered by an allow rule or a session grant, and is refused where nobody can
-answer (scheduled jobs, the board worker). Any value other than `trusted`
+covered by an allow rule, and is refused where nobody can answer (scheduled
+jobs, the board worker). The person may allow that one tool [for the
+session](approvals-and-sandbox.md#answers) (an hour unless set otherwise),
+never a call that sends a local file. Any value other than `trusted`
 counts as untrusted. Its resource and prompt tools only read and ask as
-usual. An untrusted server's `${NAME}` references (URL, headers, OAuth
-client, certificate paths, a local server's args and env) may only read variables named `MCP_<SERVER>_*` —
+usual. Two more things always ask a person for an untrusted server: any
+call through `mcp_call` that names it (so the general tool is no way around
+the question), and any call that would send it a local file
+(`oscar-file+…` above), also to a tool that only reads or to a prompt.
+Each tool answers for the server it reaches itself, so nothing else in the
+same Oscar process (an editor's servers, another profile's) changes it.
+An untrusted server's `${NAME}` references (URL, headers, OAuth client,
+certificate paths, a local server's args and env) may only read variables
+named `MCP_<SERVER>_*` —
 the server's name upper-cased, other characters as `_` (`tickets` →
 `MCP_TICKETS_TOKEN`); any other name is refused when Oscar connects, so a
 server from an import, a profile or an editor cannot have your provider key

@@ -135,6 +135,7 @@ fn settings_health_retries_and_messages_round_trip() {
         check: Some("test -f flag".into()),
         context_from: Some("self".into()),
         wrap: Some(false),
+        fast: None,
     };
     store.insert_job_with(&job("j1"), &settings).unwrap();
     let mut stored = store.job("j1").unwrap().unwrap();

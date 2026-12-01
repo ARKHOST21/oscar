@@ -361,14 +361,22 @@ at once, even while a turn runs:
   [approvers](#admins-and-approvers) count, for every answer including
   "always allow"; a press from anyone else is refused (and logged) and the
   buttons stay. Dangerous commands ask a person also with `approve =
-  "auto"` or `"smart"`. Those of a kind a task repeats (a recursive delete,
-  `git reset --hard`, a force push …) can be allowed for this session too:
-  the prompt says that this covers "this exact dangerous command in
-  <folder> for the rest of the session: it then runs again without
-  asking" — nothing like it, not the same words in another folder (a
-  helper's worktree), not after a new conversation or a restart, and not
-  while approvals are `never`; the others say "I ask for this one every
-  time" ([which is which](approvals-and-sandbox.md#answers)).
+  "auto"` or `"smart"`, with the same three answers: ✅ allow once, 🔁
+  allow for this session, ❌ deny (`!approve`, `!approve session`,
+  `!deny`). The 🔁 line says what it covers and for how long, for example
+  "🔁 allow for this session (60 min): reading another agent's keys" or
+  "… recursive delete in /srv/app"; for anything but one plain command on
+  files in its folder (a pipe, `ssh host …`, `kubectl delete …`, `git push
+  --force`, `eval "$x"`) it is "this
+  exact command in <folder>". Calls it covers then run without a question, and each leaves
+  a line in the chat: "🔁 bash: allowed by your session approval, 42 min
+  left". Another kind of danger asks again with all three answers, and so
+  does the same kind once the time is up (`dangerous_session_minutes`,
+  default 60), in another folder (a helper's worktree), after a new
+  conversation or a restart. Nothing is allowed while approvals are
+  `never`. A payment card and a local file for an untrusted MCP server
+  get only ✅ and ❌ and say "I ask for this one every time" ([what covers
+  what](approvals-and-sandbox.md#answers)).
   Every prompt says how long there is to answer ("⏳ 5 min to answer, then
   it counts as denied"): five minutes, or `approval_timeout`. When nobody
   answers, the chat reads "⌛ No answer within 5 min: bash was not run."

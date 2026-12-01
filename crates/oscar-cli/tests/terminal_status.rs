@@ -352,7 +352,7 @@ fn sigterm_and_ctrl_c_during_a_line_chat_turn_clear_the_status_on_the_way_out() 
     screen.wait_report("state=working:app=oscar");
     screen.send(b"\x03");
     let status = wait_end(&mut child, &screen);
-    assert_eq!(status.code(), Some(130), "{}", screen.text());
+    assert_eq!(status.code(), Some(130), "{status:?} {}", screen.text());
     assert_eq!(
         reports(&screen.raw()),
         [
@@ -528,8 +528,64 @@ fn the_full_screen_chat_closes_an_approval_nobody_answered() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A dangerous command in the full-screen chat: the box offers `s` and
+/// says what it covers and for how long; the same command then runs on
+/// the grant, and a notice says why nobody was asked.
+#[test]
+fn the_full_screen_chat_allows_a_dangerous_command_for_the_session() {
+    let dir = fresh_dir("approval-tui-session");
+    let model = model();
+    let (mut screen, mut child) = start(&dir, &model, &[], &["chat"]);
+    screen.wait_for("Ask Oscar anything");
+    let made = dir.join("ws/made-dir");
+    std::fs::create_dir_all(&made).unwrap();
+    screen.typed("wipe it");
+    screen.send(b"\r");
+    screen.wait_for("answer the approval above");
+    screen.wait_for("[s] allow for this session");
+    screen.wait_for("s allows for this session (60 min): recursive delete in");
+    assert!(made.exists(), "nothing ran before the answer");
+    screen.send(b"s");
+    let gone = |screen: &Screen| {
+        let deadline = Instant::now() + WAIT;
+        while made.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "it did not run:\n{}",
+                screen.text()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    gone(&screen);
+    screen.wait_for("tool said: finished");
+    // Again: no box this time, it runs on the grant.
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::create_dir_all(&made).unwrap();
+    screen.typed("wipe it again");
+    screen.send(b"\r");
+    gone(&screen);
+    screen.wait_for("allowed by your session approval");
+    let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap();
+    assert_eq!(
+        audit.matches("\"event\":\"approved\"").count(),
+        1,
+        "asked once: {audit}"
+    );
+    assert_eq!(
+        audit.matches("\"event\":\"session_approved\"").count(),
+        1,
+        "{audit}"
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    screen.send(b"\x04");
+    wait_exit(&mut child, &screen);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A dangerous command in the line chat: `s` is offered and says what it
-/// covers, and the same command then runs again without asking.
+/// covers and for how long, and the same command then runs again without
+/// asking, with a line that says why.
 #[test]
 fn the_line_chat_allows_a_dangerous_command_for_the_session() {
     let dir = fresh_dir("approval-line-session");
@@ -542,10 +598,9 @@ fn the_line_chat_allows_a_dangerous_command_for_the_session() {
     screen.send(b"\r");
     screen.wait_for("? allow bash");
     screen.wait_for("dangerous: recursive delete — a human must approve");
-    // What `s` covers, with the folder it is for.
+    // What `s` covers, with the folder it is for, and for how long.
     screen.wait_for(&format!(
-        "s = allow this exact dangerous command in {} for the rest of the session: it then \
-         runs again without asking",
+        "s = allow for this session (60 min): recursive delete in {}",
         dir.join("ws").display()
     ));
     assert!(made.exists(), "nothing ran before the answer");
@@ -558,7 +613,9 @@ fn the_line_chat_allows_a_dangerous_command_for_the_session() {
     std::thread::sleep(Duration::from_millis(300));
     screen.typed("wipe it again");
     screen.send(b"\r");
-    // Nobody answers anything this time: it runs on the grant, on record.
+    // Nobody answers anything this time: it runs on the grant, said and
+    // on record.
+    screen.wait_for("🔁 bash: allowed by your session approval, 60 min left");
     let audit =
         || std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap_or_default();
     let deadline = Instant::now() + WAIT;
@@ -739,12 +796,18 @@ fn a_grant_given_in_a_helpers_worktree_does_not_cover_the_checkout() {
                 if tail.contains("gitclean-fdx") {
                     cleans += 1;
                     if grant {
-                        // The grant names the folder it is for: the
-                        // helper's worktree, not the checkout.
-                        assert!(tail.contains("thisexactdangerouscommandin"), "{tail}");
+                        // The grant names the danger and the folder it
+                        // is for: the helper's worktree, not the checkout.
+                        assert!(
+                            tail.contains(&squeeze(
+                                "s = allow for this session (60 min): git clean deletes \
+                                 untracked files in"
+                            )),
+                            "{tail}"
+                        );
                         assert!(
                             !tail.contains(&squeeze(&format!(
-                                "command in {} for the rest",
+                                "untracked files in {})",
                                 ws.display()
                             ))),
                             "{tail}"
@@ -1276,7 +1339,7 @@ fn worktree_switch_moves_tools_prompt_and_approvals_and_drops_the_grants() {
     screen.wait_for("you ›");
     let scope = |folder: &std::path::Path| {
         format!(
-            "s = allow this exact dangerous command in {} for the rest of the session",
+            "s = allow for this session (60 min): recursive delete in {}",
             folder.display()
         )
     };

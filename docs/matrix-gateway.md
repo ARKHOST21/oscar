@@ -122,12 +122,17 @@ verified.
 ## Approvals and activity
 When a tool needs approval Oscar posts the exact command in a code block with
 pre-seeded pills ✅ allow once, 🔁 allow for this session, ❌ deny. For a
-shell command 🔁 covers that exact command only, also for a dangerous one
-of a kind that may have it (the prompt says "this exact dangerous command
-in <folder> for the rest of the session: it then runs again without
-asking": the same words in another folder ask again); the
-other dangerous ones get only ✅/❌ and say "I ask for this one every
-time". Every prompt says how long there is to answer ("⏳ 5 min to answer,
+shell command that is not dangerous 🔁 covers that exact command. A
+dangerous one has the same three pills, and its 🔁 line says what it
+covers and for how long: "🔁 allow for this session (60 min): reading
+another agent's keys", "… recursive delete in /srv/app", or "… this exact
+command in /srv/app" for anything but one plain command on files in that
+folder. Press 🔁 or
+type `!approve session`, and calls it covers run without a question until
+the time is up or the conversation ends; each leaves a line in the room
+("🔁 bash: allowed by your session approval, 42 min left"). Another kind
+asks again, with all three pills ([what covers
+what](approvals-and-sandbox.md#answers)). Every prompt says how long there is to answer ("⏳ 5 min to answer,
 then it counts as denied"), and when nobody does the room reads "⌛ No
 answer within 5 min: bash was not run." and the prompt is edited to end
 with "⌛ Expired: no answer within 5 min, so it was denied." (its pills

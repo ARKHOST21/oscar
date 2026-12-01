@@ -119,12 +119,13 @@ unset, follows the global setting:
 |---|---|
 | `skills` / `--skills a,b` | skills loaded in full into each run's prompt (they must exist) |
 | `model` / `--model` | the model the runs use: `model`, or `provider:model` for another provider (default: `cron_model`, else the main model) |
-| `reasoning` / `--reasoning` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |
+| `reasoning` / `--reasoning` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (default: `reasoning_effort`, as in the chats) |
 | `workdir` / `--workdir` | the folder the runs work in: inside the workspace (in `host` sandbox mode anywhere but Oscar's own data); the jail and file tools see only that folder |
 | `timezone` / `--timezone` | the zone the schedule is read in |
 | `grace_minutes` / `--grace` | with catch-up off: how late a missed run may still start (0-1440) |
 | `toolsets` / `--toolsets` | which tools the runs get, as for `tools` (`web,files`, `-bash`, `mcp_github_*`) |
 | `wrap` / `--wrap on\|off\|inherit` | the header and footer around delivered results (default `cron_wrap`, on) |
+| `fast` / `--fast on\|off\|inherit` | [priority processing](providers-and-models.md#priority-processing-fast) for its runs, billed at the provider's priority rates: `off` never, `on` where the provider offers it (default: `fast_mode`) |
 | `context_from` / `--context-from` | a job (id or name) whose last good result is put before this job's prompt; `self` for the job's own previous result |
 | `check` / `--check` | a shell command run before the model (below) |
 | `script` / `--script` | a shell command run *instead of* the model (below) |
@@ -256,6 +257,26 @@ A run is an agent turn with Oscar's tools in a conversation of its own
 - It has the [kanban](kanban.md) board, `send_file`, the browser (when one is
   set up), memory and skills like any conversation — or only the tools its
   `toolsets` allow.
+- Its model is asked as in a chat: the output cap (`max_output_tokens`),
+  `reasoning_effort` (unless the job names its own `reasoning`),
+  `prompt_caching`, `fast_mode` (unless the job sets its own `fast`) and
+  `text_verbosity` as configured, also in the model's own
+  `[models."<provider>:<model>"]` table (see
+  [configuration](configuration.md#limits-caching-compression-and-reasoning)).
+  With `fast_mode = "on"` every run is billed at priority rates where the
+  provider sells them; `oscar cron edit <job> --fast off` keeps a job out
+  of it. The board worker, webhooks and the boot prompt have no switch of
+  their own and follow `fast_mode`. The turn budget is a job's own: 30
+  model calls.
+- A job on a model of its own (`model`) keeps the side tasks where they
+  are configured: a summary model, a judge or a helper model named
+  without a provider is one of the main provider, not of the job's.
+- A run that reads a lot is compressed like a long chat: when it fills a
+  share of the model's context window (75%, or 50% for windows of 512,000
+  tokens and more; `compression_threshold`, `context_window`,
+  `compression_model` and `compression = "off"` hold as everywhere), the
+  middle of the conversation becomes a summary. The window is that of the
+  model the job runs on (`cron_model`, or the job's own).
 - It stops after `cron_timeout` (default 10 minutes); the background
   processes it started are stopped with it.
 

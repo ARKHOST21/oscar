@@ -650,11 +650,11 @@ fn s_allows_for_the_session_only_when_offered() {
     assert!(shown.contains("[s] allow for this session"), "{shown}");
     assert_eq!(key(&mut a, KeyCode::Char('s')), Action::ApproveSession);
 
-    // Dangerous: no session option; s does nothing.
+    // Where no session option is offered (a payment card), s does nothing.
     a.approval = Some(ApprovalView {
-        tool: "bash".into(),
-        reason: "dangerous: recursive delete".into(),
-        detail: "rm -rf build".into(),
+        tool: "browser_vault".into(),
+        reason: "fill a payment card into the page".into(),
+        detail: "action: fill_card".into(),
         session_scope: None,
         always: None,
     });
@@ -1199,23 +1199,19 @@ fn focus_and_statusbar_off_hide_the_status_line() {
 fn an_approval_box_says_its_time_limit_and_what_a_session_grant_covers() {
     let mut a = app();
     a.approval_wait = Some("⏳ 30 min to answer, then it counts as denied.".into());
-    // A dangerous command that may be allowed for the session: `s` is
-    // offered, and what it covers is said.
+    // A dangerous command: `s` is offered, and what it covers and for how
+    // long is said.
     a.approval = Some(ApprovalView {
         tool: "bash".into(),
         reason: "dangerous: recursive delete — a human must approve".into(),
         detail: "rm -rf build".into(),
-        session_scope: Some(
-            "this exact dangerous command for the rest of the session: it then runs again \
-             without asking"
-                .into(),
-        ),
+        session_scope: Some("for this session (60 min): recursive delete in /srv/app".into()),
         always: None,
     });
     let shown = screen(&a, 110, 30);
     assert!(shown.contains("[s] allow for this session"), "{shown}");
     assert!(
-        shown.contains("s allows this exact dangerous command for the rest of the session"),
+        shown.contains("s allows for this session (60 min): recursive delete in /srv/app."),
         "{shown}"
     );
     assert!(
@@ -1223,12 +1219,12 @@ fn an_approval_box_says_its_time_limit_and_what_a_session_grant_covers() {
         "{shown}"
     );
     assert_eq!(key(&mut a, KeyCode::Char('s')), Action::ApproveSession);
-    // One that asks every time: no `s`, and the limit is still there, also
-    // on a short screen.
+    // One that asks every time (a payment card): no `s`, and the limit is
+    // still there, also on a short screen.
     a.approval = Some(ApprovalView {
-        tool: "bash".into(),
-        reason: "dangerous: dd overwrites data in place — a human must approve, every time".into(),
-        detail: "dd if=a.img of=b.img".into(),
+        tool: "browser_vault".into(),
+        reason: "fill a payment card into the page".into(),
+        detail: "action: fill_card\ncard: visa-4242\nsite: https://shop.example".into(),
         session_scope: None,
         always: None,
     });

@@ -49,9 +49,16 @@ pub(crate) fn get(home: &Path, provider: &str, base: &str, model: &str) -> Optio
 
 /// Keep `tokens` as the window for this provider, endpoint and model.
 pub(crate) fn save(home: &Path, provider: &str, base: &str, model: &str, tokens: u64) {
+    /// One save at a time in this process: several turns can learn a
+    /// window at once (the HTTP API runs turns side by side), and each
+    /// save reads the file, adds its entry and writes it back.
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Told apart from another save's temporary file of this process.
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if tokens == 0 {
         return;
     }
+    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = load(home);
     all[key(provider, base, model)] = json!({"tokens": tokens, "learned_at": now()});
     let file = path(home);
@@ -59,9 +66,15 @@ pub(crate) fn save(home: &Path, provider: &str, base: &str, model: &str, tokens:
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    // Written whole and renamed: a reader never sees half a file.
-    let tmp = dir.join(format!(".{FILE}.{}", std::process::id()));
-    if std::fs::write(&tmp, all.to_string()).is_ok() && std::fs::rename(&tmp, &file).is_err() {
+    // Written whole and renamed: a reader never sees half a file. The
+    // temporary file is this save's own, so another process (or a save
+    // that died) never has its bytes mixed in.
+    let tmp = dir.join(format!(
+        ".{FILE}.{}.{}",
+        std::process::id(),
+        SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if std::fs::write(&tmp, all.to_string()).is_err() || std::fs::rename(&tmp, &file).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -91,6 +104,44 @@ mod tests {
             None,
             "another provider"
         );
+    }
+
+    #[test]
+    fn windows_learned_at_the_same_time_are_all_kept() {
+        let dir = oscar_testkit::TempDir::new("learned-windows-together");
+        let home = dir.path();
+        // Turns running side by side, each learning its model's window.
+        std::thread::scope(|scope| {
+            for i in 0..24u64 {
+                scope.spawn(move || {
+                    for round in 0..4 {
+                        save(
+                            home,
+                            "p",
+                            "https://x/v1",
+                            &format!("m{i}"),
+                            10_000 + i + round,
+                        );
+                    }
+                });
+            }
+        });
+        for i in 0..24u64 {
+            assert_eq!(
+                get(home, "p", "https://x/v1", &format!("m{i}")),
+                Some(10_003 + i),
+                "model m{i}"
+            );
+        }
+        // The file is whole, and no temporary file stays behind.
+        let text = std::fs::read_to_string(path(home)).unwrap();
+        let kept: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(kept.as_object().unwrap().len(), 24);
+        let names: Vec<String> = std::fs::read_dir(home.join("cache"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, [FILE], "{names:?}");
     }
 
     #[test]

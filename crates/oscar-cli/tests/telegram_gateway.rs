@@ -489,6 +489,94 @@ fn approval_buttons_count_only_for_allowed_users() {
     assert!(!activity[0].text.contains("content"));
 }
 
+/// With approvals at `auto` only a dangerous command asks. Its prompt has
+/// the three buttons and says what "for this session" covers and for how
+/// long; pressed, calls of that kind run without asking and the chat is
+/// told why, and another kind asks with the three buttons again.
+#[test]
+fn a_dangerous_command_is_allowed_for_the_session_with_its_button() {
+    use chat_support::{GRANT_NOTE, THREE_BUTTONS, dangerous_model, until, work_folder};
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("tg-danger-session");
+    let gw = start_with(&api, &dir, &dangerous_model(), &[("OSCAR_APPROVE", "auto")]);
+    let asked = || -> Vec<Sent> {
+        api.sent()
+            .into_iter()
+            .filter(|s| s.text.starts_with("Approval needed for bash"))
+            .collect()
+    };
+    let ran = || {
+        api.sent()
+            .iter()
+            .filter(|s| s.text.starts_with("tool said:"))
+            .count()
+    };
+    let labels = |prompt: &Sent| -> Vec<String> {
+        prompt
+            .buttons()
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect()
+    };
+    let button = |prompt: &Sent, label: &str| -> String {
+        let buttons = prompt.buttons();
+        let (_, data) = buttons.iter().find(|(l, _)| l.contains(label)).unwrap();
+        data.clone()
+    };
+
+    let build = work_folder(&dir, "build");
+    api.push_text(YURI, YURI, "clean the build");
+    until("the prompt", &gw, || {
+        asked().first().is_some_and(|s| s.markup.is_some())
+    });
+    let prompt = asked().remove(0);
+    assert_eq!(labels(&prompt), THREE_BUTTONS);
+    assert!(
+        prompt.text.contains("⚠️ dangerous: recursive delete"),
+        "{}",
+        prompt.text
+    );
+    assert!(
+        prompt
+            .text
+            .contains("🔁 allows for this session (60 min): recursive delete in "),
+        "{}",
+        prompt.text
+    );
+    assert!(!prompt.text.contains("every time"), "{}", prompt.text);
+    assert!(build.exists(), "nothing ran before the answer");
+    api.press(YURI, &prompt, &button(&prompt, "session"));
+    until("the first run", &gw, || ran() == 1);
+    assert!(!build.exists());
+
+    // The same kind again: no question, and the chat is told why.
+    let dist = work_folder(&dir, "dist");
+    api.push_text(YURI, YURI, "clean the dist");
+    until("the second run", &gw, || ran() == 2);
+    assert!(!dist.exists());
+    assert_eq!(asked().len(), 1, "covered by the grant");
+    until("the note", &gw, || {
+        api.sent().iter().any(|s| s.text == GRANT_NOTE)
+    });
+
+    // Another kind asks, with the three buttons.
+    api.push_text(YURI, YURI, "open the permissions");
+    until("the second prompt", &gw, || {
+        asked().get(1).is_some_and(|s| s.markup.is_some())
+    });
+    let second = asked().remove(1);
+    assert_eq!(labels(&second), THREE_BUTTONS);
+    assert!(
+        second.text.contains(
+            "🔁 allows for this session (60 min): recursive permission or ownership change in "
+        ),
+        "{}",
+        second.text
+    );
+    api.press(YURI, &second, &button(&second, "Deny"));
+    until("the refusal", &gw, || ran() == 3);
+}
+
 /// A prompt nobody answers: when its time is up the buttons are gone and
 /// the prompt says it expired and was denied; a late press on what a
 /// client still shows approves nothing.

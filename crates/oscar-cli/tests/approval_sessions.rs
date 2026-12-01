@@ -1,9 +1,10 @@
 //! Approvals in a chat, through the real binary and the fake homeserver:
 //!
-//! - A dangerous command can be allowed "for this session": that exact
-//!   command then runs again without asking, nothing like it does, and the
-//!   grant ends with the conversation. Dangers of other kinds still ask
-//!   every time.
+//! - A dangerous command can be allowed "for this session", with 🔁 or
+//!   `!approve session`: the prompt says what that covers and for how
+//!   long, calls of that kind then run without asking (the room is told
+//!   each time), another kind still asks, and the grant ends when its
+//!   time is up or with the conversation.
 //! - Every prompt says how long there is to answer, and when nobody does
 //!   the room is told that the command was not run.
 
@@ -24,7 +25,8 @@ const YURI: &str = "@yuri:test";
 const WAIT: Duration = Duration::from_secs(40);
 
 /// Runs one command for what it is asked ("build": `rm -rf build`, "dist":
-/// `rm -rf dist`, "image": `dd`), then says what the tool said.
+/// `rm -rf dist`, "permissions": `chmod -R`, "image": `dd`), then says what
+/// the tool said.
 fn cleaner() -> String {
     scripted(|body: &Value| {
         if body["tools"].as_array().is_none_or(|t| t.is_empty()) {
@@ -40,6 +42,7 @@ fn cleaner() -> String {
         let command = match last_user(body) {
             asked if asked.contains("build") => "rm -rf build",
             asked if asked.contains("dist") => "rm -rf dist",
+            asked if asked.contains("permissions") => "chmod -R 755 .",
             asked if asked.contains("image") => "dd if=a.img of=b.img",
             // On other machines (nothing here is ever reached: they are
             // refused in the chat).
@@ -92,6 +95,56 @@ fn prompts(hs: &FakeHomeserver) -> Vec<String> {
         .collect()
 }
 
+/// The event of the `n`th prompt (from 0).
+fn prompt_event(hs: &FakeHomeserver, n: usize) -> String {
+    hs.timeline(ROOM)
+        .iter()
+        .filter(|e| e["sender"] == OSCAR && e["type"] == "m.room.message")
+        .filter(|e| !e["content"]["m.new_content"].is_object())
+        .filter(|e| {
+            e["content"]["body"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Approval needed for bash"))
+        })
+        .nth(n)
+        .and_then(|e| e["event_id"].as_str().map(str::to_string))
+        .expect("the prompt's event")
+}
+
+/// The reactions Oscar put under the event `target`, in order.
+fn pills(hs: &FakeHomeserver, target: &str) -> Vec<String> {
+    hs.timeline(ROOM)
+        .iter()
+        .filter(|e| {
+            e["type"] == "m.reaction"
+                && e["sender"] == OSCAR
+                && e["content"]["m.relates_to"]["event_id"] == target
+        })
+        .filter_map(|e| {
+            e["content"]["m.relates_to"]["key"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn reacts(hs: &FakeHomeserver, target: &str, key: &str) {
+    hs.inject(
+        ROOM,
+        YURI,
+        "m.reaction",
+        json!({"m.relates_to": {"rel_type": "m.annotation", "event_id": target, "key": key}}),
+    );
+}
+
+/// The lines that say a call ran under a session grant.
+fn grant_notes(hs: &FakeHomeserver) -> Vec<String> {
+    said(hs)
+        .into_iter()
+        .filter(|text| text.contains("allowed by your session approval"))
+        .collect()
+}
+
 /// How many answers ("tool said: …") there are so far.
 fn answers(hs: &FakeHomeserver) -> usize {
     said(hs)
@@ -120,48 +173,60 @@ fn folder(dir: &Path, name: &str) -> std::path::PathBuf {
     path
 }
 
+/// With approvals at `auto` (the default) the only prompts a room sees are
+/// the dangerous ones: each offers ✅, 🔁 and ❌.
 #[test]
-fn a_dangerous_command_is_allowed_for_the_session_as_that_command_only() {
+fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
     let hs = FakeHomeserver::start();
     hs.create_room(ROOM, &[OSCAR, YURI], false);
     let dir = fresh_dir("approval-session");
     let gw = gateway(&hs, &dir, &[]);
+    let ws = dir.join("ws").display().to_string();
 
-    // Asked once, with what "for this session" lets through said plainly.
+    // Asked once, with what "for this session" lets through, and for how
+    // long, said plainly.
     let build = folder(&dir, "build");
     says(&hs, "clean the build");
     wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
     let prompt = prompts(&hs).remove(0);
     assert!(
-        prompt.contains("⚠️ dangerous: recursive delete"),
+        prompt.contains("⚠️ dangerous: recursive delete — a human must approve\n"),
         "{prompt}"
     );
-    // What the grant covers: this command, in this folder.
     assert!(
         prompt.contains(&format!(
-            "🔁 allow this exact dangerous command in {} for the rest of the session: it then \
-             runs again without asking",
-            dir.join("ws").display()
+            "\n✅ allow once\n🔁 allow for this session (60 min): recursive delete in {ws}\n❌ \
+             deny\nOr type !approve, !approve session or !deny."
         )),
         "{prompt}"
     );
-    assert!(prompt.contains("!approve session"), "{prompt}");
     assert!(!prompt.contains("every time"), "{prompt}");
     assert!(
         !prompt.contains("📌"),
         "never always for a dangerous one: {prompt}"
     );
+    // The three choices are under the prompt as reactions.
+    let target = prompt_event(&hs, 0);
+    wait_for("the pills", &gw, &hs, || pills(&hs, &target).len() == 3);
+    assert_eq!(pills(&hs, &target), ["✅", "🔁", "❌"]);
     assert!(build.exists(), "nothing ran before the answer");
-    says(&hs, "!approve session");
+    reacts(&hs, &target, "🔁");
     wait_for("the first run", &gw, &hs, || answers(&hs) == 1);
     assert!(!build.exists());
+    assert!(grant_notes(&hs).is_empty(), "a person answered that one");
 
-    // The same command again: it runs without asking, and is on record.
+    // The same command again: it runs without asking, the room is told
+    // why, and it is on record.
     let build = folder(&dir, "build");
     says(&hs, "clean the build again");
     wait_for("the second run", &gw, &hs, || answers(&hs) == 2);
     assert!(!build.exists());
     assert_eq!(prompts(&hs).len(), 1, "not asked again: {:#?}", said(&hs));
+    wait_for("the note", &gw, &hs, || grant_notes(&hs).len() == 1);
+    assert_eq!(
+        grant_notes(&hs),
+        ["🔁 bash: allowed by your session approval, 60 min left"]
+    );
     let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap();
     assert!(
         audit
@@ -172,41 +237,59 @@ fn a_dangerous_command_is_allowed_for_the_session_as_that_command_only() {
         "{audit}"
     );
 
-    // Another command of the same kind is not covered.
+    // Another command of the same kind, in the same folder: covered too.
     let dist = folder(&dir, "dist");
     says(&hs, "clean the dist");
-    wait_for("the prompt for another command", &gw, &hs, || {
+    wait_for("the third run", &gw, &hs, || answers(&hs) == 3);
+    assert!(!dist.exists());
+    assert_eq!(prompts(&hs).len(), 1, "the same kind: {:#?}", said(&hs));
+    wait_for("the second note", &gw, &hs, || grant_notes(&hs).len() == 2);
+
+    // Another kind of danger asks, with all three choices.
+    says(&hs, "open the permissions");
+    wait_for("the prompt for another kind", &gw, &hs, || {
         prompts(&hs).len() == 2
     });
-    assert!(dist.exists());
-    says(&hs, "!deny");
-    wait_for("the refusal", &gw, &hs, || answers(&hs) == 3);
-    assert!(dist.exists(), "denied: it did not run");
+    let prompt = prompts(&hs).remove(1);
+    assert!(
+        prompt.contains(&format!(
+            "🔁 allow for this session (60 min): recursive permission or ownership change in \
+             {ws}\n"
+        )),
+        "{prompt}"
+    );
+    let target = prompt_event(&hs, 1);
+    wait_for("its pills", &gw, &hs, || pills(&hs, &target).len() == 3);
+    assert_eq!(pills(&hs, &target), ["✅", "🔁", "❌"]);
+    reacts(&hs, &target, "❌");
+    wait_for("the refusal", &gw, &hs, || answers(&hs) == 4);
 
-    // A danger of another kind asks every time: no grant is offered, and
-    // "session" typed anyway allows it this once.
+    // Another kind again, allowed with the typed answer this time.
     std::fs::write(dir.join("ws/a.img"), "image").unwrap();
     says(&hs, "copy the image");
     wait_for("the prompt for dd", &gw, &hs, || prompts(&hs).len() == 3);
     let prompt = prompts(&hs).remove(2);
     assert!(
-        prompt.contains("a human must approve, every time"),
+        prompt.contains("⚠️ dangerous: dd overwrites data in place — a human must approve\n"),
         "{prompt}"
     );
     assert!(
-        prompt.contains("⚠️ I ask for this one every time."),
+        prompt.contains(&format!(
+            "🔁 allow for this session (60 min): dd overwrites data in place in {ws}\n"
+        )),
         "{prompt}"
     );
-    assert!(!prompt.contains("🔁"), "{prompt}");
     says(&hs, "!approve session");
-    wait_for("the copy", &gw, &hs, || answers(&hs) == 4);
+    wait_for("the copy", &gw, &hs, || answers(&hs) == 5);
     assert!(dir.join("ws/b.img").exists());
+    std::fs::remove_file(dir.join("ws/b.img")).unwrap();
     says(&hs, "copy the image again");
-    wait_for("asked again for dd", &gw, &hs, || prompts(&hs).len() == 4);
-    says(&hs, "!deny");
-    wait_for("the second refusal", &gw, &hs, || answers(&hs) == 5);
+    wait_for("the second copy", &gw, &hs, || answers(&hs) == 6);
+    assert!(dir.join("ws/b.img").exists());
+    assert_eq!(prompts(&hs).len(), 3, "covered: {:#?}", said(&hs));
+    wait_for("the third note", &gw, &hs, || grant_notes(&hs).len() == 3);
 
-    // A new conversation starts without the grant.
+    // A new conversation starts without the grants.
     says(&hs, "!new");
     wait_for("the new conversation", &gw, &hs, || {
         said(&hs)
@@ -216,11 +299,71 @@ fn a_dangerous_command_is_allowed_for_the_session_as_that_command_only() {
     let build = folder(&dir, "build");
     says(&hs, "clean the build");
     wait_for("asked again in the new conversation", &gw, &hs, || {
-        prompts(&hs).len() == 5
+        prompts(&hs).len() == 4
     });
     assert!(build.exists());
     says(&hs, "!deny");
-    wait_for("the last refusal", &gw, &hs, || answers(&hs) == 6);
+    wait_for("the last refusal", &gw, &hs, || answers(&hs) == 7);
+    assert!(build.exists());
+}
+
+/// A grant for a dangerous call ends when its time is up
+/// (`dangerous_session_minutes`, a quarter of a minute here): the same
+/// command asks again.
+#[test]
+fn a_session_grant_for_a_dangerous_command_runs_out() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = fresh_dir("approval-session-expiry");
+    let limit = Duration::from_secs(15);
+    let gw = gateway(
+        &hs,
+        &dir,
+        &[("OSCAR_DANGEROUS_SESSION_MINUTES", "0.25".to_string())],
+    );
+    let build = folder(&dir, "build");
+    says(&hs, "clean the build");
+    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
+    let prompt = prompts(&hs).remove(0);
+    assert!(
+        prompt.contains("🔁 allow for this session (1 min): recursive delete in "),
+        "{prompt}"
+    );
+    let granted = Instant::now();
+    says(&hs, "!approve session");
+    wait_for("the first run", &gw, &hs, || answers(&hs) == 1);
+    assert!(!build.exists());
+
+    // In time: it runs on the grant.
+    let build = folder(&dir, "build");
+    says(&hs, "clean the build again");
+    wait_for("the second run", &gw, &hs, || answers(&hs) == 2);
+    if granted.elapsed() < limit {
+        assert!(!build.exists());
+        assert_eq!(prompts(&hs).len(), 1, "{:#?}", said(&hs));
+        wait_for("the note", &gw, &hs, || grant_notes(&hs).len() == 1);
+        assert_eq!(
+            grant_notes(&hs),
+            ["🔁 bash: allowed by your session approval, 1 min left"]
+        );
+    }
+
+    // After its time: asked again, like the first time.
+    std::thread::sleep((limit + Duration::from_secs(1)).saturating_sub(granted.elapsed()));
+    let asked = prompts(&hs).len();
+    let build = folder(&dir, "build");
+    says(&hs, "clean the build once more");
+    wait_for("asked again when the grant ran out", &gw, &hs, || {
+        prompts(&hs).len() == asked + 1
+    });
+    assert!(build.exists(), "nothing ran before the answer");
+    let again = prompts(&hs).pop().unwrap();
+    assert!(
+        again.contains("🔁 allow for this session (1 min): recursive delete in "),
+        "{again}"
+    );
+    says(&hs, "!deny");
+    wait_for("the refusal", &gw, &hs, || answers(&hs) == 3);
     assert!(build.exists());
 }
 
@@ -284,9 +427,9 @@ fn the_default_time_limit_is_five_minutes_and_is_in_the_prompt() {
 }
 
 /// With approvals at `auto` (the default), a dangerous command sent to
-/// another machine or into a container is asked about like one run here,
-/// every time: over ssh, through Ansible's shell module, with docker exec.
-/// It ran without a question before.
+/// another machine or into a container is asked about like one run here:
+/// over ssh, through Ansible's shell module, with docker exec. What may be
+/// allowed for the session is that exact command, nothing like it.
 #[test]
 fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
     let hs = FakeHomeserver::start();
@@ -306,15 +449,15 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
         let prompt = prompts(&hs).remove(n);
         assert!(prompt.contains(command), "{prompt}");
         assert!(prompt.contains("⚠️ dangerous:"), "{prompt}");
+        assert!(!prompt.contains("every time"), "{prompt}");
         assert!(
-            prompt.contains("a human must approve, every time"),
+            prompt.contains(&format!(
+                "🔁 allow for this session (60 min): this exact command in {}\n",
+                dir.join("ws").display()
+            )),
             "{prompt}"
         );
-        assert!(
-            prompt.contains("⚠️ I ask for this one every time."),
-            "{prompt}"
-        );
-        assert!(!prompt.contains("🔁") && !prompt.contains("📌"), "{prompt}");
+        assert!(!prompt.contains("📌"), "{prompt}");
         says(&hs, "!deny");
         wait_for("the refusal", &gw, &hs, || answers(&hs) == n + 1);
     }

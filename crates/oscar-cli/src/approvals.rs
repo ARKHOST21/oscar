@@ -272,12 +272,15 @@ pub(crate) fn judge_model(cfg: &Cfg) -> Option<(String, &'static str)> {
     if let Some(found) = crate::side_models::configured(cfg, crate::side_models::Task::Approval) {
         return Some(found);
     }
-    let provider = cfg.settings.provider_id()?;
+    // The judge is a side task: on the main provider, whatever model the
+    // conversation runs on.
+    let main = cfg.main_settings();
+    let provider = main.provider_id()?;
     let aux = provider.spec().aux_model;
     if !aux.is_empty() {
         return Some((aux.to_string(), "the provider's cheap model"));
     }
-    cfg.settings.model_id().map(|m| {
+    main.model_id().map(|m| {
         (
             m.to_string(),
             "the main model; set approval_model for a cheaper one",
@@ -495,6 +498,9 @@ pub(crate) struct Guard {
     /// the surface's own approver and `/approvals` use.
     mode: crate::live::LiveMode,
     notice: Option<Notice>,
+    /// Where to say that a session grant let a dangerous call run, when
+    /// that is not where the other notices go (a chat room).
+    on_grant: Option<Notice>,
     /// Told about each call the judge refused (a job lists them).
     on_refusal: Option<Refusals>,
     /// Write an `approved` audit line when a person allows a call (off for
@@ -515,10 +521,9 @@ fn smart_judge(cfg: &Cfg) -> Option<Arc<Judge>> {
     match Judge::from_cfg(cfg) {
         Ok(judge) => Some(Arc::new(judge)),
         Err(e) => {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!("smart approvals: no judge ({e}); asking a person instead")
-            });
+            crate::notes::warn_once(&format!(
+                "smart approvals: no judge ({e}); asking a person instead"
+            ));
             None
         }
     }
@@ -537,6 +542,7 @@ impl Guard {
             session: session.to_string(),
             mode: crate::live::LiveMode::new(mode),
             notice: None,
+            on_grant: None,
             on_refusal: None,
             person_records: true,
             hooks: crate::hooks::Hooks::load(cfg).filter(|h| {
@@ -586,6 +592,13 @@ impl Guard {
         self
     }
 
+    /// Where to say that a session grant let a dangerous call run (see
+    /// [`granted_line`]); the other notices stay where they are.
+    pub fn with_grant_note(mut self, note: Notice) -> Self {
+        self.on_grant = Some(note);
+        self
+    }
+
     pub fn arc(self) -> Arc<dyn Approver> {
         Arc::new(self)
     }
@@ -611,7 +624,7 @@ impl Approver for Guard {
     }
 
     async fn ask_in(&self, prompt: &ApprovalPrompt, ctx: &ToolContext) -> Decision {
-        if self.allows.as_ref().is_some_and(|a| a.covers(prompt)) {
+        if let Some(left) = self.allows.as_ref().and_then(|a| a.covered(prompt)) {
             // What whoever watches approvals (hooks, webhooks) hears of a
             // call decided here, without a question to anyone.
             let tell = |decision: &str, why: &str| {
@@ -646,11 +659,15 @@ impl Approver for Guard {
                 tell("deny", why);
                 return Decision::Deny(why.into());
             }
-            // A dangerous command a person allowed for this session: each
-            // further run of it is on record, or it does not run, and
-            // the watchers hear that the grant decided it.
+            // A dangerous call a person allowed for this session: each
+            // further run under the grant is on record, or it does not
+            // run, the watchers hear that the grant decided it, and the
+            // person is told why it ran without a question.
             if prompt.dangerous {
-                let extra = serde_json::json!({"by": "session grant"});
+                let extra = serde_json::json!({
+                    "by": "session grant",
+                    "minutes_left": left.map(minutes_left),
+                });
                 if let Err(e) = record(
                     &self.audit,
                     &self.session,
@@ -663,6 +680,11 @@ impl Approver for Guard {
                     return Decision::Deny(why);
                 }
                 tell("allow", "session grant");
+                let line = granted_line(&prompt.tool, left);
+                match &self.on_grant {
+                    Some(note) => note(&line),
+                    None => self.say(&line),
+                }
             }
             return Decision::Allow;
         }
@@ -850,6 +872,25 @@ pub(crate) fn wait_line(wait: Duration) -> String {
     )
 }
 
+/// The minutes a grant still has, a started one counted whole.
+fn minutes_left(left: Duration) -> u64 {
+    left.as_secs().div_ceil(60).max(1)
+}
+
+/// What is said when a dangerous call ran without a question because a
+/// person allowed it for the session: `left` is how long the grant still
+/// lasts (`None`: until the session ends).
+pub(crate) fn granted_line(tool: &str, left: Option<Duration>) -> String {
+    let tool = crate::visible_inline(tool);
+    match left {
+        Some(left) => format!(
+            "🔁 {tool}: allowed by your session approval, {} min left",
+            minutes_left(left)
+        ),
+        None => format!("🔁 {tool}: allowed by your session approval"),
+    }
+}
+
 /// What is said when nobody answered an approval for `tool` within `wait`.
 pub(crate) fn expired_line(wait: Duration, tool: &str) -> String {
     format!(
@@ -857,6 +898,32 @@ pub(crate) fn expired_line(wait: Duration, tool: &str) -> String {
         oscar_gateway::spoken_wait(wait),
         crate::visible_inline(tool)
     )
+}
+
+/// The longest `dangerous_session_minutes` may be: a week.
+const GRANT_MINUTES_MAX: f64 = 10_080.0;
+
+/// `dangerous_session_minutes` as it is written: a number of minutes from
+/// 0 (until the session ends, `Some(None)`) to a week, parts of a minute
+/// too. `None`: not such a number.
+pub(crate) fn grant_minutes(raw: &str) -> Option<Option<Duration>> {
+    let minutes = raw
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|minutes| (0.0..=GRANT_MINUTES_MAX).contains(minutes))?;
+    Some((minutes > 0.0).then(|| Duration::from_secs_f64(minutes * 60.0)))
+}
+
+/// How long "allow for this session" lasts for a dangerous call, on every
+/// surface of this process: an hour, or what `dangerous_session_minutes`
+/// says (`None`: until the session ends). A value that is no number of
+/// minutes keeps the hour (`oscar doctor` says so).
+pub(crate) fn dangerous_grant(home: &Path) -> Option<Duration> {
+    connectors::Lookup::load(home)
+        .get("OSCAR_DANGEROUS_SESSION_MINUTES")
+        .and_then(|raw| grant_minutes(&raw))
+        .unwrap_or(Some(Duration::from_secs(60 * 60)))
 }
 
 /// `approval_timeout` (seconds) for the chats and the terminal; `None`
@@ -918,6 +985,26 @@ pub(crate) fn report(cfg: &Cfg) -> Vec<(&'static str, String)> {
                 oscar_gateway::spoken_wait(TERMINAL_WAIT)
             ),
         },
+    ));
+    let unread = connectors::Lookup::load(&cfg.home)
+        .get("OSCAR_DANGEROUS_SESSION_MINUTES")
+        .filter(|raw| grant_minutes(raw).is_none());
+    lines.push((
+        "grants",
+        format!(
+            "a dangerous call allowed for the session stays allowed {} \
+             (dangerous_session_minutes){}",
+            match dangerous_grant(&cfg.home) {
+                Some(limit) => format!("for {}", oscar_gateway::spoken_wait(limit)),
+                None => "until the session ends".to_string(),
+            },
+            match unread {
+                Some(raw) => format!(
+                    "; `{raw}` is not a number of minutes from 0 to 10080, so the default holds"
+                ),
+                None => String::new(),
+            }
+        ),
     ));
     let book = RuleBook::shared(&cfg.home);
     let rules = book.current();
@@ -1388,6 +1475,7 @@ mod tests {
             notice: Some(Arc::new(move |text: &str| {
                 said.lock().unwrap().push(text.to_string())
             })),
+            on_grant: None,
             on_refusal: None,
             person_records: true,
             hooks: None,
@@ -1422,7 +1510,8 @@ mod tests {
         let home = oscar_testkit::TempDir::new("guard-session");
         let person = Arc::new(Person(Mutex::new(0)));
         let allows: Arc<SessionAllows> = Arc::default();
-        let guard = plain_guard(&home, person.clone(), allows.clone(), Arc::default());
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let guard = plain_guard(&home, person.clone(), allows.clone(), said.clone());
         // A command as it is asked from the workspace `folder`.
         let ask_in = |command: &str, folder: &str| match oscar_approval::gate(
             "bash",
@@ -1443,9 +1532,15 @@ mod tests {
         assert_eq!(guard.ask(&clean).await, Decision::Allow);
         assert_eq!(*person.0.lock().unwrap(), 1);
         // Granted for the session (the surface remembers it on "session").
+        assert!(said.lock().unwrap().is_empty());
         assert!(allows.remember(&clean));
         assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
         assert_eq!(*person.0.lock().unwrap(), 1, "not asked again");
+        // The person is told why it ran without a question.
+        assert_eq!(
+            *said.lock().unwrap(),
+            ["🔁 bash: allowed by your session approval, 60 min left"]
+        );
         let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
         let granted: Vec<&str> = audit
             .lines()
@@ -1453,7 +1548,9 @@ mod tests {
             .collect();
         assert_eq!(granted.len(), 1, "{audit}");
         assert!(
-            granted[0].contains("rm -rf build") && granted[0].contains("\"dangerous\":true"),
+            granted[0].contains("rm -rf build")
+                && granted[0].contains("\"dangerous\":true")
+                && granted[0].contains("\"minutes_left\":60"),
             "{audit}"
         );
         // The record says where: the grant, and each run under it, is for
@@ -1466,21 +1563,33 @@ mod tests {
             2,
             "{audit}"
         );
-        // Nothing like it is covered, and a danger that asks every time
-        // cannot be granted at all.
+        // The grant is for the kind: another recursive delete in the
+        // folder is covered, another danger is not, and a delete outside
+        // the folder is granted as that exact command.
         assert_eq!(guard.ask(&ask("rm -rf src")).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 2, "another command asks");
-        let copy = ask("dd if=a.img of=b.img");
-        assert!(!allows.remember(&copy));
-        assert_eq!(guard.ask(&copy).await, Decision::Allow);
-        assert_eq!(guard.ask(&copy).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 4, "asked every time");
+        assert_eq!(*person.0.lock().unwrap(), 1, "the same kind is covered");
+        assert_eq!(guard.ask(&ask("git clean -fd")).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 2, "another danger asks");
+        let far = ask("rm -rf /var/lib/app");
+        assert_eq!(guard.ask(&far).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 3, "not granted yet");
+        assert!(allows.remember(&far));
+        assert_eq!(guard.ask(&far).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 3, "that command is covered");
+        let other = ask("rm -rf /var/lib/other");
+        assert_eq!(guard.ask(&other).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 4, "anything else asks");
+        // When the grant has run out, the person is asked again.
+        allows.advance(Duration::from_secs(61 * 60));
+        assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 5, "asked again after an hour");
+        assert!(allows.remember(&clean));
         // The grant is for the command in its folder: the same words from
         // a helper's worktree (or after the workspace changed) ask again.
         let elsewhere = ask_in("rm -rf build", "/work/checkout/.worktrees/helper-1");
         assert!(!allows.covers(&elsewhere));
         assert_eq!(guard.ask(&elsewhere).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 5, "another folder asks");
+        assert_eq!(*person.0.lock().unwrap(), 6, "another folder asks");
         // And it does not outlive the mode: with approvals at `never` the
         // granted command is refused, without asking anyone, and said.
         let said: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1490,7 +1599,7 @@ mod tests {
             guard.ask(&ask("rm -rf build")).await,
             Decision::Deny("approval mode is 'never'".into())
         );
-        assert_eq!(*person.0.lock().unwrap(), 5, "nobody is asked");
+        assert_eq!(*person.0.lock().unwrap(), 6, "nobody is asked");
         assert!(
             said.lock().unwrap()[0].starts_with("[approve:never] refused bash"),
             "{:?}",
@@ -1499,13 +1608,13 @@ mod tests {
         let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
         assert_eq!(
             audit.matches("\"session_approved\"").count(),
-            1,
+            3,
             "no run under the grant was recorded in never mode: {audit}"
         );
         // Back in a mode that asks, the grant holds again.
         guard.mode.set(ApproveMode::Auto);
         assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 5);
+        assert_eq!(*person.0.lock().unwrap(), 6);
     }
 
     #[tokio::test]
@@ -1529,6 +1638,7 @@ mod tests {
             session: "s1".into(),
             mode: crate::live::LiveMode::new(ApproveMode::Smart),
             notice: None,
+            on_grant: None,
             on_refusal: Some(refused_seen.clone()),
             person_records: true,
             hooks: None,
@@ -1614,6 +1724,7 @@ mod tests {
             session: "s".into(),
             mode: live.clone(),
             notice: None,
+            on_grant: None,
             on_refusal: None,
             person_records: true,
             hooks: None,

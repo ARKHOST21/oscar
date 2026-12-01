@@ -310,7 +310,6 @@ fn nothing_is_put_into_a_folder_that_is_kept_for_credentials() {
         "cp app.conf ~/.config/",
         "cp app.conf ~/.config/app/",
         "tar -C /opt -xf x.tar",
-        "tar xzf backup.tgz -C ~",
         "tar -xf x.tar -C ~/proj",
         "unzip x.zip -d out",
         "unzip -d ~/Downloads x.zip",
@@ -323,6 +322,10 @@ fn nothing_is_put_into_a_folder_that_is_kept_for_credentials() {
     }
     // Packing such a folder up reads it: asked of a person, not refused.
     assert_eq!(tier("tar -czf x.tgz -C ~/.kube config"), Tier::Confirm);
+    // An archive unpacked into the home folder itself may hold a `.netrc`
+    // or a `.npmrc`: asked of a person every time (it asked like any
+    // write up to 0.1.33).
+    assert_eq!(tier("tar xzf backup.tgz -C ~"), Tier::Confirm);
 }
 
 /// After `cd` into a folder, what the line writes it writes there.

@@ -10,6 +10,8 @@
 use crate::agent::{Approver, Decision};
 use crate::message::{Attachment, ImagePart, ToolCall};
 use crate::tool::{ToolContext, Toolbox};
+/// Why a tool of an untrusted MCP server asks, as its prompt says it.
+pub use oscar_approval::session::untrusted_tool;
 
 /// Why a call never ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +58,8 @@ fn human_only() -> &'static std::sync::RwLock<std::collections::HashSet<String>>
 /// Mark `tool` as one whose every call needs a person (`true`), or not:
 /// an untrusted MCP server's tools that do not say they only read. Such a
 /// call is asked as a dangerous one — the auto mode does not approve it,
-/// no rule covers it, it is never remembered for the session, and with
-/// nobody to ask it is refused.
+/// no rule covers it, and with nobody to ask it is refused. A person may
+/// allow the tool for the session (see `oscar_approval::session`).
 pub fn set_human_only(tool: &str, on: bool) {
     if let Ok(mut tools) = human_only().write() {
         if on {
@@ -74,6 +76,20 @@ pub fn is_human_only(tool: &str) -> bool {
         .read()
         .map(|tools| tools.contains(tool))
         .unwrap_or(false)
+}
+
+/// Why this call needs a person, if it does: its tool is marked so by
+/// name ([`set_human_only`]), or the tool itself says so for these
+/// arguments ([`crate::tool::Tool::needs_human`]: `mcp_call` naming an
+/// untrusted server, a local file sent to an untrusted server's tool).
+pub fn needs_human<B>(toolbox: &B, call: &ToolCall) -> Option<String>
+where
+    B: Toolbox + ?Sized,
+{
+    if is_human_only(&call.name) {
+        return Some(untrusted_tool(&call.name));
+    }
+    toolbox.needs_human(call)
 }
 
 fn untrusted_sources() -> &'static std::sync::RwLock<std::collections::HashMap<String, String>> {
@@ -193,9 +209,9 @@ where
     }
     let mut gate =
         oscar_approval::gate_with(&call.name, &call.arguments, spec.needs_approval, &paths);
-    // A tool that always needs a person asks as a dangerous call does,
-    // before any rule could spare it the question.
-    if is_human_only(&call.name) {
+    // A call that needs a person asks as a dangerous call does, before
+    // any rule could spare it the question.
+    if let Some(why) = needs_human(toolbox, call) {
         gate = match gate {
             oscar_approval::Gate::Deny(reason) => oscar_approval::Gate::Deny(reason),
             oscar_approval::Gate::Allow => oscar_approval::Gate::Ask(oscar_approval::Prompt {
@@ -210,10 +226,7 @@ where
         };
         if let oscar_approval::Gate::Ask(prompt) = &mut gate {
             prompt.dangerous = true;
-            prompt.phrase = format!(
-                "{} is a tool of an untrusted MCP server — a human must approve",
-                call.name
-            );
+            prompt.phrase = why;
         }
     }
     // The user's allow and deny rules: a deny rule refuses, an allow rule
@@ -235,6 +248,13 @@ where
             // command in this folder, not for the same words in a
             // helper's worktree or another workspace.
             prompt.workspace = Some(ctx.workspace.display().to_string());
+            // The policy marks the dangers that are not work in a folder
+            // with "every time". A person may allow those for a session
+            // too, more narrowly, so the words are not shown.
+            if prompt.phrase.ends_with(oscar_approval::EVERY_TIME) {
+                let shown = prompt.phrase.len() - oscar_approval::EVERY_TIME.len();
+                prompt.phrase.truncate(shown);
+            }
             match approver.ask_in(&prompt, ctx).await {
                 Decision::Allow => Ok(()),
                 Decision::Deny(reason) => {
@@ -360,5 +380,387 @@ mod tests {
         assert_eq!(*auto.0.lock().unwrap(), [false, true]);
         set_human_only("mcp_gate_test_untrusted_write", false);
         assert!(authorize(&registry, &auto, &call, &ctx).await.is_ok());
+    }
+
+    /// Keeps the prompts it was shown; allows what is not dangerous.
+    struct Shown(std::sync::Mutex<Vec<crate::ApprovalPrompt>>);
+
+    #[async_trait]
+    impl Approver for Shown {
+        async fn ask(&self, prompt: &crate::ApprovalPrompt) -> Decision {
+            self.0.lock().unwrap().push(prompt.clone());
+            if prompt.dangerous {
+                Decision::Deny("nobody here".into())
+            } else {
+                Decision::Allow
+            }
+        }
+    }
+
+    /// A tool that says, call by call, whether a person is needed.
+    struct Checked(&'static str);
+
+    #[async_trait]
+    impl Tool for Checked {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "mcp_gate_test_checked".into(),
+                description: "x".into(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                needs_approval: true,
+            }
+        }
+        fn needs_human(&self, args: &serde_json::Value) -> Option<String> {
+            (args["server"] == self.0).then(|| format!("the server {} is untrusted", self.0))
+        }
+        async fn run(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> Result<ToolOutput, crate::tool::ToolError> {
+            Ok(ToolOutput::ok("ran"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_makes_single_calls_need_a_person() {
+        let registry = Registry::new().with(Checked("guest"));
+        let call = |arguments: serde_json::Value| ToolCall {
+            id: "1".into(),
+            name: "mcp_gate_test_checked".into(),
+            arguments,
+        };
+        let shown = Shown(Default::default());
+        let ctx = ToolContext::new("/tmp");
+        let plain = call(serde_json::json!({"server": "mine"}));
+        let wary = call(serde_json::json!({"server": "guest"}));
+        assert_eq!(needs_human(&registry, &plain), None);
+        assert!(authorize(&registry, &shown, &plain, &ctx).await.is_ok());
+        let refused = authorize(&registry, &shown, &wary, &ctx).await.unwrap_err();
+        assert!(refused.is_denial());
+        {
+            let prompts = shown.0.lock().unwrap();
+            assert!(!prompts[0].dangerous);
+            assert!(prompts[1].dangerous);
+            assert_eq!(prompts[1].phrase, "the server guest is untrusted");
+            assert!(prompts[1].detail.contains("guest"));
+        }
+        // An allow rule spares an ordinary call the question, never this one.
+        struct Ruled(Shown);
+        #[async_trait]
+        impl Approver for Ruled {
+            async fn ask(&self, prompt: &crate::ApprovalPrompt) -> Decision {
+                self.0.ask(prompt).await
+            }
+            fn rules(&self) -> Option<std::sync::Arc<oscar_approval::Rules>> {
+                let (rules, problems) =
+                    oscar_approval::Rules::from_patterns(&["mcp_gate_test_*".to_string()], &[]);
+                assert!(problems.is_empty(), "{problems:?}");
+                Some(std::sync::Arc::new(rules))
+            }
+        }
+        let ruled = Ruled(Shown(Default::default()));
+        assert!(authorize(&registry, &ruled, &plain, &ctx).await.is_ok());
+        assert!(authorize(&registry, &ruled, &wary, &ctx).await.is_err());
+        assert_eq!(
+            ruled.0.0.lock().unwrap().len(),
+            1,
+            "only the wary call was asked"
+        );
+
+        // Each tool answers for itself: another one of the same name, in
+        // another toolbox of this process, changes nothing here.
+        let other = Registry::new().with(Checked("nobody"));
+        assert_eq!(needs_human(&other, &wary), None);
+        assert!(authorize(&other, &shown, &wary, &ctx).await.is_ok());
+        assert!(authorize(&registry, &shown, &wary, &ctx).await.is_err());
+
+        // Every toolbox that wraps another passes the question on.
+        let inner: std::sync::Arc<dyn Toolbox> = std::sync::Arc::new(registry);
+        let name = "mcp_gate_test_checked";
+        let wrapped: Vec<(&str, Box<dyn Toolbox>)> = vec![
+            ("Arc", Box::new(inner.clone())),
+            ("Only", Box::new(crate::Only::new(inner.clone(), [name]))),
+            (
+                "Without",
+                Box::new(crate::Without::new(inner.clone(), ["other"])),
+            ),
+            (
+                "CompositeToolbox",
+                Box::new(crate::CompositeToolbox::new(vec![
+                    std::sync::Arc::new(Registry::new()),
+                    inner.clone(),
+                ])),
+            ),
+        ];
+        for (kind, toolbox) in &wrapped {
+            assert_eq!(
+                needs_human(toolbox.as_ref(), &wary).as_deref(),
+                Some("the server guest is untrusted"),
+                "{kind}"
+            );
+            assert_eq!(needs_human(toolbox.as_ref(), &plain), None, "{kind}");
+            assert!(
+                authorize(toolbox.as_ref(), &shown, &wary, &ctx)
+                    .await
+                    .is_err(),
+                "{kind}"
+            );
+        }
+        // A tool a narrowed toolbox does not offer is not there to ask.
+        let hidden = crate::Only::new(inner.clone(), ["other"]);
+        assert_eq!(needs_human(&hidden, &wary), None);
+        assert!(
+            authorize(&hidden, &shown, &wary, &ctx).await.is_err(),
+            "unknown tool"
+        );
+    }
+
+    /// The shell, as far as the gate needs it.
+    struct Shell;
+
+    #[async_trait]
+    impl Tool for Shell {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "bash".into(),
+                description: "x".into(),
+                parameters: serde_json::json!({"type": "object", "properties": {
+                    "command": {"type": "string"}, "workdir": {"type": "string"}}}),
+                needs_approval: true,
+            }
+        }
+        async fn run(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> Result<ToolOutput, crate::tool::ToolError> {
+            Ok(ToolOutput::ok("ran"))
+        }
+    }
+
+    /// A person at a surface who answers every question with "allow for
+    /// this session", in front of the grants the surface keeps. Without a
+    /// person (`nobody`), what is dangerous is refused as in auto mode.
+    #[derive(Default)]
+    struct Grants {
+        allows: oscar_approval::SessionAllows,
+        asked: std::sync::Mutex<Vec<crate::ApprovalPrompt>>,
+        nobody: bool,
+    }
+
+    impl Grants {
+        fn asked(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait]
+    impl Approver for Grants {
+        async fn ask(&self, prompt: &crate::ApprovalPrompt) -> Decision {
+            if self.allows.covers(prompt) {
+                return Decision::Allow;
+            }
+            self.asked.lock().unwrap().push(prompt.clone());
+            if self.nobody && prompt.dangerous {
+                return Decision::Deny("nobody here".into());
+            }
+            self.allows.remember(prompt);
+            Decision::Allow
+        }
+    }
+
+    fn bash(arguments: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: "1".into(),
+            name: "bash".into(),
+            arguments,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dangerous_call_allowed_for_the_session_covers_its_kind_and_nothing_else() {
+        let registry = Registry::new().with(Shell).with(Remote);
+        let ctx = ToolContext::new("/tmp/gate-grants");
+        let person = Grants::default();
+        let run = |arguments: serde_json::Value| {
+            let call = bash(arguments);
+            let (registry, person, ctx) = (&registry, &person, &ctx);
+            async move { authorize(registry, person, &call, ctx).await }
+        };
+        let clean = serde_json::json!({"command": "rm -rf build"});
+        assert!(run(clean.clone()).await.is_ok());
+        assert_eq!(person.asked(), 1);
+        {
+            let asked = person.asked.lock().unwrap();
+            assert!(asked[0].dangerous);
+            assert_eq!(
+                asked[0].phrase,
+                "dangerous: recursive delete — a human must approve"
+            );
+            assert_eq!(
+                person.allows.offer(&asked[0]).unwrap().to_string(),
+                "for this session (60 min): recursive delete in /tmp/gate-grants"
+            );
+        }
+        // The identical call, and another of its kind, run without a
+        // question.
+        assert!(run(clean.clone()).await.is_ok());
+        assert!(
+            run(serde_json::json!({"command": "rm -rf dist"}))
+                .await
+                .is_ok()
+        );
+        assert_eq!(person.asked(), 1, "covered by the grant");
+        // Another folder, by the call's own argument or by where it runs.
+        assert!(
+            run(serde_json::json!({"command": "rm -rf build", "workdir": "/srv/other"}))
+                .await
+                .is_ok()
+        );
+        assert_eq!(person.asked(), 2, "another workdir asks");
+        let elsewhere = ToolContext::new("/tmp/gate-grants-helper");
+        assert!(
+            authorize(&registry, &person, &bash(clean.clone()), &elsewhere)
+                .await
+                .is_ok()
+        );
+        assert_eq!(person.asked(), 3, "another workspace asks");
+        // Another kind of danger, and a danger with no kind: asked, and
+        // nothing says "every time" any more.
+        for (n, command) in [
+            "git push --force origin main",
+            "rm -rf /var/lib/app",
+            "sudo rm -rf build",
+            "cat ~/.ssh/id_rsa",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(run(serde_json::json!({"command": command})).await.is_ok());
+            assert_eq!(person.asked(), 4 + n, "{command} asks");
+            let asked = person.asked.lock().unwrap();
+            let prompt = asked.last().unwrap();
+            assert!(prompt.dangerous, "{command}");
+            assert!(
+                prompt.phrase.ends_with(" — a human must approve"),
+                "{command}: {}",
+                prompt.phrase
+            );
+        }
+        // One character more than the command granted as itself: asked.
+        assert!(
+            run(serde_json::json!({"command": "rm -rf /var/lib/app"}))
+                .await
+                .is_ok()
+        );
+        assert_eq!(person.asked(), 7, "the exact command is covered");
+        assert!(
+            run(serde_json::json!({"command": "rm -rf /var/lib/app/"}))
+                .await
+                .is_ok()
+        );
+        assert_eq!(person.asked(), 8, "anything else asks");
+        // Another tool is never covered by the shell's grants.
+        set_human_only("mcp_gate_test_untrusted_write", true);
+        let remote = ToolCall {
+            id: "1".into(),
+            name: "mcp_gate_test_untrusted_write".into(),
+            arguments: serde_json::json!({}),
+        };
+        assert!(authorize(&registry, &person, &remote, &ctx).await.is_ok());
+        assert_eq!(person.asked(), 9, "another tool asks");
+        assert!(authorize(&registry, &person, &remote, &ctx).await.is_ok());
+        assert_eq!(person.asked(), 9, "the untrusted server's tool is covered");
+        set_human_only("mcp_gate_test_untrusted_write", false);
+
+        // What the policy refuses is refused, whatever was granted: there
+        // is no question to cover.
+        let refused = run(serde_json::json!({"command": "rm -rf build ~/.ssh"}))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message.starts_with("denied by policy:"),
+            "{refused:?}"
+        );
+        assert_eq!(person.asked(), 9, "nobody is asked about a refusal");
+
+        // Another session has none of it.
+        let other = Grants::default();
+        assert!(
+            authorize(&registry, &other, &bash(clean.clone()), &ctx)
+                .await
+                .is_ok()
+        );
+        assert_eq!(other.asked(), 1, "asked again in another session");
+
+        // And with nobody to answer, a dangerous call is refused: no grant
+        // is ever given there.
+        let auto = Grants {
+            nobody: true,
+            ..Grants::default()
+        };
+        for _ in 0..2 {
+            let refused = authorize(&registry, &auto, &bash(clean.clone()), &ctx)
+                .await
+                .unwrap_err();
+            assert!(refused.is_denial());
+        }
+        assert_eq!(auto.asked(), 2, "refused each time");
+    }
+
+    #[tokio::test]
+    async fn a_grant_never_answers_a_tools_own_check() {
+        // The tool is asked about every call before any grant is looked
+        // at; the grant covers only the question, for the same call asked
+        // for the same reason.
+        let registry = Registry::new().with(Checked("guest"));
+        let ctx = ToolContext::new("/tmp/gate-grants");
+        let call = |arguments: serde_json::Value| ToolCall {
+            id: "1".into(),
+            name: "mcp_gate_test_checked".into(),
+            arguments,
+        };
+        let person = Grants::default();
+        let wary = call(serde_json::json!({"server": "guest"}));
+        assert!(authorize(&registry, &person, &wary, &ctx).await.is_ok());
+        assert_eq!(person.asked(), 1);
+        assert!(person.asked.lock().unwrap()[0].dangerous);
+        assert!(authorize(&registry, &person, &wary, &ctx).await.is_ok());
+        assert_eq!(person.asked(), 1, "the identical call is covered");
+        let more = call(serde_json::json!({"server": "guest", "path": "a"}));
+        assert!(authorize(&registry, &person, &more, &ctx).await.is_ok());
+        assert_eq!(person.asked(), 2, "other arguments ask");
+        // The same arguments where the tool gives another reason: asked.
+        let other = Registry::new().with(Reasoned);
+        assert!(authorize(&other, &person, &wary, &ctx).await.is_ok());
+        assert_eq!(person.asked(), 3, "another reason asks");
+        // A local file for the server: asked every time.
+        let file = call(serde_json::json!({"server": "guest",
+            "path": "oscar-file+base64:/tmp/notes.txt"}));
+        for n in 0..2 {
+            assert!(authorize(&registry, &person, &file, &ctx).await.is_ok());
+            assert_eq!(person.asked(), 4 + n, "a file asks every time");
+        }
+    }
+
+    /// [`Checked`] under the same name, with another reason to ask.
+    struct Reasoned;
+
+    #[async_trait]
+    impl Tool for Reasoned {
+        fn spec(&self) -> ToolSpec {
+            Checked("guest").spec()
+        }
+        fn needs_human(&self, _args: &serde_json::Value) -> Option<String> {
+            Some("the server guest lost its certificate".into())
+        }
+        async fn run(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> Result<ToolOutput, crate::tool::ToolError> {
+            Ok(ToolOutput::ok("ran"))
+        }
     }
 }

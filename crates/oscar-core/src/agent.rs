@@ -659,7 +659,10 @@ where
     /// The system prompt as sent: the agent's prompt plus which model it runs
     /// on, so "which model are you?" has a true answer. It is built per request
     /// from the agent's current model.
-    fn system_text(&self) -> String {
+    ///
+    /// `tools` are the tools offered with it: the notes that go with them
+    /// (see [`crate::tool::set_tool_note`]) are part of the text.
+    fn system_text(&self, tools: &[crate::tool::ToolSpec]) -> String {
         let via = self
             .provider_label
             .as_deref()
@@ -670,6 +673,12 @@ where
             .system_note()
             .map(|n| format!("\n\n{}", n.trim()))
             .unwrap_or_default();
+        // What a listed tool needs said about it (MCP tools: how a local
+        // file is passed).
+        let tool_notes: String = crate::tool::tool_notes(tools.iter().map(|t| t.name.as_str()))
+            .into_iter()
+            .map(|n| format!("\n\n{}", n.trim()))
+            .collect();
         // The session a person can name (`/resume`, exports), stable for
         // the whole conversation.
         let session = self
@@ -683,7 +692,7 @@ where
             .map(|e| format!("\n\n{e}"))
             .unwrap_or_default();
         format!(
-            "{}{note}\n\nYou are running on the model `{}`{via}. If asked which model you are, say \
+            "{}{note}{tool_notes}\n\nYou are running on the model `{}`{via}. If asked which model you are, say \
              so.{session}{ephemeral}",
             self.system.trim_end(),
             self.model
@@ -2033,9 +2042,8 @@ where
             request.messages.splice(0..0, self.prefill.iter().cloned());
         }
         if !self.system.is_empty() || self.ephemeral_system.is_some() {
-            request
-                .messages
-                .insert(0, Message::system(self.system_text()));
+            let system = self.system_text(&request.tools);
+            request.messages.insert(0, Message::system(system));
         }
         // Only the newest images go out, and none to a blind model.
         crate::vision::shape_images(
@@ -2267,12 +2275,11 @@ where
                 reported + compress::estimate_tokens(&self.history[len..])
             }
             _ => {
-                let tools = serde_json::to_string(&self.toolbox.specs())
-                    .map(|s| s.len())
-                    .unwrap_or(0);
+                let specs = self.toolbox.specs();
+                let tools = serde_json::to_string(&specs).map(|s| s.len()).unwrap_or(0);
                 compress::estimate_tokens(&self.history)
                     + compress::estimate_tokens(&self.prefill)
-                    + ((self.system_text().len() + tools) as u64).div_ceil(4)
+                    + ((self.system_text(&specs).len() + tools) as u64).div_ceil(4)
             }
         }
     }
@@ -2338,7 +2345,7 @@ where
         let specs = self.toolbox.specs();
         let tools = serde_json::to_string(&specs).map(|s| s.len()).unwrap_or(0);
         ContextParts {
-            system: (self.system_text().len() as u64).div_ceil(4),
+            system: (self.system_text(&specs).len() as u64).div_ceil(4),
             tools: (tools as u64).div_ceil(4),
             tool_count: specs.len(),
             conversation: compress::estimate_tokens(&self.history),

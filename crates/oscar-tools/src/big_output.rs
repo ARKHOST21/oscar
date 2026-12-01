@@ -242,6 +242,10 @@ impl Toolbox for SavingOutputs {
         self.inner.parallel_safe(call)
     }
 
+    fn needs_human(&self, call: &ToolCall) -> Option<String> {
+        self.inner.needs_human(call)
+    }
+
     async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let mut out = self.inner.execute(call, ctx).await?;
         if out.content.len() > self.store.limit() && !EXEMPT.contains(&call.name.as_str()) {

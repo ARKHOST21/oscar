@@ -1929,6 +1929,8 @@ async fn tool_command(
             }
         }
         "/timestamps" => chat.note("timestamps are for the full-screen chat (`timestamps` in config.toml)"),
+        "/pet" => chat.note("the pet lives in the full-screen chat (`pet` in config.toml)"),
+        "/todo" => chat.note("the task list shows in the full-screen chat's dock; ask Oscar to show it here"),
         "/commands" => {
             let completer = oscar_tui::Completer {
                 skills: chat.skills.clone(),

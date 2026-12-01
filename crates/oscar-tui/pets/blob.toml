@@ -1,0 +1,77 @@
+# Blob: a round blob in your theme's colours. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Blob"
+about = "a round blob in your theme's colours"
+
+[frames]
+stand = """
+...HHHH...
+.HHHHHHHH.
+HHTKHHTKHH
+HHHHHHHHHH
+.HHHHHHHH.
+..HH..HH..
+"""
+blink = """
+...HHHH...
+.HHHHHHHH.
+HHHHHHHHHH
+HHMMHHMMHH
+.HHHHHHHH.
+..HH..HH..
+"""
+walk_a = """
+...HHHH...
+.HHHHHHHH.
+HHHTKHHTKH
+HHHHHHHHHH
+.HHHHHHHH.
+.HH....HH.
+"""
+walk_b = """
+..........
+...HHHH...
+.HHHTKHHTK
+HHHHHHHHHH
+HHHHHHHHHH
+..HHHHHH..
+"""
+think = """
+...HHHH.A.
+.HHHKHHHK.
+HHHHHHHHHH
+HHHHHHHHHH
+.HHHHHHHH.
+..HH..HH..
+"""
+wait = """
+...HHHH..W
+.HHHHHHH.W
+HTTHHHTTH.
+HTKHHHTKHW
+.HHHHHHHH.
+..HH..HH..
+"""
+done = """
+O..HHHH..O
+.HHHHHHHH.
+HHTKHHTKHH
+HHHKKKKHHH
+.HHHHHHHH.
+..H....H..
+"""
+error = """
+..........
+..........
+...HHHH...
+.HBHHHHBH.
+HHHHHHHHHH
+HHHHHHHHHH
+"""
+sleep = """
+..........
+...HHHH...
+.HHHHHHHH.
+HHMMHHMMHH
+HHHHHHHHHH
+.HHHHHHHH.
+"""

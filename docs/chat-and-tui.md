@@ -250,7 +250,7 @@ least first (compressions, cache, speed, duration, sandbox …); the model and
 the context stay. `status_fields` in `config.toml` picks the fields and their
 order: `status_fields = "context, model, branch, tokens"` (the names are
 model, reasoning, fast, workspace, branch, sandbox, approvals, tokens,
-context, session, turn, duration, speed, cache, compressions).
+context, tasks, session, turn, duration, speed, cache, compressions).
 
 ## The turn footer
 Under each turn a dim line says what it did: `─ 14.2s · edited src/main.rs
@@ -260,6 +260,101 @@ in `config.toml` keeps the tokens and cost only. When a reply says Oscar
 changed files but no tool wrote any (and no command ran that might have), a
 dim note says so: "no files were changed in this turn". The line chat shows
 the same footer.
+
+## The task list
+When Oscar keeps a task list for multi-step work (the `todo_list` tool), the
+dock shows it while something on it is left to do: a header with the
+progress (`☰ tasks 4/9`), then the items around the one under way (`✓`
+done, `▸` under way, `○` to do, `×` cancelled; subtasks indented). Folded
+(Alt+R) it is one line, `☰ tasks 4/9  Restic scratch restore`. The status
+line's `tasks` field shows `☰ 4/9`, and `/todo` prints the
+whole list. A finished list leaves the dock; it stays with the session.
+
+## The pet
+`pet = "on"` in `config.toml` (or `/pet on`) puts a small pixel pet in a
+lane above the input box, in the theme's colours, that shows what Oscar is
+doing: it blinks and wanders now and then while idle, paces while the
+model thinks, walks back and forth while a tool runs (saying which, and the
+task under way), stops and faces you with a `!` while an approval, a
+question or a secret prompt waits, hops when a turn is done, slumps when it
+ended in an error, and falls asleep after three idle minutes. `pet =
+"still"` shows the same states without moving or blinking, so nothing
+redraws unless Oscar's state changes (kinder to slow SSH links); `"off"`
+(the default) has none. The lane is as tall as the pet (three rows for
+most) and only shows on a screen at least 22 rows tall; `/focus` hides it.
+An animated pet redraws a few cells four times a second, only while the
+terminal has the focus and the pet is awake.
+
+**Choosing one.** `/pet` (or `/pet list`) opens a picker of every pet, with
+the one highlighted shown in each state as you move; Enter picks it.
+`/pet <name>` goes straight to one. A dozen come with Oscar: `blob`, `cat`,
+`bot`, `ghost`, `fox`, `frog`, `duck`, `penguin`, `crab`, `octopus`,
+`rocket` and `owl` (a bigger one).
+
+**Saved for next time.** `/pet on`, `/pet still`, `/pet off`, `/pet
+<name>`, a pick in the picker and a saved `/pet new` are remembered in
+`pets/prefs.toml` under Oscar's home, so later chats start the same way;
+that choice goes over `pet` and `pet_kind` in `config.toml`, and
+`OSCAR_PET` / `OSCAR_PET_KIND` in the environment go over both. Add
+`--once` (`/pet off --once`, `/pet owl --once`) to change this chat only.
+
+**Drawing one.** `/pet new <description>` (`/pet new a tiny astronaut with
+a yellow visor`) has the chat's model draw a pet file; one that does not
+read is sent back once with the problem named. It opens in a picker with
+every state previewed: save it, draw another, or drop it. `/pet again
+<changes>` asks for changes to the last one (`/pet again make the visor
+bigger`), `/pet save` keeps the last one drawn after all. A saved pet goes
+in `pets/<name>.toml` under Oscar's home and the chat switches to it. The
+drawing is one model call (two when it is sent back), at the chat model's
+price.
+
+**Pet files.** `$OSCAR_HOME/pets/<name>.toml` is a pet called `<name>`:
+
+```toml
+name = "Comet"                 # shown in the picker (default: the file's name)
+about = "a tiny astronaut"     # one line, shown in the picker
+
+[colors]                       # letters of your own (optional)
+N = "#0B1532"
+Y = "#FFE642"
+
+[frames]                       # stand is required; the rest fall back to it
+stand = """
+...NNNN...
+..NYYYYN..
+..NYKYKN..
+.NNNNNNNN.
+..NNNNNN..
+..N....N..
+"""
+```
+
+Each letter is a pixel, drawn two rows to a cell with half blocks. `.` is
+see-through; `H` (heading), `A` (accent), `W` (warn), `O` (ok), `B` (bad)
+and `M` (muted) take the theme's colours, `K` its background and `T` its
+text; a letter in `[colors]` takes that colour. A pet is up to 16 pixels
+wide and 8 tall, faces right (walking left is mirrored) and stands on the
+bottom row: short rows are filled with `.` on the right, short frames on
+top. The frames are `stand`, `blink` (eyes closed), `walk_a` and `walk_b`
+(two steps), `think`, `wait`, `done`, `error` and `sleep`; a missing one
+uses another (`walk_b` → `walk_a`, `sleep` → `blink`, the rest → `stand`).
+A file with a mistake is left out and the reason logged; `/pet reload`
+reads the folder again and says what was wrong. `/pet edit <name>` says
+where a pet's file is, copying a built-in one there first (your copy then
+stands in for it; delete it to get the original back). `/reload` reads the
+pets too.
+
+## Clickable links
+Web addresses (`http://`, `https://`) in the transcript are terminal
+hyperlinks (OSC 8), drawn underlined: one that the layout wrapped over
+several rows stays one link to the whole address. The underline shows in
+every terminal; opening one on a click is up to the terminal (foot, for
+one, opens links only from its URL mode, Ctrl+Shift+O). Terminals that know them (kitty, Ghostty,
+WezTerm, foot, iTerm2, Windows Terminal, Alacritty, …) open them on a click;
+while the chat has the mouse, most want a modifier (Ctrl+click or
+Shift+click; Ctrl+Shift+click in Ghostty). Terminals that do not know them show the plain text. Inside
+tmux, `set -as terminal-features ',*:hyperlinks'` passes them through.
+`hyperlinks = "off"` in `config.toml` keeps addresses plain.
 
 ## Notifications
 With `notify = "bell"` (the terminal bell), `"osc"` (a desktop notification
@@ -460,7 +555,8 @@ The chat's tools (see [the chat's tools](#the-chats-tools) below):
 `/status`, `/context`, `/tools [enable|disable <name>]`, `/copy [n]`, `/diff
 [--stat] [path…]`, `/init [notes]`, `/plan <task>`, `/reload`,
 `/reload-mcp` (read `mcp.json` again and reconnect the MCP servers), `/verbose
-[off|brief|normal|full]`, `/timestamps [off|time|full]`, `/loop`,
+[off|brief|normal|full]`, `/timestamps [off|time|full]`, `/pet
+[list|on|still|off|<name>|new <description>|again|save|edit|reload]`, `/todo`, `/loop`,
 `/heartbeat`, `/subgoal`, `/commands`, and [quick
 commands](#quick-commands) of your own.
 

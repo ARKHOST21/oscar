@@ -134,6 +134,7 @@ mod tool_shell_guard;
 mod toolsets;
 mod topics;
 mod tui_chat;
+mod tui_extras;
 mod tui_images;
 mod tuning;
 mod turn_failure;

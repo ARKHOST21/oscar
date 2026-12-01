@@ -1,0 +1,77 @@
+# Cat: a small cat with a curly tail. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Cat"
+about = "a small cat with a curly tail"
+
+[frames]
+stand = """
+.H...H....
+.HHHHH....
+.HTKTK...H
+.HHAHH..H.
+..HHHHHHH.
+..H.H.H.H.
+"""
+blink = """
+.H...H....
+.HHHHH....
+.HMMMM...H
+.HHAHH..H.
+..HHHHHHH.
+..H.H.H.H.
+"""
+walk_a = """
+....H...H.
+....HHHHH.
+H...TKTKH.
+.H..HHAHH.
+.HHHHHHH..
+.H.H..H.H.
+"""
+walk_b = """
+....H...H.
+....HHHHH.
+H...TKTKH.
+.H..HHAHH.
+.HHHHHHH..
+..H.HH.H..
+"""
+think = """
+.H...H..A.
+.HHHHH....
+.HKHKH...H
+.HHAHH..H.
+..HHHHHHH.
+..H.H.H.H.
+"""
+wait = """
+.H...H...W
+.HHHHH...W
+.HTTTT...H
+.HTKTK..HW
+..HHHHHHH.
+..H.H.H.H.
+"""
+done = """
+OH...H...O
+.HHHHH...H
+.HTKTK..H.
+.HHAHH.H..
+..HHHHHH..
+.H......H.
+"""
+error = """
+..........
+..........
+HH...HH...
+HBHHHBH...
+HHHAHHHHHH
+HHHHHHHHHH
+"""
+sleep = """
+..........
+..........
+...HHHHH..
+.HHMMHHHH.
+HHHHHHHHHH
+.HHHHHHHHH
+"""

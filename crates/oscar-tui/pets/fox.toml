@@ -1,0 +1,82 @@
+# Fox: an orange fox with a bushy tail. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Fox"
+about = "an orange fox with a bushy tail"
+
+[colors]
+F = "#E8762B"
+c = "#F5E6CC"
+n = "#3A2A20"
+
+[frames]
+stand = """
+.F...F....
+.FFFFF...F
+.FKFKF..FF
+.ccncc.FFc
+..FFFFFFF.
+..F.F.F.F.
+"""
+blink = """
+.F...F....
+.FFFFF...F
+.FMFMF..FF
+.ccncc.FFc
+..FFFFFFF.
+..F.F.F.F.
+"""
+walk_a = """
+.F...F....
+.FFFFF...F
+.FKFKF..FF
+.ccncc.FFc
+..FFFFFFF.
+.F..F..F.F
+"""
+walk_b = """
+.F...F....
+.FFFFF...F
+.FKFKF..FF
+.ccncc.FFc
+..FFFFFFF.
+..FF..FF..
+"""
+think = """
+.F...F...A
+.FFFFF...F
+.FKFKF..FF
+.ccncc.FFc
+..FFFFFFF.
+..F.F.F.F.
+"""
+wait = """
+.F...F...W
+.FFFFF...W
+.FKFKF..FF
+.ccncc.FFW
+..FFFFFFF.
+..F.F.F.F.
+"""
+done = """
+OF...F...O
+.FFFFF...F
+.FKFKF..FF
+.ccncc.FFc
+..FFFFFFF.
+..F.F.F.F.
+"""
+error = """
+..........
+.F...F....
+.FFFFF...F
+.FBFBF..FF
+.ccncc.FFc
+..FFFFFFF.
+"""
+sleep = """
+..........
+.F...F....
+.FFFFF...F
+.FMFMF..FF
+.ccncc.FFc
+..FFFFFFF.
+"""

@@ -117,6 +117,13 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("status_fields", "OSCAR_STATUS_FIELDS"),
     ("timestamps", "OSCAR_TIMESTAMPS"),
     ("exit_transcript", "OSCAR_EXIT_TRANSCRIPT"),
+    // The full-screen chat: a pixel pet above the input box that shows
+    // what Oscar is doing (off, on, still) and its kind (blob, cat, bot,
+    // ghost); web addresses in the transcript clickable (OSC 8: auto/on,
+    // off).
+    ("pet", "OSCAR_PET"),
+    ("pet_kind", "OSCAR_PET_KIND"),
+    ("hyperlinks", "OSCAR_HYPERLINKS"),
     // The terminal chats tell a status-aware terminal what Oscar is doing
     // (OSC 7501): auto (in Herdr, where HC_TERMINAL_ID is set), on, off.
     ("terminal_status", "OSCAR_TERMINAL_STATUS"),

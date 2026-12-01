@@ -1295,6 +1295,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     let mut helper_events = oscar_core::background::global().subscribe();
     // The dock and the monitor follow running work every second.
     let mut work_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    // The pet moves a few times a second while it is animated.
+    let mut pet_tick = tokio::time::interval(oscar_tui::pet::FRAME);
+    pet_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // `oscar chat -q`: the first message, sent exactly as given (never read
     // as a command), with any `--image` attached.
@@ -1340,6 +1343,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         was_running = turn.is_some();
         app.set_work(crate::work::items(&chat.session));
         app.set_queued(chat.queue.previews(80));
+        crate::tui_extras::refresh_tasks(&chat.store, &chat.session, &mut app);
+        crate::tui_extras::poll(&mut app);
+        app.tick_pet(std::time::Instant::now());
         for line in app.take_history_added() {
             history.add(&line);
         }
@@ -1419,6 +1425,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                             },
                             _ => app.notice("Wait for the current turn to finish, or stop it with Ctrl-C."),
                         }
+                    }
+                    Action::Picked { purpose, id } if crate::tui_extras::is_pet_purpose(&purpose) => {
+                        crate::tui_extras::picked(&mut app, &purpose, &id, &pet_ctx(&chat));
                     }
                     Action::Picked { purpose, id } if purpose == "plan" => {
                         if id == "run" {
@@ -1710,6 +1719,8 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                 }
                 waiting.clarify.retain(|(_, reply)| !reply.is_closed());
             }
+            // Only a redraw: the pet moved on (see `tick_pet` above).
+            _ = pet_tick.tick(), if app.pet_animating() => {}
             _ = work_tick.tick() => {
                 // An approval nobody answered in time was refused (the
                 // notice says so): its box closes, the next one opens.
@@ -2797,6 +2808,10 @@ fn command(
     }
     // Settings, versions, the skill hub, the screen's chrome (see
     // `term_cmds`), and one turn on another model.
+    // `/pet` and `/todo` (see `tui_extras`).
+    if crate::tui_extras::command(app, name, &rest, &pet_ctx(chat)) {
+        return Ok(Next::Stay);
+    }
     if let Some(next) = term_command(chat, app, agent, name, &rest, line)? {
         return Ok(next);
     }
@@ -3968,10 +3983,20 @@ pub(crate) fn unknown_command(
 }
 
 /// What the preferences change on the screen.
+/// What `/pet new` needs: the chat's model, and where pets are kept.
+fn pet_ctx(chat: &Chat) -> crate::tui_extras::Ctx {
+    crate::tui_extras::Ctx {
+        provider: chat.provider.clone(),
+        model: chat.model.clone(),
+        home: chat.cfg.home.clone(),
+    }
+}
+
 fn apply_prefs(prefs: &crate::chat_prefs::ChatPrefs, app: &mut App) {
     app.status.fields = prefs.status_fields.clone();
     app.timestamps = prefs.timestamps;
     app.copy_on_select = prefs.copy_on_select;
+    crate::tui_extras::apply(&prefs.extras, app);
 }
 
 /// Text selected with the mouse goes to the clipboard: a clipboard program

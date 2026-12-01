@@ -346,6 +346,15 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "exit_transcript" => number(value, 0, 1_000),
         "terminal_status" => one_of(value, &["auto", "on", "off"]),
         "timestamps" => one_of(value, &["off", "time", "full"]),
+        "pet" => one_of(value, &["off", "on", "still"]),
+        "pet_kind" => {
+            if oscar_tui::pet_def::valid_name(&value.trim().to_ascii_lowercase()) {
+                Ok(())
+            } else {
+                Err("a pet's name: letters, digits, - and _".into())
+            }
+        }
+        "hyperlinks" => one_of(value, &["auto", "on", "off"]),
         "text_verbosity" => one_of(value, &["low", "medium", "high"]),
         "inline_images" => one_of(value, &["auto", "on", "off"]),
         "status_fields" => crate::chat_prefs::parse_fields(value)

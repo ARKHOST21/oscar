@@ -864,6 +864,14 @@ pub struct App {
     last_press: Option<(std::time::Instant, u16, u16, u8)>,
     /// A short word in the input box's title, until the time given.
     flash: Option<(String, std::time::Instant)>,
+    /// The conversation's task list (`todo_list`), as the CLI last read it.
+    pub tasks: crate::tasks::TaskList,
+    /// The pixel pet above the input box (`pet` in config.toml, `/pet`).
+    pub pet: Option<crate::pet::Pet>,
+    /// A pet `/pet new` drew, shown in its picker until saved or dropped.
+    pub pet_draft: Option<std::sync::Arc<crate::pet_def::PetDef>>,
+    /// Web addresses in the transcript are clickable (OSC 8; `hyperlinks`).
+    pub hyperlinks: bool,
 }
 
 /// The picker purpose of the command palette (handled here, never handed
@@ -902,6 +910,7 @@ impl App {
             status,
             completer,
             copy_on_select: true,
+            hyperlinks: true,
             ..Default::default()
         }
     }
@@ -1334,6 +1343,7 @@ impl App {
         !self.dock_items().is_empty()
             || self.status.goal.is_some()
             || !self.queued_preview.is_empty()
+            || self.tasks.open()
     }
 
     /// The monitor's selected item, as an index into `work`.

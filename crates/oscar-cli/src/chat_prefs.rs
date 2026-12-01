@@ -56,6 +56,8 @@ pub struct ChatPrefs {
     /// Dragging over the full screen's transcript selects text and copies
     /// it (on unless `copy_on_select = off`).
     pub copy_on_select: bool,
+    /// The pixel pet and clickable links (see [`crate::tui_extras`]).
+    pub extras: crate::tui_extras::Prefs,
 }
 
 impl Default for ChatPrefs {
@@ -68,6 +70,7 @@ impl Default for ChatPrefs {
             timestamps: oscar_tui::Timestamps::Off,
             exit_transcript: EXIT_TRANSCRIPT_TURNS,
             copy_on_select: true,
+            extras: crate::tui_extras::Prefs::default(),
         }
     }
 }
@@ -76,7 +79,12 @@ impl ChatPrefs {
     /// As configured in `home` (config.toml, then the environment). A
     /// value that cannot be read keeps the default, with a warning.
     pub fn load(home: &Path) -> Self {
-        Self::from_lookup(&|name| Lookup::load(home).get(name))
+        // The pets of your own, before `pet_kind` names one of them.
+        crate::tui_extras::load_pets(home);
+        let mut prefs = Self::from_lookup(&|name| Lookup::load(home).get(name));
+        // What `/pet` saved last (over config.toml; the environment wins).
+        crate::tui_extras::apply_saved(home, &mut prefs.extras);
+        prefs
     }
 
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Self {
@@ -131,6 +139,7 @@ impl ChatPrefs {
                 None => warn("copy_on_select", &v),
             }
         }
+        prefs.extras = crate::tui_extras::Prefs::from_lookup(get);
         prefs
     }
 }

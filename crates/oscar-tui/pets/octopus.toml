@@ -1,0 +1,81 @@
+# Octopus: a purple octopus. A built-in pet (see docs/chat-and-tui.md#the-pet).
+name = "Octopus"
+about = "a purple octopus"
+
+[colors]
+P = "#9B6BD6"
+p = "#7A4FB5"
+
+[frames]
+stand = """
+...PPPP...
+..PPPPPP..
+.PPKPPKPP.
+.PPPPPPPP.
+.PpPpPpPp.
+P..P..P..P
+"""
+blink = """
+...PPPP...
+..PPPPPP..
+.PPMPPMPP.
+.PPPPPPPP.
+.PpPpPpPp.
+P..P..P..P
+"""
+walk_a = """
+...PPPP...
+..PPPPPP..
+.PPKPPKPP.
+.PPPPPPPP.
+.PpPpPpPp.
+P.P.P.P.P.
+"""
+walk_b = """
+...PPPP...
+..PPPPPP..
+.PPKPPKPP.
+.PPPPPPPP.
+.PpPpPpPp.
+.P.P.P.P.P
+"""
+think = """
+...PPPP..A
+..PPPPPP..
+.PPKPPKPP.
+.PPPPPPPP.
+.PpPpPpPp.
+P..P..P..P
+"""
+wait = """
+...PPPP..W
+..PPPPPP.W
+.PPKPPKPP.
+.PPPPPPPPW
+.PpPpPpPp.
+P..P..P..P
+"""
+done = """
+O..PPPP..O
+..PPPPPP..
+.PPKPPKPP.
+.PPPPPPPP.
+.PpPpPpPp.
+P..P..P..P
+"""
+error = """
+..........
+...PPPP...
+..PPPPPP..
+.PPBPPBPP.
+.PPPPPPPP.
+.PpPpPpPp.
+"""
+sleep = """
+..........
+...PPPP...
+..PPPPPP..
+.PPMPPMPP.
+.PPPPPPPP.
+.PpPpPpPp.
+"""

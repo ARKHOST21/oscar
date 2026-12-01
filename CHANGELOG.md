@@ -7,6 +7,8 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.36] - 2026-12-01
+
 ### Added
 - The full-screen chat shows the conversation's task list: the dock gives
   the progress and the items around the one under way while something is
@@ -2275,7 +2277,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.35...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.36...main
+[0.1.36]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.35...v0.1.36
 [0.1.35]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.34...v0.1.35
 [0.1.34]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.33...v0.1.34
 [0.1.33]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.32...v0.1.33

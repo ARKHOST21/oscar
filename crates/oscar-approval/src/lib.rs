@@ -2655,12 +2655,16 @@ impl Policy {
             return Verdict::new(Tier::Confirm, why);
         }
         // A program the tables do not know may run what follows it. The
-        // text `gh` and `glab` post for people to read is not run.
+        // text `gh` and `glab` post for people to read is not run, and an
+        // interpreter's own code (`php -r '…'`, `perl -e '…'`) is no shell
+        // line: the one-liner check above judges it as code, and read as
+        // shell its `=>` would be a redirect.
         if how.scans()
             && verdict.tier == Tier::Ask
             && !self.allow.contains(base)
             && !self.ask.contains(base)
-            && let Some(why) = self.hidden_danger(&without_posted_text(base, words))
+            && let Some(why) =
+                self.hidden_danger(&without_code(base, without_posted_text(base, words)))
         {
             return Verdict::new(
                 Tier::Confirm,
@@ -8580,6 +8584,32 @@ fn without_posted_text(base: &str, mut words: Vec<String>) -> Vec<String> {
         true
     });
     words
+}
+
+/// `words` (the program first) without an interpreter's code on its
+/// command line: the value of `-r`, `-e`, `-c`, `--eval` … as
+/// [`one_liners`] finds it, and a word that carries code behind its option
+/// letters (`-e'print 1'`). Everything else stays, so words after the code
+/// (`perl -e 'exec @ARGV' rm -rf ~`) are still read.
+fn without_code(base: &str, words: Vec<String>) -> Vec<String> {
+    let codes: Vec<String> = one_liners(base, words.get(1..).unwrap_or(&[]))
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if codes.is_empty() {
+        return words;
+    }
+    words
+        .into_iter()
+        .enumerate()
+        .filter(|(i, word)| {
+            *i == 0
+                || !codes.iter().any(|code| {
+                    word == code || (word.starts_with('-') && word.ends_with(code.as_str()))
+                })
+        })
+        .map(|(_, word)| word)
+        .collect()
 }
 
 /// What `gh` and `glab` post text to (`gh pr create`, `glab mr note` …).

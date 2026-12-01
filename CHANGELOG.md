@@ -7,6 +7,25 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.35] - 2026-12-01
+
+### Fixed
+- Two kinds of ordinary commands were taken for dangerous ones and asked
+  for every time, so "allow for this session" did not help: each new
+  command was a new question.
+  - An interpreter's own code was also read as a shell line. A PHP or
+    Perl array's `=>` became a redirect, so `php -r '$p =
+    ["dir"=>"/var/www/x"];'` (also over `ssh`) was refused as a write to
+    `/var`. The code is judged as code, as before: `php -r
+    'system("rm -rf ~")'` and a key file read in the code still ask a
+    person every time, and words after the code are still read.
+  - A regular expression in quoted text was taken for a path when it
+    only started with a pattern: `.*/\1/` of `sed "s/.*=
+    *'\([^']*\)'.*/\1/"` became a folder `~/.*` with a file in it, "an
+    SSH private key". A piece that starts with a pattern and not at a home
+    or a variable is no path.
+  Nothing to do.
+
 ## [0.1.34] - 2026-12-01
 
 ### Added
@@ -2235,7 +2254,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.34...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.35...main
+[0.1.35]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.34...v0.1.35
 [0.1.34]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.33...v0.1.34
 [0.1.33]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.32...v0.1.33
 [0.1.32]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.31...v0.1.32

@@ -6030,7 +6030,15 @@ fn code_tokens(code: &str) -> Vec<String> {
         // in `grep -oP "(?<=password = ).*(?=;)" config.php`, `/.*/` in
         // an `awk` script). A text is no line of a shell: nothing in it
         // is matched against the names of a folder.
-        if !token.starts_with(['~', '$']) && !token.chars().any(char::is_alphanumeric) {
+        // The same when the piece only starts with such a pattern: `.*/\1/`
+        // of `sed "s/.*= *'\([^']*\)'.*/\1/"` is a regular expression and
+        // its back-reference, not a folder `.*` with a file `1` in it.
+        let first = token.split('/').next().unwrap_or("");
+        let pattern_first = !first.chars().any(char::is_alphanumeric)
+            && first.contains(['*', '?', '[', '+', '^', '\\']);
+        if !token.starts_with(['~', '$'])
+            && (!token.chars().any(char::is_alphanumeric) || pattern_first)
+        {
             continue;
         }
         if token.contains('/') || token.starts_with(['.', '~', '$']) {

@@ -194,6 +194,8 @@ type Shown = tokio::sync::oneshot::Sender<()>;
 enum UiRequest {
     Ask(ApprovalView, tokio::sync::oneshot::Sender<Answer>, Shown),
     Notice(String),
+    /// A note from the learning loop (memory or skills), in the learning colour.
+    Learned(String),
     /// Questions from `clarify`; `None` back means dismissed.
     Clarify(
         Vec<oscar_tui::ClarifyQuestion>,
@@ -694,6 +696,7 @@ impl Chat<'_> {
         app.status.fast = agent.call_settings().fast;
         let (estimate, window) = agent.context_estimate();
         app.status.context = crate::tuning::context_label(estimate, window);
+        app.status.context_window = window;
         app.status.reasoning = self.effort_label(Some(&agent));
         app.completer.tools = agent.tool_names();
         Ok(agent)
@@ -970,7 +973,18 @@ fn apply(app: &mut App, event: AgentEvent, show_reasoning: bool) {
             }
         }
         AgentEvent::ProviderNotice { message } => app.notice(&message),
-        AgentEvent::ApprovalRequested { .. } | AgentEvent::Usage(_) => {}
+        // Each model call says how large its prompt was (cached input
+        // included, on every provider): the context share follows it
+        // through a long turn instead of keeping the turn's first value.
+        AgentEvent::Usage(usage) => {
+            if usage.prompt_tokens > 0
+                && let Some(label) =
+                    crate::tuning::context_label(usage.prompt_tokens, app.status.context_window)
+            {
+                app.status.context = Some(label);
+            }
+        }
+        AgentEvent::ApprovalRequested { .. } => {}
     }
 }
 
@@ -1794,6 +1808,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                     }
                 }
                 UiRequest::Notice(text) => app.notice(&text),
+                UiRequest::Learned(text) => app.learned(&text),
                 UiRequest::Clarify(questions, reply) => {
                     signal(&chat, &app, crate::chat_prefs::Event::Waiting, "Oscar has a question for you");
                     if app.approval.is_some() || app.clarify.is_some() || app.secret.is_some() {
@@ -1938,6 +1953,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         }
                         let (estimate, window) = a.context_estimate();
                         app.status.context = crate::tuning::context_label(estimate, window);
+                        app.status.context_window = window;
                         // `cache_keep_warm`: pings while the chat is idle.
                         if out.turns > 0
                             && let Some(minutes) = crate::keep_warm::minutes(chat.now())
@@ -1963,7 +1979,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         let notify: crate::learning::Notify = {
                             let ui = chat.ui.clone();
                             Arc::new(move |note: crate::learning::Note| {
-                                let _ = ui.send(UiRequest::Notice(note.with_typed_choice("/")));
+                                let _ = ui.send(UiRequest::Learned(note.with_typed_choice("/")));
                             })
                         };
                         if out.turns > 0 {
@@ -4081,6 +4097,31 @@ mod tests {
             dangerous,
             workspace: None,
         }
+    }
+
+    #[test]
+    fn the_context_share_follows_each_model_call_during_a_turn() {
+        let mut app = App::new(Status::default(), oscar_tui::Completer::default());
+        app.status.context_window = Some(200_000);
+        app.status.context = Some("1%".into());
+        let usage = |prompt_tokens| {
+            AgentEvent::Usage(oscar_core::Usage {
+                prompt_tokens,
+                completion_tokens: 300,
+                cached_tokens: prompt_tokens / 2,
+                ..Default::default()
+            })
+        };
+        apply(&mut app, usage(84_000), false);
+        assert_eq!(app.status.context.as_deref(), Some("42%"));
+        // A call that reports nothing leaves the share as it is.
+        apply(&mut app, usage(0), false);
+        assert_eq!(app.status.context.as_deref(), Some("42%"));
+        // With no known window there is no share to show.
+        app.status.context_window = None;
+        app.status.context = None;
+        apply(&mut app, usage(84_000), false);
+        assert_eq!(app.status.context, None);
     }
 
     #[test]

@@ -3,7 +3,9 @@
 use oscar_tui::ratatui::Terminal;
 use oscar_tui::ratatui::backend::TestBackend;
 use oscar_tui::ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use oscar_tui::{Action, App, ApprovalView, Completer, Depth, Entry, Status, Theme, ToolState};
+use oscar_tui::{
+    Action, App, ApprovalView, Completer, Depth, Entry, Pet, PetMode, Status, Theme, ToolState,
+};
 
 fn app() -> App {
     App::new(
@@ -1241,4 +1243,165 @@ fn an_approval_box_says_its_time_limit_and_what_a_session_grant_covers() {
     // Nothing set: nothing said.
     a.approval_wait = None;
     assert!(!screen(&a, 110, 30).contains("to answer"));
+}
+
+/// The rows of a screen, and the index of the last row that contains `text`.
+fn last_row_with(screen: &str, text: &str) -> (Vec<String>, usize) {
+    let rows: Vec<String> = screen.lines().map(str::to_string).collect();
+    let at = rows
+        .iter()
+        .rposition(|r| r.contains(text))
+        .unwrap_or_else(|| panic!("`{text}` not on screen:\n{screen}"));
+    (rows, at)
+}
+
+#[test]
+fn a_blank_row_keeps_the_conversation_off_the_input_box() {
+    let mut app = app();
+    for i in 0..60 {
+        app.notice(&format!("line {i} of the conversation"));
+    }
+    let (rows, at) = last_row_with(&screen(&app, 80, 30), "line 59 of the conversation");
+    assert!(
+        rows[at + 1].trim().is_empty(),
+        "no blank row under the conversation:\n{}",
+        rows.join("\n")
+    );
+    assert!(
+        !rows[at + 2].trim().is_empty(),
+        "the input box should follow the blank row:\n{}",
+        rows.join("\n")
+    );
+}
+
+#[test]
+fn a_blank_row_keeps_the_conversation_off_the_pet() {
+    let mut app = app();
+    let pet = Pet::new(PetMode::Still, "blob");
+    let lane = pet.lane_rows() as usize;
+    app.pet = Some(pet);
+    for i in 0..60 {
+        app.notice(&format!("line {i} of the conversation"));
+    }
+    let screen = screen(&app, 80, 30);
+    let (rows, at) = last_row_with(&screen, "line 59 of the conversation");
+    // The pet's pixels are colours (blank on this colourless screen), so the
+    // rows are counted: under the conversation one blank row, then the pet's
+    // lane, then the input box.
+    let boxed = rows
+        .iter()
+        .position(|r| r.trim_start().starts_with('┌'))
+        .unwrap_or_else(|| panic!("no input box:\n{screen}"));
+    assert_eq!(
+        boxed - at - 1,
+        lane + 1,
+        "a blank row and the pet's {lane} rows:\n{screen}"
+    );
+}
+
+#[test]
+fn a_short_screen_gives_every_row_to_the_conversation() {
+    let mut app = app();
+    for i in 0..60 {
+        app.notice(&format!("line {i} of the conversation"));
+    }
+    let (rows, at) = last_row_with(&screen(&app, 80, 12), "line 59 of the conversation");
+    assert!(
+        !rows[at + 1].trim().is_empty(),
+        "a short screen keeps no blank row:\n{}",
+        rows.join("\n")
+    );
+}
+
+/// The foreground colour where `text` starts on screen.
+fn colour_of(
+    buffer: &oscar_tui::ratatui::buffer::Buffer,
+    text: &str,
+) -> Option<oscar_tui::ratatui::style::Color> {
+    for y in 0..buffer.area.height {
+        let mut row = String::new();
+        let mut starts = Vec::new();
+        for x in 0..buffer.area.width {
+            starts.push((row.len(), x));
+            row.push_str(buffer[(x, y)].symbol());
+        }
+        if let Some(at) = row.find(text) {
+            let x = starts.iter().find(|(offset, _)| *offset == at)?.1;
+            return Some(buffer[(x, y)].fg);
+        }
+    }
+    None
+}
+
+#[test]
+fn memory_and_skill_changes_stand_out_from_other_calls() {
+    use oscar_tui::ThemeName;
+    let mut a = app();
+    a.tool_call("read_file", "notes.txt");
+    a.tool_result("read_file", true);
+    a.tool_call("memory", "add user");
+    a.tool_result("memory", true);
+    a.tool_call("skill_manage", "patch deploy-site");
+    a.tool_result("skill_manage", true);
+    a.tool_call("memory", "remove user");
+    a.tool_result("memory", false);
+    a.notice("a plain notice");
+    a.learned("Saved skill deploy-site");
+
+    let theme = Theme::named(Depth::TrueColor, ThemeName::Oscar);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| oscar_tui::render(f, &a, &theme)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let learned = theme.learned().fg;
+    let muted = theme.muted().fg;
+    assert_ne!(learned, muted);
+    // Other calls stay muted; a change to memory or skills is in the
+    // learning colour, and so is the learning loop's note after the turn.
+    assert_eq!(colour_of(&buffer, "notes.txt"), Some(muted.unwrap()));
+    assert_eq!(colour_of(&buffer, "add user"), Some(learned.unwrap()));
+    assert_eq!(
+        colour_of(&buffer, "patch deploy-site"),
+        Some(learned.unwrap())
+    );
+    assert_eq!(colour_of(&buffer, "Saved skill"), Some(learned.unwrap()));
+    assert_eq!(colour_of(&buffer, "a plain notice"), Some(muted.unwrap()));
+    // A change that failed taught nothing: it reads like any failed call.
+    assert_eq!(colour_of(&buffer, "remove user"), Some(muted.unwrap()));
+
+    // Each kind has its sign, which shows without colours too.
+    let plain = screen(&a, 100, 30);
+    let row = |text: &str| {
+        plain
+            .lines()
+            .find(|l| l.contains(text))
+            .unwrap()
+            .to_string()
+    };
+    assert!(row("add user").contains('🧠'), "{plain}");
+    assert!(row("patch deploy-site").contains('📚'), "{plain}");
+    assert!(!row("notes.txt").contains('🧠'), "{plain}");
+
+    // In every theme the learning colour is clearly apart (not just a
+    // shade off) from plain text, the muted calls and the background.
+    use oscar_tui::ratatui::style::Color;
+    let rgb = |c: Option<Color>| match c {
+        Some(Color::Rgb(r, g, b)) => [r, g, b].map(i32::from),
+        other => panic!("not truecolor: {other:?}"),
+    };
+    let apart = |a: Option<Color>, b: Option<Color>| {
+        let (a, b) = (rgb(a), rgb(b));
+        (0..3).map(|i| (a[i] - b[i]).abs()).sum::<i32>()
+    };
+    for name in ThemeName::ALL {
+        let theme = Theme::named(Depth::TrueColor, name);
+        let base = theme.base();
+        for (what, other) in [
+            ("text", base.fg),
+            ("muted", theme.muted().fg),
+            ("background", base.bg),
+        ] {
+            let d = apart(theme.learned().fg, other);
+            assert!(d >= 50, "{name:?}: learned is only {d} from {what}");
+        }
+    }
 }

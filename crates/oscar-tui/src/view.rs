@@ -30,6 +30,10 @@ const DIFF_PREVIEW: usize = 12;
 /// Lines of a card's output shown when it is expanded.
 const EXPANDED_LINES: usize = 400;
 
+/// The smallest screen that keeps a blank row above the input box (and the
+/// pet): below it every row goes to the conversation.
+const GAP_MIN_ROWS: u16 = 16;
+
 pub fn render(frame: &mut Frame, app: &App, theme: &Theme) {
     let full = frame.area();
     // The theme's background, edge to edge.
@@ -68,8 +72,12 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme) {
             }
             _ => 0,
         };
-        let [transcript, lane, palette, input, dock_area, status] = Layout::vertical([
+        // A blank row between the conversation and what follows it (the
+        // pet, the suggestions, the input box), on a screen with room.
+        let gap_rows = u16::from(area.height >= GAP_MIN_ROWS);
+        let [transcript, _gap, lane, palette, input, dock_area, status] = Layout::vertical([
             Constraint::Min(3),
+            Constraint::Length(gap_rows),
             Constraint::Length(lane_rows),
             Constraint::Length(palette_height),
             Constraint::Length(input_height),
@@ -110,6 +118,16 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme) {
     }
     if app.transcript.is_some() && app.approval.is_none() {
         render_browser(frame, app, theme, transcript);
+    }
+}
+
+/// The sign of a call that changes what Oscar knows: `memory` (🧠) and
+/// `skill_manage` (📚). Reading a skill (`skill_view`) is no change.
+fn learning_icon(tool: &str) -> Option<&'static str> {
+    match tool {
+        "memory" => Some("🧠"),
+        "skill_manage" => Some("📚"),
+        _ => None,
     }
 }
 
@@ -379,8 +397,19 @@ fn entries_layout(app: &App, theme: &Theme, width: usize, from: usize) -> (Rows,
                 } else {
                     format!("{name}  {summary}{tail}{time}")
                 };
+                // A change to Oscar's memory or skills: in the learning colour, with
+                // its own sign, so it is not lost among the other calls.
+                let learning = learning_icon(name);
+                let text = match learning {
+                    Some(icon) => format!("{icon} {text}"),
+                    None => text,
+                };
                 let (label_style, text_style) = if picked {
                     (theme.selected(), theme.selected())
+                } else if learning.is_some()
+                    && !matches!(state, ToolState::Failed | ToolState::Refused(_))
+                {
+                    (theme.learned(), theme.learned())
                 } else {
                     (style, theme.muted())
                 };
@@ -410,6 +439,16 @@ fn entries_layout(app: &App, theme: &Theme, width: usize, from: usize) -> (Rows,
             Entry::Image(image) => {
                 out.push(Line::default());
                 out.extend(image.lines(theme, width));
+            }
+            Entry::Learned(text) => {
+                for line in text.lines() {
+                    push_wrapped(
+                        &mut out,
+                        vec![Span::styled(line.to_string(), theme.learned())],
+                        width,
+                        0,
+                    );
+                }
             }
             Entry::Notice(text) => {
                 for line in text.lines() {

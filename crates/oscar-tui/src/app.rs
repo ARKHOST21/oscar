@@ -603,6 +603,8 @@ pub enum Entry {
         body: Option<ToolBody>,
     },
     Notice(String),
+    /// What Oscar learned (see [`App::learned`]).
+    Learned(String),
     Error(String),
     Footer(String),
     /// What the model shared of its reasoning, shown dimmed (only when the
@@ -641,6 +643,9 @@ pub struct Status {
     pub title: Option<String>,
     /// How full the context window is (`42%`), when known.
     pub context: Option<String>,
+    /// The model's context window in tokens, when known: what `context`
+    /// is a share of, kept so the share can follow each model call.
+    pub context_window: Option<u64>,
     /// Messages waiting to run after the current turn.
     pub queued: usize,
     /// The standing goal, shortened, with its progress (`ship v2 · 3/10`).
@@ -1131,6 +1136,13 @@ impl App {
     pub fn notice(&mut self, text: &str) {
         self.close_reply();
         self.push_entry(Entry::Notice(sanitize(text)));
+    }
+
+    /// A note about what Oscar learned (a memory or a skill saved,
+    /// proposed or waiting for a yes), shown in the learning colour.
+    pub fn learned(&mut self, text: &str) {
+        self.close_reply();
+        self.push_entry(Entry::Learned(sanitize(text)));
     }
 
     /// A `!command` started: the line as typed, and a `$` card for it.

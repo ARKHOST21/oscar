@@ -7,6 +7,25 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.37] - 2026-12-01
+
+### Changed
+- In the full-screen chat, what Oscar learns stands out: a change to his
+  memory (🧠) or his skills (📚) is shown in the theme's green, not muted
+  like the other tool calls, and so are the learning loop's notes after a
+  turn (a memory or skill saved, or waiting for your yes). A change that
+  failed looks like any failed call.
+
+### Fixed
+- The full-screen chat's `context` share stood still for the whole of a
+  turn: it was worked out when the turn started and when it ended, so an
+  agent busy for half an hour showed the 1% it began with. It now follows
+  every model call, from the prompt size the provider reports (cached
+  input included).
+- A blank row keeps the conversation off the input box, and off the pet
+  above it, where the last line of text sat right on them. A screen
+  shorter than 16 rows keeps every row for the conversation.
+
 ## [0.1.36] - 2026-12-01
 
 ### Added
@@ -2277,7 +2296,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.36...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.37...main
+[0.1.37]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.36...v0.1.37
 [0.1.36]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.35...v0.1.36
 [0.1.35]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.34...v0.1.35
 [0.1.34]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.33...v0.1.34

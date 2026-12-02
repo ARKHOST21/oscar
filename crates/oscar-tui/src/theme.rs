@@ -818,6 +818,12 @@ impl Theme {
     pub fn tagline(&self) -> Style {
         self.fg(self.name.palette().accent)
     }
+    /// What Oscar learns: a change to his memory or his skills, in the
+    /// theme's green (its `ok`), the colour that stands apart from both
+    /// plain text and the muted tool calls in every theme.
+    pub fn learned(&self) -> Style {
+        self.fg(self.name.palette().ok)
+    }
     pub fn muted(&self) -> Style {
         self.fg(self.name.palette().muted)
     }

@@ -5,7 +5,7 @@
 //! or run by `find -exec`. Each was only ask-tier once, so `--approve auto`
 //! ran it without asking. The harmless neighbour of each form keeps its tier.
 
-use oscar_approval::{EVERY_TIME, Gate, MUST_APPROVE, Policy, Tier, Verdict, gate};
+use oscar_approval::{Gate, MUST_APPROVE, Policy, Tier, Verdict, gate};
 use serde_json::json;
 
 fn judge(command: &str) -> Verdict {
@@ -37,9 +37,7 @@ fn every_time(command: &str) {
         Gate::Ask(prompt) => {
             assert!(prompt.dangerous, "{command:?}");
             assert!(
-                prompt
-                    .phrase
-                    .ends_with(&format!("{MUST_APPROVE}{EVERY_TIME}")),
+                prompt.phrase.ends_with(MUST_APPROVE),
                 "{command:?}: {}",
                 prompt.phrase
             );

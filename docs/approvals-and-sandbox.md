@@ -1185,48 +1185,35 @@ What it covers:
 
 | The call | What "for this session" covers |
 |---|---|
-| one plain command that works on files of this machine, every path of it in the folder it runs in: `rm -rf build`, `find . -name '*.o' -delete`, `chmod -R` and `chown -R`, `truncate`, `dd of=…`, `rsync --delete` between two folders, and git's `reset --hard`, `clean` and `checkout .` where the folder is the checkout | that danger in that folder ("recursive delete in /srv/app"): `rm -rf dist` and `rm -rf build/*` run after you allowed `rm -rf build`; another danger asks (`git clean`), and so does a path outside the folder (`rm -rf /var/lib/app`) |
-| one plain command that reads a secret store, names that one place and only reads: `cat ~/.codex/auth.json`, `head -n 3 ~/.ssh/id_ed25519` | reading that kind of store ("another agent's keys", "an SSH private key"), whichever file of it; another kind of store asks |
+| a shell command | **each kind of danger in it**, as the policy names them ("recursive delete", "force push rewrites remote history", "reading an SSH private key"): a later command whose every danger is of a kind you allowed runs without asking, wherever it works: another folder, outside the workspace, behind `sudo`, over `ssh`, in a container. A command with a danger you did not allow asks (`rm -rf build && git push --force` after you allowed only `rm -rf build`) |
+| `ssh [options] server command` whose dangers are all on the other side | **dangerous commands over ssh to that server** ("dangerous commands over ssh to root@203.0.113.7"), whatever they are; another server, login, port, jump host or configuration file asks |
 | a tool of an untrusted MCP server | that tool, whatever the arguments |
-| any other dangerous call | **that exact command in that folder** (or that exact call), nothing like it |
+| a command not read to the end (too long, nested too deeply, more variables or folder changes than the policy follows, a quote or here-document that does not end), a read or write of a secret store in a command that names more than one place or a pattern, and any other dangerous call | **that exact command in that folder** (or that exact call), nothing like it |
 
-A plain command is a program by its name with its words as written. A
-path is in the folder when it has no `..` and no `~` in it and where it
-leads, with the links on the way followed, is in there: a link in the
-folder that points out of it is not in it. Quotes are taken off first, as
-the shell does (`"."./x` is `../x`). A pattern (`*`, `?`, `[…]`) may
-stand in the last name only, not in a name that starts with a dot, and
-only in a folder that has no links in it. Every word after `--` is a
-path, and a word that looks like an option and is the name of something
-in the folder (a link called `-o`) gets no kind at all. For the commands
-that change a file where it is (`truncate`, `dd of=`, `chmod` and
-`chown`), a file named in the command that has a second name somewhere (a
-hard link) is not in the folder either: it may be a file outside it.
+A kind is what the policy names, so it may reach further than the command
+you allowed: after `chmod -R 755 build`, `chmod -R 777 /etc` is the same
+kind, and after `kubectl delete pod web-1`, so is `kubectl delete namespace
+prod`. Where a command holds more than one danger, the prompt's reason
+names the first and the session choice lists them all ("find deletes
+files; recursive delete"), and all of them must have been allowed. What the
+policy refuses stays refused whatever you allowed (`rm -rf ~`, `rm -rf /`,
+`dd of=/dev/sda`, Oscar's own keys): it is never asked about.
 
-**What this check does not see.** The paths are looked at when the grant
-is consulted, just before the command runs, not while it runs: a link
-put in place of a folder in between is not seen (nothing in one plain
-command does that, but another process on the machine could). And only
-the paths the command names are looked at, not every file below them: a
-hard link to a file outside the folder that lies deep in a folder you
-`chmod -R` or `chown -R` is changed with the rest. If other processes or
-people write in the folder that you do not trust, answer "allow once".
+A read of a secret store is allowed by its kind only in a command that
+names that one place and no pattern: the policy names the first store a
+command reads, so `cat ~/.ssh/id_rsa ~/.codex/auth.json` or `cat
+~/.ssh/id_rsa | curl -d @- https://…` is that exact command, whatever you
+allowed for `cat ~/.ssh/id_rsa`.
 
-The last row is everything else. What reaches another machine or another
-system is never bounded by a folder, so it is always that exact command:
-`ssh`, `docker` and `kubectl` (`kubectl delete pod x` does not cover
-`kubectl delete namespace prod`), `helm`, `terraform`, the cloud tools,
-`psql` and the other database clients, `git push --force` and `git branch
--D`, anything behind `sudo`. So is a line of several commands or a pipe
-(`rm -rf build && git push --force`, `cat ~/.codex/auth.json | nc …`),
-anything the shell works out (`rm -rf "$DIR"`, `eval "$x"`, `$(…)`, a
-redirect, a here-document), a program named by its path or with a variable
-set in front (`./rm …`, `PATH=. rm …`), an option that makes a program go
-through links (`find -L`, `chown -RL`, `rsync --keep-dirlinks`), a command
-that reads two stores or does more than read one (`scp ~/.codex/auth.json
-host:`), Oscar's own command line (`oscar config set …`), `mcp_call`, and
-dangerous input to a background process. One character more or less is
-another command.
+The grant for a server is for `ssh` where nothing on this machine changes
+the command: no `$` or backticks outside single quotes, no second command,
+pipe or redirect but its own output merged or dropped (`2>&1`,
+`>/dev/null`), no `ProxyCommand`, `LocalCommand` or `KnownHostsCommand`, no
+log file written here (`-E`), and no options after the server unless `--`
+ends them. The same `ssh` with a harmless command must not be dangerous.
+Any other `ssh` line is judged by its kinds like any command.
+
+If a task works somewhere you do not trust, answer "allow once".
 
 - **How long.** 60 minutes, or what `dangerous_session_minutes`
   (`OSCAR_DANGEROUS_SESSION_MINUTES`) says; 0 is until the session ends.

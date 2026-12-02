@@ -290,7 +290,6 @@ async fn a_dangerous_command_waits_for_the_owner_even_in_auto() {
 #[tokio::test]
 async fn a_dangerous_command_is_allowed_for_the_session_over_the_api() {
     let dir = root("danger-session", true);
-    let ws = dir.join("ws").display().to_string();
     std::fs::create_dir_all(dir.join("ws/keep/inner")).unwrap();
     let server = start(&dir, &provider("rm -r keep"), "auto");
     let (_, started) = post(&server, "/runs", json!({"input": "clean up"})).await;
@@ -304,11 +303,7 @@ async fn a_dangerous_command_is_allowed_for_the_session_over_the_api() {
         "{pending}"
     );
     assert_eq!(pending["offer_session"], true, "{pending}");
-    assert_eq!(
-        pending["session_scope"],
-        format!("recursive delete in {ws}"),
-        "{pending}"
-    );
+    assert_eq!(pending["session_scope"], "recursive delete", "{pending}");
     assert_eq!(pending["session_minutes"], 60, "{pending}");
     let (status, _) = post(
         &server,

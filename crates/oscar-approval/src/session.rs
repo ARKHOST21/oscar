@@ -10,33 +10,27 @@
 //! dangerous that is what it always was (a shell command is its exact text
 //! in its folder, most tools are covered as a whole), until the session
 //! ends. A grant for a dangerous call ends after a time as well (an hour
-//! unless [`configure`] says otherwise), and its kind is:
+//! unless [`configure`] says otherwise), and covers:
 //!
-//! - a danger to files of this machine ([`LOCAL`]: a recursive delete or
-//!   permission change, `find -delete`, `truncate`, `dd of=`, `rsync
-//!   --delete` between two folders, git's `reset --hard`, `clean` and
-//!   `checkout .`), in the folder the call runs in, for one plain command
-//!   whose every path lies in that folder (`rm -rf build`: "recursive
-//!   delete in /srv/app"). The paths are looked at when the grant is
-//!   consulted: what changes between that and the run is not seen;
-//! - reading that kind of secret store, for one plain command that names
-//!   that one place and only reads (`cat ~/.codex/auth.json`: "reading
-//!   another agent's keys");
-//! - the server, for `ssh [options] destination command` whose dangers are
-//!   all on the other side (the same `ssh` with a harmless command is not
-//!   dangerous): "dangerous commands over ssh to root@203.0.113.7", the
-//!   login, port, jump host and configuration file part of it. Work on a
-//!   server is many different commands, each asked about otherwise;
+//! - for a shell command, each kind of danger in it, as the policy names
+//!   them ([`crate::Verdict::kinds`]): "recursive delete", "reading an SSH
+//!   private key". A later command is covered when every danger in it is
+//!   of a kind granted, wherever it works: on this machine, in another
+//!   folder, behind `sudo` or `ssh`. A command not read to the end is
+//!   never covered this way;
+//! - for `ssh [options] destination command` whose dangers are all on the
+//!   other side (the same `ssh` with a harmless command is not dangerous),
+//!   the server: "dangerous commands over ssh to root@203.0.113.7", the
+//!   login, port, jump host and configuration file part of it, whatever
+//!   the commands there are;
 //! - the tool, for a tool of an untrusted MCP server;
 //! - for anything else, that exact command in that folder, or that exact
-//!   call: whatever else reaches another machine or system (`kubectl`,
-//!   `psql`, `git push`), a line of several commands, a pipe, a word the
-//!   shell works out here, a path outside the folder, a program named by
-//!   its path.
+//!   call.
+//!
+//! What the policy refuses is never asked about, so never granted.
 
-use crate::{EVERY_TIME, MUST_APPROVE, PathGuard, Policy, Prompt, Tier};
+use crate::{EVERY_TIME, MUST_APPROVE, PathGuard, Policy, Prompt, Tier, UNREADABLE};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -143,8 +137,20 @@ impl SessionAllows {
         // moment it was given: set back, it says nothing of how long ago
         // that was.
         grants.retain(|_, times| times.is_none_or(|(given, ends)| given <= now && now < ends));
-        let times = grants.get(&kind.key)?;
-        Some(times.map(|(_, ends)| ends.duration_since(now).unwrap_or_default()))
+        // Every part granted; it lasts as long as the first to end.
+        let left = |keys: &[String]| {
+            let mut left: Option<Duration> = None;
+            for key in keys {
+                if let Some((_, ends)) = grants.get(key)? {
+                    let rest = ends.duration_since(now).unwrap_or_default();
+                    left = Some(left.map_or(rest, |left| left.min(rest)));
+                }
+            }
+            Some(left)
+        };
+        std::iter::once(&kind.keys)
+            .chain(&kind.also)
+            .find_map(|keys| left(keys))
     }
 
     pub fn covers(&self, prompt: &Prompt) -> bool {
@@ -157,7 +163,9 @@ impl SessionAllows {
         let times = self.limit(prompt).map(|limit| (now, now + limit));
         match (kind(prompt), self.grants.lock()) {
             (Some(kind), Ok(mut grants)) => {
-                grants.insert(kind.key, times);
+                for key in kind.keys {
+                    grants.insert(key, times);
+                }
                 true
             }
             _ => false,
@@ -184,10 +192,15 @@ impl SessionAllows {
     }
 }
 
-/// What a grant covers: what it is kept under, and how the prompt says it.
+/// What a grant covers: what it is kept under (a later call is covered
+/// when every one of them is granted), and how the prompt says it.
 struct Kind {
-    key: String,
+    keys: Vec<String>,
     covers: String,
+    /// Other grants that cover the call as well, each when all of it is
+    /// granted, which a grant for it does not give (`ssh host 'rm -rf
+    /// x'` is granted as the server, and covered by "recursive delete" too).
+    also: Vec<Vec<String>>,
 }
 
 /// How an argument names a local file to send with an MCP call.
@@ -209,9 +222,10 @@ fn kind(prompt: &Prompt) -> Option<Kind> {
     // Why it asks is part of what was allowed: the same call asked for
     // another reason is another call.
     let why = why(prompt);
-    let (class, covers) = if prompt.tool == "bash" {
-        command(&prompt.detail, why, folder)
-    } else if why == untrusted_tool(&prompt.tool) {
+    if prompt.tool == "bash" {
+        return Some(command(&prompt.detail, why, folder));
+    }
+    let (class, covers) = if why == untrusted_tool(&prompt.tool) {
         ("every call".into(), format!("calls of {}", prompt.tool))
     } else {
         let what = match prompt.tool.as_str() {
@@ -224,8 +238,9 @@ fn kind(prompt: &Prompt) -> Option<Kind> {
         )
     };
     Some(Kind {
-        key: format!("dangerous\u{0}{}\u{0}{class}", prompt.tool),
+        keys: vec![format!("dangerous\u{0}{}\u{0}{class}", prompt.tool)],
         covers,
+        also: Vec::new(),
     })
 }
 
@@ -247,36 +262,83 @@ pub fn untrusted_tool(tool: &str) -> String {
     format!("{tool} is a tool of an untrusted MCP server{MUST_APPROVE}")
 }
 
-/// The kind of a dangerous shell command asked about for `why`, as its
-/// key and its words (see the module notes).
-fn command(command: &str, why: &str, folder: &str) -> (String, String) {
-    let danger = why
-        .strip_prefix("dangerous: ")
-        .and_then(|danger| danger.strip_suffix(MUST_APPROVE));
-    if let (Some(danger), Some(words)) = (danger, plain(command)) {
-        match store(danger) {
-            Some(store) if only_reads(command, &words, folder) => {
-                return (format!("reads\u{0}{store}"), format!("reading {store}"));
-            }
-            None if LOCAL.contains(&danger) && stays_inside(danger, &words, folder) => {
-                return (
-                    format!("{folder}\u{0}{danger}"),
-                    format!("{danger} in {folder}"),
-                );
-            }
-            _ => {}
-        }
-    }
+/// What a grant for a dangerous shell command asked about for `why`
+/// covers (see the module notes).
+fn command(command: &str, why: &str, folder: &str) -> Kind {
+    let kinds = danger_kinds(command, why, folder).map(|kinds| {
+        let keys: Vec<String> = kinds
+            .iter()
+            .map(|kind| format!("dangerous\u{0}kind\u{0}{kind}"))
+            .collect();
+        (keys, kinds.join("; "))
+    });
     if let Some(target) = ssh_target(command, folder) {
-        return (
-            format!("{folder}\u{0}ssh\u{0}{target}"),
-            format!("dangerous commands over ssh to {target}"),
-        );
+        return Kind {
+            keys: vec![format!("dangerous\u{0}ssh\u{0}{folder}\u{0}{target}")],
+            covers: format!("dangerous commands over ssh to {target}"),
+            also: kinds.into_iter().map(|(keys, _)| keys).collect(),
+        };
     }
-    (
-        format!("{folder}\u{0}{why}\u{0}{command}"),
-        format!("this exact command in {folder}"),
-    )
+    if let Some((keys, covers)) = kinds {
+        return Kind {
+            keys,
+            covers,
+            also: Vec::new(),
+        };
+    }
+    Kind {
+        keys: vec![format!(
+            "dangerous\u{0}bash\u{0}{folder}\u{0}{why}\u{0}{command}"
+        )],
+        covers: format!("this exact command in {folder}"),
+        also: Vec::new(),
+    }
+}
+
+/// The kinds of danger in `command` as the policy judges it in `folder`,
+/// when that is what the person was shown (`why`: a command run in another
+/// folder is shown as `cd … && …`, judged otherwise) and none is a command
+/// not read to the end.
+fn danger_kinds(command: &str, why: &str, folder: &str) -> Option<Vec<String>> {
+    let policy = Policy::default().with_guard(PathGuard::process_default().with_workspace(folder));
+    let shown = |verdict: &crate::Verdict| format!("dangerous: {}{MUST_APPROVE}", verdict.reason);
+    let mut verdict = policy.evaluate(command);
+    // A command run in another folder (`workdir`) is shown as `cd DIR &&
+    // COMMAND` and judged as the command in that folder.
+    if why != shown(&verdict)
+        && let Some((dir, rest)) = command
+            .strip_prefix("cd ")
+            .and_then(|line| line.split_once(" && "))
+        && !dir.contains(['\'', '"', '\\', ' ', '$', '`'])
+    {
+        verdict = policy.evaluate_from(rest, Some(dir));
+    }
+    let reads = verdict.kinds.iter().any(|kind| {
+        ["reading ", "writing ", "changing "]
+            .iter()
+            .any(|store| kind.starts_with(store))
+            || kind.contains("credential")
+    });
+    (verdict.tier == Tier::Confirm
+        && why == shown(&verdict)
+        && !verdict.kinds.is_empty()
+        && !verdict.kinds.iter().any(|kind| kind == UNREADABLE)
+        && (!reads || one_place(command)))
+    .then_some(verdict.kinds)
+}
+
+/// Whether `command` names one place and no pattern: words with a `/`, or
+/// that start at a home or a dot. A read or write of a secret store is
+/// granted by its kind only then: the policy names the first store a
+/// command reads, and a second one in it would go unseen (`cat
+/// ~/.ssh/id_rsa ~/.codex/auth.json`).
+fn one_place(command: &str) -> bool {
+    let places = command
+        .split_whitespace()
+        .map(|word| word.trim_matches(['\'', '"']))
+        .filter(|word| word.contains('/') || word.starts_with(['~', '.']))
+        .count();
+    places == 1 && !command.contains(['*', '?', '['])
 }
 
 /// The options of `ssh` that take a value (ssh(1)).
@@ -416,218 +478,6 @@ fn local_words(command: &str) -> Option<Vec<(usize, String)>> {
 /// The longest `ssh` command whose grant can be for its server.
 const MAX_SSH_BYTES: usize = 64 * 1024;
 
-/// The dangers that are work on files of this machine, as the policy names
-/// them: what one of these touches is where its paths lead, so a grant can
-/// be for a folder. Any other danger reaches a machine or a system the
-/// folder says nothing about, and is granted as the exact command.
-const LOCAL: [&str; 9] = [
-    "recursive delete",
-    "find deletes files",
-    "recursive permission or ownership change",
-    "truncate discards file contents",
-    "dd overwrites data in place",
-    crate::RSYNC_HERE,
-    GIT_RESET,
-    "git clean deletes untracked files",
-    "discards local changes to every file",
-];
-
-const GIT_RESET: &str = "git reset --hard discards uncommitted work";
-
-/// The longest command that counts as a plain one.
-const PLAIN_BYTES: usize = 4096;
-
-/// The words of `command` as bash reads them, when it is one plain
-/// command: a program by its name and literal words, cut at the blanks
-/// outside quotes with the quotes taken off (`"."./x` is `../x`). `None`
-/// for anything the shell joins, redirects, expands or works out, a quote
-/// that never closes, a variable set in front, a program named by a path,
-/// and Oscar's own command line (a change to its settings is always that
-/// exact change).
-fn plain(command: &str) -> Option<Vec<String>> {
-    let program = command.split([' ', '\t']).find(|word| !word.is_empty())?;
-    let simple = command.len() <= PLAIN_BYTES
-        && !command.contains([
-            '$', '`', '|', ';', '&', '<', '>', '(', ')', '{', '}', '\\', '\n',
-        ])
-        && program != "oscar"
-        && program
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c));
-    if !simple {
-        return None;
-    }
-    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
-    for c in command.chars() {
-        match quote {
-            Some(open) if c == open => quote = None,
-            Some(_) => word.get_or_insert_default().push(c),
-            None if c == '\'' || c == '"' => {
-                quote = Some(c);
-                word.get_or_insert_default();
-            }
-            None if c == ' ' || c == '\t' => words.extend(word.take()),
-            None => word.get_or_insert_default().push(c),
-        }
-    }
-    words.extend(word);
-    quote.is_none().then_some(words)
-}
-
-/// The kind of secret store a danger says is read, when that is all it
-/// says ("reads a credential file: ~/.ssh/id_rsa (an SSH private key)").
-fn store(danger: &str) -> Option<&str> {
-    let read = danger
-        .strip_prefix("reads a credential file: ")
-        .or_else(|| danger.strip_prefix("reads a folder of credential files: "))
-        .filter(|read| !read.contains("; "))?;
-    read.split_once(" (")?.1.strip_suffix(')')
-}
-
-/// Whether a plain command that reads a secret store names that one place
-/// and nothing else, without a pattern, and only reads: the policy names
-/// the first store a command reads, and with the stores left out it must
-/// be a command that runs without asking (`cat`, not `scp`).
-fn only_reads(command: &str, words: &[String], folder: &str) -> bool {
-    let places = words
-        .iter()
-        .filter(|word| word.contains('/') || word.starts_with(['.', '~']))
-        .count();
-    let guard = PathGuard::process_default()
-        .with_workspace(folder)
-        .allowing_credentials(true);
-    places == 1
-        && !command.contains(GLOB)
-        && Policy::default().with_guard(guard).evaluate(command).tier == Tier::Allow
-}
-
-/// The characters of a shell pattern.
-const GLOB: [char; 3] = ['*', '?', '['];
-
-/// Whether every path the `words` of a plain command name lies in
-/// `folder`, where the command runs, so that `danger` is one to that
-/// folder alone. A word is taken for a path unless it is an option, and
-/// every word after `--` is one. What an option is set to (`--file=x`,
-/// `of=x`, `-Cx`) is a path too, and a word that looks like an option and
-/// is the name of something in the folder (a link called `-o`) may be
-/// either, so there is no kind for it. Never with an option that makes
-/// the program go through links, and for git only where the folder is the
-/// checkout itself (in a folder below, `git reset --hard` is for all of
-/// the checkout).
-fn stays_inside(danger: &str, words: &[String], folder: &str) -> bool {
-    let Some(root) = resolved(Path::new(folder)) else {
-        return false;
-    };
-    let checkout = root.join(".git").is_file() || root.join(".git/HEAD").is_file();
-    let follows = |option: &str| {
-        ["follow", "deref", "link"]
-            .iter()
-            .any(|w| option.contains(w))
-            || (!option.starts_with("--") && option.contains(['L', 'H', 'K', 'k']))
-    };
-    let git = danger.starts_with("git ") || danger.starts_with("discards local");
-    // These change a file where it is, so through another name of it too.
-    let in_place = IN_PLACE.contains(&danger);
-    let inside = |path: &str| inside(&root, path, in_place);
-    let mut options = true;
-    (checkout || !git)
-        && words.iter().skip(1).all(|word| {
-            let value = word.split_once('=').map(|(_, value)| value);
-            if options && word == "--" {
-                options = false;
-                true
-            } else if options && word.starts_with('-') {
-                let option = word.split('=').next().unwrap_or(word);
-                // What a short option has attached (`-Cdir`).
-                let attached: String = option.chars().skip(2).collect();
-                !follows(option)
-                    && !word.contains(GLOB)
-                    && !option.contains('/')
-                    && !option.contains("..")
-                    && root.join(word).symlink_metadata().is_err()
-                    && (option.starts_with("--") || inside(&attached))
-                    && value.is_none_or(inside)
-            } else {
-                inside(word) && value.is_none_or(inside)
-            }
-        })
-}
-
-/// The dangers of [`LOCAL`] that change a file where it is. A file with a
-/// second name (a hard link) may be a file outside the folder.
-const IN_PLACE: [&str; 3] = [
-    "recursive permission or ownership change",
-    "truncate discards file contents",
-    "dd overwrites data in place",
-];
-
-/// Whether `path`, as a command run in `root` names it, lies in `root`:
-/// no `~`, no step up, and where it leads when the links on the way are
-/// followed is in there. A pattern may stand in the last name only, not
-/// in one that starts with a dot (`.*` and `.[.]` match `..`), and only
-/// in a folder without links, since it may match one. With `in_place`, a
-/// file that has another name somewhere is not in the folder either.
-fn inside(root: &Path, path: &str, in_place: bool) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let names: Vec<&str> = path.split('/').collect();
-    let pattern = names
-        .iter()
-        .rposition(|name| !name.is_empty())
-        .filter(|at| names[*at].contains(GLOB));
-    // The folder a pattern is matched in (`/` for `/*`), or the path.
-    let folder = match pattern {
-        Some(at) if at == 1 && path.starts_with('/') => "/".to_string(),
-        Some(at) => names[..at].join("/"),
-        None => path.to_string(),
-    };
-    if path.starts_with('~')
-        || names.contains(&"..")
-        || folder.contains(GLOB)
-        || pattern.is_some_and(|at| names[at].starts_with('.') || names[at].contains("**"))
-    {
-        return false;
-    }
-    let twice = |file: &Path| {
-        in_place
-            && file
-                .metadata()
-                .is_ok_and(|file| file.is_file() && file.nlink() > 1)
-    };
-    let no_links = |folder: &Path| {
-        std::fs::read_dir(folder).map_or(true, |entries| {
-            entries.flatten().all(|entry| {
-                !entry.file_type().is_ok_and(|kind| kind.is_symlink()) && !twice(&entry.path())
-            })
-        })
-    };
-    resolved(&root.join(folder)).is_some_and(|real| {
-        real.starts_with(root) && !twice(&real) && (pattern.is_none() || no_links(&real))
-    })
-}
-
-/// Where `path` leads: its links followed as far as it exists, the rest
-/// as it is written. `None` when a part of it is there and leads nowhere
-/// that can be told (a link to a file that is not there yet).
-fn resolved(path: &Path) -> Option<PathBuf> {
-    let mut missing = Vec::new();
-    let mut at = path;
-    loop {
-        if let Ok(real) = at.canonicalize() {
-            return Some(
-                missing
-                    .iter()
-                    .rev()
-                    .fold(real, |real, name| real.join(name)),
-            );
-        }
-        if at.symlink_metadata().is_ok() {
-            return None;
-        }
-        missing.push(at.file_name()?);
-        at = at.parent()?;
-    }
-}
-
 /// The kind of a call that is not dangerous, as it always was.
 fn ordinary(prompt: &Prompt) -> Kind {
     let detail = prompt.detail.as_str();
@@ -660,7 +510,8 @@ fn ordinary(prompt: &Prompt) -> Kind {
         tool => (format!("tool\u{0}{tool}"), tool),
     };
     Kind {
-        key,
+        keys: vec![key],
         covers: covers.to_string(),
+        also: Vec::new(),
     }
 }

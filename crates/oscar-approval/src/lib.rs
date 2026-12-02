@@ -42,18 +42,60 @@ pub struct Verdict {
     pub reason: String,
     /// For a dangerous ([`Tier::Confirm`]) command: every danger in it is
     /// one of [`SESSION_DANGERS`], work in a folder of the kind a task
-    /// repeats. It decides how the reason ends ([`EVERY_TIME`]); what a
-    /// grant for a session covers is decided in [`session`].
+    /// repeats. What a grant for a session covers is [`Verdict::kinds`]
+    /// (see [`session`]); this says nothing about it.
     pub session: bool,
+    /// For a dangerous command: each kind of danger in it, what "allow
+    /// for this session" grants and a later command must be all of (see
+    /// [`kind_of`]). A command not read to the end has [`UNREADABLE`],
+    /// which is never granted.
+    pub kinds: Vec<String>,
 }
 
 impl Verdict {
     fn new(tier: Tier, reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        let kinds = match tier {
+            Tier::Confirm => vec![kind_of(&reason)],
+            _ => Vec::new(),
+        };
         Self {
             tier,
-            reason: reason.into(),
+            reason,
             session: false,
+            kinds,
         }
+    }
+
+    /// The kinds of `inner`, the dangerous verdict this one says again
+    /// around what runs it (`ssh … 'rm -rf x'`, `sudo rm -rf x`): the
+    /// danger is the inner one.
+    fn carrying(mut self, inner: &Verdict) -> Self {
+        if self.tier == Tier::Confirm && inner.tier == Tier::Confirm && !inner.kinds.is_empty() {
+            self.kinds = inner.kinds.clone();
+        }
+        self
+    }
+
+    /// Of the kind of `why`, the danger this one says may run (`ansible
+    /// may run a dangerous command: recursive delete`).
+    fn of_kind(mut self, why: &str) -> Self {
+        if self.tier == Tier::Confirm {
+            self.kinds = vec![kind_of(why)];
+        }
+        self
+    }
+
+    /// The kinds of `more` added: a verdict that says one danger for two.
+    fn with_kinds_of(mut self, more: &Verdict) -> Self {
+        if self.tier == Tier::Confirm && more.tier == Tier::Confirm {
+            for kind in &more.kinds {
+                if !self.kinds.contains(kind) {
+                    self.kinds.push(kind.clone());
+                }
+            }
+        }
+        self
     }
 
     /// Mark it as one a human may allow for a session (`yes`), when it is
@@ -62,6 +104,47 @@ impl Verdict {
         self.session = yes && self.tier == Tier::Confirm;
         self
     }
+}
+
+/// The kind of a command not read to the end (too long, too deeply
+/// nested, too much work, a quote or here-document that does not end):
+/// what it does is not known, so no grant covers it.
+pub const UNREADABLE: &str = "a command not read to the end";
+
+/// The kind of danger a reason names: the reason itself, so a grant is for
+/// what a person was shown, except a read of a secret store, which is the
+/// kind of store (`reads a credential file: /srv/app/.env (environment
+/// secrets outside the workspace)` is reading environment secrets outside
+/// the workspace). Never shorter than the reason in any other way: a
+/// reason that stands for others (`ssh runs a dangerous command …: …`)
+/// keeps them in its kind.
+pub fn kind_of(reason: &str) -> String {
+    let unread = [
+        TOO_DEEP,
+        TOO_MUCH,
+        "too long to judge",
+        "not read for sure",
+        "which files it reads is not known",
+    ];
+    if unread.iter().any(|marker| reason.contains(marker)) {
+        return UNREADABLE.to_string();
+    }
+    // `<what it does> a credential file: <path> (<the store>)`, the store
+    // in words that may hold parentheses of their own.
+    let store = [
+        ("reads a credential file: ", "reading"),
+        ("reads a folder of credential files: ", "reading"),
+        ("writes a credential file: ", "writing"),
+        ("changes a credential file: ", "changing"),
+    ]
+    .iter()
+    .find_map(|(said, kind)| Some((reason.strip_prefix(said)?, kind)))
+    .filter(|(rest, _)| !rest.contains("; ") && !rest.contains(": "))
+    .and_then(|(rest, kind)| {
+        let store = rest.split_once(" (")?.1.strip_suffix(')')?;
+        Some(format!("{kind} {store}"))
+    });
+    store.unwrap_or_else(|| reason.to_string())
 }
 
 /// The dangers that are work in a folder or a repository: something there
@@ -1163,7 +1246,10 @@ impl Policy {
                     .map(str::to_string),
             );
         }
-        Verdict::new(Tier::Confirm, reasons.join("; "))
+        Verdict {
+            reason: reasons.join("; "),
+            ..Verdict::new(Tier::Confirm, read).with_kinds_of(&verdict)
+        }
     }
 
     fn evaluate_command(&self, command: &str, how: Reading) -> Verdict {
@@ -1244,6 +1330,8 @@ impl Policy {
 
         let mut worst = Tier::Allow;
         let mut reasons: Vec<String> = Vec::new();
+        // The kind of each danger among them (see `kind_of`).
+        let mut kinds: Vec<String> = Vec::new();
         // Whether every danger found is one a human may allow for a
         // session (see `SESSION_DANGERS`).
         let mut session = true;
@@ -1254,6 +1342,7 @@ impl Policy {
             session = false;
             worst = Tier::Confirm;
             reasons.push(TOO_DEEP.to_string());
+            kinds.push(kind_of(&reasons[reasons.len() - 1]));
         }
 
         // The marker that makes the oscar binary refuse security changes
@@ -1266,6 +1355,7 @@ impl Policy {
                  the agent's reach",
                 oscar_self::TOOL_SHELL_VAR
             ));
+            kinds.push(kind_of(&reasons[reasons.len() - 1]));
         }
 
         // What runs inside `$( )`, backticks and `<( )` is judged too: a
@@ -1289,6 +1379,7 @@ impl Policy {
                 session = false;
                 worst = worst.max(Tier::Confirm);
                 reasons.push(format!("inside a substitution: {TOO_DEEP}"));
+                kinds.push(kind_of(&reasons[reasons.len() - 1]));
                 break;
             }
             let inner = self.judge(body, None, captured);
@@ -1296,6 +1387,7 @@ impl Policy {
                 session = false;
                 worst = worst.max(inner.tier);
                 reasons.push(format!("inside a substitution: {}", inner.reason));
+                kinds.extend(inner.kinds.iter().cloned());
             }
         }
         if worst == Tier::Deny {
@@ -1400,6 +1492,7 @@ impl Policy {
             {
                 worst = worst.max(Tier::Confirm);
                 reasons.push(format!("{base} is given code that {why}"));
+                kinds.push(kind_of(&reasons[reasons.len() - 1]));
             }
             // SQL for a database client (`psql <<EOF`).
             if known.is_some_and(|known| known.client)
@@ -1407,6 +1500,7 @@ impl Policy {
             {
                 worst = worst.max(Tier::Confirm);
                 reasons.push(why.to_string());
+                kinds.push(kind_of(&reasons[reasons.len() - 1]));
             }
             // With no quoted word after `<<` this shell expands the lines
             // before the other side reads them: a line that starts with
@@ -1429,6 +1523,7 @@ impl Policy {
                         program.rsplit('/').next().unwrap_or(program),
                         shown(&word)
                     ));
+                    kinds.push(kind_of(&reasons[reasons.len() - 1]));
                 }
             }
         }
@@ -1922,6 +2017,9 @@ impl Policy {
             if verdict.tier == Tier::Confirm && !verdict.session {
                 session = false;
             }
+            if verdict.tier == Tier::Confirm {
+                kinds.extend(verdict.kinds.iter().cloned());
+            }
             if verdict.tier != Tier::Allow {
                 reasons.push(verdict.reason);
             }
@@ -1945,7 +2043,18 @@ impl Policy {
         // A grant for a session is for the exact text. Text that leaves
         // what is deleted or rewritten to a variable or a substitution is
         // another command the next time it runs.
-        Verdict::new(worst, reason).for_a_session(session && !decided_elsewhere(command))
+        let mut verdict =
+            Verdict::new(worst, reason).for_a_session(session && !decided_elsewhere(command));
+        // Each danger's kind, once: a grant must cover all of them.
+        if verdict.tier == Tier::Confirm && !kinds.is_empty() {
+            verdict.kinds.clear();
+            for kind in kinds {
+                if !verdict.kinds.contains(&kind) {
+                    verdict.kinds.push(kind);
+                }
+            }
+        }
+        verdict
     }
 
     /// One simple command of a line, with what the line around it says
@@ -2003,6 +2112,7 @@ impl Policy {
                                 inner.reason
                             ),
                         )
+                        .carrying(&inner)
                     })
                 });
                 used.unwrap_or_else(|| Verdict::new(Tier::Ask, "sets a variable"))
@@ -2124,7 +2234,8 @@ impl Policy {
                 let run = Verdict::new(
                     inner.tier,
                     format!("{name} is an alias of this line: {}", inner.reason),
-                );
+                )
+                .carrying(&inner);
                 verdict = stricter(verdict, run);
             }
         }
@@ -2194,7 +2305,10 @@ impl Policy {
         };
         if let Some(fed) = fed_how {
             verdict = match verdict.tier {
-                Tier::Confirm => Verdict::new(Tier::Confirm, format!("{fed}; {}", verdict.reason)),
+                Tier::Confirm => Verdict {
+                    reason: format!("{fed}; {}", verdict.reason),
+                    ..Verdict::new(Tier::Confirm, fed).with_kinds_of(&verdict)
+                },
                 _ => Verdict::new(Tier::Confirm, fed),
             };
         }
@@ -2255,10 +2369,13 @@ impl Policy {
             }
             let inner = self.judge(text, None, apart);
             if inner.tier >= Tier::Confirm {
-                return Some(Verdict::new(
-                    inner.tier,
-                    format!("{name} is set to a dangerous command: {}", inner.reason),
-                ));
+                return Some(
+                    Verdict::new(
+                        inner.tier,
+                        format!("{name} is set to a dangerous command: {}", inner.reason),
+                    )
+                    .carrying(&inner),
+                );
             }
         }
         None
@@ -2412,7 +2529,7 @@ impl Policy {
             }
             let inner = self.classify(program, args, apart);
             if inner.tier >= Tier::Confirm {
-                return runs(inner.tier, &inner.reason);
+                return runs(inner.tier, &inner.reason).map(|run| run.carrying(&inner));
             }
         }
         if function.text {
@@ -2429,7 +2546,7 @@ impl Policy {
                 }
                 let inner = self.judge(text, None, apart);
                 if inner.tier >= Tier::Confirm {
-                    return runs(inner.tier, &inner.reason);
+                    return runs(inner.tier, &inner.reason).map(|run| run.carrying(&inner));
                 }
             }
         }
@@ -2484,10 +2601,13 @@ impl Policy {
                         true => inner.tier,
                         false => Tier::Confirm,
                     };
-                    return Some(Verdict::new(
-                        tier,
-                        format!("a shell runs the here-string it is fed: {}", inner.reason),
-                    ));
+                    return Some(
+                        Verdict::new(
+                            tier,
+                            format!("a shell runs the here-string it is fed: {}", inner.reason),
+                        )
+                        .carrying(&inner),
+                    );
                 }
             }
             return None;
@@ -2644,8 +2764,12 @@ impl Policy {
             };
             // What `xargs` deletes is its input, a file or the output of
             // another command: not in the text a grant would be for.
-            return Verdict::new(Tier::Confirm, reason)
-                .for_a_session(SESSION_DANGERS.contains(&why) && !inner_asks && base != "xargs");
+            // Its kinds: this danger, and what the program runs.
+            return Verdict {
+                reason,
+                ..Verdict::new(Tier::Confirm, why).with_kinds_of(&verdict)
+            }
+            .for_a_session(SESSION_DANGERS.contains(&why) && !inner_asks && base != "xargs");
         }
         // Oscar's own command line, changing its security posture.
         let mut words = Vec::with_capacity(args.len() + 1);
@@ -2669,7 +2793,8 @@ impl Policy {
             return Verdict::new(
                 Tier::Confirm,
                 format!("{base} may run a dangerous command: {why}"),
-            );
+            )
+            .of_kind(&why);
         }
         verdict
     }
@@ -2892,10 +3017,13 @@ impl Policy {
                     None => self.judge(value, None, Reading::KNOWN),
                 };
                 if inner.tier >= Tier::Confirm {
-                    return Some(Verdict::new(
-                        inner.tier,
-                        format!("git is set to run a dangerous command: {}", inner.reason),
-                    ));
+                    return Some(
+                        Verdict::new(
+                            inner.tier,
+                            format!("git is set to run a dangerous command: {}", inner.reason),
+                        )
+                        .carrying(&inner),
+                    );
                 }
             }
         }
@@ -2958,13 +3086,16 @@ impl Policy {
                     true => inner.tier,
                     false => Tier::Confirm,
                 };
-                return Some(Verdict::new(
-                    tier,
-                    format!(
-                        "{base} is told to run a dangerous command: {}",
-                        inner.reason
-                    ),
-                ));
+                return Some(
+                    Verdict::new(
+                        tier,
+                        format!(
+                            "{base} is told to run a dangerous command: {}",
+                            inner.reason
+                        ),
+                    )
+                    .carrying(&inner),
+                );
             }
         }
         if let Some(unseen) = unseen {
@@ -3065,13 +3196,14 @@ impl Policy {
                 },
             };
             if inner.tier >= Tier::Confirm {
-                return found("runs a dangerous command", &inner.reason);
+                return found("runs a dangerous command", &inner.reason)
+                    .map(|v| v.carrying(&inner));
             }
         }
         if !carried.sure
             && let Some(why) = self.hidden_danger(carried.scan)
         {
-            return found("may run a dangerous command", &why);
+            return found("may run a dangerous command", &why).map(|v| v.of_kind(&why));
         }
         None
     }
@@ -3097,6 +3229,7 @@ impl Policy {
                 Tier::Confirm,
                 format!("{what} wraps a dangerous command: {}", nested.reason),
             )
+            .carrying(&nested)
             .for_a_session(nested.session && what != "xargs"),
             _ => Verdict::new(Tier::Ask, format!("{what} wraps another program")),
         }
@@ -3188,6 +3321,7 @@ impl Policy {
                         nested.reason
                     ),
                 )
+                .carrying(&nested)
                 .for_a_session(nested.session);
             }
         }
@@ -3216,6 +3350,7 @@ impl Policy {
                     Tier::Confirm,
                     format!("shell -c runs a dangerous command: {}", verdict.reason),
                 )
+                .carrying(&verdict)
                 .for_a_session(verdict.session);
             }
             // `sh -c "$x"`, `bash -c "$(curl …)"`: what it runs is worked
@@ -3235,7 +3370,8 @@ impl Policy {
             let text = args.join(" ");
             let verdict = self.judge(&text, None, how);
             if verdict.tier >= Tier::Confirm {
-                return Verdict::new(verdict.tier, format!("eval runs: {}", verdict.reason));
+                return Verdict::new(verdict.tier, format!("eval runs: {}", verdict.reason))
+                    .carrying(&verdict);
             }
             // `eval "$x"`, `eval "$(curl …)"`: the same. What a few tools
             // print for the shell they are started from is the exception
@@ -3367,7 +3503,8 @@ impl Policy {
                             "privilege escalation wrapping a dangerous command: {}",
                             nested.reason
                         ),
-                    );
+                    )
+                    .carrying(&nested);
                 }
                 _ => {}
             }
@@ -3375,7 +3512,8 @@ impl Policy {
                 return Verdict::new(
                     Tier::Confirm,
                     format!("privilege escalation wrapping a dangerous command: {why}"),
-                );
+                )
+                .of_kind(&why);
             }
             return Verdict::new(Tier::Ask, "privilege escalation");
         }
@@ -12046,7 +12184,8 @@ fn stricter(a: Verdict, b: Verdict) -> Verdict {
         return b;
     }
     let session = a.session && (b.tier < a.tier || b.session);
-    a.for_a_session(session)
+    // Two dangers: a grant must cover both.
+    a.for_a_session(session).with_kinds_of(&b)
 }
 
 /// A word that runs what follows it as another user: nothing next to it is
@@ -12320,13 +12459,9 @@ pub fn gate_with(
             }),
             Tier::Confirm => Gate::Ask(Prompt {
                 tool: tool.to_string(),
-                // The reason says which it is: one a human may allow for
-                // a session, or one that asks every time.
-                phrase: format!(
-                    "dangerous: {}{MUST_APPROVE}{}",
-                    verdict.reason,
-                    if verdict.session { "" } else { EVERY_TIME }
-                ),
+                // What "allow for this session" covers is said with that
+                // choice (see `session`).
+                phrase: format!("dangerous: {}{MUST_APPROVE}", verdict.reason),
                 detail,
                 depth: 0,
                 dangerous: true,

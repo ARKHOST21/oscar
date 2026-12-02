@@ -181,7 +181,6 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
     hs.create_room(ROOM, &[OSCAR, YURI], false);
     let dir = fresh_dir("approval-session");
     let gw = gateway(&hs, &dir, &[]);
-    let ws = dir.join("ws").display().to_string();
 
     // Asked once, with what "for this session" lets through, and for how
     // long, said plainly.
@@ -194,10 +193,10 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
         "{prompt}"
     );
     assert!(
-        prompt.contains(&format!(
-            "\n✅ allow once\n🔁 allow for this session (60 min): recursive delete in {ws}\n❌ \
+        prompt.contains(
+            "\n✅ allow once\n🔁 allow for this session (60 min): recursive delete\n❌ \
              deny\nOr type !approve, !approve session or !deny."
-        )),
+        ),
         "{prompt}"
     );
     assert!(!prompt.contains("every time"), "{prompt}");
@@ -252,10 +251,9 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
     });
     let prompt = prompts(&hs).remove(1);
     assert!(
-        prompt.contains(&format!(
-            "🔁 allow for this session (60 min): recursive permission or ownership change in \
-             {ws}\n"
-        )),
+        prompt.contains(
+            "🔁 allow for this session (60 min): recursive permission or ownership change\n"
+        ),
         "{prompt}"
     );
     let target = prompt_event(&hs, 1);
@@ -274,9 +272,7 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
         "{prompt}"
     );
     assert!(
-        prompt.contains(&format!(
-            "🔁 allow for this session (60 min): dd overwrites data in place in {ws}\n"
-        )),
+        prompt.contains("🔁 allow for this session (60 min): dd overwrites data in place\n"),
         "{prompt}"
     );
     says(&hs, "!approve session");
@@ -326,7 +322,7 @@ fn a_session_grant_for_a_dangerous_command_runs_out() {
     wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
     let prompt = prompts(&hs).remove(0);
     assert!(
-        prompt.contains("🔁 allow for this session (1 min): recursive delete in "),
+        prompt.contains("🔁 allow for this session (1 min): recursive delete\n"),
         "{prompt}"
     );
     let granted = Instant::now();
@@ -359,7 +355,7 @@ fn a_session_grant_for_a_dangerous_command_runs_out() {
     assert!(build.exists(), "nothing ran before the answer");
     let again = prompts(&hs).pop().unwrap();
     assert!(
-        again.contains("🔁 allow for this session (1 min): recursive delete in "),
+        again.contains("🔁 allow for this session (1 min): recursive delete\n"),
         "{again}"
     );
     says(&hs, "!deny");
@@ -436,7 +432,6 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
     hs.create_room(ROOM, &[OSCAR, YURI], false);
     let dir = fresh_dir("approval-remote");
     let gw = gateway(&hs, &dir, &[]);
-    let exact = format!("this exact command in {}", dir.join("ws").display());
     for (n, (ask, command, covers)) in [
         // Work on a server is many commands: the grant is for the server.
         (
@@ -444,8 +439,9 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
             "sudo rm -rf /srv/data",
             "dangerous commands over ssh to root@server.invalid",
         ),
-        ("clean the fleet", "rm -rf /var/lib/app", exact.as_str()),
-        ("clean the container", "rm -rf /data", exact.as_str()),
+        // Elsewhere: the kind of danger, wherever it works.
+        ("clean the fleet", "rm -rf /var/lib/app", "recursive delete"),
+        ("clean the container", "rm -rf /data", "recursive delete"),
     ]
     .into_iter()
     .enumerate()

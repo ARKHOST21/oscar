@@ -543,7 +543,7 @@ fn the_full_screen_chat_allows_a_dangerous_command_for_the_session() {
     screen.send(b"\r");
     screen.wait_for("answer the approval above");
     screen.wait_for("[s] allow for this session");
-    screen.wait_for("s allows for this session (60 min): recursive delete in");
+    screen.wait_for("s allows for this session (60 min): recursive delete");
     assert!(made.exists(), "nothing ran before the answer");
     screen.send(b"s");
     let gone = |screen: &Screen| {
@@ -598,11 +598,8 @@ fn the_line_chat_allows_a_dangerous_command_for_the_session() {
     screen.send(b"\r");
     screen.wait_for("? allow bash");
     screen.wait_for("dangerous: recursive delete — a human must approve");
-    // What `s` covers, with the folder it is for, and for how long.
-    screen.wait_for(&format!(
-        "s = allow for this session (60 min): recursive delete in {}",
-        dir.join("ws").display()
-    ));
+    // What `s` covers, and for how long.
+    screen.wait_for("s = allow for this session (60 min): recursive delete");
     assert!(made.exists(), "nothing ran before the answer");
     screen.send(b"s\r");
     screen.wait_for("tool said: finished");
@@ -743,11 +740,11 @@ fn worktree_model() -> String {
     })
 }
 
-/// A dangerous command a helper was allowed "for this session" in its own
-/// worktree is not allowed in the checkout: the same words there ask again
-/// (they would delete other files), and the prompt names the folder.
+/// A kind of danger a helper was allowed "for this session" in its own
+/// worktree is allowed in the checkout too: a grant is for the kind in the
+/// conversation, wherever it works.
 #[test]
-fn a_grant_given_in_a_helpers_worktree_does_not_cover_the_checkout() {
+fn a_grant_given_in_a_helpers_worktree_covers_the_checkout_too() {
     let dir = fresh_dir("approval-worktree");
     let ws = dir.join("ws");
     let git = |args: &[&str]| {
@@ -796,20 +793,12 @@ fn a_grant_given_in_a_helpers_worktree_does_not_cover_the_checkout() {
                 if tail.contains("gitclean-fdx") {
                     cleans += 1;
                     if grant {
-                        // The grant names the danger and the folder it
-                        // is for: the helper's worktree, not the checkout.
+                        // The grant names the kind of danger.
                         assert!(
                             tail.contains(&squeeze(
                                 "s = allow for this session (60 min): git clean deletes \
-                                 untracked files in"
+                                 untracked files)"
                             )),
-                            "{tail}"
-                        );
-                        assert!(
-                            !tail.contains(&squeeze(&format!(
-                                "untracked files in {})",
-                                ws.display()
-                            ))),
                             "{tail}"
                         );
                         screen.send(b"s\r");
@@ -842,11 +831,7 @@ fn a_grant_given_in_a_helpers_worktree_does_not_cover_the_checkout() {
     screen.typed("again");
     screen.send(b"\r");
     let asked = answer(&mut screen, "main cleaned", false);
-    assert_eq!(asked, 1, "the checkout asks for itself:\n{}", screen.text());
-    assert!(
-        precious.exists(),
-        "untracked work in the checkout was deleted on a grant given for the helper's worktree"
-    );
+    assert_eq!(asked, 0, "the kind is allowed:\n{}", screen.text());
     screen.wait_for("you ›");
     std::thread::sleep(Duration::from_millis(300));
     screen.send(b"\x04");
@@ -1337,11 +1322,10 @@ fn worktree_switch_moves_tools_prompt_and_approvals_and_drops_the_grants() {
     let ws = checkout(&dir);
     let (mut screen, mut child) = start(&dir, &where_model(), &[], &["--line", "chat"]);
     screen.wait_for("you ›");
-    let scope = |folder: &std::path::Path| {
-        format!(
-            "s = allow for this session (60 min): recursive delete in {}",
-            folder.display()
-        )
+    // What `s` covers is the kind of danger, in whichever folder; a
+    // switch drops the grants all the same.
+    let scope = |_folder: &std::path::Path| {
+        "s = allow for this session (60 min): recursive delete".to_string()
     };
     let say = |screen: &mut Screen, text: &str| {
         std::thread::sleep(Duration::from_millis(300));

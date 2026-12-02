@@ -7,6 +7,27 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.39] - 2026-12-02
+
+### Changed
+- "Allow for this session" on a dangerous shell command covers each kind
+  of danger in it, wherever it works, the way upstream does: after
+  `rm -rf build`, "recursive delete" covers `rm -rf /var/lib/app`, `sudo rm
+  -rf …` and `ssh host 'rm -rf …'`; after `kubectl delete pod web-1`,
+  "delete removes resources from the cluster" covers the other kubectl
+  deletes; the same for `docker rm`, force pushes, `DROP TABLE`, reading a
+  kind of secret store and the rest. A command is covered when every danger
+  in it is of a kind allowed (the 🔁 choice lists them all, also one the
+  prompt's reason does not name: "find deletes files; recursive delete"),
+  until the time is up (`dangerous_session_minutes`, an hour by default).
+  It covered one danger in one folder for one plain command, and anything
+  else only as that exact command, so a task asked about every new command.
+  Still the exact command: a command not read to the end, and a read or
+  write of a secret store in a command that names more than one place.
+  `ssh` to one server keeps its grant for the server. What is refused stays
+  refused. A dangerous prompt no longer ends in "every time": the choice
+  says what it covers.
+
 ## [0.1.38] - 2026-12-02
 
 ### Changed
@@ -2331,7 +2352,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.38...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.39...main
+[0.1.39]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.38...v0.1.39
 [0.1.38]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.37...v0.1.38
 [0.1.37]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.36...v0.1.37
 [0.1.36]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.35...v0.1.36

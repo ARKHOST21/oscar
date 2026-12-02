@@ -14,7 +14,7 @@
 //! What the real shells make of these lines is in `shell_parity.rs` and
 //! `shell_fuzz.rs`.
 
-use oscar_approval::{EVERY_TIME, Gate, MUST_APPROVE, Policy, Tier, Verdict, gate};
+use oscar_approval::{Gate, MUST_APPROVE, Policy, Tier, Verdict, gate};
 use serde_json::json;
 
 fn judge(command: &str) -> Verdict {
@@ -34,14 +34,7 @@ fn every_time(command: &str) -> Result<(), String> {
         ));
     }
     match gate("bash", &json!({"command": command}), true) {
-        Gate::Ask(prompt)
-            if prompt.dangerous
-                && prompt
-                    .phrase
-                    .ends_with(&format!("{MUST_APPROVE}{EVERY_TIME}")) =>
-        {
-            Ok(())
-        }
+        Gate::Ask(prompt) if prompt.dangerous && prompt.phrase.ends_with(MUST_APPROVE) => Ok(()),
         other => Err(format!(
             "{command:?}: expected a dangerous prompt that asks every time, got {other:?}"
         )),

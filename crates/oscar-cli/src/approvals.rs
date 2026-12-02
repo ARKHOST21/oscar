@@ -1563,33 +1563,32 @@ mod tests {
             2,
             "{audit}"
         );
-        // The grant is for the kind: another recursive delete in the
-        // folder is covered, another danger is not, and a delete outside
-        // the folder is granted as that exact command.
+        // The grant is for the kind, wherever it works: another recursive
+        // delete is covered, here or outside the folder; another danger is
+        // not.
         assert_eq!(guard.ask(&ask("rm -rf src")).await, Decision::Allow);
         assert_eq!(*person.0.lock().unwrap(), 1, "the same kind is covered");
         assert_eq!(guard.ask(&ask("git clean -fd")).await, Decision::Allow);
         assert_eq!(*person.0.lock().unwrap(), 2, "another danger asks");
-        let far = ask("rm -rf /var/lib/app");
-        assert_eq!(guard.ask(&far).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 3, "not granted yet");
-        assert!(allows.remember(&far));
-        assert_eq!(guard.ask(&far).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 3, "that command is covered");
-        let other = ask("rm -rf /var/lib/other");
-        assert_eq!(guard.ask(&other).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 4, "anything else asks");
+        assert_eq!(
+            guard.ask(&ask("rm -rf /var/lib/app")).await,
+            Decision::Allow
+        );
+        assert_eq!(
+            *person.0.lock().unwrap(),
+            2,
+            "the same kind elsewhere is covered"
+        );
         // When the grant has run out, the person is asked again.
         allows.advance(Duration::from_secs(61 * 60));
         assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 5, "asked again after an hour");
+        assert_eq!(*person.0.lock().unwrap(), 3, "asked again after an hour");
         assert!(allows.remember(&clean));
-        // The grant is for the command in its folder: the same words from
-        // a helper's worktree (or after the workspace changed) ask again.
+        // The same kind from a helper's worktree is covered too.
         let elsewhere = ask_in("rm -rf build", "/work/checkout/.worktrees/helper-1");
-        assert!(!allows.covers(&elsewhere));
+        assert!(allows.covers(&elsewhere));
         assert_eq!(guard.ask(&elsewhere).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 6, "another folder asks");
+        assert_eq!(*person.0.lock().unwrap(), 3, "another folder is covered");
         // And it does not outlive the mode: with approvals at `never` the
         // granted command is refused, without asking anyone, and said.
         let said: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1599,7 +1598,7 @@ mod tests {
             guard.ask(&ask("rm -rf build")).await,
             Decision::Deny("approval mode is 'never'".into())
         );
-        assert_eq!(*person.0.lock().unwrap(), 6, "nobody is asked");
+        assert_eq!(*person.0.lock().unwrap(), 3, "nobody is asked");
         assert!(
             said.lock().unwrap()[0].starts_with("[approve:never] refused bash"),
             "{:?}",
@@ -1608,13 +1607,13 @@ mod tests {
         let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
         assert_eq!(
             audit.matches("\"session_approved\"").count(),
-            3,
+            4,
             "no run under the grant was recorded in never mode: {audit}"
         );
         // Back in a mode that asks, the grant holds again.
         guard.mode.set(ApproveMode::Auto);
         assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 6);
+        assert_eq!(*person.0.lock().unwrap(), 3);
     }
 
     #[tokio::test]

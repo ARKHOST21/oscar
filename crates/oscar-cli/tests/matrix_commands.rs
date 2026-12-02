@@ -868,14 +868,12 @@ fn auto_mode_runs_what_is_not_dangerous_and_asks_for_the_rest() {
         "only the dangerous command asks: {body}"
     );
     // Dangerous: it can be allowed for the session, the prompt says what
-    // that covers and for how long, and never offers always. The folder
-    // here is no checkout of its own, so a `git reset --hard` in it is
-    // for whatever checkout lies above: that exact command and no kind.
+    // that covers (its kind of danger) and for how long, and never offers
+    // always.
     assert!(
-        body.contains(&format!(
-            "🔁 allow for this session (60 min): this exact command in {}",
-            gw.1.join("ws").display()
-        )),
+        body.contains(
+            "🔁 allow for this session (60 min): git reset --hard discards uncommitted work\n"
+        ),
         "{body}"
     );
     assert!(!body.contains("📌"), "{body}");

@@ -600,7 +600,7 @@ mod tests {
             );
             assert_eq!(
                 person.allows.offer(&asked[0]).unwrap().to_string(),
-                "for this session (60 min): recursive delete in /tmp/gate-grants"
+                "for this session (60 min): recursive delete"
             );
         }
         // The identical call, and another of its kind, run without a
@@ -612,33 +612,35 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(person.asked(), 1, "covered by the grant");
-        // Another folder, by the call's own argument or by where it runs.
-        assert!(
-            run(serde_json::json!({"command": "rm -rf build", "workdir": "/srv/other"}))
-                .await
-                .is_ok()
-        );
-        assert_eq!(person.asked(), 2, "another workdir asks");
+        // The same kind anywhere: another folder, by the call's own
+        // argument or by where it runs, outside the folder, behind `sudo`.
+        for arguments in [
+            serde_json::json!({"command": "rm -rf build", "workdir": "/srv/other"}),
+            serde_json::json!({"command": "rm -rf /var/lib/app"}),
+            serde_json::json!({"command": "sudo rm -rf build"}),
+        ] {
+            assert!(run(arguments.clone()).await.is_ok());
+            assert_eq!(person.asked(), 1, "{arguments} is covered");
+        }
         let elsewhere = ToolContext::new("/tmp/gate-grants-helper");
         assert!(
             authorize(&registry, &person, &bash(clean.clone()), &elsewhere)
                 .await
                 .is_ok()
         );
-        assert_eq!(person.asked(), 3, "another workspace asks");
-        // Another kind of danger, and a danger with no kind: asked, and
-        // nothing says "every time" any more.
+        assert_eq!(person.asked(), 1, "another workspace is covered");
+        // Another kind of danger: asked, and nothing says "every time" any
+        // more.
         for (n, command) in [
             "git push --force origin main",
-            "rm -rf /var/lib/app",
-            "sudo rm -rf build",
             "cat ~/.ssh/id_rsa",
+            "dd if=a.img of=b.img",
         ]
         .into_iter()
         .enumerate()
         {
             assert!(run(serde_json::json!({"command": command})).await.is_ok());
-            assert_eq!(person.asked(), 4 + n, "{command} asks");
+            assert_eq!(person.asked(), 2 + n, "{command} asks");
             let asked = person.asked.lock().unwrap();
             let prompt = asked.last().unwrap();
             assert!(prompt.dangerous, "{command}");
@@ -648,19 +650,13 @@ mod tests {
                 prompt.phrase
             );
         }
-        // One character more than the command granted as itself: asked.
+        // A kind granted and one not, in one line: asked.
         assert!(
-            run(serde_json::json!({"command": "rm -rf /var/lib/app"}))
+            run(serde_json::json!({"command": "rm -rf build && kubectl delete pod web-1"}))
                 .await
                 .is_ok()
         );
-        assert_eq!(person.asked(), 7, "the exact command is covered");
-        assert!(
-            run(serde_json::json!({"command": "rm -rf /var/lib/app/"}))
-                .await
-                .is_ok()
-        );
-        assert_eq!(person.asked(), 8, "anything else asks");
+        assert_eq!(person.asked(), 5, "anything else asks");
         // Another tool is never covered by the shell's grants.
         set_human_only("mcp_gate_test_untrusted_write", true);
         let remote = ToolCall {
@@ -669,9 +665,9 @@ mod tests {
             arguments: serde_json::json!({}),
         };
         assert!(authorize(&registry, &person, &remote, &ctx).await.is_ok());
-        assert_eq!(person.asked(), 9, "another tool asks");
+        assert_eq!(person.asked(), 6, "another tool asks");
         assert!(authorize(&registry, &person, &remote, &ctx).await.is_ok());
-        assert_eq!(person.asked(), 9, "the untrusted server's tool is covered");
+        assert_eq!(person.asked(), 6, "the untrusted server's tool is covered");
         set_human_only("mcp_gate_test_untrusted_write", false);
 
         // What the policy refuses is refused, whatever was granted: there
@@ -683,7 +679,7 @@ mod tests {
             refused.message.starts_with("denied by policy:"),
             "{refused:?}"
         );
-        assert_eq!(person.asked(), 9, "nobody is asked about a refusal");
+        assert_eq!(person.asked(), 6, "nobody is asked about a refusal");
 
         // Another session has none of it.
         let other = Grants::default();

@@ -364,15 +364,15 @@ at once, even while a turn runs:
   "auto"` or `"smart"`, with the same three answers: ✅ allow once, 🔁
   allow for this session, ❌ deny (`!approve`, `!approve session`,
   `!deny`). The 🔁 line says what it covers and for how long, for example
-  "🔁 allow for this session (60 min): reading another agent's keys" or
-  "… recursive delete in /srv/app"; for anything but one plain command on
-  files in its folder (a pipe, `ssh host …`, `kubectl delete …`, `git push
-  --force`, `eval "$x"`) it is "this
-  exact command in <folder>". Calls it covers then run without a question, and each leaves
-  a line in the chat: "🔁 bash: allowed by your session approval, 42 min
-  left". Another kind of danger asks again with all three answers, and so
-  does the same kind once the time is up (`dangerous_session_minutes`,
-  default 60), in another folder (a helper's worktree), after a new
+  "🔁 allow for this session (60 min): recursive delete", "… reading
+  another agent's keys" or "… dangerous commands over ssh to
+  root@203.0.113.7": the kinds of danger in the command, which then cover
+  every command of those kinds wherever it works, or the server for `ssh`
+  ([what it covers](approvals-and-sandbox.md#answers)). Calls it covers
+  then run without a question, and each leaves a line in the chat: "🔁
+  bash: allowed by your session approval, 42 min left". Another kind of
+  danger asks again with all three answers, and so does the same kind once
+  the time is up (`dangerous_session_minutes`, default 60), after a new
   conversation or a restart. Nothing is allowed while approvals are
   `never`. A payment card and a local file for an untrusted MCP server
   get only ✅ and ❌ and say "I ask for this one every time" ([what covers

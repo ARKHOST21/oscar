@@ -481,11 +481,10 @@ below, and the choices always stay on screen. On a short screen, the lines
 that only explain the choices give way first. The line chat answers `y` (or `o`) / `s`
 / `a` / `n` (anything else denies) the same way, and asks once more before
 saving the rule. For a dangerous command `s` says what it covers and for
-how long ("s allows for this session (60 min): recursive delete in
-/srv/app."): that danger in that folder for one plain command on files
-there, that
-exact command for anything else ([a dangerous call for this
-session](approvals-and-sandbox.md#answers)). A call that then runs on the
+how long ("s allows for this session (60 min): recursive delete."): the
+kinds of danger in the command, wherever they work, the server for `ssh`,
+that exact command for what is not read to the end ([a dangerous call for
+this session](approvals-and-sandbox.md#answers)). A call that then runs on the
 grant leaves a notice ("🔁 bash: allowed by your session approval, 42 min
 left"). The few calls with no session answer (a payment card) say "asks
 every time". An unanswered question counts as

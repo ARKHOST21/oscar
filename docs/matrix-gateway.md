@@ -124,10 +124,10 @@ When a tool needs approval Oscar posts the exact command in a code block with
 pre-seeded pills ✅ allow once, 🔁 allow for this session, ❌ deny. For a
 shell command that is not dangerous 🔁 covers that exact command. A
 dangerous one has the same three pills, and its 🔁 line says what it
-covers and for how long: "🔁 allow for this session (60 min): reading
-another agent's keys", "… recursive delete in /srv/app", or "… this exact
-command in /srv/app" for anything but one plain command on files in that
-folder. Press 🔁 or
+covers and for how long: "🔁 allow for this session (60 min): recursive
+delete", "… reading another agent's keys", "… dangerous commands over ssh
+to root@203.0.113.7", or "… this exact command in /srv/app" for a command
+not read to the end. Press 🔁 or
 type `!approve session`, and calls it covers run without a question until
 the time is up or the conversation ends; each leaves a line in the room
 ("🔁 bash: allowed by your session approval, 42 min left"). Another kind

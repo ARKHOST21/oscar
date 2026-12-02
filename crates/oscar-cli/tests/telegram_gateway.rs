@@ -539,7 +539,7 @@ fn a_dangerous_command_is_allowed_for_the_session_with_its_button() {
     assert!(
         prompt
             .text
-            .contains("🔁 allows for this session (60 min): recursive delete in "),
+            .contains("🔁 allows for this session (60 min): recursive delete"),
         "{}",
         prompt.text
     );
@@ -568,7 +568,7 @@ fn a_dangerous_command_is_allowed_for_the_session_with_its_button() {
     assert_eq!(labels(&second), THREE_BUTTONS);
     assert!(
         second.text.contains(
-            "🔁 allows for this session (60 min): recursive permission or ownership change in "
+            "🔁 allows for this session (60 min): recursive permission or ownership change"
         ),
         "{}",
         second.text

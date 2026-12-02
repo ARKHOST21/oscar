@@ -3036,7 +3036,8 @@ fn canonical(value: &serde_json::Value) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-fn summarize(call: &ToolCall) -> String {
+/// One line for a tool card: what the call does.
+pub fn summarize(call: &ToolCall) -> String {
     match call.name.as_str() {
         "bash" => call
             .arguments
@@ -3088,8 +3089,58 @@ fn summarize(call: &ToolCall) -> String {
             .and_then(|v| v.as_str())
             .map(|p| p.chars().take(80).collect())
             .unwrap_or_else(|| "search".into()),
+        // What changes: `add user: the entry`, `remove memory: a piece`.
+        "memory" => {
+            let args = &call.arguments;
+            let arg = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let head = [arg("action"), arg("scope")]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let what = match args.get("operations").and_then(|v| v.as_array()) {
+                Some(ops) => format!("{} changes", ops.len()),
+                None => [arg("text"), arg("old_text")]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| args.get("index").map(|i| format!("entry {i}")))
+                    .unwrap_or_default(),
+            };
+            let line = match (head.is_empty(), what.is_empty()) {
+                (true, _) => "memory".to_string(),
+                (false, true) => head,
+                (false, false) => format!("{head}: {what}"),
+            };
+            one_line(&crate::redact(&line), 80)
+        }
+        // `create deploy-site`, `write_file deploy-site scripts/run.sh`.
+        "skill_manage" => {
+            let arg = |k: &str| call.arguments.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let line = [arg("action"), arg("name"), arg("file")]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if line.is_empty() {
+                "skill_manage".to_string()
+            } else {
+                one_line(&crate::redact(&line), 80)
+            }
+        }
         other => other.to_string(),
     }
+}
+
+/// `text` on one line, at most `limit` characters (`…` when cut). Redact
+/// before clipping, so a key cut short is never half shown.
+fn one_line(text: &str, limit: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut short: String = flat.chars().take(limit).collect();
+    if short.len() < flat.len() {
+        short.push('…');
+    }
+    short
 }
 
 /// Convenience: a history that starts with an assistant preamble, for tests.

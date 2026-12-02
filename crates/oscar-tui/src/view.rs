@@ -121,13 +121,12 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme) {
     }
 }
 
-/// The sign of a call that changes what Oscar knows: `memory` (🧠) and
-/// `skill_manage` (📚). Reading a skill (`skill_view`) is no change.
+/// The sign on a card that changes what Oscar knows: 🧠 for his memory,
+/// 📚 for his skills.
 fn learning_icon(tool: &str) -> Option<&'static str> {
     match tool {
         "memory" => Some("🧠"),
-        "skill_manage" => Some("📚"),
-        _ => None,
+        _ => Some("📚"),
     }
 }
 
@@ -380,6 +379,7 @@ fn entries_layout(app: &App, theme: &Theme, width: usize, from: usize) -> (Rows,
                 state,
                 took,
                 body,
+                learning,
                 ..
             } => {
                 let picked = app.selected_tool == Some(index);
@@ -399,7 +399,7 @@ fn entries_layout(app: &App, theme: &Theme, width: usize, from: usize) -> (Rows,
                 };
                 // A change to Oscar's memory or skills: in the learning colour, with
                 // its own sign, so it is not lost among the other calls.
-                let learning = learning_icon(name);
+                let learning = learning_icon(name).filter(|_| *learning);
                 let text = match learning {
                     Some(icon) => format!("{icon} {text}"),
                     None => text,

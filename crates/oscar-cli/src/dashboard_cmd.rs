@@ -503,7 +503,10 @@ impl Approver for DashApprover {
                             text: format!(
                                 "[approve:auto] {}: {}",
                                 prompt.tool,
-                                mask_text(&prompt.detail)
+                                crate::clip_inline(
+                                    &mask_text(&prompt.detail),
+                                    crate::AUTO_NOTE_CHARS
+                                )
                             ),
                         });
                         Decision::Allow

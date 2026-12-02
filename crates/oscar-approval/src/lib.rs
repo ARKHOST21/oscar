@@ -2694,8 +2694,15 @@ impl Policy {
             }
         } else if is_assignment(program) {
             // `A=1 B=2 cmd`; assignments alone are not a command.
-            let at = args.iter().position(|a| !is_assignment(a))?;
-            command(&args[at..])
+            let apart = args.iter().position(|a| !is_assignment(a));
+            // A value that opens a substitution goes on to where it closes
+            // (`PW=$(grep KEY f)` is one assignment over three words): those
+            // words are the substitution's, judged as a line of its own.
+            let whole = past_assignments(program, args);
+            if Some(whole) != apart {
+                return Some(self.past_substitutions(program, args, whole, apart, how));
+            }
+            command(&args[apart?..])
         } else if KEYWORDS.contains(&program) {
             command(args)
         } else if program == "case" {
@@ -2733,6 +2740,38 @@ impl Policy {
             ),
             _ => inner,
         })
+    }
+
+    /// `A=$(x y) cmd` with the substitution's words taken as its own:
+    /// `whole` is where the command starts in `args` (`args.len()`: none
+    /// does). Never milder than the words read one by one (`apart`): the
+    /// words no longer show their quotes, and a quoted parenthesis can make
+    /// that the true reading (`X='(' rm -rf ~ ')'` runs `rm`).
+    fn past_substitutions(
+        &self,
+        program: &str,
+        args: &[String],
+        whole: usize,
+        apart: Option<usize>,
+        how: Reading,
+    ) -> Verdict {
+        let read_whole = match args[whole..].split_first() {
+            Some((inner, rest)) => match self.classify_words(inner, rest, how) {
+                v if v.tier == Tier::Allow => Verdict::new(
+                    Tier::Ask,
+                    format!("{program} is shell syntax around a program"),
+                ),
+                v => v,
+            },
+            None => Verdict::new(Tier::Ask, "sets a variable"),
+        };
+        let read_apart = apart
+            .and_then(|at| args[at..].split_first())
+            .map(|(inner, rest)| self.classify_words(inner, rest, how));
+        match read_apart {
+            Some(apart) if apart.tier >= Tier::Confirm => stricter(read_whole, apart),
+            _ => read_whole,
+        }
     }
 
     /// Why words that follow a program the policy does not know read like
@@ -11612,6 +11651,41 @@ fn sets_only(words: &[String]) -> bool {
 const KEYWORDS: [&str; 9] = [
     "if", "then", "else", "elif", "do", "while", "until", "!", "{",
 ];
+
+/// Where the command starts in `args` after the assignments in front of
+/// it (`program` the first), where a value opens a substitution that the
+/// next words continue (`PW=$(grep KEY f)`): the first word that is
+/// neither an assignment nor in one's substitution, `args.len()` when none
+/// is left. A substitution that does not close in these words (a pipe in
+/// it ends them: `PW=$(grep KEY f | cut -f2)`) takes the rest.
+fn past_assignments(program: &str, args: &[String]) -> usize {
+    let words: Vec<&str> = std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    let mut at = 0;
+    while at < words.len() && is_assignment(words[at]) {
+        let (mut open, mut tick) = (0i64, false);
+        loop {
+            for byte in words[at].bytes() {
+                match byte {
+                    b'(' => open += 1,
+                    b')' => open -= 1,
+                    b'`' => tick = !tick,
+                    _ => {}
+                }
+            }
+            at += 1;
+            if open <= 0 && !tick {
+                break;
+            }
+            if at == words.len() {
+                return args.len();
+            }
+        }
+    }
+    // `program` is the first word: an index in `args` is one less.
+    at.saturating_sub(1)
+}
 
 /// `NAME=value` (or `NAME+=value`) in front of a command.
 fn is_assignment(word: &str) -> bool {

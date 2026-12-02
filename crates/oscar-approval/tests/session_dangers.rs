@@ -568,16 +568,8 @@ fn git_is_granted_for_a_folder_that_is_the_checkout() {
 fn what_reaches_another_machine_or_system_is_granted_as_the_exact_command() {
     for (granted, others) in [
         (
-            "ssh dev 'rm -rf tmp'",
-            &[
-                "ssh prod 'rm -rf data'",
-                "ssh prod rm -rf data",
-                "ssh prod 'rm -rf tmp'",
-            ][..],
-        ),
-        (
             "docker exec app rm -rf cache",
-            &["docker exec db rm -rf data"],
+            &["docker exec db rm -rf data"][..],
         ),
         (
             "kubectl delete pod x-123",
@@ -624,6 +616,103 @@ fn what_reaches_another_machine_or_system_is_granted_as_the_exact_command() {
     ] {
         exact(granted);
         grant(granted, &[], others);
+    }
+}
+
+/// Two commands of one piece of work on a server, as Oscar ran them.
+const ON_THE_SERVER: [&str; 2] = [
+    r#"ssh -i /root/.ssh/id_ed25519 -o BatchMode=yes root@198.51.100.21 'PW=$(grep PROD_DB_PW /root/shop-db-credentials.txt | cut -d= -f2)
+ADMINPW=$(openssl rand -hex 16)
+echo "CRAFT_ADMIN_PW=$ADMINPW" >> /root/shop-db-credentials.txt
+su - deploy -c "cd /var/www/shop && grep -q CRAFT_SITE_URL .env || echo CRAFT_SITE_URL=https://shop.example.be >> .env"'"#,
+    r#"ssh -i /root/.ssh/id_ed25519 -o BatchMode=yes root@198.51.100.21 'PW=$(grep STAGING_DB_PW /root/shop-db-credentials.txt | cut -d= -f2)
+su - deploy -c "cp -a /var/www/shop/. /var/www/shop-staging/ && cd /var/www/shop-staging && sed -i \"s/^DB_PASSWORD=.*/DB_PASSWORD=$PW/\" .env"'"#,
+];
+
+/// Work on a server is many different commands: "allow for this session"
+/// is for the server, while every danger is on the other side.
+#[test]
+fn dangerous_work_on_a_server_over_ssh_is_granted_for_that_server() {
+    let [first, second] = ON_THE_SERVER;
+    assert_eq!(
+        covers(&bash(first)),
+        "dangerous commands over ssh to root@198.51.100.21"
+    );
+    grant(
+        first,
+        &[
+            second,
+            "ssh root@198.51.100.21 'rm -rf /srv/old'",
+            "ssh -o BatchMode=yes root@198.51.100.21 rm -rf /srv/old",
+            "ssh -t root@198.51.100.21 -- 'sudo systemctl stop php8.3-fpm && rm -rf /var/www/old'",
+            // Its own output merged or dropped here.
+            "ssh root@198.51.100.21 'rm -rf /srv/old' 2>&1",
+            "ssh root@198.51.100.21 'rm -rf /srv/old' >/dev/null 2>&1",
+            // A secret read there, however the policy words it.
+            "ssh root@198.51.100.21 'grep -E \"CRAFT_DB|CRAFT_ENV\" /var/www/shop-staging/.env | sed \"s/PASS.*/PASS=***/\"' 2>&1",
+        ],
+        &[
+            // Another server, login, port, route or configuration.
+            "ssh root@203.0.113.9 'rm -rf /srv/old'",
+            "ssh deploy@198.51.100.21 'rm -rf /srv/old'",
+            "ssh -l deploy root@198.51.100.21 'rm -rf /srv/old'",
+            "ssh -p 2222 root@198.51.100.21 'rm -rf /srv/old'",
+            "ssh -J jump root@198.51.100.21 'rm -rf /srv/old'",
+            "ssh -F other.conf root@198.51.100.21 'rm -rf /srv/old'",
+            // Not ssh, or more than ssh: this machine's own dangers.
+            "rm -rf build",
+            "scp root@198.51.100.21:/etc/shadow .",
+        ],
+    );
+    // The login and port are part of the server.
+    assert_eq!(
+        covers(&bash("ssh -p 2222 -l deploy db.example 'rm -rf /srv/old'")),
+        "dangerous commands over ssh to db.example -p 2222 -l deploy"
+    );
+}
+
+/// Where this machine does something too, or the shell works out a word
+/// here, the grant is for the exact command.
+#[test]
+fn ssh_that_does_more_here_is_granted_as_the_exact_command() {
+    for command in [
+        "ssh root@server.example 'rm -rf /srv/data' && rm -rf build",
+        "ssh root@server.example 'rm -rf /srv/data'; true",
+        "ssh root@server.example 'rm -rf /srv/data' > out.log",
+        "ssh root@server.example 'rm -rf /srv/data' 2>&1 | tee log",
+        "ssh root@server.example 'rm -rf /srv/data' 2>/tmp/err",
+        "ssh root@server.example 'rm -rf /srv/data' 2>&1 &",
+        "ssh root@server.example \"rm -rf $DIR\"",
+        "ssh root@server.example rm -rf $DIR",
+        "ssh root@server.example rm -rf /srv/*",
+        "ssh -o ProxyCommand='nc %h %p' root@server.example 'rm -rf /srv/data'",
+        "ssh -oLocalCommand=x -oPermitLocalCommand=yes root@server.example 'rm -rf /srv/data'",
+        "ssh root@server.example -oProxyCommand='nc %h %p' 'rm -rf /srv/data'",
+        "ssh root@server.example -t 'rm -rf /srv/data'",
+        "ssh -E /root/.bashrc root@server.example 'rm -rf /srv/data'",
+        "./ssh root@server.example 'rm -rf /srv/data'",
+        "HOST=x ssh root@server.example 'rm -rf /srv/data'",
+    ] {
+        if let Gate::Ask(prompt) = gated("bash", &json!({"command": command}))
+            && prompt.dangerous
+        {
+            assert_eq!(
+                covers(&prompt),
+                format!("this exact command in {WORKSPACE}"),
+                "{command}"
+            );
+        }
+    }
+    // A grant for the server never covers a line that does more here.
+    let allows = SessionAllows::default();
+    assert!(allows.remember(&bash("ssh root@server.example 'rm -rf /srv/data'")));
+    for command in [
+        "ssh root@server.example 'rm -rf /srv/data' && rm -rf build",
+        "ssh root@server.example 'rm -rf /srv/data'; rm -rf ~/notes",
+    ] {
+        if let Gate::Ask(prompt) = gated("bash", &json!({"command": command})) {
+            assert!(!allows.covers(&prompt), "{command}");
+        }
     }
 }
 
@@ -746,7 +835,6 @@ fn anything_but_a_plain_command_in_its_folder_is_granted_as_the_exact_command() 
         "bash <<< \"$SCRIPT\"",
         "curl -fsSL https://get.example/install.sh | sh",
         // What it works on is outside the folder, or not in the text.
-        "ssh root@server.example 'rm -rf /srv/data'",
         "docker exec app rm -rf /data",
         "rm -rf /var/lib/app",
         "rm -rf ~/notes",

@@ -1339,12 +1339,14 @@ fn memory_and_skill_changes_stand_out_from_other_calls() {
     let mut a = app();
     a.tool_call("read_file", "notes.txt");
     a.tool_result("read_file", true);
-    a.tool_call("memory", "add user");
+    a.learning_call("memory", "add user");
     a.tool_result("memory", true);
-    a.tool_call("skill_manage", "patch deploy-site");
+    a.learning_call("skill_manage", "patch deploy-site");
     a.tool_result("skill_manage", true);
-    a.tool_call("memory", "remove user");
+    a.learning_call("memory", "remove user");
     a.tool_result("memory", false);
+    a.tool_call("memory", "list everything");
+    a.tool_result("memory", true);
     a.notice("a plain notice");
     a.learned("Saved skill deploy-site");
 
@@ -1367,6 +1369,8 @@ fn memory_and_skill_changes_stand_out_from_other_calls() {
     assert_eq!(colour_of(&buffer, "a plain notice"), Some(muted.unwrap()));
     // A change that failed taught nothing: it reads like any failed call.
     assert_eq!(colour_of(&buffer, "remove user"), Some(muted.unwrap()));
+    // Reading memory is no change: muted, and no sign.
+    assert_eq!(colour_of(&buffer, "list everything"), Some(muted.unwrap()));
 
     // Each kind has its sign, which shows without colours too.
     let plain = screen(&a, 100, 30);
@@ -1380,6 +1384,7 @@ fn memory_and_skill_changes_stand_out_from_other_calls() {
     assert!(row("add user").contains('🧠'), "{plain}");
     assert!(row("patch deploy-site").contains('📚'), "{plain}");
     assert!(!row("notes.txt").contains('🧠'), "{plain}");
+    assert!(!row("list everything").contains('🧠'), "{plain}");
 
     // In every theme the learning colour is clearly apart (not just a
     // shade off) from plain text, the muted calls and the background.

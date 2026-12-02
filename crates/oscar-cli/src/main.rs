@@ -3346,6 +3346,19 @@ fn visible_inline(text: &str) -> String {
     visible(text).replace('\n', "\\n")
 }
 
+/// How much of a call an auto-approval note shows: as much as a card.
+const AUTO_NOTE_CHARS: usize = 80;
+
+/// [`visible_inline`], at most `limit` characters (`…` when cut).
+fn clip_inline(text: &str, limit: usize) -> String {
+    let line = visible_inline(text);
+    let mut short: String = line.chars().take(limit).collect();
+    if short.len() < line.len() {
+        short.push('…');
+    }
+    short
+}
+
 /// Unicode format characters (bidi overrides, zero-width joiners) are not
 /// `is_control`, but a bidi terminal will reorder the text around them.
 fn is_format_control(c: char) -> bool {
@@ -4411,6 +4424,18 @@ async fn serve(cfg: &Cfg) -> Result<()> {
 #[cfg(test)]
 mod chat_command_tests {
     use super::*;
+
+    #[test]
+    fn an_auto_approval_note_is_one_short_line() {
+        let skill = format!("---\nname: x\n---\n{}", "text ".repeat(100));
+        let note = clip_inline(&skill, 80);
+        assert_eq!(note.chars().count(), 81, "{note}");
+        assert!(note.ends_with('…') && !note.contains('\n'), "{note}");
+        assert!(note.starts_with("---\\nname: x"), "{note}");
+        // Short text stays whole; control characters never reach the screen.
+        assert_eq!(clip_inline("ls -la", 80), "ls -la");
+        assert!(!clip_inline("a\u{1b}[31mb", 80).contains('\u{1b}'));
+    }
 
     #[test]
     fn model_switches_need_one_known_id() {

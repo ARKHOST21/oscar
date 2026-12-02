@@ -390,10 +390,12 @@ impl Approver for TuiApprover {
             ApproveMode::Auto if !prompt.dangerous => {
                 match audit_auto(&self.audit, &self.session, prompt) {
                     Ok(()) => {
+                        // One line: the whole call (a skill's text, a long
+                        // script) is in the audit log, and on its card.
                         let _ = self.tx.send(UiRequest::Notice(format!(
                             "[approve:auto] {}: {}",
                             prompt.tool,
-                            visible_inline(&prompt.detail)
+                            crate::clip_inline(&prompt.detail, crate::AUTO_NOTE_CHARS)
                         )));
                         Decision::Allow
                     }
@@ -859,12 +861,32 @@ fn replay(app: &mut App, messages: &[oscar_core::Message]) {
                     app.delta(&m.content);
                 }
                 for call in &m.tool_calls {
-                    app.tool_call(&call.name, &call_summary(&call.arguments));
+                    // The card the call had live, where Oscar knows the tool.
+                    let summary = match oscar_core::agent::summarize(call) {
+                        known if known != call.name => known,
+                        _ => call_summary(&call.arguments),
+                    };
+                    if changes_what_oscar_knows(&call.name, &call.arguments) {
+                        app.learning_call(&call.name, &summary);
+                    } else {
+                        app.tool_call(&call.name, &summary);
+                    }
                     app.tool_result(&call.name, true);
                 }
             }
             Role::Tool | Role::System => {}
         }
+    }
+}
+
+/// A call that changes what Oscar knows: any `memory` action but `list`,
+/// and every `skill_manage` action (create, edit, patch, delete, files,
+/// notes). Reading a skill is `skill_view`, another tool.
+fn changes_what_oscar_knows(name: &str, args: &serde_json::Value) -> bool {
+    match name {
+        "memory" => args.get("action").and_then(|v| v.as_str()) != Some("list"),
+        "skill_manage" => true,
+        _ => false,
     }
 }
 
@@ -933,7 +955,17 @@ fn apply(app: &mut App, event: AgentEvent, show_reasoning: bool) {
                 app.reasoning(&text)
             }
         }
-        AgentEvent::ToolCall { name, summary, .. } => app.tool_call(&name, &summary),
+        AgentEvent::ToolCall {
+            name,
+            summary,
+            arguments,
+        } => {
+            if changes_what_oscar_knows(&name, &arguments) {
+                app.learning_call(&name, &summary)
+            } else {
+                app.tool_call(&name, &summary)
+            }
+        }
         AgentEvent::ToolResult { name, ok } => app.tool_result(&name, ok),
         AgentEvent::ToolRejected { name, code } => app.tool_refused(&name, &code),
         event @ (AgentEvent::ContextCompressed { .. }
@@ -4122,6 +4154,81 @@ mod tests {
         app.status.context = None;
         apply(&mut app, usage(84_000), false);
         assert_eq!(app.status.context, None);
+    }
+
+    #[test]
+    fn only_changes_to_memory_and_skills_get_learning_cards() {
+        use oscar_tui::Entry;
+        use serde_json::json;
+        let learning = |name: &str, arguments: serde_json::Value| {
+            let mut app = App::new(Status::default(), oscar_tui::Completer::default());
+            apply(
+                &mut app,
+                AgentEvent::ToolCall {
+                    name: name.into(),
+                    summary: "x".into(),
+                    arguments,
+                },
+                false,
+            );
+            match app.entries.last() {
+                Some(Entry::Tool { learning, .. }) => *learning,
+                other => panic!("no card: {other:?}"),
+            }
+        };
+        assert!(learning("memory", json!({"action": "add", "text": "x"})));
+        assert!(learning("memory", json!({"action": "remove", "index": 1})));
+        assert!(learning(
+            "memory",
+            json!({"action": "batch", "operations": []})
+        ));
+        assert!(learning(
+            "skill_manage",
+            json!({"action": "patch", "name": "x"})
+        ));
+        // Reading is no change.
+        assert!(!learning("memory", json!({"action": "list"})));
+        assert!(!learning("skill_view", json!({"name": "x"})));
+        assert!(!learning("read_file", json!({"path": "MEMORY.md"})));
+    }
+
+    #[test]
+    fn a_resumed_conversation_gets_the_cards_it_had_live() {
+        use oscar_core::{Message, Role, ToolCall};
+        use oscar_tui::Entry;
+        use serde_json::json;
+        let mut app = App::new(Status::default(), oscar_tui::Completer::default());
+        let mut said = Message::text(Role::Assistant, "");
+        said.tool_calls = vec![
+            ToolCall {
+                id: "1".into(),
+                name: "memory".into(),
+                arguments: json!({"action": "add", "scope": "user", "text": "Deploys with rsync."}),
+            },
+            ToolCall {
+                id: "2".into(),
+                name: "web_search".into(),
+                arguments: json!({"query": "rsync flags"}),
+            },
+        ];
+        replay(&mut app, &[said]);
+        let cards: Vec<(String, bool)> = app
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool {
+                    summary, learning, ..
+                } => Some((summary.clone(), *learning)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cards,
+            vec![
+                ("add user: Deploys with rsync.".to_string(), true),
+                ("rsync flags".to_string(), false),
+            ]
+        );
     }
 
     #[test]

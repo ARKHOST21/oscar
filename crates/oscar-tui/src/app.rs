@@ -601,6 +601,9 @@ pub enum Entry {
         started: std::time::Instant,
         /// The change and the output, once finished (see [`App::tool_output`]).
         body: Option<ToolBody>,
+        /// A change to what Oscar knows, his memory or his skills (see
+        /// [`App::learning_call`]).
+        learning: bool,
     },
     Notice(String),
     /// What Oscar learned (see [`App::learned`]).
@@ -998,6 +1001,16 @@ impl App {
     }
 
     pub fn tool_call(&mut self, name: &str, summary: &str) {
+        self.push_call(name, summary, false);
+    }
+
+    /// A call that changes what Oscar knows (a memory or skill change, not
+    /// a read): its card is in the learning colour, with its sign.
+    pub fn learning_call(&mut self, name: &str, summary: &str) {
+        self.push_call(name, summary, true);
+    }
+
+    fn push_call(&mut self, name: &str, summary: &str, learning: bool) {
         self.close_reply();
         self.push_entry(Entry::Tool {
             name: sanitize(name),
@@ -1006,6 +1019,7 @@ impl App {
             took: None,
             started: std::time::Instant::now(),
             body: None,
+            learning,
         });
     }
 
@@ -1128,6 +1142,7 @@ impl App {
                     took: None,
                     started: std::time::Instant::now(),
                     body: None,
+                    learning: false,
                 });
             }
         }

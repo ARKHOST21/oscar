@@ -22,12 +22,17 @@
 //! - reading that kind of secret store, for one plain command that names
 //!   that one place and only reads (`cat ~/.codex/auth.json`: "reading
 //!   another agent's keys");
+//! - the server, for `ssh [options] destination command` whose dangers are
+//!   all on the other side (the same `ssh` with a harmless command is not
+//!   dangerous): "dangerous commands over ssh to root@203.0.113.7", the
+//!   login, port, jump host and configuration file part of it. Work on a
+//!   server is many different commands, each asked about otherwise;
 //! - the tool, for a tool of an untrusted MCP server;
 //! - for anything else, that exact command in that folder, or that exact
-//!   call: whatever reaches another machine or system (`ssh`, `kubectl`,
+//!   call: whatever else reaches another machine or system (`kubectl`,
 //!   `psql`, `git push`), a line of several commands, a pipe, a word the
-//!   shell works out, a path outside the folder, a program named by its
-//!   path.
+//!   shell works out here, a path outside the folder, a program named by
+//!   its path.
 
 use crate::{EVERY_TIME, MUST_APPROVE, PathGuard, Policy, Prompt, Tier};
 use std::collections::BTreeMap;
@@ -262,11 +267,154 @@ fn command(command: &str, why: &str, folder: &str) -> (String, String) {
             _ => {}
         }
     }
+    if let Some(target) = ssh_target(command, folder) {
+        return (
+            format!("{folder}\u{0}ssh\u{0}{target}"),
+            format!("dangerous commands over ssh to {target}"),
+        );
+    }
     (
         format!("{folder}\u{0}{why}\u{0}{command}"),
         format!("this exact command in {folder}"),
     )
 }
+
+/// The options of `ssh` that take a value (ssh(1)).
+const SSH_VALUES: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+
+/// The options of `ssh` that pick the machine or the login: part of the
+/// server a grant is for.
+const SSH_TARGET: &str = "FJlp";
+
+/// The settings of `ssh -o` that run a command on this machine.
+const SSH_LOCAL_COMMANDS: [&str; 4] = [
+    "proxycommand",
+    "localcommand",
+    "permitlocalcommand",
+    "knownhostscommand",
+];
+
+/// What `ssh` may do with its own output here and nothing more: merge
+/// it, or drop it.
+const SSH_OUTPUT: [&str; 5] = [
+    "2>&1",
+    "2>/dev/null",
+    ">/dev/null",
+    "1>/dev/null",
+    "&>/dev/null",
+];
+
+/// Where `ssh [options] destination command` goes, when every danger of
+/// it is the command's, on the other side (`root@203.0.113.7`, `admin@db
+/// -p 2222`): the same `ssh` with `true` for its command is not
+/// dangerous, and nothing here works out a word of the command, so it
+/// reaches the server as it is written. `None` for anything else: another
+/// program, a line of several commands, a word the shell works out here,
+/// an option that runs a command here, a danger of its own.
+fn ssh_target(command: &str, folder: &str) -> Option<String> {
+    let mut command = command.trim_end();
+    while let Some(rest) = SSH_OUTPUT.iter().find_map(|output| {
+        command
+            .strip_suffix(output)
+            .filter(|rest| rest.ends_with([' ', '\t']))
+    }) {
+        command = rest.trim_end();
+    }
+    let words = local_words(command)?;
+    let (program, rest) = words.split_first()?;
+    if program.1 != "ssh" {
+        return None;
+    }
+    let mut target = Vec::new();
+    let mut at = 0;
+    while let Some((_, word)) = rest.get(at) {
+        if word == "--" {
+            at += 1;
+            break;
+        }
+        let Some(flags) = word.strip_prefix('-').filter(|f| !f.is_empty()) else {
+            break;
+        };
+        for (i, flag) in flags.char_indices() {
+            if !SSH_VALUES.contains(flag) {
+                continue;
+            }
+            let value = match &flags[i + flag.len_utf8()..] {
+                "" => {
+                    at += 1;
+                    rest.get(at)?.1.clone()
+                }
+                glued => glued.to_string(),
+            };
+            let setting = value.split(['=', ' ']).next().unwrap_or("");
+            // A command run here, or a log written here.
+            if flag == 'E'
+                || flag == 'o'
+                    && SSH_LOCAL_COMMANDS.contains(&setting.to_ascii_lowercase().as_str())
+            {
+                return None;
+            }
+            if SSH_TARGET.contains(flag) {
+                target.push(format!("-{flag} {value}"));
+            }
+            break;
+        }
+        at += 1;
+    }
+    let (_, destination) = rest.get(at)?;
+    // `ssh` reads options after the destination too (`ssh host -o
+    // ProxyCommand=… cmd`): those are not the command for the other side,
+    // unless `--` ends them.
+    let after = at + 1 + usize::from(rest.get(at + 1).is_some_and(|(_, word)| word == "--"));
+    let (remote, first) = rest.get(after)?;
+    if destination.starts_with('-') || destination.is_empty() || first.starts_with('-') {
+        return None;
+    }
+    let guard = PathGuard::process_default().with_workspace(folder);
+    let harmless = format!("{}true", &command[..*remote]);
+    if Policy::default().with_guard(guard).evaluate(&harmless).tier >= Tier::Confirm {
+        return None;
+    }
+    Some(
+        std::iter::once(destination.clone())
+            .chain(target)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// The words of `command` with where each starts, as this shell reads
+/// them, when it works nothing out here: text in single quotes is as it
+/// is (the command for the other side), double quotes hold nothing the
+/// shell expands, and outside quotes there is no operator, expansion,
+/// pattern, comment or line break. `None` otherwise.
+fn local_words(command: &str) -> Option<Vec<(usize, String)>> {
+    if command.len() > MAX_SSH_BYTES {
+        return None;
+    }
+    let mut words: Vec<(usize, String)> = Vec::new();
+    let mut word: Option<(usize, String)> = None;
+    let mut quote = None;
+    for (i, c) in command.char_indices() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some('"') if matches!(c, '$' | '`' | '\\' | '!') => return None,
+            Some(_) => word.get_or_insert((i, String::new())).1.push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                word.get_or_insert((i, String::new()));
+            }
+            None if c == ' ' || c == '\t' => words.extend(word.take()),
+            None if "$`|;&<>(){}\\\n*?[#!".contains(c) => return None,
+            None => word.get_or_insert((i, String::new())).1.push(c),
+        }
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
+}
+
+/// The longest `ssh` command whose grant can be for its server.
+const MAX_SSH_BYTES: usize = 64 * 1024;
 
 /// The dangers that are work on files of this machine, as the policy names
 /// them: what one of these touches is where its paths lead, so a grant can

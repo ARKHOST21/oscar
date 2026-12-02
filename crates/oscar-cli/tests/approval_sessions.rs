@@ -436,10 +436,16 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
     hs.create_room(ROOM, &[OSCAR, YURI], false);
     let dir = fresh_dir("approval-remote");
     let gw = gateway(&hs, &dir, &[]);
-    for (n, (ask, command)) in [
-        ("clean the server", "sudo rm -rf /srv/data"),
-        ("clean the fleet", "rm -rf /var/lib/app"),
-        ("clean the container", "rm -rf /data"),
+    let exact = format!("this exact command in {}", dir.join("ws").display());
+    for (n, (ask, command, covers)) in [
+        // Work on a server is many commands: the grant is for the server.
+        (
+            "clean the server",
+            "sudo rm -rf /srv/data",
+            "dangerous commands over ssh to root@server.invalid",
+        ),
+        ("clean the fleet", "rm -rf /var/lib/app", exact.as_str()),
+        ("clean the container", "rm -rf /data", exact.as_str()),
     ]
     .into_iter()
     .enumerate()
@@ -451,10 +457,7 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
         assert!(prompt.contains("⚠️ dangerous:"), "{prompt}");
         assert!(!prompt.contains("every time"), "{prompt}");
         assert!(
-            prompt.contains(&format!(
-                "🔁 allow for this session (60 min): this exact command in {}\n",
-                dir.join("ws").display()
-            )),
+            prompt.contains(&format!("🔁 allow for this session (60 min): {covers}\n")),
             "{prompt}"
         );
         assert!(!prompt.contains("📌"), "{prompt}");

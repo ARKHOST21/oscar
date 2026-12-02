@@ -7,6 +7,41 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.38] - 2026-12-02
+
+### Changed
+- A memory or skill card in the full-screen chat says what changes:
+  `🧠 memory  add user: Deploys the site with rsync…`, `📚 skill_manage
+  create deploy-site`, where it repeated the tool's name. A resumed
+  conversation shows the same cards.
+- An auto-approval note (`[approve:auto] …`) shows at most 80 characters
+  of the call, like a card, in the full-screen chat and on the dashboard's
+  chat page, where it showed all of it over several lines; a skill's
+  whole text or a long script stays in the audit log and on its card.
+
+### Fixed
+- "Allow for this session" on a dangerous command over ssh covered only
+  that exact command, so work on a server asked about every new command
+  (a Craft CMS setup on one server: 11 prompts in 17 minutes). It now
+  covers dangerous commands over ssh to that server for the session's
+  time (`dangerous_session_minutes`, an hour by default): "dangerous
+  commands over ssh to root@203.0.113.7", the login, port, jump host and
+  configuration file part of the server. Only where every danger is the
+  command's, on the other side: the same `ssh` with a harmless command is
+  not dangerous (no `ProxyCommand`, no log file written here, no options
+  after the server), and nothing here works out a word of it (no `$` or
+  backticks outside single quotes, no second command, pipe or redirect but
+  its own output merged or dropped, `2>&1`, `>/dev/null`). Anything else
+  stays the exact command; what is refused stays refused.
+- A variable set from a substitution of several words (`PW=$(grep KEY
+  creds | cut -d= -f2)`, `ADMINPW=$(openssl rand -hex 16)`) was read as
+  a command named by the substitution's second word: "unrecognised
+  program 'KEY'", 'rand'. It is one assignment now; the command after it
+  is judged as before, never more mildly than reading the words one by
+  one (a verdict over 18,766 test commands did not change).
+- Reading memory (`memory` with `list`) was shown as a change, in the
+  learning colour with 🧠; only changes are now.
+
 ## [0.1.37] - 2026-12-01
 
 ### Changed
@@ -2296,7 +2331,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.37...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.38...main
+[0.1.38]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.37...v0.1.38
 [0.1.37]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.36...v0.1.37
 [0.1.36]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.35...v0.1.36
 [0.1.35]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.34...v0.1.35

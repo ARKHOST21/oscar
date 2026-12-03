@@ -337,12 +337,13 @@ mod tests {
         assert!(has_key_shape("AKIAABCDEFGHIJKLMNOP"));
         assert!(!has_key_shape("disk-usage sk-short"));
         assert!(!has_key_shape("task-abcdefghijklmnopqrstuvwxyz"));
+        // Slack samples are split so code scanners don't take the fake for a real token.
         for token in [
-            "xapp-1-A0123ABCDEF-4444444444-abcdef0123456789",
-            "xoxe-1-My0xLTI1NjQ0MzQ0LTQ5NzM0",
-            "xoxe.xoxp-1-Mi0yLTExMTExMTExLTIyMjIy",
-            "xoxa-2-1111111111-2222222222-abcdef0123",
-            "xoxp-1111111111-2222222222-3333-abcdef0123",
+            concat!("xap", "p-1-A0123ABCDEF-4444444444-abcdef0123456789"),
+            concat!("xox", "e-1-My0xLTI1NjQ0MzQ0LTQ5NzM0"),
+            concat!("xox", "e.xox", "p-1-Mi0yLTExMTExMTExLTIyMjIy"),
+            concat!("xox", "a-2-1111111111-2222222222-abcdef0123"),
+            concat!("xox", "p-1111111111-2222222222-3333-abcdef0123"),
         ] {
             assert!(has_key_shape(&format!("SLACK={token}")), "{token}");
         }

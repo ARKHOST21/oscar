@@ -559,13 +559,14 @@ mod tests {
 
     #[test]
     fn redacts_every_slack_token_shape() {
+        // The samples are split so code scanners don't take the fake for a real token.
         for token in [
-            "xoxb-1111111111-2222222222-AbCdEfGhIjKl",
-            "xoxp-1111111111-2222222222-3333-abcdef0123",
-            "xoxa-2-1111111111-2222222222-abcdef0123",
-            "xoxe-1-My0xLTI1NjQ0MzQ0LTQ5NzM0",
-            "xoxe.xoxp-1-Mi0yLTExMTExMTExLTIyMjIy",
-            "xapp-1-A0123ABCDEF-4444444444-abcdef0123456789",
+            concat!("xox", "b-1111111111-2222222222-AbCdEfGhIjKl"),
+            concat!("xox", "p-1111111111-2222222222-3333-abcdef0123"),
+            concat!("xox", "a-2-1111111111-2222222222-abcdef0123"),
+            concat!("xox", "e-1-My0xLTI1NjQ0MzQ0LTQ5NzM0"),
+            concat!("xox", "e.xox", "p-1-Mi0yLTExMTExMTExLTIyMjIy"),
+            concat!("xap", "p-1-A0123ABCDEF-4444444444-abcdef0123456789"),
         ] {
             let clean = redact(&format!("token: {token} end"));
             assert!(
@@ -665,7 +666,7 @@ mod tests {
             "sk-sk-sk-abcdefghijklmnop",
             "ghp_0123456789abcdefghij and more",
             "github_pat_0123456789abcdefghijklmn",
-            "xoxb-0123456789-abcdefghij",
+            concat!("xox", "b-0123456789-abcdefghij"),
             "AKIA0123456789ABCDEF",
             "AKIA0123456789ABCDE",
             "Authorization: Bearer abcdefghijklmnop",
@@ -676,7 +677,7 @@ mod tests {
             "ésk-abcdefghijklmnopqrstuvwxyz012345",
             "\u{1b}[32msk-abcdefghijklmnopqrstuvwxyz012345\u{1b}[0m",
             "glpat-abcdefghijklmnop.qr=",
-            "xapp-1-A0-b",
+            concat!("xap", "p-1-A0-b"),
         ];
         for text in texts {
             assert_eq!(holds_secret(text), redact(text) != text, "{text:?}");

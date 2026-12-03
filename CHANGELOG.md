@@ -7,6 +7,22 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.40] - 2026-12-03
+
+### Fixed
+- The full-screen chat's approval box blanks the rows it covers across the
+  whole width, and so do its other pop-ups (questions, the secret prompt,
+  the pickers, the transcript browser): cut-off words of the chat behind
+  them ("yo" of `you ›`) no longer show beside the box.
+- A dangerous command's prompt says its dangers alone: a line that changes
+  into a folder, deletes one and makes another reads "dangerous: recursive
+  delete — a human must approve", where it listed "unrecognised program
+  'cd'; recursive delete; mkdir can modify state; tar can modify state; …".
+  `ssh`, `sudo`, `sh -c` and the like say the dangers of what they run the
+  same way ("ssh runs a dangerous command on the other side: recursive
+  delete"). What "allow for this session" covers and what the audit log
+  records are unchanged.
+
 ## [0.1.39] - 2026-12-02
 
 ### Changed
@@ -2352,7 +2368,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.39...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.40...main
+[0.1.40]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.39...v0.1.40
 [0.1.39]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.38...v0.1.39
 [0.1.38]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.37...v0.1.38
 [0.1.37]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.36...v0.1.37

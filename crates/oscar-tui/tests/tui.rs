@@ -1410,3 +1410,61 @@ fn memory_and_skill_changes_stand_out_from_other_calls() {
         }
     }
 }
+
+/// The rows of the box titled `title` have nothing but blank space beside
+/// the box: the chat lines it covers are blanked edge to edge, so no cut-off
+/// words peek out at its sides.
+fn assert_nothing_beside(shown: &str, title: &str) {
+    let rows: Vec<&str> = shown.lines().collect();
+    let top = rows
+        .iter()
+        .position(|r| r.contains(title))
+        .unwrap_or_else(|| panic!("no box titled {title:?}:\n{shown}"));
+    let bottom = (top + 1..rows.len())
+        .find(|&i| rows[i].contains('└'))
+        .unwrap_or_else(|| panic!("the box has no bottom:\n{shown}"));
+    for row in &rows[top..=bottom] {
+        let left = row.find(['┌', '│', '└']).unwrap();
+        let right = row.rfind(['┐', '│', '┘']).unwrap();
+        let (before, after) = (&row[..left], &row[right + '│'.len_utf8()..]);
+        assert!(
+            before.trim().is_empty() && after.trim().is_empty(),
+            "words beside the box: {before:?} … {after:?}\n{shown}"
+        );
+    }
+}
+
+#[test]
+fn a_pop_up_leaves_no_cut_off_words_of_the_chat_beside_it() {
+    let mut a = app();
+    for i in 0..30 {
+        a.entries.push(Entry::User(format!(
+            "line {i:02} of an earlier message {}",
+            "words ".repeat(20)
+        )));
+    }
+    a.ask(ApprovalView {
+        tool: "bash".into(),
+        reason: "dangerous: ssh runs a dangerous command on the other side: recursive delete"
+            .into(),
+        detail: "ssh web1 'rm -rf /var/www/old-site'".into(),
+        session_scope: Some("dangerous commands over ssh to web1".into()),
+        always: None,
+    });
+    assert_nothing_beside(&screen(&a, 100, 30), "? allow bash");
+    assert_nothing_beside(&screen(&a, 82, 37), "? allow bash");
+
+    let mut a = app();
+    for i in 0..30 {
+        a.entries.push(Entry::Assistant(format!(
+            "reply {i:02}: {}",
+            "more words ".repeat(12)
+        )));
+    }
+    a.ask_questions(vec![oscar_tui::ClarifyQuestion {
+        question: "Which server should I clean up?".into(),
+        choices: vec!["web1".into(), "web2".into()],
+        multi_select: false,
+    }]);
+    assert_nothing_beside(&screen(&a, 100, 30), "? question");
+}

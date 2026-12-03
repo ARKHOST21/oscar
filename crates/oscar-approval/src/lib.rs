@@ -50,6 +50,9 @@ pub struct Verdict {
     /// [`kind_of`]). A command not read to the end has [`UNREADABLE`],
     /// which is never granted.
     pub kinds: Vec<String>,
+    /// For a dangerous command: what a person is told, when it is shorter
+    /// than `reason` (see [`Verdict::told`]).
+    told: Option<String>,
 }
 
 impl Verdict {
@@ -64,7 +67,17 @@ impl Verdict {
             reason,
             session: false,
             kinds,
+            told: None,
         }
+    }
+
+    /// What a person is told a command does that makes it dangerous: its
+    /// dangers alone, without what else in it needs approval (`mkdir can
+    /// modify state`, a `cd`), which would bury them. Only the words
+    /// differ from [`Verdict::reason`]: what a grant covers is the
+    /// verdict's [`kinds`](Verdict::kinds), and the audit keeps the reason.
+    pub fn told(&self) -> &str {
+        self.told.as_deref().unwrap_or(&self.reason)
     }
 
     /// The kinds of `inner`, the dangerous verdict this one says again
@@ -73,6 +86,13 @@ impl Verdict {
     fn carrying(mut self, inner: &Verdict) -> Self {
         if self.tier == Tier::Confirm && inner.tier == Tier::Confirm && !inner.kinds.is_empty() {
             self.kinds = inner.kinds.clone();
+        }
+        // `ssh host: <the inner reason>` tells `ssh host: <what it tells>`.
+        if self.tier == Tier::Confirm
+            && let Some(told) = &inner.told
+            && let Some(around) = self.reason.strip_suffix(inner.reason.as_str())
+        {
+            self.told = Some(format!("{around}{told}"));
         }
         self
     }
@@ -1246,8 +1266,20 @@ impl Policy {
                     .map(str::to_string),
             );
         }
+        let told = (verdict.tier == Tier::Confirm && verdict.told.is_some()).then(|| {
+            let mut told = vec![read.clone()];
+            told.extend(
+                verdict
+                    .told()
+                    .split("; ")
+                    .filter(|r| !r.contains(&read))
+                    .map(str::to_string),
+            );
+            told.join("; ")
+        });
         Verdict {
             reason: reasons.join("; "),
+            told,
             ..Verdict::new(Tier::Confirm, read).with_kinds_of(&verdict)
         }
     }
@@ -1332,6 +1364,10 @@ impl Policy {
         let mut reasons: Vec<String> = Vec::new();
         // The kind of each danger among them (see `kind_of`).
         let mut kinds: Vec<String> = Vec::new();
+        // Which of the reasons are dangers, and what each of them tells
+        // where that is shorter than the reason (see `Verdict::told`).
+        let mut dangers: Vec<usize> = Vec::new();
+        let mut tells: std::collections::HashMap<usize, String> = Default::default();
         // Whether every danger found is one a human may allow for a
         // session (see `SESSION_DANGERS`).
         let mut session = true;
@@ -1343,6 +1379,7 @@ impl Policy {
             worst = Tier::Confirm;
             reasons.push(TOO_DEEP.to_string());
             kinds.push(kind_of(&reasons[reasons.len() - 1]));
+            dangers.push(reasons.len() - 1);
         }
 
         // The marker that makes the oscar binary refuse security changes
@@ -1356,6 +1393,7 @@ impl Policy {
                 oscar_self::TOOL_SHELL_VAR
             ));
             kinds.push(kind_of(&reasons[reasons.len() - 1]));
+            dangers.push(reasons.len() - 1);
         }
 
         // What runs inside `$( )`, backticks and `<( )` is judged too: a
@@ -1380,6 +1418,7 @@ impl Policy {
                 worst = worst.max(Tier::Confirm);
                 reasons.push(format!("inside a substitution: {TOO_DEEP}"));
                 kinds.push(kind_of(&reasons[reasons.len() - 1]));
+                dangers.push(reasons.len() - 1);
                 break;
             }
             let inner = self.judge(body, None, captured);
@@ -1388,6 +1427,13 @@ impl Policy {
                 worst = worst.max(inner.tier);
                 reasons.push(format!("inside a substitution: {}", inner.reason));
                 kinds.extend(inner.kinds.iter().cloned());
+                dangers.push(reasons.len() - 1);
+                if inner.told.is_some() {
+                    tells.insert(
+                        reasons.len() - 1,
+                        format!("inside a substitution: {}", inner.told()),
+                    );
+                }
             }
         }
         if worst == Tier::Deny {
@@ -1493,6 +1539,7 @@ impl Policy {
                 worst = worst.max(Tier::Confirm);
                 reasons.push(format!("{base} is given code that {why}"));
                 kinds.push(kind_of(&reasons[reasons.len() - 1]));
+                dangers.push(reasons.len() - 1);
             }
             // SQL for a database client (`psql <<EOF`).
             if known.is_some_and(|known| known.client)
@@ -1501,6 +1548,7 @@ impl Policy {
                 worst = worst.max(Tier::Confirm);
                 reasons.push(why.to_string());
                 kinds.push(kind_of(&reasons[reasons.len() - 1]));
+                dangers.push(reasons.len() - 1);
             }
             // With no quoted word after `<<` this shell expands the lines
             // before the other side reads them: a line that starts with
@@ -1524,6 +1572,7 @@ impl Policy {
                         shown(&word)
                     ));
                     kinds.push(kind_of(&reasons[reasons.len() - 1]));
+                    dangers.push(reasons.len() - 1);
                 }
             }
         }
@@ -2020,6 +2069,12 @@ impl Policy {
             if verdict.tier == Tier::Confirm {
                 kinds.extend(verdict.kinds.iter().cloned());
             }
+            if verdict.tier >= Tier::Confirm {
+                dangers.push(reasons.len());
+                if let Some(told) = &verdict.told {
+                    tells.insert(reasons.len(), told.clone());
+                }
+            }
             if verdict.tier != Tier::Allow {
                 reasons.push(verdict.reason);
             }
@@ -2043,8 +2098,16 @@ impl Policy {
         // A grant for a session is for the exact text. Text that leaves
         // what is deleted or rewritten to a variable or a substitution is
         // another command the next time it runs.
+        let told = (worst == Tier::Confirm && !dangers.is_empty()).then(|| {
+            let told: Vec<&str> = dangers
+                .iter()
+                .map(|i| tells.get(i).unwrap_or(&reasons[*i]).as_str())
+                .collect();
+            told.join("; ")
+        });
         let mut verdict =
             Verdict::new(worst, reason).for_a_session(session && !decided_elsewhere(command));
+        verdict.told = told.filter(|told| *told != verdict.reason);
         // Each danger's kind, once: a grant must cover all of them.
         if verdict.tier == Tier::Confirm && !kinds.is_empty() {
             verdict.kinds.clear();
@@ -12461,7 +12524,7 @@ pub fn gate_with(
                 tool: tool.to_string(),
                 // What "allow for this session" covers is said with that
                 // choice (see `session`).
-                phrase: format!("dangerous: {}{MUST_APPROVE}", verdict.reason),
+                phrase: format!("dangerous: {}{MUST_APPROVE}", verdict.told()),
                 detail,
                 depth: 0,
                 dangerous: true,

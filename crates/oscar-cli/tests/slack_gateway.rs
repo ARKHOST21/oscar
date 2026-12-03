@@ -11,8 +11,9 @@ use fake_slack::{BOT_USER, FakeSlack, Posted};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const BOT: &str = "xoxb-1111-2222-fakebottokenfakebot";
-const APP: &str = "xapp-1-A111-3333-fakeapptokenfakeapp";
+// Fake tokens, split so code scanners don't take the fake for a real token.
+const BOT: &str = concat!("xox", "b-1111-2222-fakebottokenfakebot");
+const APP: &str = concat!("xap", "p-1-A111-3333-fakeapptokenfakeapp");
 /// On the allowed list.
 const YURI: &str = "U5";
 /// Not on it.

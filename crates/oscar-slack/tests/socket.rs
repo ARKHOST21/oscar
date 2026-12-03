@@ -11,8 +11,9 @@ use oscar_slack::{SlackApi, SlackPlatform, SlackSettings, SlackTransport};
 use std::sync::Arc;
 use std::time::Duration;
 
-const BOT: &str = "xoxb-1111-2222-faketokenfaketoken";
-const APP: &str = "xapp-1-A111-3333-fakeappfakeapp";
+// Fake tokens, split so code scanners don't take the fake for a real token.
+const BOT: &str = concat!("xox", "b-1111-2222-faketokenfaketoken");
+const APP: &str = concat!("xap", "p-1-A111-3333-fakeappfakeapp");
 
 fn api(fake: &FakeSlack) -> Arc<SlackApi> {
     Arc::new(SlackApi::new(&fake.api, BOT).with_app_token(APP))
@@ -429,7 +430,7 @@ async fn an_html_attachment_is_a_file_not_the_sign_in_page() {
     );
     // A file that is not HTML, answered with a page: Slack's sign-in.
     let refused = SlackTransport::new(Arc::new(
-        SlackApi::new(&fake.api, "xoxb-9999-9999-otherbotother").with_app_token(APP),
+        SlackApi::new(&fake.api, concat!("xox", "b-9999-9999-otherbotother")).with_app_token(APP),
     ));
     let other = Media {
         mime: Some("text/plain".into()),

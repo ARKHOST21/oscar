@@ -218,6 +218,7 @@ fn render_browser(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width,
         height,
     };
+    clear_rows(frame, theme, area, rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(Block::default().style(theme.surface()), rect);
     let block = Block::default()
@@ -1604,6 +1605,7 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width,
         height,
     };
+    clear_rows(frame, theme, area, rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(Block::default().style(theme.surface()), rect);
     let block = Block::default()
@@ -1614,6 +1616,19 @@ fn render_approval(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             theme.ask(),
         ));
     frame.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// A pop-up's rows, edge to edge: what the chat shows on them is blanked
+/// across the whole width before the box is drawn, so no cut-off words of
+/// the lines behind it peek out at its sides.
+fn clear_rows(frame: &mut Frame, theme: &Theme, area: Rect, rect: Rect) {
+    let band = Rect {
+        x: area.x,
+        width: area.width,
+        ..rect
+    };
+    frame.render_widget(Clear, band);
+    frame.render_widget(Block::default().style(theme.base()), band);
 }
 
 /// The secret prompt: masked fields are bullets, never their text.
@@ -1690,6 +1705,7 @@ fn render_secret(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width,
         height,
     };
+    clear_rows(frame, theme, area, rect);
     frame.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1791,6 +1807,7 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width,
         height,
     };
+    clear_rows(frame, theme, area, rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(Block::default().style(theme.surface()), rect);
     let block = Block::default()
@@ -1896,6 +1913,7 @@ fn render_clarify(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width,
         height,
     };
+    clear_rows(frame, theme, area, rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(Block::default().style(theme.surface()), rect);
     let title = if view.questions.len() > 1 {

@@ -301,7 +301,7 @@ fn command(command: &str, why: &str, folder: &str) -> Kind {
 /// not read to the end.
 fn danger_kinds(command: &str, why: &str, folder: &str) -> Option<Vec<String>> {
     let policy = Policy::default().with_guard(PathGuard::process_default().with_workspace(folder));
-    let shown = |verdict: &crate::Verdict| format!("dangerous: {}{MUST_APPROVE}", verdict.reason);
+    let shown = |verdict: &crate::Verdict| format!("dangerous: {}{MUST_APPROVE}", verdict.told());
     let mut verdict = policy.evaluate(command);
     // A command run in another folder (`workdir`) is shown as `cd DIR &&
     // COMMAND` and judged as the command in that folder.

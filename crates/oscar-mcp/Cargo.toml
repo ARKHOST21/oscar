@@ -22,3 +22,5 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 oscar-testkit = { workspace = true }
+rustix = { version = "1", default-features = false, features = ["std", "stdio"] }
+tracing-subscriber = { workspace = true }

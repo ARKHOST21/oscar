@@ -7,6 +7,20 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.42] - 2026-12-03
+
+### Fixed
+- An MCP server's own log lines no longer land on the full-screen chat.
+  Oscar started a local (stdio) server with its stderr on the terminal, so
+  whatever the server logged (a JSON line per tool call, for one) was
+  drawn over the screen and stayed there, on the input box, until something
+  else was drawn over those cells. A server's stderr now goes to Oscar's
+  log, one line at a time under the server's name: `~/.oscar/logs/tui.log`
+  while the chat screen runs, the gateway's log for the gateway, stderr for
+  a plain command, as before. A server that fails to start says why in the
+  error (`… (its stderr ended: error: BILLING_API_SECRET is not set)`), where
+  that went to the terminal.
+
 ## [0.1.41] - 2026-12-03
 
 ### Fixed
@@ -2385,7 +2399,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.41...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.42...main
+[0.1.42]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.41...v0.1.42
 [0.1.41]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.40...v0.1.41
 [0.1.40]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.39...v0.1.40
 [0.1.39]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.38...v0.1.39

@@ -97,6 +97,34 @@ async fn unknown_server_is_named_in_the_error() {
     assert!(text.contains("not configured"), "{text}");
 }
 
+/// A server that fails to start says why: the end of what it wrote to its
+/// stderr is in the error (it no longer goes to the terminal).
+#[tokio::test]
+async fn a_server_that_fails_to_start_says_why_in_the_error() {
+    use oscar_mcp::ServerConfig;
+
+    let dir = oscar_testkit::TempDir::new("mcp-start-fails");
+    let program = dir.join("fake-server");
+    oscar_testkit::write_executable(
+        &program,
+        "#!/bin/sh\necho 'starting' >&2\necho 'error: BILLING_API_SECRET is not set' >&2\nexit 1\n",
+    );
+    let config = ServerConfig {
+        command: program.display().to_string(),
+        ..Default::default()
+    };
+    let err = McpClient::spawn("billing", &config)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("mcp server 'billing'"), "{err}");
+    assert!(
+        err.contains("(its stderr ended: starting / error: BILLING_API_SECRET is not set)"),
+        "{err}"
+    );
+}
+
 /// A local server's `${NAME}` references in env and args are filled in when
 /// Oscar starts it; an untrusted one reads only `MCP_<SERVER>_*`.
 #[tokio::test]

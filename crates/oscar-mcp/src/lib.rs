@@ -34,6 +34,7 @@ pub mod fsutil;
 pub mod http;
 pub mod oauth;
 pub mod register;
+mod stderr;
 
 pub use config::{
     AuthKind, IdentityHeader, Lookup, McpConfig, OAuthSettings, SamplingSettings, ServerConfig,
@@ -97,6 +98,28 @@ impl McpError {
             McpError::LoginRequired { reason, .. } => Some(reason),
             McpError::Unknown { .. } | McpError::Timeout { .. } | McpError::FileArgument(_) => None,
         }
+    }
+
+    /// This error with the end of what the server wrote to its stderr, for
+    /// a server that failed to start.
+    fn with_stderr(mut self, words: &str) -> Self {
+        let note = format!(" (its stderr ended: {words})");
+        match &mut self {
+            McpError::Transport { message, .. }
+            | McpError::Rpc { message, .. }
+            | McpError::Config { message, .. } => message.push_str(&note),
+            McpError::Timeout { server } => {
+                let server = std::mem::take(server);
+                return McpError::Transport {
+                    server,
+                    message: format!("timed out{note}"),
+                };
+            }
+            McpError::Unknown { .. }
+            | McpError::LoginRequired { .. }
+            | McpError::FileArgument(_) => {}
+        }
+        self
     }
 }
 
@@ -319,8 +342,10 @@ impl McpClient {
             .envs(&config.env)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            // Inherit stderr so a failed handshake explains itself.
-            .stderr(std::process::Stdio::inherit())
+            // Never the terminal: in the full-screen chat a server's log
+            // lines would draw over the screen. They go to Oscar's log, and
+            // a server that fails to start says why in the error.
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
 
         let mut child = command.spawn().map_err(|e| McpError::Transport {
@@ -337,6 +362,11 @@ impl McpClient {
             message: "no stdout".into(),
         })?;
 
+        let stderr = child
+            .stderr
+            .take()
+            .map(|stream| stderr::Stderr::follow(server, stream));
+
         let mut client = Self::stream(server, stdout, stdin);
         client.side = Side {
             server: server.to_string(),
@@ -346,7 +376,16 @@ impl McpClient {
         if let Link::Stream { _child, .. } = &mut client.link {
             *_child = Some(child);
         }
-        client.start().await?;
+        if let Err(mut e) = client.start().await {
+            // Stopped first, so its last lines are out before they are read.
+            drop(client);
+            if let Some(stderr) = stderr
+                && let Some(words) = stderr.last_words(Duration::from_millis(500)).await
+            {
+                e = e.with_stderr(&words);
+            }
+            return Err(e);
+        }
         Ok(client)
     }
 

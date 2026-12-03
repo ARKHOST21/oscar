@@ -631,3 +631,131 @@ fn a_payment_card_is_asked_for_every_time() {
     assert!(!allows.remember(&card));
     assert!(!allows.covers(&card));
 }
+
+/// What the gate asks for `command` run in `workdir`; it must be dangerous.
+fn bash_in(command: &str, workdir: &str) -> Prompt {
+    dangerous("bash", json!({"command": command, "workdir": workdir}))
+}
+
+#[test]
+fn ssh_run_from_another_folder_is_granted_as_its_server() {
+    let first = bash_in("ssh root@203.0.113.7 'rm -rf -- /srv/old'", "/srv/app");
+    assert_eq!(
+        first.detail,
+        "cd /srv/app && ssh root@203.0.113.7 'rm -rf -- /srv/old'"
+    );
+    assert_eq!(
+        covers(&first),
+        "dangerous commands over ssh to root@203.0.113.7"
+    );
+    let allows = SessionAllows::default();
+    assert!(allows.remember(&first));
+    for later in [
+        bash_in(
+            "ssh root@203.0.113.7 'chmod -R 755 -- /srv/www'",
+            "/srv/app",
+        ),
+        bash_in("ssh root@203.0.113.7 'reboot'", "/srv/other"),
+        bash("ssh root@203.0.113.7 'chown -R www-data /srv/www'"),
+    ] {
+        assert!(allows.covers(&later), "{}", later.detail);
+    }
+    assert!(!allows.covers(&bash_in(
+        "ssh root@198.51.100.9 'rm -rf /srv/old'",
+        "/srv/app"
+    )));
+    // A configuration file named from that folder may pick another server.
+    let relative = bash_in(
+        "ssh -F ./ssh_config root@203.0.113.7 'rm -rf /srv/old'",
+        "/srv/app",
+    );
+    assert!(
+        !covers(&relative).starts_with("dangerous commands over ssh"),
+        "{}",
+        covers(&relative)
+    );
+    assert!(!allows.covers(&relative));
+    let absolute = bash_in(
+        "ssh -F /etc/ssh/demo_config root@203.0.113.7 'rm -rf /srv/old'",
+        "/srv/app",
+    );
+    assert_eq!(
+        covers(&absolute),
+        "dangerous commands over ssh to root@203.0.113.7 -F /etc/ssh/demo_config"
+    );
+}
+
+#[test]
+fn a_double_quoted_command_for_the_other_side_is_granted_as_its_server() {
+    let allows = SessionAllows::default();
+    let first = bash("ssh root@203.0.113.7 \"rm -rf /srv/old && ls /srv/\"");
+    assert_eq!(
+        covers(&first),
+        "dangerous commands over ssh to root@203.0.113.7"
+    );
+    assert!(allows.remember(&first));
+    // A backslash there quotes, or stays: the other side gets the words.
+    for later in [
+        "ssh root@203.0.113.7 \"chmod -R 755 /srv/www && find /srv/www -maxdepth 2 -printf '%m %p\\n' | head -10\"",
+        "ssh root@203.0.113.7 \"rm -rf /srv/tmp && echo \\\"done\\\"\"",
+        "ssh root@203.0.113.7 \"rm -rf \\$HOME/cache\"",
+    ] {
+        assert!(allows.covers(&bash(later)), "{later}");
+    }
+    // What the shell here works out is not the command as written.
+    for here in [
+        "ssh root@203.0.113.7 \"rm -rf $DIR\"",
+        "ssh root@203.0.113.7 \"rm -rf `pwd`/old\"",
+        "ssh root@203.0.113.7 \"rm -rf $(cat list)\"",
+    ] {
+        if let Gate::Ask(prompt) = gated("bash", &json!({"command": here})) {
+            assert!(!allows.covers(&prompt), "{here}");
+            if prompt.dangerous {
+                assert!(
+                    !covers(&prompt).starts_with("dangerous commands over ssh"),
+                    "{here}: {}",
+                    covers(&prompt)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_of_ssh_commands_to_one_server_is_granted_as_that_server() {
+    let allows = SessionAllows::default();
+    let first = bash_in(
+        "ssh root@203.0.113.7 'rm -rf -- /srv/old' && ssh root@203.0.113.7 'test ! -e /srv/old'",
+        "/srv/app",
+    );
+    assert_eq!(
+        covers(&first),
+        "dangerous commands over ssh to root@203.0.113.7"
+    );
+    assert!(allows.remember(&first));
+    for later in [
+        "ssh root@203.0.113.7 'chmod -R 755 -- /srv/www' && ssh root@203.0.113.7 'find /srv/www -not -perm 0755 -print -quit | grep -q . && exit 1 || echo ok'",
+        "ssh root@203.0.113.7 'rm -rf /srv/tmp'; ssh root@203.0.113.7 'ls /srv' 2>&1",
+        "ssh root@203.0.113.7 'reboot' || ssh root@203.0.113.7 'systemctl reboot'",
+    ] {
+        assert!(allows.covers(&bash(later)), "{later}");
+    }
+    // Another server in the line, something run here, or a pipe between
+    // them: not that server's.
+    for other in [
+        "ssh root@203.0.113.7 'rm -rf /srv/old' && ssh root@198.51.100.9 'rm -rf /srv/old'",
+        "ssh root@203.0.113.7 'rm -rf /srv/old' && rm -rf /srv/local",
+        "ssh root@203.0.113.7 'cat /srv/list' | ssh root@203.0.113.7 'xargs rm -rf'",
+        "ssh root@203.0.113.7 'rm -rf /srv/old' && ssh root@203.0.113.7 \"rm -rf $HOME\"",
+    ] {
+        if let Gate::Ask(prompt) = gated("bash", &json!({"command": other}))
+            && prompt.dangerous
+        {
+            assert!(
+                !covers(&prompt).starts_with("dangerous commands over ssh"),
+                "{other}: {}",
+                covers(&prompt)
+            );
+        }
+    }
+}

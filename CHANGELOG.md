@@ -7,6 +7,23 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.41] - 2026-12-03
+
+### Fixed
+- "Allow for this session" on a dangerous command over `ssh` is for the
+  server in three more cases, where it was only the kind of danger and the
+  next dangerous command there asked again: a command run in another
+  folder (models that pass `workdir`, shown as `cd /srv/app && ssh host
+  '…'`), a command for the other side in double quotes with a backslash in
+  it (`ssh host "find /srv -printf '%m %p\n' | head"`), and a line of ssh
+  commands to that one server joined by `&&`, `||` or `;` (`ssh host 'rm
+  -rf /srv/old' && ssh host 'test ! -e /srv/old'`). A backslash in double
+  quotes only quotes; `$`, backticks and `$( )` there are worked out on
+  this machine and still keep the grant to the kind of danger, as do
+  another server or a command run here in the same line, a pipe between
+  them, and an ssh configuration file named from another folder (`-F
+  ./ssh_config`).
+
 ## [0.1.40] - 2026-12-03
 
 ### Fixed
@@ -2368,7 +2385,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.40...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.41...main
+[0.1.41]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.40...v0.1.41
 [0.1.40]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.39...v0.1.40
 [0.1.39]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.38...v0.1.39
 [0.1.38]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.37...v0.1.38

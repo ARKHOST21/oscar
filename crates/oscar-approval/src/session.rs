@@ -374,6 +374,92 @@ const SSH_OUTPUT: [&str; 5] = [
 /// program, a line of several commands, a word the shell works out here,
 /// an option that runs a command here, a danger of its own.
 fn ssh_target(command: &str, folder: &str) -> Option<String> {
+    // A command run in another folder (`workdir`) is shown as `cd DIR &&
+    // COMMAND`: `ssh` started there reaches the same server, unless a
+    // configuration file named from there (`-F ./ssh_config`) picks it.
+    let (line, elsewhere) = match command
+        .strip_prefix("cd ")
+        .and_then(|line| line.split_once(" && "))
+    {
+        Some((dir, rest))
+            if !dir.is_empty()
+                && dir
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c)) =>
+        {
+            (rest, true)
+        }
+        _ => (command, false),
+    };
+    // Several of them in a line (`ssh host 'rm -rf x' && ssh host 'test !
+    // -e x'`): the same server for each, `&&`, `||` and `;` between them
+    // deciding only whether the next one runs.
+    let mut target: Option<String> = None;
+    for part in parts_of(line)? {
+        let here = ssh_target_here(part, folder)?;
+        match &target {
+            Some(seen) if *seen != here => return None,
+            Some(_) => {}
+            None => target = Some(here),
+        }
+    }
+    let target = target?;
+    let relative_config = elsewhere
+        && target.split(" -F ").skip(1).any(|value| {
+            let path = value.split(' ').next().unwrap_or("");
+            !path.starts_with(['/', '~'])
+        });
+    (!relative_config).then_some(target)
+}
+
+/// The commands of `line` that `&&`, `||` and `;` join, outside quotes
+/// (a backslash in double quotes as the shell reads it). `None` when a
+/// quote does not end. What else is in a part is for [`local_words`].
+fn parts_of(line: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match quote {
+            Some(b'"') if c == b'\\' => i += 1,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == b'\'' || c == b'"' => quote = Some(c),
+            None if c == b';' => {
+                parts.push(&line[start..i]);
+                start = i + 1;
+            }
+            None if (c == b'&' || c == b'|') && bytes.get(i + 1) == Some(&c) => {
+                parts.push(&line[start..i]);
+                i += 1;
+                start = i + 1;
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    parts.push(&line[start..]);
+    let parts: Vec<&str> = parts.into_iter().map(str::trim).collect();
+    // `ssh host 'x';` ends in an empty part; one in the middle is no line.
+    let last = parts.len() - 1;
+    if parts
+        .iter()
+        .enumerate()
+        .any(|(i, part)| part.is_empty() && i != last)
+    {
+        return None;
+    }
+    Some(parts.into_iter().filter(|part| !part.is_empty()).collect())
+}
+
+/// [`ssh_target`] for a command that starts where the session works.
+fn ssh_target_here(command: &str, folder: &str) -> Option<String> {
     let mut command = command.trim_end();
     while let Some(rest) = SSH_OUTPUT.iter().find_map(|output| {
         command
@@ -448,8 +534,10 @@ fn ssh_target(command: &str, folder: &str) -> Option<String> {
 /// The words of `command` with where each starts, as this shell reads
 /// them, when it works nothing out here: text in single quotes is as it
 /// is (the command for the other side), double quotes hold nothing the
-/// shell expands, and outside quotes there is no operator, expansion,
-/// pattern, comment or line break. `None` otherwise.
+/// shell expands (a backslash there only quotes `$`, `` ` ``, `"`, `\`
+/// and a line break, and is kept in front of anything else: `'%m\n'`
+/// reaches the other side as written), and outside quotes there is no
+/// operator, expansion, pattern, comment or line break. `None` otherwise.
 fn local_words(command: &str) -> Option<Vec<(usize, String)>> {
     if command.len() > MAX_SSH_BYTES {
         return None;
@@ -457,10 +545,21 @@ fn local_words(command: &str) -> Option<Vec<(usize, String)>> {
     let mut words: Vec<(usize, String)> = Vec::new();
     let mut word: Option<(usize, String)> = None;
     let mut quote = None;
-    for (i, c) in command.char_indices() {
+    let mut chars = command.char_indices();
+    while let Some((i, c)) = chars.next() {
         match quote {
             Some(open) if c == open => quote = None,
-            Some('"') if matches!(c, '$' | '`' | '\\' | '!') => return None,
+            Some('"') if c == '\\' => {
+                let (_, next) = chars.next()?;
+                let text = &mut word.get_or_insert((i, String::new())).1;
+                if !matches!(next, '$' | '`' | '"' | '\\' | '\n') {
+                    text.push('\\');
+                }
+                if next != '\n' {
+                    text.push(next);
+                }
+            }
+            Some('"') if matches!(c, '$' | '`' | '!') => return None,
             Some(_) => word.get_or_insert((i, String::new())).1.push(c),
             None if c == '\'' || c == '"' => {
                 quote = Some(c);

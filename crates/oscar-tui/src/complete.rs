@@ -46,6 +46,11 @@ pub const COMMANDS: &[Command] = &[
         help: "recent sessions: pick one to continue",
     },
     Command {
+        name: "/inbox",
+        args: "[n|read all|remove n]",
+        help: "results of your scheduled jobs: open one to continue its conversation",
+    },
+    Command {
         name: "/branch",
         args: "[title]",
         help: "fork this session here and continue in the copy (/fork)",

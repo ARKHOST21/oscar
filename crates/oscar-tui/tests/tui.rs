@@ -236,6 +236,24 @@ fn ctrl_c_clears_a_draft_before_it_stops_the_turn() {
     assert_eq!(ctrl(&mut a, 'c'), Action::Cancel, "then the turn stops");
 }
 
+/// Unread job results show on the status line, with where to read them;
+/// none, nothing.
+#[test]
+fn unread_inbox_results_show_on_the_status_line() {
+    let mut a = app();
+    assert!(!screen(&a, 160, 30).contains("/inbox"));
+    a.status.inbox = 3;
+    let shown = screen(&a, 160, 30);
+    assert!(shown.contains("✉ 3 unread · /inbox"), "{shown}");
+    // `/inbox` is offered as a command.
+    let labels: Vec<String> = oscar_tui::Completer::default()
+        .suggest("/inb")
+        .into_iter()
+        .map(|s| s.label)
+        .collect();
+    assert!(labels.iter().any(|l| l.starts_with("/inbox")), "{labels:?}");
+}
+
 #[test]
 fn the_status_line_says_what_enter_does_while_busy() {
     use oscar_tui::BusyMode;

@@ -446,9 +446,9 @@ pub fn questions(blueprint: &Blueprint, prefix: char, note: Option<&str>) -> Str
     out.push_str(if prefix == '!' {
         "this chat"
     } else {
-        "stored only"
+        "your inbox"
     });
-    out.push_str("] e.g. telegram, here, none\n");
+    out.push_str("] e.g. telegram, inbox, here, none\n");
     let example: Vec<String> = blueprint
         .questions
         .iter()
@@ -571,7 +571,7 @@ pub fn command(
             let shown_deliver = match (&deliver, &place.here) {
                 (Some(d), _) => d.clone(),
                 (None, Some(t)) => format!("this chat ({}:{})", t.platform, t.room),
-                (None, None) => "stored only (`oscar cron runs` shows them)".into(),
+                (None, None) => "your inbox (`oscar inbox`, `/inbox`)".into(),
             };
             let Ok(guard) = store.lock() else {
                 return "The job store is unavailable.".into();
@@ -605,10 +605,7 @@ fn create(
 ) -> Result<String, String> {
     let lookup = Lookup::load(&cfg.home);
     let delivery = match job.deliver.as_deref().map(str::trim) {
-        None | Some("") => oscar_cron::tool::Delivery {
-            chats: place.here.clone().into_iter().collect(),
-            ..Default::default()
-        },
+        None | Some("") => oscar_cron::tool::Delivery::default_for(place.here.as_ref()),
         Some(raw) => {
             let targets = crate::targets::ChatTargets::new(&lookup, store.clone());
             oscar_cron::tool::parse_delivery(raw, place.here.as_ref(), &targets)?
@@ -633,6 +630,7 @@ fn create(
         deliver: chats.next(),
         deliver_more: chats.collect(),
         deliver_all: delivery.all,
+        deliver_inbox: delivery.inbox,
         origin: Some(place.origin.clone()),
         repeat: None,
         catch_up: None,

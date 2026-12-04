@@ -150,30 +150,47 @@ pub struct CronTool {
     host: Option<Arc<dyn ops::HostChecks>>,
 }
 
-/// Where results go, as asked: chats, and whether every home channel too.
-/// An empty list without `all` stores results only.
+/// Where results go, as asked: the inbox, chats, and whether every home
+/// channel too. Nothing at all stores results only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Delivery {
     pub chats: Vec<Target>,
     pub all: bool,
+    /// The owner's inbox (`oscar inbox`, `/inbox`, the dashboard).
+    pub inbox: bool,
 }
 
 impl Delivery {
-    /// The stored form (`telegram:5,discord:7`, `all`), `None` to store
-    /// only.
+    /// The stored form (`inbox,telegram:5,discord:7`, `all`), `None` to
+    /// store only.
     pub fn stored(&self) -> Option<String> {
-        let mut entries: Vec<String> = self.chats.iter().map(Target::to_string).collect();
+        let mut entries: Vec<String> = Vec::new();
+        if self.inbox {
+            entries.push("inbox".into());
+        }
+        entries.extend(self.chats.iter().map(Target::to_string));
         entries.dedup();
         if self.all {
             entries.push("all".into());
         }
         (!entries.is_empty()).then(|| entries.join(","))
     }
+
+    /// Where a job made at `here` delivers when nothing is said: that chat,
+    /// or from a terminal (no chat) the inbox.
+    pub fn default_for(here: Option<&Target>) -> Self {
+        Self {
+            chats: here.cloned().into_iter().collect(),
+            all: false,
+            inbox: here.is_none(),
+        }
+    }
 }
 
-/// Read a `deliver` value: `origin` (here), `none`, `all` (every home
-/// channel), a platform (its home channel) or `platform:chat_id`, several
-/// separated by commas. `here` is the chat the request comes from.
+/// Read a `deliver` value: `origin` (here), `inbox`, `none`, `all` (every
+/// home channel), a platform (its home channel) or `platform:chat_id`,
+/// several separated by commas. `here` is the chat the request comes from;
+/// from a terminal (no chat) `origin` and an empty value mean the inbox.
 pub fn parse_delivery(
     raw: &str,
     here: Option<&Target>,
@@ -186,12 +203,15 @@ pub fn parse_delivery(
         .filter(|s| !s.is_empty())
         .collect();
     if entries.is_empty() {
-        delivery.chats.extend(here.cloned());
-        return Ok(delivery);
+        return Ok(Delivery::default_for(here));
     }
     for entry in entries {
         match entry.to_ascii_lowercase().as_str() {
-            "origin" | "here" | "this chat" => delivery.chats.extend(here.cloned()),
+            "origin" | "here" | "this chat" => match here {
+                Some(chat) => delivery.chats.push(chat.clone()),
+                None => delivery.inbox = true,
+            },
+            "inbox" | "my inbox" => delivery.inbox = true,
             "none" | "local" | "nowhere" | "stored" | "store" => {}
             "all" | "everywhere" => delivery.all = true,
             _ => {
@@ -305,10 +325,7 @@ impl CronTool {
             "create" => {
                 let delivery = match deliver? {
                     Some(d) => d,
-                    None => Delivery {
-                        chats: self.here().cloned().into_iter().collect(),
-                        all: false,
-                    },
+                    None => Delivery::default_for(self.here()),
                 };
                 let mut chats = delivery.chats.into_iter();
                 let job = ops::create_checked(
@@ -320,6 +337,7 @@ impl CronTool {
                         deliver: chats.next(),
                         deliver_more: chats.collect(),
                         deliver_all: delivery.all,
+                        deliver_inbox: delivery.inbox,
                         origin: Some(self.origin.label()),
                         repeat,
                         catch_up,
@@ -416,7 +434,8 @@ impl Tool for CronTool {
             name: "cronjob".into(),
             description: format!(
                 "Scheduled jobs: a prompt Oscar runs on a schedule, unattended, with its tools; \
-                 the final answer is delivered to a chat. Always `list` before changing a job; \
+                 the final answer is delivered to a chat or the owner's inbox. Always `list` \
+                 before changing a job; \
                  never guess ids. Prefer updating a job to creating a near-duplicate. \
                  schedule: a cron expression (`0 9 * * 1-5`), days and a time (`every day at \
                  9am`, `weekdays at 8:30`, `every monday 9am`), an interval (`every 30m`, \
@@ -427,8 +446,10 @@ impl Tool for CronTool {
                  questions; tools that need approval are refused unless the approval mode is \
                  auto, and dangerous commands always are. If a run has nothing worth reporting \
                  it can answer exactly [SILENT] and nothing is sent; a run that failed answers \
-                 [CRON_FAILURE] first, then why. deliver: `origin` (this chat, the default \
-                 here), `none` (store only), `all` (every home channel), a platform (its home \
+                 [CRON_FAILURE] first, then why. deliver: `origin` (this chat; from a \
+                 terminal, the inbox: the default), `inbox` (the owner reads it with `oscar \
+                 inbox`, `/inbox` or the dashboard, and can continue a run's conversation), \
+                 `none` (store only), `all` (every home channel), a platform (its home \
                  channel) or `platform:chat_id`, several separated by commas. repeat: stop \
                  after that many runs. catch_up (default true): after Oscar was not running, \
                  still run a missed job once; false skips runs later than grace_minutes. \
@@ -454,7 +475,7 @@ impl Tool for CronTool {
                     "name": {"type": "string", "description": "A short name (default: the prompt's first words)"},
                     "prompt": {"type": "string", "description": "What to do each run, self-contained"},
                     "schedule": {"type": "string", "description": "When to run (see above)"},
-                    "deliver": {"type": "string", "description": "origin, none, all, a platform, or platform:chat_id; several separated by commas"},
+                    "deliver": {"type": "string", "description": "origin, inbox, none, all, a platform, or platform:chat_id; several separated by commas"},
                     "repeat": {"type": ["integer", "null"], "description": "Stop after this many runs; null removes the limit (update)"},
                     "catch_up": {"type": "boolean"},
                     "skills": {"type": ["array", "string", "null"], "items": {"type": "string"}, "description": "Skills loaded in full for each run"},

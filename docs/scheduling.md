@@ -3,7 +3,8 @@
 A scheduled job is a prompt Oscar runs on its own, on a schedule, as an agent
 turn with its tools — "every weekday at 8:30, summarise my calendar", "in 20
 minutes, remind me to call Anna", "every 2 hours, check that the backup ran".
-Its answer goes to one or more chats, or is only stored. A job can also run a
+Its answer goes to one or more chats, to your [inbox](#the-inbox), or is
+only stored. A job can also run a
 shell command instead of the model (a *script job*), or run a command first
 that decides whether the model is needed at all (a *check*).
 
@@ -12,7 +13,7 @@ process). `oscar matrix serve`, `oscar telegram serve`, `oscar discord
 serve` and `oscar slack serve` do not run them. Without a chat platform configured, `oscar gateway
 serve` (and its service, `oscar gateway install --start`) says so and runs
 the scheduled jobs only, so jobs made in a terminal run too; their results
-are stored (`oscar cron runs`) or go where `--deliver` says. `oscar cron run
+go to the inbox (`oscar inbox`) or where `--deliver` says. `oscar cron run
 <job> --here` runs a job once in the terminal.
 
 ## Making a job
@@ -20,8 +21,8 @@ are stored (`oscar cron runs`) or go where `--deliver` says. `oscar cron run
   which asks you first (it shows the prompt, the schedule, where results go,
   and any script or check command in full). The job reports back into that
   chat.
-- **In the terminal chats**, the same; results are stored unless you name a
-  chat.
+- **In the terminal chats**, the same; results go to your
+  [inbox](#the-inbox) unless you name a chat.
 - **From a shell**: `oscar cron add "<schedule>" "<prompt>"` (see below).
 - **From a blueprint**: a ready-made job you fill in by answering a few
   questions (below).
@@ -179,14 +180,16 @@ several separated by commas:
 
 | Value | Goes to |
 |---|---|
-| `origin` | the chat the job was made in (the default for jobs made in a chat) |
-| `none` | nowhere: the result is stored (the default for jobs made in a terminal) |
+| `origin` | the chat the job was made in (the default for jobs made in a chat); from a terminal, the inbox |
+| `inbox` | your [inbox](#the-inbox): `oscar inbox`, `/inbox` in the terminal chats, the dashboard's Inbox page (the default for jobs made in a terminal, with `oscar cron add`, or in the dashboard) |
+| `none` | nowhere: the result is only stored (`oscar cron runs`) |
 | `telegram`, `matrix`, `discord`, `slack` | that platform's home channel (`sethome`, or `telegram_home_channel` etc. in `config.toml`) |
 | `telegram:<chat id>`, `matrix:<room id>`, `discord:<channel id>`, `slack:<channel id>` | that chat |
 | `all` | every platform's home channel, worked out when the result is ready |
 
-For example `deliver: "origin,discord"` or `--deliver telegram,matrix`. A chat
-named twice (directly and through `all`) gets the result once.
+For example `deliver: "origin,discord"`, `--deliver telegram,matrix` or
+`--deliver inbox,telegram`. A chat named twice (directly and through `all`)
+gets the result once.
 
 Only chats Oscar may post to can be named — never an arbitrary recipient:
 - a chat where a user who is on the platform's allowed list now has talked to
@@ -223,8 +226,45 @@ this message to talk about it.
   is no longer allowed is not sent to.
 - Every run is kept (the last 50 per job): `oscar cron runs`, `/cron runs`.
 
+### The inbox
+Results of jobs that deliver to `inbox` wait there, unread, until you read
+them. It is where jobs made in a terminal, with `oscar cron add` or in the
+dashboard report unless told otherwise; any job can go there too, alone or
+beside its chats (`deliver: "inbox,telegram"`). It gets what a chat would
+get: a run that answers `[SILENT]` is not filed, nor a skipped one, nor a
+failure already reported once; a failed run is, marked as failed.
+
+```bash
+oscar inbox                    # the newest first, ● for unread
+oscar inbox show 412           # one in full (marks it read)
+oscar inbox reply 412          # its conversation in the chat, to carry on
+oscar inbox reply 412 "why is the disk so full?"
+oscar inbox read --all         # or: read 412 413, unread 412
+oscar inbox remove 412         # out of the inbox (`oscar cron runs` keeps it)
+oscar inbox --json             # for scripts (also: list --unread --limit N)
+```
+
+Each run is a conversation of its own, with every tool call it made, so a
+reply continues *that* conversation: "why did it fail?" or "fix it" starts
+from what the run already saw. In the full-screen chat the status line counts
+the unread results (`✉ 2 unread · /inbox`), a result filed while the chat is
+open is announced in it, and `/inbox` lists them: choose one to open its
+conversation right there (`/inbox 412` does the same; `/inbox read all`,
+`/inbox remove 412`). The line chat has the same `/inbox`. The dashboard's
+Inbox page has a badge with the unread count, can raise a browser
+notification for each new result once you turn them on, and continues a
+result's conversation on its Chat page.
+
+Chat gateways have no inbox: it is yours, and a gateway may be a group. A
+job that should reach you on Telegram or Matrix delivers there (and to the
+inbox as well, if you like). An unread result is kept until it is read even
+when its job runs often (beyond the last 50 runs a job keeps, up to 200 more
+unread ones); removing a job removes its results, inbox included. Jobs made
+before 0.1.45 keep delivering where they did: `oscar cron edit <job>
+--deliver inbox` (or `inbox,<chat>`) sends one to the inbox.
+
 ### Replying to a result
-Reply to a delivered result in the chat (the platform's reply feature) and
+In a chat: reply to a delivered result (the platform's reply feature) and
 the reply goes into that chat's conversation with the result quoted before
 it, so "why is the disk so full?" in answer to the disk report continues
 right there. Results are remembered for this for 30 days.

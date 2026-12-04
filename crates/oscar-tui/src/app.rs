@@ -655,6 +655,8 @@ pub struct Status {
     pub goal: Option<String>,
     /// Background prompts (`/bg`) running.
     pub background: usize,
+    /// Unread results in the inbox (`/inbox`).
+    pub inbox: usize,
     /// A `/loop` or `/heartbeat` standing in this session (`↻ loop 5m`).
     pub repeating: Option<String>,
     /// The workspace's git branch, when it is in a repository.

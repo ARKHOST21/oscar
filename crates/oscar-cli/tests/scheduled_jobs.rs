@@ -687,7 +687,7 @@ fn terminal_model() -> String {
 }
 
 #[test]
-fn the_terminal_chat_makes_stored_jobs_and_lists_them_with_slash_commands() {
+fn the_terminal_chat_makes_inbox_jobs_and_lists_them_with_slash_commands() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let dir = fresh_dir("cron-terminal");
@@ -719,12 +719,12 @@ fn the_terminal_chat_makes_stored_jobs_and_lists_them_with_slash_commands() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    // Made in a terminal: stored, not sent anywhere.
+    // Made in a terminal: to the inbox, no chat.
     assert!(
         stdout.contains("Stretch — every 3 hours"),
         "{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("→ stored"), "{stdout}");
+    assert!(stdout.contains("→ inbox"), "{stdout}");
     assert!(stdout.contains("no scheduler has run yet"), "{stdout}");
     assert!(stdout.contains("Board Main (0 open cards)"), "{stdout}");
     let (_, list, _) = run(&dir, &[], &["cron", "list"]);

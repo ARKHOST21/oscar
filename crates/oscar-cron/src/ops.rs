@@ -59,6 +59,8 @@ pub struct Spec {
     pub deliver_all: bool,
     /// More chats to deliver to, after `deliver`.
     pub deliver_more: Vec<Target>,
+    /// File each result in the inbox too.
+    pub deliver_inbox: bool,
 }
 
 /// Changes to a job; `None` leaves a field as it is, `Some(None)` clears
@@ -326,17 +328,18 @@ fn new_id(store: &Store) -> Result<String, String> {
 }
 
 /// The stored `deliver` for a first target, more targets and `all`.
-fn deliver_text(first: Option<&Target>, more: &[Target], all: bool) -> Option<String> {
-    let mut entries: Vec<String> = first
-        .into_iter()
-        .chain(more)
-        .map(Target::to_string)
-        .collect();
-    entries.dedup();
-    if all {
-        entries.push("all".into());
+fn deliver_text(spec: &Spec) -> Option<String> {
+    crate::tool::Delivery {
+        chats: spec
+            .deliver
+            .iter()
+            .chain(&spec.deliver_more)
+            .cloned()
+            .collect(),
+        all: spec.deliver_all,
+        inbox: spec.deliver_inbox,
     }
-    (!entries.is_empty()).then(|| entries.join(","))
+    .stored()
 }
 
 pub fn create(ctx: &Ctx, spec: Spec) -> Result<Job, String> {
@@ -375,6 +378,7 @@ pub fn create_checked(
     };
     let max_runs = spec.repeat.map(check_repeat).transpose()?;
     let id = new_id(ctx.store)?;
+    let deliver = deliver_text(&spec);
     ctx.store
         .insert_job_with(
             &NewJob {
@@ -383,7 +387,7 @@ pub fn create_checked(
                 prompt,
                 schedule: schedule.canonical(),
                 origin: spec.origin,
-                deliver: deliver_text(spec.deliver.as_ref(), &spec.deliver_more, spec.deliver_all),
+                deliver,
                 next_run: first.map(|t| t.timestamp()),
                 max_runs,
                 catch_up: spec.catch_up.unwrap_or(true),
@@ -770,7 +774,7 @@ pub fn to_json(job: &Job, now: DateTime<Utc>, tz: Tz) -> Value {
         "schedule": schedule_text(job, now, tz),
         "state": job.state(),
         "next_run": when(job.next_run, zone),
-        "deliver": job.deliver.clone().unwrap_or_else(|| "stored only (no chat)".into()),
+        "deliver": job.deliver.clone().unwrap_or_else(|| "stored only (no chat, not the inbox)".into()),
         "created_in": job.origin,
         "runs": job.run_count,
         "repeat": job.max_runs,

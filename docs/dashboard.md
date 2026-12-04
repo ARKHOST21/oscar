@@ -131,6 +131,14 @@ cost), the most used tools, how approvals went and where sessions came
 from, and the busiest days. Every chart can be shown as a table. The charts
 are drawn in plain SVG by the page itself.
 
+**Inbox** — results of scheduled jobs that deliver to the inbox (see
+[scheduling](scheduling.md#the-inbox)), newest first, unread ones marked;
+the Inbox link in the menu shows how many are unread, checked every minute.
+Open a result to read it (that marks it read), continue its run's
+conversation on the Chat page, mark it unread again or remove it; *Mark all
+read* clears the count. *Turn on notifications* lets the browser raise a
+notification for each new result while the page is open.
+
 **Jobs** — scheduled jobs with their schedule, state, next run, last result
 and where results go. *Run now* makes a job due at once (the gateway's
 scheduler starts it within a minute; without a running gateway it runs when
@@ -138,8 +146,9 @@ one starts). *Edit* changes the name, schedule, prompt or where results go,
 with the same checks as when a job is created. *History* lists the last runs: when,
 how long, the result and whether it was delivered. Pause, resume, remove,
 or create a job (name, schedule such as `every 2h`, `daily 09:00`,
-`0 9 * * 1-5` or `in 30m`, prompt, and optionally where to deliver:
-`telegram`, `matrix:!room:server` …, checked like `oscar cron add`). New
+`0 9 * * 1-5` or `in 30m`, prompt, and where to deliver: the inbox when
+left empty, or `inbox`, `telegram`, `matrix:!room:server`, `none` …, several
+separated by commas, checked like `oscar cron add`). New
 and edited jobs also take the skills loaded for each run (comma-separated;
 a skill that is not there is refused) and a model of their own (`model` or
 `provider:model`; empty goes back to the default), checked as the command
@@ -230,7 +239,9 @@ The page uses a JSON API that scripts can use too, with the bearer token:
 `GET /api/status`, `/api/sessions` (`?archived=1` for the archived ones),
 `/api/sessions/search?q=…`, `/api/sessions/<id>`,
 `/api/sessions/<id>/export?format=md|json|html`,
-`/api/jobs`, `/api/jobs/<id>/runs`, `/api/kanban`, `/api/skills`,
+`/api/jobs`, `/api/jobs/<id>/runs`, `/api/inbox` (`?unread=1&limit=N`),
+`/api/inbox/<n>` (one result in full, marked read), `/api/kanban`,
+`/api/skills`,
 `/api/skills/<name>`, `/api/hub?q=…`, `/api/curator`,
 `/api/proposals`, `/api/proposals/<id>`, `/api/memory`, `/api/config`,
 `/api/logs?source=…&lines=…`, `/api/analytics?days=N`, `/api/mcp`,
@@ -238,7 +249,8 @@ The page uses a JSON API that scripts can use too, with the bearer token:
 `/api/profiles`; `POST /api/chat` (`{"session", "text"}`,
 answered as server-sent events), `/api/chat/answer`, `/api/jobs`,
 `/api/jobs/<id>` (edit: `{"name", "schedule", "prompt", "deliver"}`),
-`/api/jobs/<id>/pause|resume|remove|run`,
+`/api/jobs/<id>/pause|resume|remove|run`, `/api/inbox/<n>/read|unread|remove`,
+`/api/inbox/read-all`,
 `/api/sessions/<id>/archive|unarchive|pin|unpin`, `/api/kanban/cards/<id>/move`,
 `/api/skills/<name>/enable|disable`, `/api/hub/preview` (`{"source"}`),
 `/api/hub/install` (`{"source", "confirm": <hash from the preview>,

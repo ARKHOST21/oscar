@@ -54,6 +54,7 @@ mod hooks_cmd;
 mod idle_compact;
 mod import_agents;
 mod import_cmd;
+mod inbox_cmd;
 mod input_history;
 mod insights;
 mod journey_cmd;
@@ -764,6 +765,16 @@ enum Command {
     Cron {
         #[command(subcommand)]
         cmd: cron_cmd::CronCmd,
+    },
+    /// Results of scheduled jobs that deliver to the inbox (the default for
+    /// jobs made in a terminal or the dashboard): list, show, mark read,
+    /// remove, or reply to continue one's conversation in the chat.
+    #[command(args_conflicts_with_subcommands = true)]
+    Inbox {
+        #[command(subcommand)]
+        cmd: Option<inbox_cmd::InboxCmd>,
+        #[command(flatten)]
+        list: inbox_cmd::ListArgs,
     },
     /// The kanban board you share with Oscar for longer work.
     Kanban {
@@ -2875,6 +2886,24 @@ async fn run() -> Result<()> {
         Command::Slack { cmd } => chat_cmd::slack(&cfg, cmd).await,
         Command::Gateway { cmd } => gateway_cmd::run(&cfg, cmd).await,
         Command::Cron { cmd } => cron_cmd::run(&cfg, cmd).await,
+        Command::Inbox {
+            cmd: Some(inbox_cmd::InboxCmd::Reply { id, text }),
+            ..
+        } => {
+            // The run's own conversation, opened in the chat like `-r`.
+            let session = inbox_cmd::reply_session(&cfg, &id)?;
+            let choice = session_pick::Choice::from_flags(Some(&session), None, None, None)?;
+            let keep = cli.here || cli.workspace.is_some();
+            let (cfg, session) = resume_place::chat_session(&cfg, choice, false, keep)?;
+            let start = chat_start(&cli, &cfg, session, cli.skills.clone(), text)?;
+            let line = cli.line;
+            if tui_chat::wanted(line) {
+                tui_chat::run(&cfg, approve, start).await
+            } else {
+                line_chat::run(&cfg, approve, start).await
+            }
+        }
+        Command::Inbox { cmd, list } => inbox_cmd::run(&cfg, cmd, list),
         Command::Kanban { cmd } => kanban_cmd::run(&cfg, cmd),
         Command::Memory { cmd } => memory(&cfg, cmd),
         Command::Learn { source, apply } => learn(&cfg, &source.join(" "), apply).await,
@@ -3031,6 +3060,8 @@ fn chat_agent(
 /// loop because they need the agent. The rest go to `slash_command`.
 #[derive(Debug, PartialEq, Eq)]
 enum ChatCommand {
+    /// `/inbox [n | read all | read n | unread n | remove n]`.
+    Inbox(Option<String>),
     Undo,
     Retry,
     New,
@@ -3085,6 +3116,10 @@ fn chat_command(line: &str) -> Option<ChatCommand> {
         "/fast" => ChatCommand::Fast(parts.next().map(str::to_string)),
         "/refine" => ChatCommand::Refine,
         "/sessions" => ChatCommand::Sessions,
+        "/inbox" => {
+            let rest = parts.collect::<Vec<_>>().join(" ");
+            ChatCommand::Inbox((!rest.is_empty()).then_some(rest))
+        }
         "/resume" | "/branch" | "/rewind" => {
             let name = line.split_whitespace().next().unwrap_or("");
             let rest = parts.collect::<Vec<_>>().join(" ");

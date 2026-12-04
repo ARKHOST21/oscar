@@ -166,9 +166,10 @@ pub(crate) enum CronCmd {
         prompt: Option<String>,
         #[arg(long)]
         name: Option<String>,
-        /// Where results go: `platform:chat_id`, a platform (its home
-        /// channel), `all` (every home channel), several separated by
-        /// commas, or `none` (the default: stored only).
+        /// Where results go: `inbox` (the default: `oscar inbox`),
+        /// `platform:chat_id`, a platform (its home channel), `all` (every
+        /// home channel), several separated by commas, or `none` (stored
+        /// only).
         #[arg(long)]
         deliver: Option<String>,
         /// Stop after this many runs.
@@ -476,8 +477,26 @@ pub(crate) fn approvals_note(cfg: &Cfg) -> &'static str {
 fn preamble(cfg: &Cfg, request: &RunRequest) -> String {
     let job = &request.job;
     let approvals = approvals_note(cfg);
-    let delivered = match &job.deliver {
-        Some(target) => format!("Your final answer is posted to {target}"),
+    let delivered = match job.deliver.as_deref() {
+        Some(deliver) => {
+            let chats: Vec<String> = deliver_entries(deliver)
+                .into_iter()
+                .filter(|e| !e.eq_ignore_ascii_case("inbox"))
+                .collect();
+            let inbox = oscar_state::delivers_to_inbox(deliver);
+            match (chats.is_empty(), inbox) {
+                (true, true) => {
+                    "Your final answer goes to the owner's inbox, where they read it later and \
+                     can continue this conversation"
+                        .to_string()
+                }
+                (false, true) => format!(
+                    "Your final answer is posted to {} and filed in the owner's inbox",
+                    chats.join(", ")
+                ),
+                _ => format!("Your final answer is posted to {}", chats.join(", ")),
+            }
+        }
         None => "Your final answer is stored (it is not sent anywhere)".to_string(),
     };
     format!(
@@ -1503,8 +1522,9 @@ pub(crate) async fn run(cfg: &Cfg, cmd: CronCmd) -> Result<()> {
             flags,
         } => {
             // Resolving a chat reads the store: before taking it here.
+            // Made in a terminal: the inbox, unless told otherwise.
             let delivery = match deliver.as_deref().map(str::trim) {
-                None | Some("") => oscar_cron::tool::Delivery::default(),
+                None | Some("") => oscar_cron::tool::Delivery::default_for(None),
                 Some(raw) => cli_delivery(&lookup, &store, raw)?,
             };
             let mut chats = delivery.chats.into_iter();
@@ -1515,6 +1535,7 @@ pub(crate) async fn run(cfg: &Cfg, cmd: CronCmd) -> Result<()> {
                 deliver: chats.next(),
                 deliver_more: chats.collect(),
                 deliver_all: delivery.all,
+                deliver_inbox: delivery.inbox,
                 origin: Some("cli".into()),
                 repeat,
                 catch_up: Some(!no_catch_up),
@@ -1847,6 +1868,8 @@ async fn run_here(
                 refused: output.refused.len() as i64,
                 delivery: "none".into(),
                 attachments: None,
+                // Shown right here on the terminal: nothing to file.
+                inbox: false,
             },
         )?;
     println!("{}", crate::visible(&stored));
@@ -2172,6 +2195,7 @@ mod tests {
                     refused: 0,
                     delivery: "sent".into(),
                     attachments: None,
+                    inbox: false,
                 },
             )
             .unwrap();

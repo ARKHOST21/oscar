@@ -253,6 +253,94 @@ impl Dashboard {
     }
 }
 
+/// The inbox page's API: a filed result is listed unread (no full text in
+/// the list, the preview masked), read in full (which marks it read, the
+/// answer masked), marked unread, all read, removed; the menu has the
+/// Inbox link; a job made in the page without a place delivers there.
+#[tokio::test]
+async fn the_inbox_api_lists_reads_and_sorts_results() {
+    use oscar_state::{NewJob, RunFinish, Store};
+    let root = root("inbox");
+    let secret = "sk-testonlyfakekey0123456789abcdef";
+    let id = {
+        let store = Store::open(root.join("home/oscar.db")).unwrap();
+        store
+            .insert_job(&NewJob {
+                id: "jdash01".into(),
+                name: "Disk report".into(),
+                prompt: "Check the disk".into(),
+                schedule: "every 1h".into(),
+                origin: Some("dashboard".into()),
+                deliver: Some("inbox".into()),
+                next_run: Some(1_000),
+                max_runs: None,
+                catch_up: true,
+                enabled: true,
+                created_session: None,
+            })
+            .unwrap();
+        let run = store
+            .claim_job_run("jdash01", 1_000, Some(4_600), 1_000, "cron-jdash01-1000")
+            .unwrap()
+            .unwrap();
+        store
+            .finish_job_run(
+                run,
+                "jdash01",
+                1_030,
+                &RunFinish {
+                    status: "ok".into(),
+                    output: format!("Disk at 81% on /var\nThe key in .env is {secret}"),
+                    delivery: "none".into(),
+                    inbox: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        run
+    };
+    let (url, _) = model("true");
+    let d = start_with(root, &url, "auto", &[]);
+
+    let (status, list) = d.get("/api/inbox").await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["unread"], 1);
+    let first = &list["items"][0];
+    assert_eq!(first["title"], "Disk report");
+    assert_eq!(first["unread"], true);
+    assert!(first.get("output").is_none(), "the list has previews only");
+    assert!(!list.to_string().contains(secret));
+
+    let (status, item) = d.get(&format!("/api/inbox/{id}")).await;
+    assert_eq!(status, 200, "{item}");
+    let output = item["output"].as_str().unwrap();
+    assert!(output.contains("Disk at 81% on /var"), "{output}");
+    assert!(!output.contains(secret), "masked: {output}");
+    assert_eq!(item["inbox_unread"], 0, "read by opening it");
+    assert_eq!(item["conversation"], false, "this run kept none");
+
+    let (_, r) = d.post(&format!("/api/inbox/{id}/unread"), json!({})).await;
+    assert_eq!(r["unread"], 1);
+    let (_, r) = d.post("/api/inbox/read-all", json!({})).await;
+    assert_eq!(r["unread"], 0);
+    let (status, _) = d.post(&format!("/api/inbox/{id}/remove"), json!({})).await;
+    assert_eq!(status, 200);
+    let (status, _) = d.get(&format!("/api/inbox/{id}")).await;
+    assert_eq!(status, 404, "removed");
+    let (status, _) = d.get("/api/inbox/abc").await;
+    assert_eq!(status, 400);
+
+    assert!(d.text("/").await.contains("id=\"inbox-badge\""));
+    let (status, job) = d
+        .post(
+            "/api/jobs",
+            json!({"name": "Backups", "schedule": "every 2h", "prompt": "Check the backups"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{job}");
+    assert_eq!(job["deliver"], "inbox", "made in the page: to the inbox");
+}
+
 #[tokio::test]
 async fn the_dashboard_reads_and_changes_oscars_state_without_leaking_secrets() {
     let root = root("state");

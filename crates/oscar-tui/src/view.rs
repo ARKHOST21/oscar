@@ -1272,6 +1272,10 @@ fn render_status(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         spans.push(Span::styled(" ● ", theme.ok()));
     }
     let mut extras = Vec::new();
+    // Unread job results: `/inbox` lists them.
+    if s.inbox > 0 {
+        extras.push(format!("✉ {} unread · /inbox", s.inbox));
+    }
     if s.queued > 0 {
         extras.push(format!("{} queued", s.queued));
     }

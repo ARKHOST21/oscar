@@ -161,7 +161,7 @@
   // ---- routing ----------------------------------------------------------------
 
   const routes = {
-    status: viewStatus, chat: viewChat, sessions: viewSessions, analytics: viewAnalytics, jobs: viewJobs,
+    status: viewStatus, chat: viewChat, inbox: viewInbox, sessions: viewSessions, analytics: viewAnalytics, jobs: viewJobs,
     skills: viewSkills, mcp: viewMcp, channels: viewChannels, gateway: viewGateway, hooks: viewHooks,
     plugins: viewPlugins, memory: viewMemory, config: viewConfig, profiles: viewProfiles, logs: viewLogs,
   };
@@ -714,6 +714,131 @@
     return undefined;
   }
 
+  // ---- inbox ------------------------------------------------------------------
+  // Results of scheduled jobs that deliver to the inbox. The badge follows
+  // the unread count (checked every minute); a new result can raise a
+  // browser notification once the owner allowed them.
+
+  const INBOX = { unread: null, newest: 0, timer: null };
+
+  function setBadge(unread) {
+    const badge = $('inbox-badge');
+    if (!badge) return;
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.hidden = !(unread > 0);
+    document.title = unread > 0 ? `(${unread}) Oscar` : 'Oscar';
+  }
+
+  async function refreshInbox() {
+    let r;
+    try {
+      r = await api('GET', '/api/inbox?limit=5&unread=1');
+    } catch (e) {
+      // A dashboard without an inbox: no link to it.
+      if (e.status === 501 && $('inbox-link')) $('inbox-link').hidden = true;
+      return;
+    }
+    const unread = Number(r.unread) || 0;
+    const items = list(r.items);
+    const newest = items.reduce((m, i) => Math.max(m, Number(i.id) || 0), 0);
+    // Announce only results that came after the page opened.
+    if (INBOX.unread !== null && newest > INBOX.newest && 'Notification' in window
+        && Notification.permission === 'granted') {
+      for (const i of items.filter((x) => Number(x.id) > INBOX.newest).slice(0, 3)) {
+        const n = new Notification(`Oscar: ${str(i.title)}`, { body: `${str(i.status_text)} · ${str(i.preview)}`, tag: 'oscar-inbox-' + i.id });
+        n.onclick = () => { window.focus(); location.hash = '#inbox/' + i.id; n.close(); };
+      }
+    }
+    INBOX.newest = Math.max(INBOX.newest, newest);
+    INBOX.unread = unread;
+    setBadge(unread);
+  }
+
+  function watchInbox() {
+    refreshInbox();
+    if (!INBOX.timer) INBOX.timer = setInterval(refreshInbox, 60000);
+  }
+
+  async function viewInbox(page, arg) {
+    if (arg) return viewInboxItem(page, arg);
+    const box = el('div');
+    const notify = ('Notification' in window && Notification.permission === 'default')
+      ? el('button', {
+        onclick: async (ev) => {
+          const answer = await Notification.requestPermission();
+          ev.target.remove();
+          showOk(answer === 'granted' ? 'New results will raise a notification.' : 'Notifications stay off.');
+        },
+      }, 'Turn on notifications')
+      : null;
+    const readAll = el('button', {
+      onclick: (ev) => busy(ev.target, async () => {
+        const r = await api('POST', '/api/inbox/read-all', {});
+        setBadge(Number(r.unread) || 0);
+        await load();
+      }),
+    }, 'Mark all read');
+    page.append(head('Inbox', grow(), notify, readAll, el('button', { onclick: () => load() }, 'Refresh')), box);
+    async function load() {
+      box.replaceChildren(loading());
+      const r = await getInto(box, 'Inbox', '/api/inbox?limit=200');
+      if (!r) return;
+      setBadge(Number(r.unread) || 0);
+      const items = list(r.items);
+      if (!items.length) {
+        box.replaceChildren(empty('The inbox is empty. Jobs made in a terminal or here deliver to it; give other jobs "inbox" in their Deliver to field.'));
+        return;
+      }
+      box.replaceChildren(
+        el('p', { class: 'dim' }, `${Number(r.unread) || 0} unread. Open a result to read it and continue its conversation in the chat.`),
+        table(['', 'result', 'finished', 'status', ''], items.map((i) => el('tr', { class: i.unread ? 'unread' : null },
+          el('td', { class: 'unread-dot' }, i.unread ? '●' : ''),
+          el('td', null,
+            el('a', { href: '#inbox/' + encodeURIComponent(str(i.id)) }, str(i.title)),
+            el('div', { class: 'dim small' }, str(i.preview))),
+          el('td', null, text(i.when)),
+          el('td', { class: tone(i.status_text) }, text(i.status_text)),
+          el('td', { class: 'dim small' }, '#' + str(i.id))))));
+    }
+    await load();
+    return undefined;
+  }
+
+  async function viewInboxItem(page, id) {
+    const enc = encodeURIComponent(id);
+    const wait = loading();
+    page.append(wait);
+    const r = await api('GET', '/api/inbox/' + enc);
+    wait.remove();
+    setBadge(Number(r.inbox_unread) || 0);
+    const actions = el('span', { class: 'row' },
+      r.conversation && r.session
+        ? el('a', { class: 'button', href: '#chat/' + encodeURIComponent(str(r.session)) }, 'Continue in chat')
+        : null,
+      el('button', {
+        onclick: (ev) => busy(ev.target, async () => {
+          const x = await api('POST', `/api/inbox/${enc}/unread`, {});
+          setBadge(Number(x.unread) || 0);
+          location.hash = '#inbox';
+        }),
+      }, 'Mark unread'),
+      confirmButton('Remove', async () => {
+        const x = await api('POST', `/api/inbox/${enc}/remove`, {});
+        setBadge(Number(x.unread) || 0);
+        location.hash = '#inbox';
+      }));
+    page.append(
+      el('div', { class: 'page-head' }, el('h1', null, str(r.title)), el('code', null, '#' + str(r.id)), grow(),
+        el('a', { class: 'button', href: '#inbox' }, 'Back'), actions),
+      panel(null, kv([
+        ['job', r.job_id], ['status', r.status_text], ['finished', r.when],
+        ['refused calls', r.refused ? String(r.refused) : null],
+        ['conversation', r.session],
+      ])),
+      panel('Result', el('pre', { class: 'result' }, str(r.output) || '(no text)')));
+    return undefined;
+  }
+
   async function viewTranscript(page, id) {
     const enc = encodeURIComponent(id);
     const title = el('h1', null, 'Session');
@@ -763,7 +888,7 @@
       const schedule = el('input', { type: 'text', placeholder: `now: ${str(j.schedule)} (leave empty to keep)` });
       const prompt = el('textarea', { rows: 4 });
       prompt.value = str(j.prompt);
-      const deliver = el('input', { type: 'text', placeholder: 'telegram, matrix:!room:server, or none' });
+      const deliver = el('input', { type: 'text', placeholder: 'inbox, telegram, matrix:!room:server, or none' });
       deliver.value = str(j.deliver).startsWith('stored only') ? '' : str(j.deliver);
       const skills = el('input', { type: 'text', placeholder: 'skills loaded for each run, comma-separated', value: list(j.skills).map(str).join(', ') });
       const model = el('input', { type: 'text', placeholder: 'model or provider:model (empty: the default)', value: str(j.model) });
@@ -856,7 +981,7 @@
       const name = el('input', { type: 'text', placeholder: 'optional' });
       const schedule = el('input', { type: 'text', required: true, placeholder: 'every 2h · daily 09:00 · 0 9 * * 1-5 · in 30m' });
       const prompt = el('textarea', { rows: 3, required: true, placeholder: 'What Oscar should do each time' });
-      const deliver = el('input', { type: 'text', placeholder: 'optional: telegram, matrix:!room:server' });
+      const deliver = el('input', { type: 'text', placeholder: 'inbox (left empty), telegram, matrix:!room:server, none' });
       const skills = el('input', { type: 'text', placeholder: 'optional: skills, comma-separated' });
       const model = el('input', { type: 'text', placeholder: 'optional: model or provider:model' });
       const submit = el('button', { type: 'submit', class: 'primary' }, 'Create job');
@@ -1877,6 +2002,7 @@
     if (leaving) return;
     window.addEventListener('hashchange', render);
     render();
+    watchInbox();
   }
 
   init();

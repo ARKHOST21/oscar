@@ -566,3 +566,85 @@ async fn a_cron_job_follows_local_time() {
         Some(utc("2026-11-30T06:30:00Z").timestamp())
     );
 }
+
+/// A job that delivers to the inbox files each run with something to say
+/// there, unread, beside any chat it also delivers to; a job that
+/// delivers only to chats files nothing; a silent run is not filed, a
+/// failure is.
+#[tokio::test]
+async fn runs_of_a_job_that_delivers_to_the_inbox_are_filed_unread() {
+    let script = Script::answering("Disk at 81%");
+    let w = world(script.clone(), Limits::default(), "2026-11-23T10:00:00Z");
+    let inbox_only = w.add("every 30m", |s| {
+        s.deliver = None;
+        s.deliver_inbox = true;
+        s.origin = Some("cli".into());
+    });
+    let both = w.add("every 30m", |s| s.deliver_inbox = true);
+    let chat_only = w.add("every 30m", |_| {});
+    assert_eq!(w.job(&inbox_only).deliver.as_deref(), Some("inbox"));
+    assert_eq!(w.job(&both).deliver.as_deref(), Some("inbox,telegram:5"));
+
+    w.clock.advance(30 * 60);
+    // One job at a time (the default): a check per job.
+    for _ in 0..3 {
+        w.check().await;
+    }
+    assert_eq!(script.count(), 3, "all three ran");
+    let filed: Vec<String> = {
+        let store = w.store.lock().unwrap();
+        assert_eq!(store.inbox_unread().unwrap(), 2);
+        store
+            .inbox(10, true)
+            .unwrap()
+            .iter()
+            .map(|i| i.run.job_id.clone())
+            .collect()
+    };
+    assert!(
+        filed.contains(&inbox_only) && filed.contains(&both),
+        "{filed:?}"
+    );
+    assert!(!filed.contains(&chat_only));
+    assert_eq!(w.chat.texts().len(), 2, "the chat still gets its two");
+    let run = &w.runs(&inbox_only)[0];
+    assert!(run.inbox && run.read_at.is_none());
+    assert_eq!(run.delivery, "none", "no chat to send to");
+    assert_eq!(run.output, "Disk at 81%");
+}
+
+#[tokio::test]
+async fn a_silent_run_stays_out_of_the_inbox_and_a_failure_goes_in() {
+    let quiet = Script::answering("[SILENT]");
+    let w = world(quiet, Limits::default(), "2026-11-23T10:00:00Z");
+    w.add("every 30m", |s| {
+        s.deliver = None;
+        s.deliver_inbox = true;
+    });
+    w.clock.advance(30 * 60);
+    w.check().await;
+    assert_eq!(w.store.lock().unwrap().inbox_unread().unwrap(), 0);
+
+    let failing = Arc::new(Script {
+        asked: Mutex::default(),
+        reply: Box::new(|_| RunOutput {
+            ok: false,
+            text: "the provider refused the key".into(),
+            ..Default::default()
+        }),
+        gate: None,
+        forever: false,
+    });
+    let w = world(failing, Limits::default(), "2026-11-23T10:00:00Z");
+    let id = w.add("every 30m", |s| {
+        s.deliver = None;
+        s.deliver_inbox = true;
+    });
+    w.clock.advance(30 * 60);
+    w.check().await;
+    let item = w.store.lock().unwrap().inbox(5, true).unwrap()[0].clone();
+    assert_eq!(
+        (item.run.job_id.as_str(), item.run.status.as_str()),
+        (id.as_str(), "error")
+    );
+}

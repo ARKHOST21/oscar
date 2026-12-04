@@ -314,6 +314,20 @@ pub trait Backend: Send + Sync + 'static {
     fn job_runs(&self, id: &str, limit: usize) -> ApiResult {
         Err(ApiError::unavailable())
     }
+    /// The inbox, newest first: `{"unread": n, "items": [...]}`, all of
+    /// it or only the unread results.
+    fn inbox(&self, limit: usize, unread_only: bool) -> ApiResult {
+        Err(ApiError::unavailable())
+    }
+    /// One inbox result in full, marked read.
+    fn inbox_item(&self, id: i64) -> ApiResult {
+        Err(ApiError::unavailable())
+    }
+    /// `read`, `unread` or `remove` one inbox result; `read-all` for all
+    /// (`id` 0).
+    fn inbox_action(&self, id: i64, action: &str) -> ApiResult {
+        Err(ApiError::unavailable())
+    }
     /// Turn a skill on or off.
     fn toggle_skill(&self, name: &str, enabled: bool) -> ApiResult {
         Err(ApiError::unavailable())
@@ -1124,6 +1138,29 @@ async fn route(state: &Arc<State>, req: Request<Incoming>) -> Response<Body> {
         (Method::GET, ["api", "jobs", id, "runs"]) if valid_id(id) => {
             let (id, n) = (id.to_string(), limit(30, 200));
             reply(call(state, move |b| b.job_runs(&id, n)).await)
+        }
+        (Method::GET, ["api", "inbox"]) => {
+            let n = limit(50, 500);
+            let unread = query.get("unread").is_some_and(|v| v == "1" || v == "true");
+            reply(call(state, move |b| b.inbox(n, unread)).await)
+        }
+        (Method::POST, ["api", "inbox", "read-all"]) => {
+            reply(call(state, |b| b.inbox_action(0, "read-all")).await)
+        }
+        (Method::GET, ["api", "inbox", id]) => match id.parse::<i64>() {
+            Ok(id) if id > 0 => reply(call(state, move |b| b.inbox_item(id)).await),
+            _ => json_error(400, "an inbox result is a number"),
+        },
+        (Method::POST, ["api", "inbox", id, action])
+            if matches!(*action, "read" | "unread" | "remove") =>
+        {
+            match id.parse::<i64>() {
+                Ok(id) if id > 0 => {
+                    let action = action.to_string();
+                    reply(call(state, move |b| b.inbox_action(id, &action)).await)
+                }
+                _ => json_error(400, "an inbox result is a number"),
+            }
         }
         (Method::GET, ["api", "kanban"]) => {
             let board = query.get("board").cloned().filter(|b| !b.is_empty());

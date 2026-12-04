@@ -132,6 +132,15 @@ td input.value { width: 100%; min-width: 160px; }
 dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; margin: 0; }
 dl.kv dt { color: var(--dim); }
 dl.kv dd { margin: 0; word-break: break-all; }
+.badge {
+  display: inline-block; min-width: 1.4em; padding: 0 0.35em; margin-left: 0.2em;
+  border-radius: 0.7em; background: var(--warn); color: var(--bg);
+  font-size: 0.75em; line-height: 1.4em; text-align: center; font-weight: 600;
+}
+.unread-dot { color: var(--warn); }
+tr.unread td a { font-weight: 600; }
+pre.result { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 pre, .block {
   margin: 6px 0; padding: 8px 10px;
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);

@@ -950,7 +950,38 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                 }
                 continue;
             }
-            Some(ChatCommand::Resume(Some(_))) | Some(ChatCommand::Branch(_)) => {
+            // `/inbox 412` with a conversation to open goes on below, as
+            // `/resume` does; everything else is said here.
+            Some(ChatCommand::Inbox(arg))
+                if !arg.as_deref().is_some_and(|a| {
+                    store
+                        .lock()
+                        .ok()
+                        .and_then(|s| crate::inbox_cmd::conversation(&s, a))
+                        .is_some()
+                }) =>
+            {
+                let store = store
+                    .lock()
+                    .map_err(|_| anyhow!("session store poisoned"))?;
+                let tz = crate::inbox_cmd::zone(cfg);
+                let arg = arg.as_deref().unwrap_or("");
+                // A single number with no conversation kept: the result itself.
+                let said = match crate::inbox_cmd::open(&store, arg) {
+                    Ok(item) if crate::inbox_cmd::parse_id(arg).is_ok() => {
+                        Ok(crate::inbox_cmd::show_text(&item, tz))
+                    }
+                    _ => crate::inbox_cmd::chat_command(&store, tz, arg),
+                };
+                match said {
+                    Ok(text) => println!("{text}"),
+                    Err(why) => eprintln!("{}", style.bad(&visible(&why))),
+                }
+                continue;
+            }
+            Some(ChatCommand::Resume(Some(_)))
+            | Some(ChatCommand::Branch(_))
+            | Some(ChatCommand::Inbox(_)) => {
                 let target = {
                     let store = store
                         .lock()
@@ -963,6 +994,14 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                             .collect();
                     }
                     match chat_command(&line) {
+                        // The guard above saw a conversation to open.
+                        Some(ChatCommand::Inbox(Some(n))) => crate::inbox_cmd::open(&store, &n)
+                            .and_then(|item| {
+                                item.run
+                                    .session_id
+                                    .ok_or_else(|| "that result kept no conversation".to_string())
+                            })
+                            .map(|id| (id, None)),
                         Some(ChatCommand::Resume(Some(name))) => sessions_cmd::pick(
                             &store,
                             &name,

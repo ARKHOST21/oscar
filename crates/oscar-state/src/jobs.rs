@@ -156,6 +156,25 @@ pub struct JobRun {
     /// `retry` (after the provider was unreachable), `manual`, or `None`
     /// for a scheduled run.
     pub trigger: Option<String>,
+    /// Filed in the inbox (the job delivers there and the run had
+    /// something to say).
+    pub inbox: bool,
+    /// When it was read in the inbox; `None` while unread.
+    pub read_at: Option<i64>,
+}
+
+/// A run in the inbox, with its job's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxItem {
+    pub run: JobRun,
+    /// The job's name (`None` once the job is gone).
+    pub job_name: Option<String>,
+}
+
+impl InboxItem {
+    pub fn unread(&self) -> bool {
+        self.run.read_at.is_none()
+    }
 }
 
 /// A chat message a run's result was posted as.
@@ -166,13 +185,15 @@ pub struct JobMessage {
 }
 
 /// How a run ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunFinish {
     pub status: String,
     pub output: String,
     pub refused: i64,
     pub delivery: String,
     pub attachments: Option<String>,
+    /// File the run in the inbox, unread.
+    pub inbox: bool,
 }
 
 /// A chat where an allowed user has talked to Oscar.
@@ -192,7 +213,8 @@ const JOB_COLUMNS: &str = "id, name, prompt, schedule, origin, deliver, enabled,
      cancel_requested, fast";
 
 const RUN_COLUMNS: &str = "id, job_id, scheduled_for, started_at, finished_at, status, output, \
-     refused, session_id, deliver_to, delivery, attachments, attempts, delivered, trigger";
+     refused, session_id, deliver_to, delivery, attachments, attempts, delivered, trigger, inbox, \
+     read_at";
 
 /// A list column: comma separated, blanks dropped.
 fn list_from(text: Option<String>) -> Vec<String> {
@@ -268,11 +290,42 @@ fn run_from(r: &Row) -> rusqlite::Result<JobRun> {
         attempts: r.get(12)?,
         delivered: list_from(r.get(13)?),
         trigger: r.get(14)?,
+        inbox: r.get::<_, i64>(15)? != 0,
+        read_at: r.get(16)?,
+    })
+}
+
+/// [`RUN_COLUMNS`] of the run table aliased `r`, for joins.
+fn inbox_columns() -> String {
+    RUN_COLUMNS
+        .split(',')
+        .map(|c| format!("r.{}", c.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A row of [`RUN_COLUMNS`] followed by the job's name.
+fn inbox_from(r: &Row) -> rusqlite::Result<InboxItem> {
+    Ok(InboxItem {
+        run: run_from(r)?,
+        job_name: r.get(17)?,
     })
 }
 
 /// Runs kept per job; older ones are pruned as new ones finish.
 pub const RUNS_KEPT_PER_JOB: i64 = 50;
+
+/// Unread inbox runs kept per job beyond [`RUNS_KEPT_PER_JOB`]: a job that
+/// runs every few minutes does not push unread results out before they
+/// are read, and one nobody reads does not grow without end.
+pub const UNREAD_KEPT_PER_JOB: i64 = 200;
+
+/// Whether a stored `deliver` (`inbox,telegram:5`) names the inbox.
+pub fn delivers_to_inbox(deliver: &str) -> bool {
+    deliver
+        .split(',')
+        .any(|entry| entry.trim().eq_ignore_ascii_case("inbox"))
+}
 
 impl Store {
     pub fn insert_job(&self, job: &NewJob) -> Result<(), StateError> {
@@ -706,7 +759,8 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE job_runs SET finished_at = ?2, status = ?3, output = ?4, refused = ?5,
-                                 delivery = ?6, attachments = ?7
+                                 delivery = ?6, attachments = ?7, inbox = ?8,
+                                 read_at = CASE WHEN ?8 = 1 THEN NULL ELSE read_at END
              WHERE id = ?1",
             params![
                 run,
@@ -715,7 +769,8 @@ impl Store {
                 end.output,
                 end.refused,
                 end.delivery,
-                end.attachments
+                end.attachments,
+                end.inbox as i64
             ],
         )?;
         tx.execute(
@@ -724,10 +779,19 @@ impl Store {
              WHERE id = ?1",
             params![job_id, now, end.status, Utc::now().to_rfc3339()],
         )?;
+        // The newest runs stay, and so do unread inbox runs among the
+        // newest few hundred.
         tx.execute(
-            "DELETE FROM job_runs WHERE job_id = ?1 AND id NOT IN
-                (SELECT id FROM job_runs WHERE job_id = ?1 ORDER BY id DESC LIMIT ?2)",
-            params![job_id, RUNS_KEPT_PER_JOB],
+            "DELETE FROM job_runs WHERE job_id = ?1
+                AND id NOT IN
+                    (SELECT id FROM job_runs WHERE job_id = ?1 ORDER BY id DESC LIMIT ?2)
+                AND NOT (inbox = 1 AND read_at IS NULL AND id IN
+                    (SELECT id FROM job_runs WHERE job_id = ?1 ORDER BY id DESC LIMIT ?3))",
+            params![
+                job_id,
+                RUNS_KEPT_PER_JOB,
+                RUNS_KEPT_PER_JOB + UNREAD_KEPT_PER_JOB
+            ],
         )?;
         tx.commit()?;
         Ok(())
@@ -799,7 +863,9 @@ impl Store {
         for id in &stale {
             tx.execute(
                 "UPDATE job_runs SET status = 'interrupted', finished_at = ?2, output = ?3,
-                    delivery = CASE WHEN deliver_to IS NULL THEN 'none' ELSE 'pending' END
+                    delivery = CASE WHEN deliver_to IS NULL THEN 'none' ELSE 'pending' END,
+                    inbox = CASE WHEN ',' || REPLACE(LOWER(IFNULL(deliver_to, '')), ' ', '') || ','
+                                      LIKE '%,inbox,%' THEN 1 ELSE inbox END
                  WHERE id = ?1",
                 params![id, now, note],
             )?;
@@ -822,6 +888,78 @@ impl Store {
         };
         tx.commit()?;
         Ok(runs)
+    }
+
+    /// Runs in the inbox, newest first, with their job's name: all of
+    /// them, or only the unread ones.
+    pub fn inbox(&self, limit: usize, unread_only: bool) -> Result<Vec<InboxItem>, StateError> {
+        let unread = if unread_only {
+            " AND r.read_at IS NULL"
+        } else {
+            ""
+        };
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {}, j.name FROM job_runs r LEFT JOIN jobs j ON j.id = r.job_id
+             WHERE r.inbox = 1 AND r.status <> 'running'{unread}
+             ORDER BY r.id DESC LIMIT ?1",
+            inbox_columns()
+        ))?;
+        let rows = stmt.query_map(params![limit.max(1) as i64], inbox_from)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// One run in the inbox, with its job's name.
+    pub fn inbox_item(&self, run: i64) -> Result<Option<InboxItem>, StateError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {}, j.name FROM job_runs r LEFT JOIN jobs j ON j.id = r.job_id
+                     WHERE r.id = ?1 AND r.inbox = 1 AND r.status <> 'running'",
+                    inbox_columns()
+                ),
+                params![run],
+                inbox_from,
+            )
+            .optional()?)
+    }
+
+    /// How many inbox runs are unread.
+    pub fn inbox_unread(&self) -> Result<usize, StateError> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM job_runs
+             WHERE inbox = 1 AND read_at IS NULL AND status <> 'running'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
+    /// Mark an inbox run read (at `now`) or unread again; `false` when
+    /// the inbox has no such run.
+    pub fn mark_inbox_read(&self, run: i64, read: bool, now: i64) -> Result<bool, StateError> {
+        let read_at = read.then_some(now);
+        Ok(self.conn.execute(
+            "UPDATE job_runs SET read_at = ?2 WHERE id = ?1 AND inbox = 1",
+            params![run, read_at],
+        )? > 0)
+    }
+
+    /// Mark every unread inbox run read; how many were.
+    pub fn mark_inbox_all_read(&self, now: i64) -> Result<usize, StateError> {
+        Ok(self.conn.execute(
+            "UPDATE job_runs SET read_at = ?1 WHERE inbox = 1 AND read_at IS NULL",
+            params![now],
+        )?)
+    }
+
+    /// Take a run out of the inbox (the run itself stays in the job's
+    /// history); `false` when the inbox has no such run.
+    pub fn remove_from_inbox(&self, run: i64) -> Result<bool, StateError> {
+        Ok(self.conn.execute(
+            "UPDATE job_runs SET inbox = 0 WHERE id = ?1 AND inbox = 1",
+            params![run],
+        )? > 0)
     }
 
     /// The scheduler checked in at `now`.

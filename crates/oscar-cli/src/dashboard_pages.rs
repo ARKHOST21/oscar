@@ -82,21 +82,26 @@ fn cron_ctx_run<T>(
 
 /// Change a job's name, schedule, prompt, delivery, skills or model.
 pub(crate) fn update_job(b: &DashBackend, id: &str, spec: &Value) -> ApiResult {
-    use oscar_cron::Targets;
-    let deliver = match text_field(spec, "deliver") {
+    // `inbox`, chats, `all` or `none`, as everywhere a job is made; an
+    // empty field stores results only.
+    let deliver_list = match text_field(spec, "deliver") {
         None => None,
-        Some(t) if t.is_empty() || t == "none" => Some(None),
-        Some(target) => Some(Some(
-            crate::targets::ChatTargets::new(&Lookup::load(&b.cfg.home), b.store.clone())
-                .resolve(&target)
-                .map_err(bad)?,
-        )),
+        Some(t) if t.is_empty() => Some(None),
+        Some(raw) => {
+            let targets =
+                crate::targets::ChatTargets::new(&Lookup::load(&b.cfg.home), b.store.clone());
+            Some(
+                oscar_cron::tool::parse_delivery(&raw, None, &targets)
+                    .map_err(bad)?
+                    .stored(),
+            )
+        }
     };
     let changes = oscar_cron::ops::Changes {
         name: text_field(spec, "name").filter(|n| !n.is_empty()),
         prompt: text_field(spec, "prompt").filter(|p| !p.is_empty()),
         schedule: text_field(spec, "schedule").filter(|s| !s.is_empty()),
-        deliver,
+        deliver_list,
         skills: skill_list(spec),
         // An empty model goes back to the default one.
         model: text_field(spec, "model").map(|m| (!m.is_empty()).then_some(m)),
@@ -148,6 +153,76 @@ pub(crate) fn job_runs(b: &DashBackend, id: &str, limit: usize) -> ApiResult {
             "output": mask_text(&r.output.chars().take(2000).collect::<String>()),
         })).collect::<Vec<_>>(),
     }))
+}
+
+// ---- the inbox -------------------------------------------------------------
+
+/// An inbox result for the page, masked; `full` with its whole answer.
+fn inbox_json(item: &oscar_state::InboxItem, tz: oscar_cron::Tz, full: bool) -> Value {
+    let mut value = crate::inbox_cmd::item_json(item, tz);
+    value["title"] = json!(mask_text(&crate::inbox_cmd::title(item)));
+    value["preview"] = json!(mask_text(&crate::inbox_cmd::preview(&item.run.output, 160)));
+    if full {
+        value["output"] = json!(mask_text(&item.run.output));
+    } else if let Some(map) = value.as_object_mut() {
+        map.remove("output");
+    }
+    value
+}
+
+/// The inbox, newest first.
+pub(crate) fn inbox(b: &DashBackend, limit: usize, unread_only: bool) -> ApiResult {
+    let store = b.store()?;
+    let tz = crate::inbox_cmd::zone(&b.cfg);
+    let items = store.inbox(limit, unread_only).map_err(internal)?;
+    Ok(json!({
+        "unread": store.inbox_unread().map_err(internal)?,
+        "items": items.iter().map(|i| inbox_json(i, tz, false)).collect::<Vec<_>>(),
+    }))
+}
+
+/// One inbox result in full, marked read.
+pub(crate) fn inbox_item(b: &DashBackend, id: i64) -> ApiResult {
+    let store = b.store()?;
+    let tz = crate::inbox_cmd::zone(&b.cfg);
+    let item = crate::inbox_cmd::open(&store, &id.to_string()).map_err(ApiError::not_found)?;
+    let mut value = inbox_json(&item, tz, true);
+    value["unread"] = json!(false);
+    // Whether the chat page can continue its conversation.
+    value["conversation"] = json!(
+        item.run
+            .session_id
+            .as_deref()
+            .is_some_and(|s| store.session_exists(s).unwrap_or(false))
+    );
+    value["inbox_unread"] = json!(store.inbox_unread().map_err(internal)?);
+    Ok(value)
+}
+
+/// Mark an inbox result read or unread, remove it, or read them all.
+pub(crate) fn inbox_action(b: &DashBackend, id: i64, action: &str) -> ApiResult {
+    let store = b.store()?;
+    let now = chrono::Utc::now().timestamp();
+    let found = match action {
+        "read-all" => {
+            store.mark_inbox_all_read(now).map_err(internal)?;
+            true
+        }
+        "read" => store.mark_inbox_read(id, true, now).map_err(internal)?,
+        "unread" => store.mark_inbox_read(id, false, now).map_err(internal)?,
+        "remove" => store.remove_from_inbox(id).map_err(internal)?,
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unknown inbox action `{other}`"
+            )));
+        }
+    };
+    if !found {
+        return Err(ApiError::not_found(format!(
+            "the inbox has no result #{id}"
+        )));
+    }
+    Ok(json!({"ok": true, "unread": store.inbox_unread().map_err(internal)?}))
 }
 
 // ---- skills --------------------------------------------------------------

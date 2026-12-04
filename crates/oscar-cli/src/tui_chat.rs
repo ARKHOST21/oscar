@@ -1189,6 +1189,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     apply_prefs(&chat.prefs, &mut app);
     app.status.session_started = Some(std::time::Instant::now());
     app.status.branch = crate::slash_cmds::git_branch(&cfg.workspace);
+    // The inbox: unread job results on the status line, new ones announced.
+    let inbox_tz = crate::inbox_cmd::zone(cfg);
+    let (mut inbox, inbox_note) = InboxWatch::start(&chat.store, &mut app);
     app.clock = Some(crate::chat_prefs::local_clock);
     app.completer.quick = crate::quick_cmds::listing(cfg);
     // The input history both chats share, and how the input box edits.
@@ -1213,6 +1216,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         app.notice(&note);
     }
     if let Some(note) = back {
+        app.notice(&note);
+    }
+    if let Some(note) = inbox_note {
         app.notice(&note);
     }
     if !skills.is_empty() {
@@ -1373,6 +1379,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     let mut reports = oscar_tools::process::global().subscribe();
     let wake = crate::process_notify::wake_on(cfg, crate::toolsets::Surface::Tui);
     let mut recheck = tokio::time::interval(crate::process_notify::RECHECK);
+    // Results a job filed in the inbox meanwhile (the gateway runs jobs).
+    let mut inbox_tick = tokio::time::interval(INBOX_RECHECK);
+    inbox_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Background helpers: a notice when one starts or ends, and (above) a
     // short turn for its report when nothing runs.
     let mut helper_events = oscar_core::background::global().subscribe();
@@ -1561,6 +1570,13 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                     Action::SecretCancelled => {
                         if let Some(reply) = pending_secret.take() {
                             let _ = reply.send(None);
+                        }
+                    }
+                    Action::Picked { purpose, id } if purpose == "inbox" => {
+                        if agent.is_none() {
+                            app.notice("Wait for the current turn to finish, or stop it with Ctrl-C.");
+                        } else if let Err(e) = open_inbox(&mut chat, &mut app, &mut agent, &id, inbox_tz) {
+                            app.error(&e.to_string());
                         }
                     }
                     Action::Picked { purpose, id } if purpose == "resume" => {
@@ -1791,6 +1807,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                     app.notice(&event.notice());
                 }
             }
+            _ = inbox_tick.tick() => inbox.check(&chat.store, &mut app, inbox_tz),
             _ = recheck.tick() => {
                 // A question that went unanswered in time: its modal closes
                 // (the model was told to decide).
@@ -2709,6 +2726,136 @@ fn plan(
 }
 
 /// Continue in session `id` (from `/resume` or the picker).
+/// How often the chat looks for results filed in the inbox.
+const INBOX_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The inbox as the chat follows it: the unread count on the status line,
+/// and a notice for each result filed while the chat is open.
+struct InboxWatch {
+    /// The newest result already announced (or there when the chat began).
+    seen: i64,
+}
+
+impl InboxWatch {
+    /// The watch, the count on the status line, and a note to show once
+    /// the transcript is drawn (unread results waiting).
+    fn start(store: &Mutex<Store>, app: &mut App) -> (Self, Option<String>) {
+        let Ok(store) = store.lock() else {
+            return (Self { seen: 0 }, None);
+        };
+        let seen = store
+            .inbox(1, false)
+            .ok()
+            .and_then(|items| items.first().map(|i| i.run.id))
+            .unwrap_or(0);
+        let unread = store.inbox_unread().unwrap_or(0);
+        app.status.inbox = unread;
+        let note = (unread > 0).then(|| {
+            format!(
+                "✉ {unread} unread result{} in your inbox: /inbox lists them.",
+                if unread == 1 { "" } else { "s" }
+            )
+        });
+        (Self { seen }, note)
+    }
+
+    fn check(&mut self, store: &Mutex<Store>, app: &mut App, tz: oscar_cron::Tz) {
+        let Ok(store) = store.lock() else {
+            return;
+        };
+        let Ok(mut fresh) = store.inbox(20, true) else {
+            return;
+        };
+        fresh.retain(|i| i.run.id > self.seen);
+        fresh.reverse();
+        for item in &fresh {
+            app.notice(&format!(
+                "✉ #{} {} ({}, {}): {} · /inbox {} opens it",
+                item.run.id,
+                crate::visible_inline(&crate::inbox_cmd::title(item)),
+                crate::inbox_cmd::status_word(&item.run.status),
+                crate::inbox_cmd::when(item.run.finished_at.unwrap_or(item.run.started_at), tz),
+                crate::inbox_cmd::preview(&item.run.output, 70),
+                item.run.id
+            ));
+            self.seen = self.seen.max(item.run.id);
+        }
+        app.status.inbox = store.inbox_unread().unwrap_or(app.status.inbox);
+    }
+}
+
+/// The picker over the inbox (`/inbox`): unread ones marked `●`.
+fn inbox_picker(items: &[oscar_state::InboxItem], unread: usize, tz: oscar_cron::Tz) -> PickerView {
+    let items = items
+        .iter()
+        .map(|i| PickerItem {
+            id: i.run.id.to_string(),
+            label: format!(
+                "{} {}",
+                if i.unread() { "●" } else { " " },
+                crate::visible_inline(&crate::inbox_cmd::title(i))
+            ),
+            detail: format!(
+                "#{} · {} · {} · {}",
+                i.run.id,
+                crate::inbox_cmd::when(i.run.finished_at.unwrap_or(i.run.started_at), tz),
+                crate::inbox_cmd::status_word(&i.run.status),
+                crate::inbox_cmd::preview(&i.run.output, 60)
+            ),
+        })
+        .collect();
+    PickerView::new(format!("Inbox · {unread} unread"), "inbox", items)
+}
+
+/// Open an inbox result (`/inbox 412`, the picker): marked read, its
+/// run's own conversation resumed here, so the next message continues
+/// it with everything the run did. A result that kept no conversation is
+/// shown in full instead.
+fn open_inbox(
+    chat: &mut Chat,
+    app: &mut App,
+    agent: &mut Option<ChatAgent>,
+    raw: &str,
+    tz: oscar_cron::Tz,
+) -> Result<()> {
+    let (item, stored) = {
+        let store = chat
+            .store
+            .lock()
+            .map_err(|_| anyhow!("session store poisoned"))?;
+        let item = match crate::inbox_cmd::open(&store, raw) {
+            Ok(item) => item,
+            Err(e) => {
+                app.error(&e);
+                return Ok(());
+            }
+        };
+        app.status.inbox = store.inbox_unread().unwrap_or(app.status.inbox);
+        let stored = item
+            .run
+            .session_id
+            .as_deref()
+            .is_some_and(|s| store.session_exists(s).unwrap_or(false));
+        (item, stored)
+    };
+    match item.run.session_id.clone() {
+        Some(session) if session == chat.session => {
+            app.notice("That result's conversation is the one you are in.")
+        }
+        Some(session) if stored => {
+            let note = format!(
+                "Opened #{} {} ({}): the run's own conversation. What you write next continues it.",
+                item.run.id,
+                crate::visible_inline(&crate::inbox_cmd::title(&item)),
+                crate::inbox_cmd::status_word(&item.run.status)
+            );
+            chat.switch_to(app, agent, session, &note)?;
+        }
+        _ => app.notice(&crate::inbox_cmd::show_text(&item, tz)),
+    }
+    Ok(())
+}
+
 fn resume(chat: &mut Chat, app: &mut App, agent: &mut Option<ChatAgent>, id: String) -> Result<()> {
     let label = chat
         .store
@@ -3318,6 +3465,49 @@ fn command(
                     ));
                 }
                 Err(e) => app.error(&format!("image not attached: {e}")),
+            }
+        }
+        ("/inbox", _) => {
+            let tz = crate::inbox_cmd::zone(chat.cfg);
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            match words.as_slice() {
+                // A number: that result's conversation, opened here.
+                [one] if crate::inbox_cmd::parse_id(one).is_ok() => {
+                    if agent.is_none() {
+                        app.notice("Wait for the current turn to finish, or stop it with Ctrl-C.");
+                    } else {
+                        open_inbox(chat, app, agent, one, tz)?;
+                    }
+                }
+                // Alone: the picker.
+                [] => {
+                    let store = chat
+                        .store
+                        .lock()
+                        .map_err(|_| anyhow!("session store poisoned"))?;
+                    let items = store.inbox(crate::inbox_cmd::LISTED * 2, false)?;
+                    let unread = store.inbox_unread()?;
+                    drop(store);
+                    if items.is_empty() {
+                        app.notice(
+                            "The inbox is empty. Jobs made here or in the dashboard deliver to it \
+                             (`deliver: inbox` for others).",
+                        );
+                    } else {
+                        app.open_picker(inbox_picker(&items, unread, tz));
+                    }
+                }
+                _ => {
+                    let store = chat
+                        .store
+                        .lock()
+                        .map_err(|_| anyhow!("session store poisoned"))?;
+                    match crate::inbox_cmd::chat_command(&store, tz, &rest) {
+                        Ok(text) => app.notice(&text),
+                        Err(e) => app.error(&e),
+                    }
+                    app.status.inbox = store.inbox_unread().unwrap_or(app.status.inbox);
+                }
             }
         }
         ("/resume", None) | ("/sessions", _) => {

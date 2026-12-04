@@ -7,6 +7,33 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.45] - 2026-12-04
+
+### Added
+- An inbox for the results of scheduled jobs. A job that delivers to
+  `inbox` files each run with something to say there, unread, beside any
+  chat it also delivers to (`deliver: "inbox,telegram"`); it is where jobs
+  made in a terminal, with `oscar cron add`, from a blueprint in a terminal
+  or in the dashboard report unless told otherwise (they used to be only
+  stored). `oscar inbox` lists them (`●` unread), `show` reads one, `read`,
+  `unread` and `remove` sort them, and `oscar inbox reply <n> ["text"]`
+  opens the run's own conversation in the chat, so a reply starts from
+  everything the run did. The full-screen chat counts unread results on
+  its status line (`✉ 2 unread · /inbox`), announces one filed while it is
+  open, and `/inbox` lists them to open one right there; the line chat has
+  `/inbox` too. The dashboard has an Inbox page with an unread badge, a
+  browser notification for each new result once turned on, and its Chat
+  page continues a result's conversation. An unread result is kept past
+  the last 50 runs a job keeps (up to 200 more). Chat gateways have no
+  inbox: jobs deliver to chats there.
+
+### Changed
+- `deliver: origin` (and leaving `deliver` empty) on a job made in a
+  terminal means the inbox; `none` still stores results only. Jobs made
+  before keep delivering where they did (`oscar cron edit <job> --deliver
+  inbox` sends one to the inbox). The dashboard takes several places to
+  deliver to, as the command line does.
+
 ## [0.1.44] - 2026-12-04
 
 ### Added
@@ -2448,7 +2475,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.44...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.45...main
+[0.1.45]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.44...v0.1.45
 [0.1.44]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.43...v0.1.44
 [0.1.43]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.42...v0.1.43
 [0.1.42]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.41...v0.1.42

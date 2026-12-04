@@ -20,7 +20,10 @@ pub mod kanban;
 pub mod sessions;
 pub mod tools;
 
-pub use jobs::{Job, JobMessage, JobRun, JobSettings, KnownChat, NewJob, RunFinish};
+pub use jobs::{
+    InboxItem, Job, JobMessage, JobRun, JobSettings, KnownChat, NewJob, RunFinish,
+    delivers_to_inbox,
+};
 pub use kanban::{Board, BoardEvent, Card, CardFilter, Comment, KanbanTool, NewCard, Watch};
 pub use sessions::{
     Insights, PromptAt, Resolved, SessionInfo, SessionQuery, StoreStats, UsageByModel, origin,
@@ -107,8 +110,9 @@ CREATE TABLE IF NOT EXISTS usage (
 /// job's result was delivered as, and kanban watches; 9 added per-session
 /// settings (`session_settings`: a session's personality); 10 added standing
 /// work (`standing`: goals, loops and heartbeats kept across restarts); 11
-/// added a job's own switch for priority processing (`jobs.fast`).
-pub const SCHEMA_VERSION: i64 = 11;
+/// added a job's own switch for priority processing (`jobs.fast`); 12
+/// added the inbox (`job_runs.inbox`, `read_at`).
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Version 7: nullable (or defaulted) columns only, so an older binary keeps
 /// reading and writing the database; `(table, column, definition)`.
@@ -146,6 +150,17 @@ const V8_COLUMNS: [(&str, &str, &str); 18] = [
 /// Version 11: one more nullable column, so an older binary keeps reading
 /// and writing jobs.
 const V11_COLUMNS: [(&str, &str, &str); 1] = [("jobs", "fast", "INTEGER")];
+
+/// Version 12: the inbox. A run filed there and when it was read; a
+/// defaulted and a nullable column, so an older binary keeps reading and
+/// writing runs (it files nothing there).
+const V12_COLUMNS: [(&str, &str, &str); 2] = [
+    ("job_runs", "inbox", "INTEGER NOT NULL DEFAULT 0"),
+    ("job_runs", "read_at", "INTEGER"),
+];
+
+/// Version 12's index, made once its columns are there. Idempotent.
+const V12_INDEX: &str = "CREATE INDEX IF NOT EXISTS job_runs_inbox ON job_runs(inbox, read_at);";
 
 /// Version 8's tables: where a run's result was posted (so a reply to it
 /// can carry the result), and the chats watching the board. New tables
@@ -307,7 +322,7 @@ CREATE TABLE IF NOT EXISTS kanban_links (
 
 /// Tables and triggers a current database has; a database missing any of
 /// them is migrated.
-const EXPECTED_OBJECTS: [&str; 21] = [
+const EXPECTED_OBJECTS: [&str; 22] = [
     "messages_fts",
     "messages_fts_insert",
     "messages_fts_delete",
@@ -329,6 +344,7 @@ const EXPECTED_OBJECTS: [&str; 21] = [
     "kanban_watches_unique",
     "session_settings",
     "standing",
+    "job_runs_inbox",
 ];
 
 /// The version that introduced the search index: a database older than this
@@ -383,7 +399,11 @@ CREATE TABLE IF NOT EXISTS todos (
 /// yet are skipped (they are created with the version 6 schema, then this
 /// runs again). Idempotent.
 fn add_columns(conn: &Connection) -> Result<(), StateError> {
-    let columns = V7_COLUMNS.into_iter().chain(V8_COLUMNS).chain(V11_COLUMNS);
+    let columns = V7_COLUMNS
+        .into_iter()
+        .chain(V8_COLUMNS)
+        .chain(V11_COLUMNS)
+        .chain(V12_COLUMNS);
     for (table, column, definition) in columns {
         let table_exists = conn
             .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
@@ -468,6 +488,8 @@ fn migrate(conn: &Connection) -> Result<(), StateError> {
         // Version 10: goals/loops/heartbeats.
         conn.execute_batch(V10_STANDING)?;
         add_columns(conn)?;
+        // Version 12: the inbox's index, on columns `add_columns` made.
+        conn.execute_batch(V12_INDEX)?;
         if !had_index || version.unwrap_or(0) < SEARCH_VERSION {
             conn.execute("DELETE FROM messages_fts", [])?;
             conn.execute(

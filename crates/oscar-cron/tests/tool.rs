@@ -153,7 +153,10 @@ async fn jobs_made_in_a_chat_report_there_unless_told_otherwise() {
     )
     .await;
     assert!(ok, "{out}");
-    assert_eq!(out["created"]["deliver"], "stored only (no chat)");
+    assert_eq!(
+        out["created"]["deliver"],
+        "stored only (no chat, not the inbox)"
+    );
 
     let (ok, out) = call(
         &tool,
@@ -185,8 +188,45 @@ async fn jobs_made_in_a_chat_report_there_unless_told_otherwise() {
     assert!(out["scheduler"].is_string());
 }
 
+/// `inbox` goes with chats and `all`; from a terminal `origin` (and an
+/// empty value) mean the inbox, in a chat they mean that chat; `none`
+/// stores only.
 #[tokio::test]
-async fn terminal_jobs_are_stored_and_every_action_works_by_id_or_name() {
+async fn the_inbox_is_a_place_to_deliver_with_or_without_chats() {
+    let (_s, chat) = tool(in_chat(), false);
+    let (_t, terminal) = tool(Origin::Local("terminal".into()), false);
+    let made = |deliver: &'static str| json!({"action": "create", "schedule": "every 1h", "prompt": "x", "deliver": deliver});
+    for (tool, deliver, stored) in [
+        (&chat, "inbox", "inbox"),
+        (&chat, "inbox, telegram", "inbox,telegram:5"),
+        (&chat, "origin,inbox", "inbox,telegram:5"),
+        (&chat, "here", "telegram:5"),
+        (&terminal, "origin", "inbox"),
+        (&terminal, "", "inbox"),
+        (&terminal, "inbox,all", "inbox,all"),
+        (&terminal, "none", "stored only (no chat, not the inbox)"),
+    ] {
+        let (ok, out) = call(tool, made(deliver)).await;
+        assert!(ok, "{deliver}: {out}");
+        assert_eq!(out["created"]["deliver"], stored, "{deliver}");
+    }
+    // Changing where a job delivers takes `inbox` too.
+    let (_, out) = call(
+        &terminal,
+        json!({"action": "create", "schedule": "every 1h", "prompt": "y", "deliver": "telegram"}),
+    )
+    .await;
+    let id = out["created"]["id"].as_str().unwrap().to_string();
+    let (_, out) = call(
+        &terminal,
+        json!({"action": "update", "job_id": id, "deliver": "inbox,telegram"}),
+    )
+    .await;
+    assert_eq!(out["updated"]["deliver"], "inbox,telegram:5");
+}
+
+#[tokio::test]
+async fn terminal_jobs_go_to_the_inbox_and_every_action_works_by_id_or_name() {
     let (_s, tool) = tool(Origin::Local("terminal".into()), false);
     let (ok, out) = call(
         &tool,
@@ -195,7 +235,7 @@ async fn terminal_jobs_are_stored_and_every_action_works_by_id_or_name() {
     )
     .await;
     assert!(ok, "{out}");
-    assert_eq!(out["created"]["deliver"], "stored only (no chat)");
+    assert_eq!(out["created"]["deliver"], "inbox", "made in a terminal");
     assert_eq!(out["created"]["repeat"], 4);
     assert_eq!(out["created"]["catch_up"], false);
     let id = out["created"]["id"].as_str().unwrap().to_string();

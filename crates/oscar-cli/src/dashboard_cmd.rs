@@ -760,6 +760,15 @@ impl oscar_dashboard::Backend for Dash {
     fn job_runs(&self, id: &str, limit: usize) -> ApiResult {
         crate::dashboard_pages::job_runs(&self.current(), id, limit)
     }
+    fn inbox(&self, limit: usize, unread_only: bool) -> ApiResult {
+        crate::dashboard_pages::inbox(&self.current(), limit, unread_only)
+    }
+    fn inbox_item(&self, id: i64) -> ApiResult {
+        crate::dashboard_pages::inbox_item(&self.current(), id)
+    }
+    fn inbox_action(&self, id: i64, action: &str) -> ApiResult {
+        crate::dashboard_pages::inbox_action(&self.current(), id, action)
+    }
     fn toggle_skill(&self, name: &str, enabled: bool) -> ApiResult {
         crate::dashboard_pages::toggle_skill(&self.current(), name, enabled)
     }
@@ -1040,7 +1049,6 @@ impl oscar_dashboard::Backend for DashBackend {
     }
 
     fn create_job(&self, spec: &Value) -> ApiResult {
-        use oscar_cron::Targets;
         let text = |k: &str| {
             spec.get(k)
                 .and_then(Value::as_str)
@@ -1049,14 +1057,18 @@ impl oscar_dashboard::Backend for DashBackend {
                 .map(str::to_string)
         };
         let lookup = Lookup::load(&self.cfg.home);
-        let deliver = match text("deliver").as_deref() {
-            None | Some("none") => None,
-            Some(target) => Some(
-                crate::targets::ChatTargets::new(&lookup, self.store.clone())
-                    .resolve(target)
-                    .map_err(bad)?,
-            ),
+        // Nothing said: the inbox (the dashboard shows it); else `inbox`,
+        // chats, `all` or `none`, as everywhere a job is made.
+        let delivery = match text("deliver").as_deref() {
+            None => oscar_cron::tool::Delivery::default_for(None),
+            Some(raw) => oscar_cron::tool::parse_delivery(
+                raw,
+                None,
+                &crate::targets::ChatTargets::new(&lookup, self.store.clone()),
+            )
+            .map_err(bad)?,
         };
+        let mut chats = delivery.chats.into_iter();
         let (tz, limits) = self.cron();
         let store = self.store()?;
         let ctx = oscar_cron::ops::Ctx {
@@ -1077,7 +1089,10 @@ impl oscar_dashboard::Backend for DashBackend {
                 name: text("name"),
                 prompt: text("prompt").unwrap_or_default(),
                 schedule: text("schedule").unwrap_or_default(),
-                deliver,
+                deliver: chats.next(),
+                deliver_more: chats.collect(),
+                deliver_all: delivery.all,
+                deliver_inbox: delivery.inbox,
                 origin: Some("dashboard".into()),
                 settings,
                 ..Default::default()

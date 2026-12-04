@@ -510,7 +510,9 @@ assumed.
 `/help`, `/model [target] [--global] [--reasoning level]` (see
 [switching models](#switching-models) below), `/undo`
 (remove your last message and its reply), `/retry`, `/new`,
-`/sessions` and `/resume [id|title]`, `/branch [title]`, `/rewind [n]`,
+`/sessions` and `/resume [id|title]`, `/inbox [n|read all|remove n]` (the
+results of your scheduled jobs: choose one to open its conversation here;
+see [the inbox](scheduling.md#the-inbox)), `/branch [title]`, `/rewind [n]`,
 `/title [text]`, `/save [md|json|html]`, `/insights [days]` (see
 [sessions](#sessions) below), `/usage` (or `/cost`; see below),
 `/compress [focus]`, `/reasoning [level|show|hide] [save]`, `/fast

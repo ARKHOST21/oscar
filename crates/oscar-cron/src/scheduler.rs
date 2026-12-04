@@ -160,10 +160,14 @@ pub fn deliver_entries(deliver: &str) -> Vec<String> {
 }
 
 /// The chats a stored `deliver` names: each `platform:room`, and for `all`
-/// every home channel `deliver` knows, each chat once.
+/// every home channel `deliver` knows, each chat once. `inbox` is no chat
+/// (the run is filed there as it finishes).
 pub fn delivery_targets(deliver: &str, chats: &dyn Deliver) -> Vec<Target> {
     let mut out: Vec<Target> = Vec::new();
     for entry in deliver_entries(deliver) {
+        if entry.eq_ignore_ascii_case("inbox") {
+            continue;
+        }
         let found = if entry.eq_ignore_ascii_case("all") {
             chats.home_channels()
         } else {
@@ -821,6 +825,14 @@ impl Scheduler {
             (false, false, false) => "muted".to_string(),
             (false, false, true) => "pending".to_string(),
         };
+        // The inbox gets what a chat would: not a silent run, not a skipped
+        // or cancelled one, not a failure already reported.
+        let inbox = job
+            .deliver
+            .as_deref()
+            .is_some_and(oscar_state::delivers_to_inbox)
+            && !silent
+            && verdict.deliver;
         let attachments = (!output.attachments.is_empty())
             .then(|| serde_json::to_string(&output.attachments).ok())
             .flatten();
@@ -841,6 +853,7 @@ impl Scheduler {
                     refused: output.refused.len() as i64,
                     delivery: delivery.clone(),
                     attachments,
+                    inbox,
                 },
             )
         });
@@ -894,6 +907,12 @@ impl Scheduler {
                     refused: 0,
                     delivery: delivery.into(),
                     attachments: None,
+                    // Reported once, like the chats get it.
+                    inbox: first
+                        && job
+                            .deliver
+                            .as_deref()
+                            .is_some_and(oscar_state::delivers_to_inbox),
                 },
             )
         });

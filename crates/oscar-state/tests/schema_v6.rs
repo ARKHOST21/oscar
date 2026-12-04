@@ -225,6 +225,7 @@ fn a_claimed_occurrence_runs_once_whatever_happens_after() {
                 refused: 1,
                 delivery: "pending".into(),
                 attachments: None,
+                inbox: false,
             },
         )
         .unwrap();
@@ -335,6 +336,7 @@ fn run_history_is_pruned_per_job() {
                     refused: 0,
                     delivery: "none".into(),
                     attachments: None,
+                    inbox: false,
                 },
             )
             .unwrap();

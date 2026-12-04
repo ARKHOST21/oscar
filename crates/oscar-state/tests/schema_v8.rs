@@ -184,6 +184,7 @@ fn settings_health_retries_and_messages_round_trip() {
                 refused: 0,
                 delivery: "pending".into(),
                 attachments: None,
+                inbox: false,
             },
         )
         .unwrap();

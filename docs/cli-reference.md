@@ -780,8 +780,9 @@ Jobs run in `oscar gateway serve`; see [scheduling](scheduling.md).
   <targets>] [--repeat <n>] [--no-catch-up] [--paused] [job settings]` —
   `<schedule>` is e.g. `"every day at 9am"`, `"every 30m"` (or just `"30m"`:
   a bare duration repeats), `"in 20 minutes"`, `"0 9 * * 1-5"`; `--deliver`
-  is `platform:chat_id`, a platform (its home channel), `all` (every home
-  channel), several separated by commas, or `none` (the default: results are
+  is `inbox` (the default: [the inbox](scheduling.md#the-inbox)),
+  `platform:chat_id`, a platform (its home channel), `all` (every home
+  channel), several separated by commas, or `none` (results are only
   stored). The prompt may be left out with `--script`.
 - Job settings (for `add` and `edit`): `--skills a,b`, `--model
   <model|provider:model>`, `--reasoning none|low|medium|high|xhigh`,
@@ -809,6 +810,14 @@ Jobs run in `oscar gateway serve`; see [scheduling](scheduling.md).
   their status (`ok`, `error`, `timeout`, `skipped`, `cancelled`,
   `blocked_config`, `missed`, `interrupted`), what started them and their
   delivery.
+- `oscar inbox [list] [--unread] [--limit <n>] [--json]` — results of jobs
+  that deliver to the inbox, newest first, `●` for unread.
+  `oscar inbox show <n>` shows one in full and marks it read
+  (`--keep-unread` leaves it); `oscar inbox reply <n> ["<text>"]` opens its
+  run's conversation in the chat (`--line` for the line chat), with
+  `<text>` as the first message; `oscar inbox read <n>… | --all`,
+  `oscar inbox unread <n>…`, `oscar inbox remove <n>…` (the job's history
+  keeps it). See [the inbox](scheduling.md#the-inbox).
 - `oscar cron status` — whether the scheduler runs (its last check), the
   next runs, runs in flight, planned re-runs, and jobs that are failing,
   blocked or could not deliver.

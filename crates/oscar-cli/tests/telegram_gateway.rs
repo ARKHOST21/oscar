@@ -751,3 +751,53 @@ fn a_restart_answers_nothing_twice_and_long_replies_are_split() {
         "the long reply was not sent again"
     );
 }
+
+/// A skill turned off on Telegram only (`skills_disabled_telegram`): not in
+/// the `/` menu, not in the prompt's skill index, and its command is
+/// refused, naming the setting; the skill left on is offered as before.
+#[test]
+fn a_skill_turned_off_on_telegram_is_out_of_its_menu_prompt_and_commands() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("tg-skills-off");
+    for (name, about) in [("lisbon-trip", "Lisbon"), ("porto-trip", "Porto")] {
+        let file = dir.join(format!("home/skills/{name}/SKILL.md"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            format!(
+                "---\nname: {name}\ndescription: Plan a trip to {about}.\n---\nBook, pack, go.\n"
+            ),
+        )
+        .unwrap();
+    }
+    // The model says which skills its prompt's index offers.
+    let model = chat_support::scripted(|body| {
+        let system = body["messages"][0]["content"].as_str().unwrap_or("");
+        let offered: Vec<&str> = ["lisbon-trip", "porto-trip"]
+            .into_iter()
+            .filter(|n| system.contains(&format!("- {n}:")))
+            .collect();
+        json!({"content": format!("index: {}", offered.join(" "))})
+    });
+    let gw = start_with(
+        &api,
+        &dir,
+        &model,
+        &[("OSCAR_SKILLS_DISABLED_TELEGRAM", "lisbon-trip")],
+    );
+    assert_eq!(
+        ask(&api, &gw, YURI, YURI, "which skills?"),
+        "index: porto-trip"
+    );
+    let menu = menus(&api);
+    assert!(
+        menu[0].contains(&"porto_trip".to_string())
+            && !menu[0].contains(&"lisbon_trip".to_string()),
+        "{menu:?}"
+    );
+    let refused = ask(&api, &gw, YURI, YURI, "/lisbon_trip plan it");
+    assert!(
+        refused.contains("Skill not loaded") && refused.contains("skills_disabled_telegram"),
+        "{refused}"
+    );
+}

@@ -637,6 +637,12 @@ pub struct Library {
     /// Skills the owner turned off: left out of the index, never loaded
     /// ([`Library::get_enabled`]); still listed and kept on disk.
     disabled: Vec<String>,
+    /// Skills turned off on one surface only (`skills_disabled_<surface>`):
+    /// the surface's id and its names.
+    disabled_on: Vec<(String, Vec<String>)>,
+    /// The surface this library serves: its own list counts for loading a
+    /// skill too (the index takes the surface from its [`View`]).
+    surface: Option<String>,
     /// `skills_create_dir`: where new skills of the user's go. Read like the
     /// user's own folder, just below it; the curator's state, the archive
     /// and installed skills stay in `root`.
@@ -690,6 +696,21 @@ pub struct Unreadable {
     pub reason: String,
 }
 
+/// Where a skill is turned off (see [`Library::disabled_where`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Off {
+    /// In the list for every surface (`skills_disabled`).
+    pub everywhere: bool,
+    /// Surfaces whose own list has it (`skills_disabled_<surface>`).
+    pub surfaces: Vec<String>,
+}
+
+impl Off {
+    pub fn any(&self) -> bool {
+        self.everywhere || !self.surfaces.is_empty()
+    }
+}
+
 impl Library {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
@@ -698,6 +719,8 @@ impl Library {
             external: Vec::new(),
             plugins: Vec::new(),
             disabled: Vec::new(),
+            disabled_on: Vec::new(),
+            surface: None,
             create_root: None,
             project_override: false,
         }
@@ -780,25 +803,108 @@ impl Library {
         self
     }
 
-    /// Whether the owner turned `name` off.
-    pub fn is_disabled(&self, name: &str) -> bool {
-        self.disabled.iter().any(|d| d == name)
+    /// Turn these skills off on `surface` only (`skills_disabled_<surface>`,
+    /// a surface id such as `telegram` or `tui`).
+    pub fn with_disabled_on(mut self, surface: &str, names: Vec<String>) -> Self {
+        let surface = surface.to_ascii_lowercase();
+        self.disabled_on.retain(|(on, _)| *on != surface);
+        if !names.is_empty() {
+            self.disabled_on.push((surface, names));
+        }
+        self
     }
 
-    /// `skills` without the ones turned off.
-    fn without_disabled(&self, skills: Vec<Skill>) -> Vec<Skill> {
+    /// The library as `surface` sees it: that surface's list counts for
+    /// [`Library::is_disabled`] and [`Library::get_enabled`] too.
+    pub fn on_surface(mut self, surface: Option<&str>) -> Self {
+        self.surface = surface.map(str::to_ascii_lowercase);
+        self
+    }
+
+    /// Whether the owner turned `name` off: everywhere, or on this
+    /// library's surface. Never for an essential skill (`oscar-agent`).
+    pub fn is_disabled(&self, name: &str) -> bool {
+        self.is_disabled_on(name, self.surface.as_deref())
+    }
+
+    /// Whether `name` is off on `surface` (`None`: only the list for
+    /// everywhere counts). An essential skill is never off.
+    pub fn is_disabled_on(&self, name: &str, surface: Option<&str>) -> bool {
+        if bundled::ESSENTIAL.contains(&name) {
+            return false;
+        }
+        self.disabled.iter().any(|d| d == name)
+            || surface.is_some_and(|surface| {
+                self.disabled_on
+                    .iter()
+                    .any(|(on, names)| on == surface && names.iter().any(|d| d == name))
+            })
+    }
+
+    /// Where `name` is turned off: `everywhere` is true for the list for
+    /// every surface; `surfaces` names the surfaces whose own list has it.
+    pub fn disabled_where(&self, name: &str) -> Off {
+        if bundled::ESSENTIAL.contains(&name) {
+            return Off::default();
+        }
+        Off {
+            everywhere: self.disabled.iter().any(|d| d == name),
+            surfaces: self
+                .disabled_on
+                .iter()
+                .filter(|(_, names)| names.iter().any(|d| d == name))
+                .map(|(on, _)| on.clone())
+                .collect(),
+        }
+    }
+
+    /// `skills` without the ones turned off on `surface`.
+    fn without_disabled_on(&self, skills: Vec<Skill>, surface: Option<&str>) -> Vec<Skill> {
         skills
             .into_iter()
-            .filter(|s| !self.is_disabled(&s.name))
+            .filter(|s| !self.is_disabled_on(&s.name, surface))
             .collect()
     }
 
-    /// [`Library::get`], refusing a skill that is turned off: what loads a
-    /// skill into a conversation uses this.
+    /// The category a skill is listed under: `category` in its frontmatter
+    /// (top level or under `metadata`), else the folder a bundled skill
+    /// sits in in Oscar's repository (`productivity`, `research`, ...), else
+    /// `other`.
+    pub fn category(&self, skill: &Skill) -> String {
+        let declared = std::fs::read_to_string(&skill.path)
+            .ok()
+            .and_then(|text| {
+                split_frontmatter(&text)
+                    .ok()
+                    .and_then(|(front, _)| scalar(front, "category"))
+            })
+            .map(|c| c.trim().to_ascii_lowercase())
+            .filter(|c| !c.is_empty());
+        declared
+            .or_else(|| {
+                skill
+                    .origin
+                    .is_bundled()
+                    .then(|| bundled::category(&skill.name))
+                    .flatten()
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "other".into())
+    }
+
+    /// [`Library::get`], refusing a skill that is turned off (everywhere,
+    /// or on this library's surface): what loads a skill into a
+    /// conversation uses this.
     pub fn get_enabled(&self, name: &str) -> Result<Skill, SkillError> {
         if self.is_disabled(name) {
+            let key = match self.surface.as_deref() {
+                Some(surface) if !self.disabled.iter().any(|d| d == name) => {
+                    format!("skills_disabled_{surface}")
+                }
+                _ => "skills_disabled".to_string(),
+            };
             return Err(SkillError::Lint(format!(
-                "skill '{name}' is turned off (skills_disabled); the owner can turn it on again"
+                "skill '{name}' is turned off ({key}); the owner can turn it on again"
             )));
         }
         // With the local notes kept on it, under its own text.
@@ -1090,13 +1196,21 @@ impl Library {
     /// The always-loaded index: one line per skill, description already
     /// truncated to the routing budget.
     pub fn index(&self) -> Result<String, SkillError> {
-        Ok(render_index(&self.without_disabled(self.list()?)))
+        let surface = self.surface.clone();
+        Ok(render_index(
+            &self.without_disabled_on(self.list()?, surface.as_deref()),
+        ))
     }
 
     /// The index for `view`: the skills whose platforms and conditions
-    /// leave them out there are not in it (nor the ones turned off).
+    /// leave them out there are not in it, nor the ones turned off
+    /// everywhere or on the view's surface.
     pub fn index_in(&self, view: &View) -> Result<String, SkillError> {
-        Ok(render_index(&self.without_disabled(self.list_in(view)?.0)))
+        let surface = view.surface.clone().or_else(|| self.surface.clone());
+        Ok(render_index(&self.without_disabled_on(
+            self.list_in(view)?.0,
+            surface.as_deref(),
+        )))
     }
 
     pub fn create(&self, skill: &Skill) -> Result<PathBuf, SkillError> {

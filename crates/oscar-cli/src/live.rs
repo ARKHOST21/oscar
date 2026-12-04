@@ -313,13 +313,21 @@ pub fn approvals_command(cfg: &Cfg, live: &LiveMode, args: &str) -> String {
 
 // ---- skills as commands ----
 
-/// Skills a chat offers as commands: name and description.
-pub fn skill_commands(cfg: &Cfg) -> Vec<(String, String)> {
-    crate::library(cfg)
+/// Skills a chat offers as commands: name and description. Not the ones
+/// turned off everywhere, nor on `surface` (`None`: a chat that serves
+/// several surfaces, whose own lists are checked when a skill loads).
+pub fn skill_commands(
+    cfg: &Cfg,
+    surface: Option<crate::toolsets::Surface>,
+) -> Vec<(String, String)> {
+    let library = crate::library(cfg);
+    let surface = surface.map(|s| s.id());
+    library
         .list()
         .map(|skills| {
             skills
                 .into_iter()
+                .filter(|s| !library.is_disabled_on(&s.name, surface))
                 .map(|s| (s.name, s.description))
                 .collect()
         })
@@ -365,10 +373,15 @@ pub fn split_skills(
     (!names.is_empty()).then(|| (names, rest.trim().to_string()))
 }
 
-/// The skills' text, as `skill_view` gives it, to go with the turn.
-pub async fn skill_context(cfg: &Cfg, names: &[String]) -> Result<String, String> {
+/// The skills' text, as `skill_view` gives it, to go with the turn (a
+/// skill turned off on `surface` is refused).
+pub async fn skill_context(
+    cfg: &Cfg,
+    names: &[String],
+    surface: crate::toolsets::Surface,
+) -> Result<String, String> {
     use oscar_core::Tool;
-    let view = oscar_tools::SkillView::new(Arc::new(crate::library(cfg)));
+    let view = oscar_tools::SkillView::new(Arc::new(crate::library_on(cfg, surface)));
     let ctx = oscar_core::ToolContext::new(cfg.workspace.clone()).with_reach(cfg.reach());
     let mut out = String::new();
     for name in names {
@@ -399,8 +412,9 @@ pub fn skill_prompt(names: &[String], rest: &str) -> String {
 /// Skills to load for a whole session (`--skill` at launch), for the
 /// system prompt. Unknown names are an error.
 /// The skills `skills_auto_load` names, in full, for every prompt (a
-/// skill that is not found is left out, with a warning once).
-pub fn auto_skills(cfg: &Cfg) -> String {
+/// skill that is not found, or is turned off on `surface`, is left out,
+/// with a warning once).
+pub fn auto_skills(cfg: &Cfg, surface: Option<&str>) -> String {
     let Some(list) = connectors::Lookup::load(&cfg.home).get("OSCAR_SKILLS_AUTO_LOAD") else {
         return String::new();
     };
@@ -412,7 +426,7 @@ pub fn auto_skills(cfg: &Cfg) -> String {
     if names.is_empty() {
         return String::new();
     }
-    let library = crate::library(cfg);
+    let library = crate::library(cfg).on_surface(surface);
     let mut out = String::new();
     let mut missing = Vec::new();
     for name in names {
@@ -438,9 +452,14 @@ pub fn auto_skills(cfg: &Cfg) -> String {
 
 /// The skills a room's (or topic's) table loads (`skills = [...]`), in
 /// full, for that room's prompts; `from` names the table. A skill that is
-/// not found is left out, with a warning.
-pub fn room_skills(cfg: &Cfg, names: &[String], from: &str) -> String {
-    let library = crate::library(cfg);
+/// not found, or turned off on `surface`, is left out, with a warning.
+pub fn room_skills(
+    cfg: &Cfg,
+    names: &[String],
+    from: &str,
+    surface: crate::toolsets::Surface,
+) -> String {
+    let library = crate::library_on(cfg, surface);
     let mut out = String::new();
     for name in names {
         match library.get_enabled(name) {

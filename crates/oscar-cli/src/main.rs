@@ -118,6 +118,7 @@ mod skill_menu;
 mod skill_setup;
 mod skills_cmd;
 mod skills_hub;
+mod skills_toggle;
 mod slash_cmds;
 mod standing;
 mod style;
@@ -376,7 +377,12 @@ enum SkillsCmd {
     /// Every skill and where it comes from, and folders not yet trusted.
     List,
     Lint,
-    Index,
+    /// The skill index the model sees (--on SURFACE: as that surface has it,
+    /// its own turned-off skills left out too).
+    Index {
+        #[arg(long, value_name = "SURFACE")]
+        on: Option<String>,
+    },
     /// Use the skills in a folder from outside Oscar's home (default: this
     /// workspace's .oscar/skills) as it is now; asked again if it changes.
     Trust {
@@ -1589,8 +1595,9 @@ fn system_prompt_with(
         prompt.context.push_str("\n\n");
         prompt.context.push_str(&coding);
     }
-    // Skills the configuration always loads, in full.
-    let always = live::auto_skills(cfg);
+    // Skills the configuration always loads, in full (not one turned off
+    // on this surface).
+    let always = live::auto_skills(cfg, view.surface.as_deref());
     if !always.trim().is_empty() {
         prompt.context.push_str(&always);
     }
@@ -1699,7 +1706,11 @@ fn bash_tool(cfg: &Cfg, jail: &Jail) -> Bash {
 
 /// The built-in tools plus optional sources and MCP: everything except Lua
 /// tools and `task`.
-fn builtin_registry(cfg: &Cfg, jail: &Jail) -> oscar_core::tool::Registry {
+fn builtin_registry(
+    cfg: &Cfg,
+    jail: &Jail,
+    surface: Option<toolsets::Surface>,
+) -> oscar_core::tool::Registry {
     let mut registry = oscar_core::tool::Registry::new().with(oscar_tools::SearchFiles);
     // The tools that change files snapshot them first, once per turn, into
     // the turn's automatic checkpoint (`/rollback`), unless turned off. A
@@ -1711,8 +1722,16 @@ fn builtin_registry(cfg: &Cfg, jail: &Jail) -> oscar_core::tool::Registry {
         .with(bash_tool(cfg, jail))
         .with(web_setup::web_fetch(cfg))
         // Loading a skill checks what it needs; nobody is asked here (the
-        // surfaces that can ask add their own, see `surface_tools`).
-        .with(skill_setup::SkillView::new(&cfg.home, library(cfg), None))
+        // surfaces that can ask add their own, see `surface_tools`). A skill
+        // turned off on this surface is refused.
+        .with(skill_setup::SkillView::new(
+            &cfg.home,
+            match surface {
+                Some(surface) => library_on(cfg, surface),
+                None => library(cfg),
+            },
+            None,
+        ))
         .with(oscar_tools::SkillCreate::new(proposals_store(cfg)))
         // Your own skills, changed directly (each change asks), and the list.
         .with(oscar_tools::skill_manage::SkillManage::new(Arc::new(
@@ -1835,7 +1854,7 @@ fn surface_tools(cfg: &Cfg, ask: Ask) -> Vec<Box<dyn oscar_core::Tool>> {
     // A skill that needs a key or a setting asks for it here, hidden.
     tools.push(Box::new(skill_setup::SkillView::new(
         &cfg.home,
-        library(cfg),
+        library_on(cfg, ask.surface),
         Some(ask.secrets.clone()),
     )));
     if let Some(browser) = ask.browser.clone().or_else(|| own_browser(cfg)) {
@@ -1899,7 +1918,7 @@ fn toolbox(
     surface: toolsets::Surface,
 ) -> (Arc<dyn Toolbox>, Jail) {
     let jail = Jail::detect(&cfg.workspace);
-    let mut registry = builtin_registry(cfg, &jail);
+    let mut registry = builtin_registry(cfg, &jail, Some(surface));
     for tool in extras {
         registry = registry.with_boxed(tool);
     }
@@ -3612,7 +3631,7 @@ async fn doctor(cfg: &Cfg, probe: bool, fix: bool) -> Result<()> {
     if !jail.available() {
         println!("  reason: {}", visible_inline(jail.unavailable_reason()));
     }
-    let builtin = builtin_registry(cfg, &jail);
+    let builtin = builtin_registry(cfg, &jail, None);
     let (lua, problems) = lua_tools(cfg, &builtin);
     let names: Vec<String> = lua
         .iter()
@@ -3782,22 +3801,68 @@ fn library(cfg: &Cfg) -> oscar_skills::Library {
     for (origin, path) in skill_folders::trusted(cfg) {
         library = library.with_external(origin, path);
     }
-    // Skills the owner turned off (`skills_disabled`).
-    library.with_disabled(disabled_skills(&cfg.home))
+    with_disabled_lists(library, &cfg.home)
 }
 
-/// `skills_disabled`: the skills the owner turned off.
+/// `library` with the skills the owner turned off: everywhere
+/// (`skills_disabled`) and on one surface (`skills_disabled_<surface>`;
+/// the index takes the surface from its view, loading from `library_on`).
+pub(crate) fn with_disabled_lists(
+    library: oscar_skills::Library,
+    home: &Path,
+) -> oscar_skills::Library {
+    let lookup = connectors::Lookup::load(home);
+    let mut library = library.with_disabled(names_in(lookup.get("OSCAR_SKILLS_DISABLED")));
+    for surface in toolsets::Surface::ALL {
+        library = library.with_disabled_on(
+            surface.id(),
+            names_in(lookup.get(&disabled_env(Some(surface)))),
+        );
+    }
+    library
+}
+
+/// [`library`] as `surface` sees it: a skill turned off there is refused
+/// when loaded, as one turned off everywhere is.
+pub(crate) fn library_on(cfg: &Cfg, surface: toolsets::Surface) -> oscar_skills::Library {
+    library(cfg).on_surface(Some(surface.id()))
+}
+
+/// A comma-separated list of skill names.
+fn names_in(list: Option<String>) -> Vec<String> {
+    list.map(|list| {
+        list.split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The setting (config key) of the skills turned off everywhere, or on
+/// `surface`.
+pub(crate) fn disabled_key(surface: Option<toolsets::Surface>) -> String {
+    match surface {
+        Some(surface) => format!("skills_disabled_{}", surface.id()),
+        None => "skills_disabled".into(),
+    }
+}
+
+fn disabled_env(surface: Option<toolsets::Surface>) -> String {
+    disabled_key(surface)
+        .to_ascii_uppercase()
+        .replace("SKILLS", "OSCAR_SKILLS")
+}
+
+/// `skills_disabled`: the skills the owner turned off everywhere.
 pub(crate) fn disabled_skills(home: &Path) -> Vec<String> {
-    connectors::Lookup::load(home)
-        .get("OSCAR_SKILLS_DISABLED")
-        .map(|list| {
-            list.split(',')
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    disabled_skills_on(home, None)
+}
+
+/// The skills turned off everywhere (`None`) or by `surface`'s own list.
+pub(crate) fn disabled_skills_on(home: &Path, surface: Option<toolsets::Surface>) -> Vec<String> {
+    names_in(connectors::Lookup::load(home).get(&disabled_env(surface)))
 }
 
 fn skills(cfg: &Cfg, cmd: SkillsCmd) -> Result<()> {
@@ -3857,6 +3922,15 @@ fn skills(cfg: &Cfg, cmd: SkillsCmd) -> Result<()> {
                 } else {
                     tag
                 };
+                // Where it is turned off.
+                let off = lib.disabled_where(&skill.name);
+                let tag = if off.everywhere {
+                    format!("{tag} [off]")
+                } else if !off.surfaces.is_empty() {
+                    format!("{tag} [off on {}]", off.surfaces.join(", "))
+                } else {
+                    tag
+                };
                 println!(
                     "{}  {}  ({}){}",
                     visible_inline(&skill.name),
@@ -3895,7 +3969,13 @@ fn skills(cfg: &Cfg, cmd: SkillsCmd) -> Result<()> {
                 );
             }
         }
-        SkillsCmd::Index => println!("{}", visible(&lib.index()?)),
+        SkillsCmd::Index { on } => {
+            let index = match skills_cmd::surface_arg(on.as_deref())? {
+                Some(surface) => lib.index_in(&oscar_skills::View::here().on(surface.id()))?,
+                None => lib.index()?,
+            };
+            println!("{}", visible(&index));
+        }
         SkillsCmd::Trust { path } => skill_folders::trust_command(cfg, path)?,
         SkillsCmd::Untrust { path } => skill_folders::untrust_command(cfg, path)?,
         SkillsCmd::Check { name } => skill_setup::check_command(&cfg.home, &lib, &name)?,

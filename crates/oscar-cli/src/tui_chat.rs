@@ -1088,7 +1088,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         queue_paused: false,
         bg: Default::default(),
         goal: None,
-        skills: crate::live::skill_commands(cfg),
+        skills: crate::live::skill_commands(cfg, Some(crate::toolsets::Surface::Tui)),
         session_skills,
         switched: None,
         fast: None,
@@ -2433,7 +2433,13 @@ fn start(
         }
         let mut context = attached.context.unwrap_or_default();
         if !prompt.skills.is_empty() {
-            match crate::live::skill_context(&refs.cfg, &prompt.skills).await {
+            match crate::live::skill_context(
+                &refs.cfg,
+                &prompt.skills,
+                crate::toolsets::Surface::Tui,
+            )
+            .await
+            {
                 Ok(text) => {
                     crate::skill_setup::record_env(
                         &refs.session,
@@ -3714,7 +3720,8 @@ fn chat_tool_command(
         "/reload" => {
             chat.prefs = crate::chat_prefs::ChatPrefs::load(&chat.cfg.home);
             apply_prefs(&chat.prefs, app);
-            chat.skills = crate::live::skill_commands(chat.cfg);
+            chat.skills =
+                crate::live::skill_commands(chat.cfg, Some(crate::toolsets::Surface::Tui));
             app.completer.skills = chat.skills.clone();
             app.completer.quick = crate::quick_cmds::listing(chat.cfg);
             chat.busy = crate::live::busy_mode(chat.cfg);

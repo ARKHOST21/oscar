@@ -464,7 +464,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
         queue: Default::default(),
         bg: Default::default(),
         goal: None,
-        skills: live::skill_commands(cfg),
+        skills: live::skill_commands(cfg, Some(toolsets::Surface::Cli)),
         session_skills: live::session_skills(cfg, skills)?,
         control: oscar_core::TurnControl::new(),
         switched: None,
@@ -1341,7 +1341,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
         if !literal_now && line.starts_with('/') {
             let builtin = |n: &str| oscar_tui::complete::is_command(&format!("/{n}"));
             if let Some((names, rest)) = live::split_skills(&line, '/', &chat.skills, builtin) {
-                match live::skill_context(cfg, &names).await {
+                match live::skill_context(cfg, &names, toolsets::Surface::Cli).await {
                     Ok(text) => {
                         crate::skill_setup::record_env(&chat.session, &crate::library(cfg), &names);
                         chat.note(&format!("skill loaded for this turn: {}", names.join(", ")));
@@ -1901,7 +1901,7 @@ async fn tool_command(
         }
         "/reload" => {
             chat.prefs = crate::chat_prefs::ChatPrefs::load(&cfg.home);
-            chat.skills = live::skill_commands(cfg);
+            chat.skills = live::skill_commands(cfg, Some(toolsets::Surface::Cli));
             chat.busy = live::busy_mode(cfg);
             let (_, problems) = crate::chat_prefs::load_skins(&cfg.home);
             rebuild(chat, agent)?;

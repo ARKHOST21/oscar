@@ -835,7 +835,9 @@ impl Shared {
             modes: Mutex::default(),
             goals: Mutex::new(goals),
             bg: Mutex::default(),
-            skills: std::sync::RwLock::new(crate::live::skill_commands(cfg)),
+            // Every platform's: a platform's own list is checked when the
+            // skill loads, and its menu leaves those out.
+            skills: std::sync::RwLock::new(crate::live::skill_commands(cfg, None)),
             menus: Arc::new(crate::skill_menu::Menus::new({
                 let cfg = cfg.clone();
                 Arc::new(move |spelling| crate::skill_menu::for_platform(&cfg, spelling))
@@ -950,7 +952,7 @@ impl Shared {
     /// and the platforms' menus published again where their commands
     /// changed. A line per menu on its way, for a reply.
     pub fn skills_changed(&self) -> Vec<String> {
-        let fresh = crate::live::skill_commands(&self.cfg);
+        let fresh = crate::live::skill_commands(&self.cfg, None);
         if let Ok(mut skills) = self.skills.write() {
             *skills = fresh;
         }
@@ -1454,7 +1456,12 @@ impl ChatHandler {
         let system = match &effective.skills {
             Some(skills) => format!(
                 "{system}{}",
-                crate::live::room_skills(cfg, &skills.value, &skills.from)
+                crate::live::room_skills(
+                    cfg,
+                    &skills.value,
+                    &skills.from,
+                    crate::toolsets::Surface::of_platform(platform),
+                )
             ),
             None => system,
         };
@@ -3488,7 +3495,13 @@ impl ChatHandler {
         if compress.is_none()
             && let Some((names, rest)) = self.skill_command(&input)
         {
-            match crate::live::skill_context(cfg, &names).await {
+            match crate::live::skill_context(
+                cfg,
+                &names,
+                crate::toolsets::Surface::of_platform(&inbound.platform),
+            )
+            .await
+            {
                 Ok(text) => {
                     crate::skill_setup::record_env(&session, &crate::library(cfg), &names);
                     context = Some(text);

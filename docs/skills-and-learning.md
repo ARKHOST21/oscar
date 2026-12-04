@@ -46,6 +46,45 @@ are those of `oscar tools list` (`files`, `shell`, `web`, `browser`,
 `skill_view` and skill commands load it by name. `oscar skills lint` warns
 about platform names it does not know.
 
+### Turning skills off
+A skill you do not want is turned off, not deleted: it stays on disk and in
+`oscar skills list` (marked `[off]` or `[off on telegram]`), but it is left
+out of the skill index the model sees, out of the chat platforms' `/` menus,
+and refused when anything loads it (a skill command, `skill_view`,
+`skills_auto_load`, a room's skills). `--skill <name>` at launch still loads
+it: you asked for it by name. `oscar-agent`, Oscar's skill about itself,
+always stays on.
+
+```bash
+oscar skills disable pdf xlsx              # by name, everywhere
+oscar skills disable productivity          # a whole category
+oscar skills disable --bundled             # every skill Oscar ships
+oscar skills disable pdf --on telegram     # on one surface only
+oscar skills enable pdf [--on telegram]    # on again (names, categories, --bundled)
+oscar skills toggle [--categories] [--on <surface>]   # tick them in a list
+oscar skills categories [--on <surface>]   # each category, its skills, what is off
+oscar skills index --on telegram           # the index as that surface sees it
+```
+
+- **Everywhere**: `skills_disabled` in config.toml (comma-separated names);
+  the dashboard's Skills page switches the same list.
+- **One surface**: `skills_disabled_<surface>` for `cli`, `tui`, `matrix`,
+  `telegram`, `discord`, `slack`, `api`, `acp` or `cron`, on top of the list
+  for everywhere (a skill off everywhere is off on every surface).
+- **Categories**: a bundled skill's category is the folder it sits in in
+  Oscar's repository (`productivity`, `research`, `devops`, …); any skill
+  can name its own with `category:` in its frontmatter (top level or under
+  `metadata`); the rest are `other`. A category is a quick way to switch
+  its skills: the list holds their names, so a skill added to the category
+  later is on until you turn it off too.
+- **The checklist** (`oscar skills toggle`): type to narrow, ↑/↓ move, Space
+  switches, Enter saves, Esc leaves without a change. With `--on <surface>`
+  a skill turned off everywhere shows as off and stays off.
+
+A change counts from the next conversation (one already going keeps the
+prompt it started with); a running gateway's `/` menus follow within five
+minutes, or at once with `!reload-skills`.
+
 ### Bundles
 Several skills you always use together load with one command: `/bundle
 <name> [prompt]` in the terminal chats, `!bundle` in chat gateways — the

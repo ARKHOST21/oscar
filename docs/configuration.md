@@ -181,6 +181,9 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # clarify_timeout = "90"            # seconds a question waits for an answer; 0: until answered
 # skills_auto_load = "deploy, house-style"   # skills loaded into every conversation
 # skills_disabled = "old-notes"     # skills turned off: kept, but out of the index and never loaded
+# skills_disabled_telegram = "pdf"  # the same on one surface only, on top of skills_disabled; likewise
+#   skills_disabled_cli, skills_disabled_tui, skills_disabled_matrix, skills_disabled_discord,
+#   skills_disabled_slack, skills_disabled_api, skills_disabled_acp, skills_disabled_cron
 
 # Sessions (see "Sessions" below):
 # session_titles = "on"             # on | off: a short title written after the first reply
@@ -595,6 +598,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_PERSONALITY` | the personality new sessions start with (config `personality`; see [Personalities](#personalities)) |
 | `OSCAR_SKILLS_AUTO_LOAD` | skills loaded in full into every conversation, comma-separated (config `skills_auto_load`) |
 | `OSCAR_SKILLS_DISABLED` | skills turned off, comma-separated: kept on disk and listed, but left out of the index and never loaded (config `skills_disabled`; the dashboard's Skills page sets it) |
+| `OSCAR_SKILLS_DISABLED_<SURFACE>` | skills turned off on one surface only (`CLI`, `TUI`, `MATRIX`, `TELEGRAM`, `DISCORD`, `SLACK`, `API`, `ACP`, `CRON`), on top of the list for everywhere (config `skills_disabled_<surface>`; `oscar skills disable --on <surface>` sets it) |
 | `OSCAR_BOOT_PROMPT`, `OSCAR_BOOT_DELIVER` | a file run as an unattended turn when `oscar gateway serve` starts, and where its answer goes (config `boot_prompt`, `boot_deliver`; see [hooks.md](hooks.md#the-boot-prompt)) |
 | `OSCAR_PLUGIN_CATALOG` | plugin catalog indexes, comma-separated `https://` URLs or files (config `plugin_catalog`; see [plugins.md](plugins.md#finding-plugins-catalogs)) |
 | `OSCAR_MAX_OUTPUT_TOKENS` | output cap per reply (default: the model's limit) (config `max_output_tokens`) |

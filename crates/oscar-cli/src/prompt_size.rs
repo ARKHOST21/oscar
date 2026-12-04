@@ -68,7 +68,10 @@ impl Part {
 
 /// The system prompt's parts and the remainder (guidance, where tools
 /// reach, the clock), the rendered total last.
-pub(crate) fn prompt_parts(cfg: &Cfg) -> (Vec<Part>, usize) {
+/// `surface`: the skills index and the always-loaded skills as that
+/// surface has them (its own `skills_disabled_<surface>`); `None`: the
+/// lists for everywhere only.
+pub(crate) fn prompt_parts(cfg: &Cfg, surface: Option<toolsets::Surface>) -> (Vec<Part>, usize) {
     let total = crate::system_prompt(cfg).chars().count();
     let mut parts = vec![Part::new(
         "identity (SOUL.md)",
@@ -83,11 +86,13 @@ pub(crate) fn prompt_parts(cfg: &Cfg) -> (Vec<Part>, usize) {
     // The same snapshot the prompt takes (budgets and switches as set).
     let memory = crate::memory_cmd::for_prompt(&cfg.home);
     parts.push(Part::new("memory (MEMORY.md, USER.md)", &memory));
-    parts.push(Part::new(
-        "skills index",
-        &crate::library(cfg).index().unwrap_or_default(),
-    ));
-    let always = crate::live::auto_skills(cfg);
+    let library = crate::library(cfg);
+    let index = match surface {
+        Some(surface) => library.index_in(&oscar_skills::View::here().on(surface.id())),
+        None => library.index(),
+    };
+    parts.push(Part::new("skills index", &index.unwrap_or_default()));
+    let always = crate::live::auto_skills(cfg, surface.map(|s| s.id()));
     if !always.trim().is_empty() {
         parts.push(Part::new(
             "skills always loaded (skills_auto_load)",
@@ -159,7 +164,7 @@ pub(crate) fn run(cfg: &Cfg, args: PromptSizeArgs) -> Result<()> {
             args.surface
         )
     })?;
-    let (mut parts, mut total) = prompt_parts(cfg);
+    let (mut parts, mut total) = prompt_parts(cfg, Some(surface));
     let (tools, notes) = tool_sizes(cfg, surface)?;
     if notes > 0 {
         parts.push(Part {

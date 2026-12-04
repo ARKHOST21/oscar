@@ -467,7 +467,7 @@ pub fn context_text(
             tokens.to_string()
         }
     };
-    let (prompt_parts, total_chars) = crate::prompt_size::prompt_parts(cfg);
+    let (prompt_parts, total_chars) = crate::prompt_size::prompt_parts(cfg, None);
     let tok = |chars: usize| crate::prompt_size::tokens(chars);
     let mut files: Vec<String> = Vec::new();
     let mut files_tokens = 0u64;

@@ -546,8 +546,18 @@ See [operations.md](operations.md) for each in detail.
 
 ## Skills, learning, memory
 - `oscar skills list|lint|index` — inspect and check skills (`list` shows
-  where each skill comes from, project and extra folders not yet trusted,
-  and skills left out because of a name clash).
+  where each skill comes from, where it is turned off, project and extra
+  folders not yet trusted, and skills left out because of a name clash;
+  `index --on <surface>` shows the index as that surface sees it).
+- `oscar skills disable|enable <names or categories…> [--bundled] [--on
+  <surface>]` — turn skills off or on again: by name, a whole category, or
+  every bundled skill; everywhere (`skills_disabled`) or on one surface
+  (`skills_disabled_<surface>`). `oscar-agent` stays on. See [turning
+  skills off](skills-and-learning.md#turning-skills-off).
+- `oscar skills toggle [--categories] [--on <surface>]` — tick skills (or
+  whole categories) on and off in a list on the terminal.
+- `oscar skills categories [--on <surface>]` — each category, how many
+  skills it has and which are off.
 - `oscar skills trust [path]` / `untrust [path]` — use (or stop using) the
   skills in a folder from outside Oscar's home, as it is now (default: the
   workspace's `.oscar/skills` and `.agents/skills`); asked again when its

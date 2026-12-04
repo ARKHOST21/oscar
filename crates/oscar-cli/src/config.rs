@@ -672,6 +672,16 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     // Skills turned off (comma-separated names): left out of the index and
     // never loaded.
     ("skills_disabled", "OSCAR_SKILLS_DISABLED"),
+    // The same, on one surface only (on top of the list for everywhere).
+    ("skills_disabled_cli", "OSCAR_SKILLS_DISABLED_CLI"),
+    ("skills_disabled_tui", "OSCAR_SKILLS_DISABLED_TUI"),
+    ("skills_disabled_matrix", "OSCAR_SKILLS_DISABLED_MATRIX"),
+    ("skills_disabled_telegram", "OSCAR_SKILLS_DISABLED_TELEGRAM"),
+    ("skills_disabled_discord", "OSCAR_SKILLS_DISABLED_DISCORD"),
+    ("skills_disabled_slack", "OSCAR_SKILLS_DISABLED_SLACK"),
+    ("skills_disabled_api", "OSCAR_SKILLS_DISABLED_API"),
+    ("skills_disabled_acp", "OSCAR_SKILLS_DISABLED_ACP"),
+    ("skills_disabled_cron", "OSCAR_SKILLS_DISABLED_CRON"),
     // Chat gateways: a last line under final replies (model, tokens, time,
     // cost; on/off, default off, `footer` per chat); a notice when the
     // conversation nears compaction and after it ran (on/off, default on);

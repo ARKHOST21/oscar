@@ -476,7 +476,7 @@ pub enum ToolsCmd {
 fn catalogue(cfg: &crate::Cfg, surface: Surface) -> (Vec<String>, Vec<String>) {
     use oscar_core::Toolbox;
     let jail = oscar_tools::Jail::detect(&cfg.workspace);
-    let registry = crate::builtin_registry(cfg, &jail);
+    let registry = crate::builtin_registry(cfg, &jail, Some(surface));
     let (lua, _) = crate::lua_tools(cfg, &registry);
     let lua: Vec<String> = lua.iter().map(|t| oscar_core::Tool::spec(t).name).collect();
     let mut names: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();

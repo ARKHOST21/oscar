@@ -39,6 +39,22 @@ pub fn shipped() -> Vec<Shipped<'static>> {
     group(FILES)
 }
 
+/// The folder a shipped skill sits in in Oscar's repository
+/// (`productivity` for `productivity/pdf`): its category. `None` for a
+/// skill this binary does not ship, or one at the top of the tree.
+pub fn category(name: &str) -> Option<&'static str> {
+    category_in(FILES, name)
+}
+
+pub fn category_in<'a>(files: &[(&'a str, &[u8])], name: &str) -> Option<&'a str> {
+    files
+        .iter()
+        .filter_map(|(path, _)| path.strip_suffix("/SKILL.md"))
+        .find(|root| root.rsplit('/').next() == Some(name))
+        .and_then(|root| root.rsplit_once('/'))
+        .map(|(parent, _)| parent.rsplit('/').next().unwrap_or(parent))
+}
+
 /// Whether this binary ships a skill of this name (whether or not it has
 /// been installed into a home yet).
 pub fn ships(name: &str) -> bool {

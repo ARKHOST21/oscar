@@ -9,14 +9,21 @@
 //!   backup, undone one change at a time;
 //! - adopt: an agent-managed skill becomes the user's (the curator leaves
 //!   it alone from then on; lock it to keep the review off it too);
-//! - bundle: skills loaded together (`/bundle`, see `skill_bundles`).
+//! - bundle: skills loaded together (`/bundle`, see `skill_bundles`);
+//! - disable / enable / toggle / categories: skills turned off (kept on
+//!   disk and listed, but out of the model's index and refused when
+//!   loaded), everywhere (`skills_disabled`) or on one surface
+//!   (`skills_disabled_<surface>`), by name, by category or all bundled
+//!   ones at once. `oscar-agent` always stays on.
 //!
 //! These need only Oscar's home.
 
+use crate::toolsets::Surface;
 use crate::visible_inline;
 use anyhow::{Result, anyhow, bail};
 use clap::Subcommand;
-use oscar_skills::{Flags, Library};
+use oscar_skills::{Flags, Library, Skill};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Subcommand)]
@@ -60,6 +67,46 @@ pub enum MoreCmd {
         #[command(subcommand)]
         cmd: BundleCmd,
     },
+    /// Turn skills off: kept on disk and listed, but out of the model's
+    /// index and refused when loaded. Skill names, categories (`oscar skills
+    /// categories`), or --bundled for every skill Oscar ships. `oscar-agent`
+    /// stays on.
+    Disable {
+        /// Skill names or categories (a skill's name wins).
+        names: Vec<String>,
+        /// Every bundled skill (shipped with Oscar).
+        #[arg(long)]
+        bundled: bool,
+        /// One surface only: cli, tui, matrix, telegram, discord, slack, api,
+        /// acp or cron (`skills_disabled_<surface>`).
+        #[arg(long, value_name = "SURFACE")]
+        on: Option<String>,
+    },
+    /// Turn skills on again: names, categories or --bundled (--on SURFACE:
+    /// in that surface's own list).
+    Enable {
+        names: Vec<String>,
+        #[arg(long)]
+        bundled: bool,
+        #[arg(long, value_name = "SURFACE")]
+        on: Option<String>,
+    },
+    /// Tick skills on and off in a list on the terminal (type to narrow,
+    /// Space switches, Enter saves).
+    Toggle {
+        /// Whole categories at once.
+        #[arg(long)]
+        categories: bool,
+        /// That surface's own list (default: the list for everywhere).
+        #[arg(long, value_name = "SURFACE")]
+        on: Option<String>,
+    },
+    /// The categories: how many skills each has, and which are off.
+    Categories {
+        /// As that surface has them.
+        #[arg(long, value_name = "SURFACE")]
+        on: Option<String>,
+    },
     /// Local notes kept beside bundled skills (what Oscar learned here about
     /// a bundled or plugin skill, approved by you; loaded with the skill):
     /// every skill that has some, or one skill's.
@@ -81,6 +128,226 @@ pub enum BundleCmd {
     List,
     /// One bundle: its skills (and which are missing) and instruction.
     Show { name: String },
+}
+
+/// `--on`: a surface, or a clear refusal.
+pub(crate) fn surface_arg(on: Option<&str>) -> Result<Option<Surface>> {
+    on.map(|text| {
+        Surface::parse(text).ok_or_else(|| {
+            anyhow!(
+                "--on takes cli, tui, matrix, telegram, discord, slack, api, acp or cron (got \
+                 `{}`)",
+                visible_inline(text)
+            )
+        })
+    })
+    .transpose()
+}
+
+/// Where a list applies, for messages: `everywhere` or `on telegram`.
+fn where_of(surface: Option<Surface>) -> String {
+    match surface {
+        Some(surface) => format!("on {}", surface.id()),
+        None => "everywhere".into(),
+    }
+}
+
+/// The skills, each with its category.
+fn categorized(lib: &Library) -> Result<Vec<(Skill, String)>> {
+    Ok(lib
+        .list()
+        .map_err(|e| anyhow!(e))?
+        .into_iter()
+        .map(|skill| {
+            let category = lib.category(&skill);
+            (skill, category)
+        })
+        .collect())
+}
+
+/// The skills `words` name (a skill's name, else every skill of a
+/// category), plus every bundled one with `bundled`. A word that names a
+/// skill already in `listed` counts too, so a skill no longer installed
+/// can still be taken off a list.
+fn resolve(
+    skills: &[(Skill, String)],
+    words: &[String],
+    bundled: bool,
+    listed: &[String],
+) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    let mut unknown = Vec::new();
+    for word in words {
+        let word = word.trim();
+        if skills.iter().any(|(s, _)| s.name == word) || listed.iter().any(|l| l == word) {
+            names.insert(word.to_string());
+            continue;
+        }
+        let category = word.to_ascii_lowercase();
+        let of: Vec<&str> = skills
+            .iter()
+            .filter(|(_, c)| *c == category)
+            .map(|(s, _)| s.name.as_str())
+            .collect();
+        if of.is_empty() {
+            unknown.push(visible_inline(word));
+        } else {
+            names.extend(of.into_iter().map(str::to_string));
+        }
+    }
+    if !unknown.is_empty() {
+        bail!(
+            "no skill or category named {} (`oscar skills list`, `oscar skills categories`)",
+            unknown.join(", ")
+        );
+    }
+    if bundled {
+        names.extend(
+            skills
+                .iter()
+                .filter(|(s, _)| s.origin.is_bundled() && oscar_skills::bundled::ships(&s.name))
+                .map(|(s, _)| s.name.clone()),
+        );
+    }
+    Ok(names)
+}
+
+/// Write the list of turned-off skills for `surface` (none: the key goes).
+fn save_list(home: &Path, surface: Option<Surface>, names: &BTreeSet<String>) -> Result<()> {
+    let key = crate::disabled_key(surface);
+    if names.is_empty() {
+        crate::config_cmd::unset_key(home, &key)?;
+    } else {
+        let list: Vec<&str> = names.iter().map(String::as_str).collect();
+        crate::config_cmd::set_key(home, &key, &list.join(", "))?;
+    }
+    Ok(())
+}
+
+/// Names for a message: all of them up to a dozen, then a count.
+fn some_names<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
+    let names: Vec<&String> = names.into_iter().collect();
+    let shown: Vec<String> = names.iter().take(12).map(|n| visible_inline(n)).collect();
+    match names.len() {
+        n if n > 12 => format!("{} and {} more", shown.join(", "), n - 12),
+        _ => shown.join(", "),
+    }
+}
+
+/// `oscar skills disable | enable`.
+fn switch(
+    home: &Path,
+    lib: &Library,
+    words: &[String],
+    bundled: bool,
+    on: Option<&str>,
+    off: bool,
+) -> Result<String> {
+    if words.is_empty() && !bundled {
+        bail!("name the skills or categories (or --bundled for every bundled skill)");
+    }
+    let surface = surface_arg(on)?;
+    let skills = categorized(lib)?;
+    let listed = crate::disabled_skills_on(home, surface);
+    let mut chosen = resolve(&skills, words, bundled, &listed)?;
+    let mut out = Vec::new();
+    let essential: Vec<String> = chosen
+        .iter()
+        .filter(|n| oscar_skills::bundled::ESSENTIAL.contains(&n.as_str()))
+        .cloned()
+        .collect();
+    if off && !essential.is_empty() {
+        for name in &essential {
+            chosen.remove(name);
+        }
+        out.push(format!(
+            "{} stays on: it is how Oscar knows itself",
+            essential.join(", ")
+        ));
+    }
+    let before: BTreeSet<String> = listed.into_iter().collect();
+    let mut after = before.clone();
+    let place = where_of(surface);
+    let key = crate::disabled_key(surface);
+    if off {
+        after.extend(chosen.iter().cloned());
+        let added: Vec<&String> = after.difference(&before).collect();
+        if added.is_empty() {
+            if !chosen.is_empty() {
+                out.push(format!("already off {place}: {}", some_names(&chosen)));
+            }
+        } else {
+            out.push(format!(
+                "turned off {place} ({key}): {}; new conversations go without {}",
+                some_names(added.iter().copied()),
+                if added.len() == 1 { "it" } else { "them" }
+            ));
+        }
+    } else {
+        for name in &chosen {
+            after.remove(name);
+        }
+        let removed: Vec<&String> = before.difference(&after).collect();
+        if removed.is_empty() {
+            out.push(format!("not off {place}: {}", some_names(&chosen)));
+        } else {
+            out.push(format!(
+                "on again {place}: {}; new conversations have {}",
+                some_names(removed.iter().copied()),
+                if removed.len() == 1 { "it" } else { "them" }
+            ));
+        }
+        // Still off somewhere else.
+        for name in &chosen {
+            let still = lib.disabled_where(name);
+            match surface {
+                Some(_) if still.everywhere => out.push(format!(
+                    "{name} is still off everywhere (skills_disabled): `oscar skills enable {name}`"
+                )),
+                None if !still.surfaces.is_empty() => out.push(format!(
+                    "{name} is still off on {} (`oscar skills enable {name} --on {}`)",
+                    still.surfaces.join(", "),
+                    still.surfaces[0]
+                )),
+                _ => {}
+            }
+        }
+    }
+    if after != before {
+        save_list(home, surface, &after)?;
+    }
+    Ok(out.join("\n"))
+}
+
+/// `oscar skills categories`.
+fn categories_report(lib: &Library, on: Option<&str>) -> Result<String> {
+    let surface = surface_arg(on)?;
+    let mut by: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+    for (skill, category) in categorized(lib)? {
+        let off = lib.is_disabled_on(&skill.name, surface.map(|s| s.id()));
+        by.entry(category).or_default().push((skill.name, off));
+    }
+    let mut lines = vec![format!("Categories ({}):", where_of(surface))];
+    for (category, skills) in &by {
+        let off: Vec<&String> = skills.iter().filter(|(_, o)| *o).map(|(n, _)| n).collect();
+        let note = match off.len() {
+            0 => String::new(),
+            n if n == skills.len() => ", all off".into(),
+            _ => format!(", off: {}", some_names(off)),
+        };
+        lines.push(format!(
+            "  {:<24} {} skill{}{note}",
+            visible_inline(category),
+            skills.len(),
+            if skills.len() == 1 { "" } else { "s" }
+        ));
+    }
+    lines.push(
+        "`oscar skills disable <category>` turns one off; `oscar skills toggle --categories` \
+         ticks them in a list"
+            .into(),
+    );
+    Ok(lines.join("\n"))
 }
 
 /// A skill the user's flags apply to: one of the user's own (or agent-
@@ -141,7 +408,20 @@ pub fn notes_report(lib: &Library, name: Option<&str>) -> String {
 }
 
 pub fn run(home: &Path, cmd: MoreCmd) -> Result<()> {
-    let lib = crate::skills_hub::library_at(home);
+    // Turning skills on and off sees every bundled skill, in a home that
+    // has not started Oscar yet too.
+    if matches!(
+        cmd,
+        MoreCmd::Disable { .. }
+            | MoreCmd::Enable { .. }
+            | MoreCmd::Toggle { .. }
+            | MoreCmd::Categories { .. }
+    ) && std::env::var_os("OSCAR_BUNDLED_SKILLS").is_none()
+        && let Err(e) = oscar_skills::bundled::sync(&home.join("skills-bundled"))
+    {
+        tracing::warn!("bundled skills not synced: {e}");
+    }
+    let lib = crate::with_disabled_lists(crate::skills_hub::library_at(home), home);
     let set = |name: &str, change: &dyn Fn(&mut Flags)| -> Result<Flags> {
         flaggable(&lib, name)?;
         let mut flags = lib.flags_of(name);
@@ -150,6 +430,47 @@ pub fn run(home: &Path, cmd: MoreCmd) -> Result<()> {
         Ok(flags)
     };
     match cmd {
+        MoreCmd::Disable { names, bundled, on } => {
+            println!(
+                "{}",
+                switch(home, &lib, &names, bundled, on.as_deref(), true)?
+            );
+        }
+        MoreCmd::Enable { names, bundled, on } => {
+            println!(
+                "{}",
+                switch(home, &lib, &names, bundled, on.as_deref(), false)?
+            );
+        }
+        MoreCmd::Categories { on } => println!("{}", categories_report(&lib, on.as_deref())?),
+        MoreCmd::Toggle { categories, on } => {
+            let surface = surface_arg(on.as_deref())?;
+            let skills = categorized(&lib)?;
+            let listed: BTreeSet<String> = crate::disabled_skills_on(home, surface)
+                .into_iter()
+                .collect();
+            let Some(after) =
+                crate::skills_toggle::run(&lib, &skills, &listed, surface, categories)?
+            else {
+                println!("nothing changed");
+                return Ok(());
+            };
+            if after == listed {
+                println!("nothing changed");
+                return Ok(());
+            }
+            save_list(home, surface, &after)?;
+            let off: Vec<&String> = after.difference(&listed).collect();
+            let on_again: Vec<&String> = listed.difference(&after).collect();
+            let place = where_of(surface);
+            if !off.is_empty() {
+                println!("turned off {place}: {}", some_names(off));
+            }
+            if !on_again.is_empty() {
+                println!("on again {place}: {}", some_names(on_again));
+            }
+            println!("new conversations go by it");
+        }
         MoreCmd::Notes {
             name,
             checked,

@@ -27,6 +27,14 @@ pub enum Spelling {
 }
 
 impl Spelling {
+    /// The surface whose menus are spelled this way.
+    pub fn surface(self) -> crate::toolsets::Surface {
+        match self {
+            Spelling::Telegram => crate::toolsets::Surface::Telegram,
+            Spelling::Discord => crate::toolsets::Surface::Discord,
+        }
+    }
+
     /// `skill` as a command name here, if it can be one.
     pub fn command(self, skill: &str) -> Option<String> {
         let lower = skill.trim().to_ascii_lowercase();
@@ -83,8 +91,12 @@ pub fn menu(
     out
 }
 
-/// The skills of this home with how often each was used.
-pub fn skills_by_use(cfg: &crate::Cfg) -> Vec<(String, String, u64)> {
+/// The skills of this home with how often each was used: not the ones
+/// turned off everywhere or on `surface`.
+pub fn skills_by_use(
+    cfg: &crate::Cfg,
+    surface: crate::toolsets::Surface,
+) -> Vec<(String, String, u64)> {
     let library = crate::library(cfg);
     let usage = library.usage().unwrap_or_default();
     library
@@ -92,6 +104,7 @@ pub fn skills_by_use(cfg: &crate::Cfg) -> Vec<(String, String, u64)> {
         .map(|skills| {
             skills
                 .into_iter()
+                .filter(|s| !library.is_disabled_on(&s.name, Some(surface.id())))
                 .map(|s| {
                     let uses = usage.get(&s.name).map(|u| u.uses).unwrap_or(0);
                     (s.name, s.description, uses)
@@ -106,7 +119,7 @@ pub fn skills_by_use(cfg: &crate::Cfg) -> Vec<(String, String, u64)> {
 pub fn for_platform(cfg: &crate::Cfg, spelling: Spelling) -> Vec<(String, String)> {
     menu(
         &crate::gateway_cmd::menu(),
-        &skills_by_use(cfg),
+        &skills_by_use(cfg, spelling.surface()),
         spelling,
         PLATFORM_LIMIT,
     )

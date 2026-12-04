@@ -7,6 +7,31 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.43] - 2026-12-03
+
+### Added
+- Skills turn off by category, all bundled ones at once, and on one
+  surface: `oscar skills disable | enable <names or categories…>
+  [--bundled] [--on <surface>]`, `oscar skills toggle [--categories] [--on
+  <surface>]` (tick them in a list on the terminal: type to narrow, Space
+  switches, Enter saves) and `oscar skills categories`. A bundled skill's
+  category is its folder in the repository (`productivity`, `research`, …);
+  any skill can set its own with `category:` in its frontmatter.
+- `skills_disabled_<surface>` in config.toml (`cli`, `tui`, `matrix`,
+  `telegram`, `discord`, `slack`, `api`, `acp`, `cron`), on top of
+  `skills_disabled`: a skill turned off there is left out of that surface's
+  skill index and `/` menu, and refused when loaded there, the refusal
+  naming the setting. `oscar skills list` says where a skill is off,
+  `oscar skills index --on <surface>` shows the index as a surface sees it,
+  and `oscar prompt-size --surface` counts it so.
+
+### Changed
+- `oscar-agent`, Oscar's skill about itself, can no longer be turned off:
+  the lists pass over it and the dashboard refuses.
+- The chat platforms' `/` menus and the terminal chats' skill commands no
+  longer offer a skill that is turned off, where they offered it and
+  refused it when used.
+
 ## [0.1.42] - 2026-12-03
 
 ### Fixed
@@ -2399,7 +2424,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.42...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.43...main
+[0.1.43]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.42...v0.1.43
 [0.1.42]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.41...v0.1.42
 [0.1.41]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.40...v0.1.41
 [0.1.40]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.39...v0.1.40

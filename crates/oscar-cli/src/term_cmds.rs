@@ -417,7 +417,7 @@ pub async fn skills(cfg: &Cfg, args: &str) -> String {
     let (word, rest) = split(args);
     match word {
         "" | "list" => {
-            let skills = crate::live::skill_commands(cfg);
+            let skills = crate::live::skill_commands(cfg, None);
             if skills.is_empty() {
                 return "No skills yet. /skills search <words> finds some.".into();
             }

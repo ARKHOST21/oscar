@@ -61,10 +61,12 @@ impl Tool for SkillView {
                 })?;
         // The skill's own text (its notes come after it, see below), so a
         // long skill never cuts its notes off.
-        if self.library.is_disabled(name) {
-            return Ok(ToolOutput::error(format!(
-                "skill '{name}' is turned off (skills_disabled); the owner can turn it on again"
-            )));
+        // Turned off (everywhere, or on this library's surface): the
+        // refusal names the setting that does it.
+        if self.library.is_disabled(name)
+            && let Err(e) = self.library.get_enabled(name)
+        {
+            return Ok(ToolOutput::error(e.to_string()));
         }
         let skill = match self.library.get(name) {
             Ok(skill) => skill,

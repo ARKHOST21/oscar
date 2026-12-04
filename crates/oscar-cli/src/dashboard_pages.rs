@@ -155,6 +155,11 @@ pub(crate) fn job_runs(b: &DashBackend, id: &str, limit: usize) -> ApiResult {
 /// Turn a skill on or off (`skills_disabled` in config.toml).
 pub(crate) fn toggle_skill(b: &DashBackend, name: &str, enabled: bool) -> ApiResult {
     let home = &b.cfg.home;
+    if !enabled && oscar_skills::bundled::ESSENTIAL.contains(&name) {
+        return Err(ApiError::bad_request(format!(
+            "{name} stays on: it is how Oscar knows itself"
+        )));
+    }
     let lib = crate::library(&b.cfg);
     let known = lib.list().map_err(internal)?.iter().any(|s| s.name == name);
     let mut disabled = crate::disabled_skills(home);

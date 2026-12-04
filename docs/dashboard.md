@@ -150,7 +150,9 @@ priority, and a menu to move it to another column.
 **Skills** — every skill with its origin (bundled, yours, agent-managed, a
 plugin's) and, for installed ones, where it came from; open one to read it.
 *Turn off* keeps a skill on disk but leaves it out of the index and refuses
-to load it (`skills_disabled` in config.toml); *Turn on* brings it back.
+to load it (`skills_disabled` in config.toml, everywhere; `oscar skills
+disable --on <surface>` turns one off on a single surface); *Turn on*
+brings it back. `oscar-agent` stays on.
 *Install from the hub* searches the hubs, or takes a source as `oscar
 skills install` does; *Preview* fetches it and shows its files, scripts,
 lint and the safety scan's findings without installing anything, and

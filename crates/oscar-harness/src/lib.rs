@@ -100,6 +100,8 @@ impl Emitter {
             // own `approval_id`. Forwarding the loop's mirror of it produced a
             // second, unanswerable request carrying the raw command.
             AgentEvent::ApprovalRequested { .. } => return,
+            // A surface's own line (its approver's); the harness has its own.
+            AgentEvent::Note { .. } => return,
             AgentEvent::ContextCompressed {
                 elided_tool_outputs,
                 summarized,

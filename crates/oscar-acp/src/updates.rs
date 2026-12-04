@@ -250,7 +250,9 @@ impl Tracker {
             AgentEvent::Usage(usage) => self.usage.add(usage),
             AgentEvent::Redirected { .. } => self.thought("Your new message redirected the turn."),
             AgentEvent::Steered { .. } => self.thought("Your message joined the running turn."),
+            // A surface's own line (another surface's approver): not this one's.
             AgentEvent::ApprovalRequested { .. }
+            | AgentEvent::Note { .. }
             | AgentEvent::MemoryRecalled { .. }
             | AgentEvent::MemoryError { .. }
             | AgentEvent::ToolOutput { .. } => {}

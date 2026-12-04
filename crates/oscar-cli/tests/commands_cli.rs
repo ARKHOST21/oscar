@@ -681,24 +681,38 @@ fn setup_parts_for_the_sandbox_and_tools_and_reset() {
 fn setting_reasoning_says_when_the_model_ignores_it_or_takes_another_level() {
     let dir = fresh_dir("cmd-reasoning");
     std::fs::create_dir_all(dir.join("home")).unwrap();
-    let set_for = |provider: &str, model: &str| {
+    let set_for = |provider: &str, model: &str, level: &str| {
         std::fs::write(
             dir.join("home/config.toml"),
             format!("provider = \"{provider}\"\nmodel = \"{model}\"\n"),
         )
         .unwrap();
         ok(oscar(&dir, "http://127.0.0.1:9")
-            .args(["config", "set", "reasoning_effort", "max"])
+            .args(["config", "set", "reasoning_effort", level])
             .output()
             .unwrap())
     };
-    let out = set_for("opencode-go", "glm-5.3-flash");
+    // OpenCode Go lists no levels for MiMo: ignored, and it says so.
+    let out = set_for("opencode-go", "mimo-v2.6-pro", "max");
     assert!(
         out.contains("reasoning_effort = \"max\"") && out.contains("ignores this"),
         "{out}"
     );
-    let out = set_for("opencode-go", "gpt-5.6-luna");
+    // A level the model does not list goes as the nearest it does.
+    let out = set_for("opencode-go", "glm-5.3-flash", "medium");
+    assert!(out.contains("has no `medium`; it is sent as high"), "{out}");
+    let out = set_for("openai-codex", "gpt-5.5", "max");
     assert!(out.contains("has no `max`; it is sent as xhigh"), "{out}");
-    let out = set_for("anthropic", "claude-opus-5-5");
-    assert!(!out.contains("note:"), "taken as it is: {out}");
+    // Listed levels go as they are.
+    for (provider, model) in [
+        ("opencode-go", "glm-5.3-flash"),
+        ("opencode-go", "gpt-5.6-luna"),
+        ("anthropic", "claude-opus-5-5"),
+    ] {
+        let out = set_for(provider, model, "max");
+        assert!(
+            !out.contains("note:"),
+            "{provider}:{model} takes it as it is: {out}"
+        );
+    }
 }

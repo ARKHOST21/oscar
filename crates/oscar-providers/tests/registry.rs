@@ -391,6 +391,81 @@ async fn opencode_requests_carry_a_stable_per_conversation_session_header() {
     );
 }
 
+/// OpenCode Go takes a reasoning effort at the levels each model lists in
+/// Go's model list: `reasoning_effort` over chat completions,
+/// `output_config.effort` or the thinking switch over the messages API,
+/// `reasoning.effort` over the Responses API. A level the model does not
+/// list goes as the nearest one it does; a model with none is sent none.
+#[tokio::test]
+async fn opencode_go_gets_the_reasoning_levels_each_model_lists() {
+    use oscar_core::ReasoningEffort::{self, High, Low, Max, Medium};
+    let (url, seen) = mock(vec![
+        ("/v1/chat/completions", 200, chat_ok()),
+        ("/v1/messages", 200, anthropic_ok()),
+        ("/v1/responses", 200, responses_ok()),
+    ]);
+    let ask = |model: &'static str, effort: Option<ReasoningEffort>| {
+        let target = Target::new(ProviderId::OpenCodeGo, model, Some(&format!("{url}/v1")));
+        let seen = seen.clone();
+        async move {
+            let mut request =
+                CompletionRequest::new(target.model.clone(), vec![Message::user("hi")]);
+            request.reasoning = effort;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            build(&target, "k")
+                .unwrap()
+                .complete(request, tx)
+                .await
+                .unwrap();
+            let last = seen.lock().unwrap().last().cloned().unwrap();
+            (last.path, last.body)
+        }
+    };
+
+    // Chat completions: the nearest listed level (GLM has low, high, max).
+    let (path, body) = ask("glm-5.3", Some(Medium)).await;
+    assert!(path.ends_with("/chat/completions"), "{path}");
+    assert_eq!(body["reasoning_effort"], "high", "{body}");
+    let (_, body) = ask("glm-5.3", Some(oscar_core::ReasoningEffort::None)).await;
+    assert_eq!(body["reasoning_effort"], "low", "GLM always thinks");
+    let (_, body) = ask("kimi-k3", Some(Low)).await;
+    assert_eq!(body["reasoning_effort"], "max", "K3 lists only max");
+    let (_, body) = ask("mimo-v2.6-pro", Some(High)).await;
+    assert!(body.get("reasoning_effort").is_none(), "no levels: {body}");
+    let (_, body) = ask("glm-5.3", None).await;
+    assert!(
+        body.get("reasoning_effort").is_none(),
+        "nothing asked: {body}"
+    );
+
+    // Messages API: output_config.effort, or the thinking switch.
+    let (path, body) = ask("minimax-m4", Some(Low)).await;
+    assert!(path.ends_with("/v1/messages"), "{path}");
+    assert_eq!(body["output_config"]["effort"], "low", "{body}");
+    assert!(body.get("thinking").is_none(), "{body}");
+    let (_, body) = ask("minimax-m3", Some(High)).await;
+    assert_eq!(body["thinking"]["type"], "adaptive", "{body}");
+    assert!(body.get("output_config").is_none(), "{body}");
+    let (_, body) = ask("qwen3.8-flash", Some(oscar_core::ReasoningEffort::None)).await;
+    assert_eq!(body["thinking"]["type"], "disabled", "{body}");
+    let (_, body) = ask("minimax-m4", None).await;
+    assert!(
+        body.get("output_config").is_none() && body.get("thinking").is_none(),
+        "nothing asked: {body}"
+    );
+    // Claude on Go keeps Claude's own thinking settings.
+    let (_, body) = ask("claude-haiku-5-5", Some(High)).await;
+    assert_eq!(body["thinking"]["type"], "adaptive", "{body}");
+    assert_eq!(body["output_config"]["effort"], "high", "{body}");
+
+    // Responses API: the listed level, not OpenAI's mapping.
+    let (path, body) = ask("gpt-6-luna", Some(Max)).await;
+    assert!(path.ends_with("/v1/responses"), "{path}");
+    assert_eq!(body["reasoning"]["effort"], "max", "{body}");
+    let (_, body) = ask("grok-4.7", Some(oscar_core::ReasoningEffort::None)).await;
+    assert_eq!(body["reasoning"]["effort"], "low", "{body}");
+}
+
 #[tokio::test]
 async fn responses_only_models_use_the_responses_api_without_falling_back() {
     let (url, seen) = mock(vec![

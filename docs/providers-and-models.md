@@ -862,12 +862,13 @@ has no reasoning setting at all and ignores it.
 
 | Provider and model | What Oscar sends |
 |---|---|
-| OpenAI Responses API (OpenAI, Codex, xAI, Meta, the OpenCode relays' `gpt-`/`grok-` models) | `reasoning.effort` (`none` … `xhigh`; `max` goes as `xhigh`), with a summary of the reasoning to show |
+| OpenAI Responses API (OpenAI, Codex, xAI, Meta, the OpenCode relays' `gpt-`/`grok-` models) | `reasoning.effort` (`none` … `xhigh`; `max` goes as `xhigh`; on OpenCode Go, the levels Go lists for the model), with a summary of the reasoning to show |
 | Claude 4.6 and later, and the 5 family (Anthropic, Anthropic-compatible, Bedrock) | adaptive thinking with that effort: `max` as `max`, `xhigh` as `high` where the model has no `xhigh`, `minimal` as `low`; `none` turns thinking off, or to the lowest effort on models that always think |
 | Claude 3.7 to 4.5 | extended thinking with a token budget: 1,024 / 2,048 / 8,000 / 16,000 / 32,000 / 64,000 tokens for minimal to max, always below the output cap |
 | OpenRouter | its `reasoning` parameter (`minimal` … `high`; `xhigh` and `max` go as `high`) |
 | OpenAI chat completions at api.openai.com, Gemini, Vertex | `reasoning_effort` (`minimal` … `high`; `xhigh` and `max` go as `high`) |
 | Z.ai (GLM) | its `thinking` switch: on, keeping earlier turns' thinking (`clear_thinking: false`), for any level; `none` turns it off |
+| OpenCode Go | the levels Go's model list gives each model, the nearest one when a level is not among them (GLM-5.3 has low, high and max, so `medium` goes as `high`; Kimi K3 has only max): `reasoning_effort` for its chat models (GLM, Kimi, DeepSeek, Hunyuan), `output_config.effort` for MiniMax M4 and Qwen 3.8 (`none` turns Qwen's thinking off). MiniMax M3 has a switch and no levels: it thinks only when asked, so any level turns thinking on and `none` off. Models with neither (MiMo, Step) get nothing; Claude keeps Claude's thinking |
 | anything else | nothing: `oscar doctor` says the setting is ignored |
 
 `/reasoning <level>` changes it for the conversation; `/reasoning <level>

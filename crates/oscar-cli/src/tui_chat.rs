@@ -314,6 +314,31 @@ impl oscar_core::Clarifier for TuiClarifier {
     }
 }
 
+/// Where an approver's lines go. The conversation's go on its own event
+/// channel, as [`AgentEvent::Note`]: a line sent just before a call's card
+/// is then drawn just before it (on the UI channel it fell above or below
+/// the card at random, the screen taking whichever channel it picked). A
+/// background prompt's calls are not drawn in the conversation, so its
+/// lines go on the UI channel.
+#[derive(Clone)]
+enum Notes {
+    Turn(tokio::sync::mpsc::UnboundedSender<AgentEvent>),
+    Ui(tokio::sync::mpsc::UnboundedSender<UiRequest>),
+}
+
+impl Notes {
+    fn say(&self, text: String) {
+        match self {
+            Self::Turn(tx) => {
+                let _ = tx.send(AgentEvent::Note { text });
+            }
+            Self::Ui(tx) => {
+                let _ = tx.send(UiRequest::Notice(text));
+            }
+        }
+    }
+}
+
 /// `ask` → the modal; `auto` → audited approval with a notice; `never` →
 /// refused. The same decisions as the line chat, shown on the screen.
 struct TuiApprover {
@@ -323,6 +348,8 @@ struct TuiApprover {
     audit: std::path::PathBuf,
     session: String,
     tx: tokio::sync::mpsc::UnboundedSender<UiRequest>,
+    /// Its lines (`[approve:auto] …`).
+    notes: Notes,
     /// Who is asking, when it is not the conversation itself (`bg #2`).
     label: Option<String>,
     /// Where "allow always" saves its rule.
@@ -379,11 +406,11 @@ impl Approver for TuiApprover {
         }
         match self.mode.get() {
             ApproveMode::Never => {
-                let _ = self.tx.send(UiRequest::Notice(format!(
+                self.notes.say(format!(
                     "[approve:never] refused {}: {}",
                     prompt.tool,
                     visible_inline(&prompt.phrase)
-                )));
+                ));
                 Decision::Deny("approval mode is 'never'".into())
             }
             // Dangerous commands always go to the modal, even in auto mode.
@@ -392,17 +419,17 @@ impl Approver for TuiApprover {
                     Ok(()) => {
                         // One line: the whole call (a skill's text, a long
                         // script) is in the audit log, and on its card.
-                        let _ = self.tx.send(UiRequest::Notice(format!(
+                        self.notes.say(format!(
                             "[approve:auto] {}: {}",
                             prompt.tool,
                             crate::clip_inline(&prompt.detail, crate::AUTO_NOTE_CHARS)
-                        )));
+                        ));
                         Decision::Allow
                     }
                     Err(e) => {
-                        let _ = self.tx.send(UiRequest::Notice(format!(
+                        self.notes.say(format!(
                             "[approve:auto] audit write failed: {e}; refusing to run"
-                        )));
+                        ));
                         Decision::Deny(format!("audit log unavailable: {e}"))
                     }
                 }
@@ -439,12 +466,10 @@ impl Approver for TuiApprover {
                     // Dropping `answer` closes the box (the screen sees
                     // its reply channel closed) and opens the next one.
                     None => {
-                        let _ = self
-                            .tx
-                            .send(UiRequest::Notice(crate::approvals::expired_line(
-                                self.timeout.unwrap_or_default(),
-                                &prompt.tool,
-                            )));
+                        self.notes.say(crate::approvals::expired_line(
+                            self.timeout.unwrap_or_default(),
+                            &prompt.tool,
+                        ));
                         Decision::Deny("approval timed out".into())
                     }
                 }
@@ -479,7 +504,7 @@ impl TuiApprover {
                     ),
                     None => "[approve] allowed once".to_string(),
                 };
-                let _ = self.tx.send(UiRequest::Notice(note));
+                self.notes.say(note);
                 Decision::Allow
             }
             _ => Decision::Deny("not approved in terminal".into()),
@@ -498,6 +523,9 @@ struct Chat<'a> {
     provider: Arc<dyn Provider>,
     model: String,
     ui: tokio::sync::mpsc::UnboundedSender<UiRequest>,
+    /// The conversation's own event channel (its approver's lines go
+    /// there, in order with the turn's events).
+    events: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
     /// Session grants; replaced when the session changes.
     allows: Arc<oscar_approval::SessionAllows>,
     /// Colour theme; `/theme` switches it.
@@ -633,12 +661,20 @@ impl Chat<'_> {
         label: Option<String>,
         steer: bool,
     ) -> Arc<dyn Approver> {
+        // The conversation's lines go in order with its turn; a background
+        // prompt's are not part of it.
+        let notes = if steer {
+            Notes::Turn(self.events.clone())
+        } else {
+            Notes::Ui(self.ui.clone())
+        };
         let inner = Arc::new(TuiApprover {
             allows: allows.clone(),
             mode: self.approve.clone(),
             audit: self.cfg.home.join("audit").join("approvals.jsonl"),
             session: session.to_string(),
             tx: self.ui.clone(),
+            notes: notes.clone(),
             label,
             rules: crate::approvals::RuleBook::shared(&self.cfg.home),
             steer: steer.then(|| self.control.clone()),
@@ -647,13 +683,10 @@ impl Chat<'_> {
             // box waiting behind another would lose that wait).
             timeout: Some(crate::approvals::terminal_wait(&self.cfg.home)),
         });
-        let ui = self.ui.clone();
         crate::approvals::Guard::new(self.cfg, inner, self.approve.get(), session)
             .with_live(self.approve.clone())
             .with_allows(allows)
-            .with_notice(Arc::new(move |text: &str| {
-                let _ = ui.send(UiRequest::Notice(text.to_string()));
-            }))
+            .with_notice(Arc::new(move |text: &str| notes.say(text.to_string())))
             .arc()
     }
 
@@ -1005,6 +1038,7 @@ fn apply(app: &mut App, event: AgentEvent, show_reasoning: bool) {
             }
         }
         AgentEvent::ProviderNotice { message } => app.notice(&message),
+        AgentEvent::Note { text } => app.notice(&text),
         // Each model call says how large its prompt was (cached input
         // included, on every provider): the context share follows it
         // through a long turn instead of keeping the turn's first value.
@@ -1064,6 +1098,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     // A session a chat holds comes back here (see `handoff`).
     let (back, approve) = crate::handoff::resumed(cfg, &store, &session, approve);
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiRequest>();
+    // The conversation's turns report here, and so does its approver, so
+    // its lines keep their place among the tool cards (`Notes`).
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
     // Images drawn in the conversation (`inline_images`).
     crate::tui_images::configure(cfg);
     let mut chat = Chat {
@@ -1074,6 +1111,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         provider,
         model,
         ui: ui_tx,
+        events: events_tx.clone(),
         allows: Arc::default(),
         theme: crate::theme_name(cfg),
         // `--image`: attached to the first message.
@@ -1308,7 +1346,6 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         tracing::info!(log = %path.display(), "tui started");
     }
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
     let mut turn: Option<Turn> = None;
     let mut pending: Option<tokio::sync::oneshot::Sender<Answer>> = None;
     let mut pending_clarify: Option<tokio::sync::oneshot::Sender<Option<Vec<Option<String>>>>> =
@@ -4335,12 +4372,14 @@ mod tests {
     async fn auto_mode_sends_dangerous_commands_to_the_modal() {
         let dir = oscar_testkit::TempPath::new("tui-approver", "dir");
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
         let approver = TuiApprover {
             allows: Arc::default(),
             mode: crate::live::LiveMode::new(ApproveMode::Auto),
             audit: dir.join("approvals.jsonl"),
             session: "s".into(),
             tx,
+            notes: Notes::Turn(events),
             label: None,
             rules: crate::approvals::RuleBook::shared(&dir),
             steer: None,
@@ -4357,7 +4396,16 @@ mod tests {
                 .unwrap()
                 .contains("touch a.txt")
         );
-        assert!(matches!(rx.recv().await, Some(UiRequest::Notice(_))));
+        // The line goes on the conversation's event channel, so it is drawn
+        // in order with the call's card; none on the UI channel.
+        match events_rx.recv().await {
+            Some(AgentEvent::Note { text }) => assert!(
+                text.starts_with("[approve:auto] ") && text.contains("touch a.txt"),
+                "{text}"
+            ),
+            other => panic!("no approval line: {other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
 
         // Dangerous: the modal is asked; a "no" denies and nothing is audited.
         let ask = tokio::spawn(async move { approver.ask(&prompt("rm -rf build", true)).await });
@@ -4387,6 +4435,7 @@ mod tests {
             mode: crate::live::LiveMode::new(ApproveMode::Ask),
             audit: dir.join("approvals.jsonl"),
             session: "s".into(),
+            notes: Notes::Ui(tx.clone()),
             tx,
             label: Some("bg #1".into()),
             rules: crate::approvals::RuleBook::shared(&dir),
@@ -4427,6 +4476,7 @@ mod tests {
             mode: crate::live::LiveMode::new(ApproveMode::Ask),
             audit: dir.join("approvals.jsonl"),
             session: "s".into(),
+            notes: Notes::Ui(tx.clone()),
             tx,
             label: None,
             rules: crate::approvals::RuleBook::shared(&dir),

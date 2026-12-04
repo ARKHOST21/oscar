@@ -559,14 +559,20 @@ pub fn build(target: &Target, key: &str) -> Result<Box<dyn Provider>, ProviderEr
             Ok(Box::new(p))
         }
         ApiMode::AnthropicMessages => {
-            let mut p = Anthropic::new(base, key).with_label(label).with_wire(wire);
+            let mut p = Anthropic::new(base, key)
+                .with_label(label)
+                .with_wire(wire)
+                .with_go_reasoning(target.provider == ProviderId::OpenCodeGo);
             if let Some(a) = affinity {
                 p = p.with_affinity(a);
             }
             Ok(Box::new(p))
         }
         ApiMode::Responses => {
-            let mut p = Responses::new(base, key).with_label(label).with_wire(wire);
+            let mut p = Responses::new(base, key)
+                .with_label(label)
+                .with_wire(wire)
+                .with_go_reasoning(target.provider == ProviderId::OpenCodeGo);
             if opencode {
                 p = p.with_reserved_tool_names(OPENCODE_RESERVED_TOOL_NAMES);
             }
@@ -617,7 +623,7 @@ pub fn build_with(
 
 /// How a chat-completions target takes a reasoning effort: OpenRouter's
 /// object, OpenAI's `reasoning_effort` (OpenAI itself, Gemini and Vertex),
-/// or not at all.
+/// Z.ai's switch, OpenCode Go's listed levels, or not at all.
 pub fn chat_reasoning_wire(target: &Target) -> ReasoningWire {
     let host = reqwest::Url::parse(&target.base)
         .ok()
@@ -627,6 +633,7 @@ pub fn chat_reasoning_wire(target: &Target) -> ReasoningWire {
         "openrouter" => ReasoningWire::OpenRouter,
         "gemini" | "vertex" => ReasoningWire::Effort,
         "zai" => ReasoningWire::Zai,
+        "opencode-go" => ReasoningWire::OpenCodeGo,
         "openai-compatible" if host == "api.openai.com" => ReasoningWire::Effort,
         _ => ReasoningWire::None,
     }
@@ -648,6 +655,18 @@ pub fn reasoning_support(target: &Target) -> Option<&'static str> {
                     Some("Claude adaptive thinking at an effort level")
                 }
                 Some(Thinking::Budget) => Some("Claude extended thinking with a token budget"),
+                _ if target.provider == ProviderId::OpenCodeGo => {
+                    match crate::go_reasoning::of(&target.model)? {
+                        r if r.efforts.is_empty() => {
+                            Some("its thinking switch (none turns it off, any level on)")
+                        }
+                        r if r.toggle => Some(
+                            "output_config.effort at the levels OpenCode Go lists for it \
+                             (none turns thinking off)",
+                        ),
+                        _ => Some("output_config.effort at the levels OpenCode Go lists for it"),
+                    }
+                }
                 _ => None,
             }
         }
@@ -656,6 +675,9 @@ pub fn reasoning_support(target: &Target) -> Option<&'static str> {
             ReasoningWire::OpenRouter => Some("OpenRouter's reasoning parameter"),
             ReasoningWire::Effort => Some("reasoning_effort"),
             ReasoningWire::Zai => Some("Z.ai's thinking switch (earlier turns' thinking kept)"),
+            ReasoningWire::OpenCodeGo => crate::go_reasoning::of(&target.model)
+                .filter(|r| !r.efforts.is_empty())
+                .map(|_| "reasoning_effort at the levels OpenCode Go lists for it"),
             ReasoningWire::None => None,
         },
     }
@@ -669,7 +691,20 @@ pub fn effort_sent(target: &Target, effort: oscar_core::ReasoningEffort) -> Opti
     use oscar_core::ReasoningEffort;
     reasoning_support(target)?;
     Some(match target.mode() {
-        ApiMode::Responses => crate::responses::responses_effort(effort).to_string(),
+        ApiMode::Responses => match target.provider {
+            ProviderId::OpenCodeGo => crate::go_reasoning::responses_effort(&target.model, effort),
+            _ => None,
+        }
+        .map_or_else(
+            || crate::responses::responses_effort(effort).to_string(),
+            |level| level.as_str().to_string(),
+        ),
+        ApiMode::AnthropicMessages | ApiMode::BedrockConverse
+            if target.provider == ProviderId::OpenCodeGo
+                && Claude::parse(&target.model).is_none() =>
+        {
+            crate::go_reasoning::messages_sent(&target.model, effort)?
+        }
         ApiMode::AnthropicMessages | ApiMode::BedrockConverse => {
             match Claude::parse(&target.model).map(|c| c.thinking()) {
                 Some(Thinking::Adaptive {
@@ -685,6 +720,11 @@ pub fn effort_sent(target: &Target, effort: oscar_core::ReasoningEffort) -> Opti
             }
         }
         ApiMode::ClaudeCode => crate::claude_code::effort_level(effort).to_string(),
+        ApiMode::ChatCompletions if chat_reasoning_wire(target) == ReasoningWire::OpenCodeGo => {
+            crate::go_reasoning::chat_effort(&target.model, effort)?
+                .as_str()
+                .to_string()
+        }
         ApiMode::ChatCompletions => {
             let value = crate::openai::chat_effort(chat_reasoning_wire(target), effort)?;
             match value.get("type").and_then(|t| t.as_str()) {

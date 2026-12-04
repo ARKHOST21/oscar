@@ -40,6 +40,9 @@ pub struct Anthropic {
     label: String,
     affinity: Option<Affinity>,
     wire: Wire,
+    /// OpenCode Go: its models' reasoning setting ([`crate::go_reasoning`])
+    /// for the ones that are not Claude.
+    go_reasoning: bool,
 }
 
 impl Anthropic {
@@ -54,7 +57,15 @@ impl Anthropic {
             label: "anthropic".to_string(),
             affinity: None,
             wire: Wire::default(),
+            go_reasoning: false,
         }
+    }
+
+    /// Send OpenCode Go's reasoning setting to the models that are not
+    /// Claude (Claude keeps its own thinking settings).
+    pub fn with_go_reasoning(mut self, on: bool) -> Self {
+        self.go_reasoning = on;
+        self
     }
 
     /// Per-provider headers, query and auth style (some Anthropic-compatible
@@ -102,6 +113,15 @@ impl Provider for Anthropic {
         let mut body = request_body(&request, &issuer);
         if server_tools {
             self.wire.extend_tools(&mut body);
+        }
+        if self.go_reasoning
+            && Claude::parse(&request.model).is_none()
+            && let Some(effort) = request.reasoning
+            && let Some(map) = body.as_object_mut()
+        {
+            for (name, value) in crate::go_reasoning::messages_fields(&request.model, effort) {
+                map.insert(name.into(), value);
+            }
         }
         // Configured extra fields (a custom provider's `extra_body`) and,
         // when asked for, fast mode.

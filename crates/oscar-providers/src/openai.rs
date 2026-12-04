@@ -148,6 +148,9 @@ pub enum ReasoningWire {
     /// Z.ai's `thinking` object: on (keeping earlier turns' thinking,
     /// `clear_thinking: false`, as Z.ai advises for agents) or off.
     Zai,
+    /// OpenCode Go: `reasoning_effort` at a level the model lists, or
+    /// nothing for a model that lists none ([`crate::go_reasoning`]).
+    OpenCodeGo,
 }
 
 /// What `effort` becomes on a chat-completions endpoint that takes
@@ -160,7 +163,8 @@ pub fn chat_effort(wire: ReasoningWire, effort: ReasoningEffort) -> Option<Value
         other => other.as_str(),
     };
     match wire {
-        ReasoningWire::None => None,
+        // Go's levels depend on the model (`go_reasoning::chat_effort`).
+        ReasoningWire::None | ReasoningWire::OpenCodeGo => None,
         ReasoningWire::Zai => Some(match effort {
             ReasoningEffort::None => json!({"type": "disabled"}),
             _ => json!({"type": "enabled", "clear_thinking": false}),
@@ -419,6 +423,11 @@ impl OpenAiCompat {
         if let Some(effort) = request.reasoning {
             match self.reasoning {
                 ReasoningWire::None => {}
+                ReasoningWire::OpenCodeGo => {
+                    if let Some(level) = crate::go_reasoning::chat_effort(&request.model, effort) {
+                        body["reasoning_effort"] = json!(level.as_str());
+                    }
+                }
                 ReasoningWire::Effort | ReasoningWire::OpenRouter | ReasoningWire::Zai => {
                     if let Some(value) = chat_effort(self.reasoning, effort) {
                         match self.reasoning {

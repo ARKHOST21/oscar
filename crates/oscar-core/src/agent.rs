@@ -191,6 +191,14 @@ pub enum AgentEvent {
     ProviderNotice {
         message: String,
     },
+    /// A line from around the agent, never from it: a surface's approver
+    /// saying it allowed a call without asking (`[approve:auto] bash: …`).
+    /// Sent on the turn's own channel, it stays in order with the calls it
+    /// is about (on a channel of its own it fell above or below their
+    /// cards at random). Surfaces that did not send it ignore it.
+    Note {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

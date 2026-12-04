@@ -7,6 +7,30 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.44] - 2026-12-04
+
+### Added
+- OpenCode Go takes `reasoning_effort` (and `/reasoning`, `--reasoning`,
+  a model's own `[models."opencode-go:<model>"]` level). Until now Oscar
+  sent Go no reasoning setting at all, and every model thought at its
+  provider's default. Each model gets the levels Go's own model list gives
+  it, the nearest one when a level is not among them (GLM-5.3 has low,
+  high and max, so `medium` goes as `high`): `reasoning_effort` for the
+  chat models (GLM, Kimi, DeepSeek, Hunyuan), `output_config.effort` for
+  MiniMax M4 and Qwen 3.8 (`none` turns Qwen's thinking off), and the
+  `gpt-`/`grok-` models' own levels. MiniMax M3 thinks only when asked:
+  any level turns its thinking on, `none` off. Models Go lists no levels
+  for (MiMo, Step) are sent nothing, as before; `oscar doctor` and `oscar
+  config set reasoning_effort` say how the level goes to the configured
+  model.
+
+### Fixed
+- The full-screen chat draws each `[approve:auto] …` line right above the
+  card of the call it allowed. The line went to the screen on a channel
+  of its own, beside the turn's events, and was drawn above or below the
+  card at random; it now goes with the turn's events, in the order things
+  happened (the dashboard and `--line` mode already kept that order).
+
 ## [0.1.43] - 2026-12-03
 
 ### Added
@@ -2424,7 +2448,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.43...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.44...main
+[0.1.44]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.43...v0.1.44
 [0.1.43]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.42...v0.1.43
 [0.1.42]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.41...v0.1.42
 [0.1.41]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.40...v0.1.41

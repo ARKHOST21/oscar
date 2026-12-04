@@ -15,6 +15,7 @@ pub mod bedrock;
 pub mod claude_code;
 pub mod credential;
 pub mod failover;
+pub mod go_reasoning;
 pub mod http;
 pub mod limits;
 pub mod makers;

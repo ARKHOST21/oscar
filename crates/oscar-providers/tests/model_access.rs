@@ -343,6 +343,35 @@ fn reasoning_levels_map_to_what_each_api_takes() {
         None,
     );
     assert_eq!(effort_sent(&none, ReasoningEffort::High), None);
+
+    // OpenCode Go: the levels each model lists, on each of its APIs.
+    let go = |model| Target::new(ProviderId::OpenCodeGo, model, None);
+    assert_eq!(
+        effort_sent(&go("glm-5.3"), ReasoningEffort::Medium).as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        effort_sent(&go("minimax-m4"), ReasoningEffort::Medium).as_deref(),
+        Some("medium")
+    );
+    assert_eq!(
+        effort_sent(&go("minimax-m3"), ReasoningEffort::Low).as_deref(),
+        Some("thinking on")
+    );
+    assert_eq!(
+        effort_sent(&go("qwen4-max"), ReasoningEffort::None).as_deref(),
+        Some("none (thinking off)")
+    );
+    assert_eq!(
+        effort_sent(&go("gpt-6-luna"), ReasoningEffort::Max).as_deref(),
+        Some("max")
+    );
+    assert_eq!(
+        effort_sent(&go("mimo-v2.6-pro"), ReasoningEffort::High),
+        None
+    );
+    assert!(oscar_providers::reasoning_support(&go("glm-5.3")).is_some());
+    assert!(oscar_providers::reasoning_support(&go("mimo-v2.6-pro")).is_none());
 }
 
 /// A key that answers with its name, or fails with `status`.

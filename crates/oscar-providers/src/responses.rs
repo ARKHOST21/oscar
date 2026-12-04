@@ -42,6 +42,9 @@ pub struct Responses {
     reserved: Vec<String>,
     wire: Wire,
     codex: bool,
+    /// OpenCode Go: `reasoning.effort` at a level the model lists
+    /// ([`crate::go_reasoning`]).
+    go_reasoning: bool,
 }
 
 impl Responses {
@@ -57,7 +60,14 @@ impl Responses {
             reserved: Vec::new(),
             wire: Wire::default(),
             codex: false,
+            go_reasoning: false,
         }
+    }
+
+    /// Send OpenCode Go's levels for the models its list knows.
+    pub fn with_go_reasoning(mut self, on: bool) -> Self {
+        self.go_reasoning = on;
+        self
     }
 
     /// Per-provider headers, query and auth style.
@@ -127,6 +137,13 @@ impl Provider for Responses {
         }
         if self.codex {
             codex_body(&mut body);
+        }
+        if self.go_reasoning
+            && let Some(effort) = request.reasoning
+            && let Some(level) = crate::go_reasoning::responses_effort(&request.model, effort)
+            && let Some(reasoning) = body.get_mut("reasoning")
+        {
+            reasoning["effort"] = json!(level.as_str());
         }
         // Configured extra fields (a custom provider's `extra_body`) and,
         // when asked for, priority processing.

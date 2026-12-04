@@ -78,7 +78,7 @@ sandbox   = "host"                  # or "workspace"
 ```
 
 API keys go in `credentials.env` (written 0600 by `oscar setup`), e.g.
-`OPENCODE_GO_API_KEY=...`. Precedence: flag (`--provider`, `--model`,
+`OPENCODE_GO_API_KEY=<your key>`. Precedence: flag (`--provider`, `--model`,
 `--base-url`, `--approve`) > environment (`OSCAR_PROVIDER`, `OSCAR_MODEL`, the
 provider's `*_BASE_URL`/`*_API_KEY`, `OSCAR_APPROVE`) > `config.toml` > default.
 Keys are never printed; `oscar model` and `oscar doctor` show only where a key

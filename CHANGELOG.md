@@ -7,6 +7,16 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.46] - 2026-12-04
+
+### Changed
+- Oscar keeps files that only serve the moment out of git repositories: a
+  draft of an email or message, notes or exports for you, anything with
+  personal or customer data go to a temporary folder outside the
+  repository, or are deleted once the command that needed them has run.
+  When it commits, it stages files by name, never `git add -A` or
+  `git add .`.
+
 ## [0.1.45] - 2026-12-04
 
 ### Added
@@ -2475,7 +2485,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.45...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.46...main
+[0.1.46]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.45...v0.1.46
 [0.1.45]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.44...v0.1.45
 [0.1.44]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.43...v0.1.44
 [0.1.43]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.42...v0.1.43

@@ -154,6 +154,11 @@ pub fn assemble_at(
          yours runs between messages unless a job is scheduled: never say you will keep an eye \
          on something, check back, follow up or flag it later unless you scheduled that check \
          now with the `cronjob` tool and say when it runs; otherwise offer to schedule one.\n\
+         Files that only serve the moment (a draft of an email or message, notes or exports for \
+         the user, anything with personal or customer data) are not part of the project: never \
+         leave them inside a git repository's folder; write them to a temporary folder outside \
+         it, or delete them as soon as the command that needed them has run. When you commit, \
+         stage files by name, never `git add -A` or `git add .`.\n\
          {reach_text}",
         workspace.display()
     );

@@ -235,6 +235,13 @@ impl Tool for WriteFile {
             out.push('\n');
             out.push_str(&warning);
         }
+        // A `drafts` folder in a git repository stays out of commits.
+        if matches!(crate::files::Fs::of(ctx), crate::files::Fs::Local) {
+            for note in crate::drafts::keep_all_out_of_git([resolved.as_path()]) {
+                out.push('\n');
+                out.push_str(&note);
+            }
+        }
         Ok(content(out))
     }
 }

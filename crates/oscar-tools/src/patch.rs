@@ -110,10 +110,26 @@ impl Tool for Patch {
                             .and_then(|text| crate::syntax::check(&c.path, text))
                     })
                     .collect();
+                let written: Vec<PathBuf> = plan
+                    .changes
+                    .iter()
+                    .filter(|c| c.content.is_some())
+                    .map(|c| c.path.clone())
+                    .collect();
+                let local = matches!(fs, Fs::Local);
                 apply(&fs, plan.changes)?;
                 for warning in warnings {
                     summary.push('\n');
                     summary.push_str(&warning);
+                }
+                // A `drafts` folder in a git repository stays out of commits.
+                if local {
+                    for note in
+                        crate::drafts::keep_all_out_of_git(written.iter().map(PathBuf::as_path))
+                    {
+                        summary.push('\n');
+                        summary.push_str(&note);
+                    }
                 }
                 Ok(ToolOutput::ok(summary))
             })

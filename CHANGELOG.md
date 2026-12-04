@@ -7,6 +7,14 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.47] - 2026-12-04
+
+### Changed
+- Message drafts go in the workspace's `drafts` folder. Inside a git
+  repository, Oscar adds that folder to the repository's local ignore list
+  (`.git/info/exclude`), so git never offers its files for a commit; a
+  `drafts` folder the repository already tracks is left alone.
+
 ## [0.1.46] - 2026-12-04
 
 ### Changed
@@ -2482,7 +2490,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.46...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.47...main
+[0.1.47]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.46...v0.1.47
 [0.1.46]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.45...v0.1.46
 [0.1.45]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.44...v0.1.45
 [0.1.44]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.43...v0.1.44

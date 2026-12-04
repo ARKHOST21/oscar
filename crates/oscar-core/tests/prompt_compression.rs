@@ -290,15 +290,14 @@ fn assembled_prompt_is_stable_for_unchanged_state() {
     );
     assert!(host.render().contains("run on this machine") && !host.render().contains("/work"));
     assert!(!a.same_prefix(&d), "workspace belongs in the context tier");
-    // Whatever the reach: personal files stay out of git repositories,
-    // and commits name their files.
+    // Whatever the reach: drafts go in `drafts`, commits name their files.
     for prompt in [&host, &d] {
         let text = prompt.render();
         assert!(
-            text.contains("never leave them inside a git repository's folder")
-                && text.contains("never `git add -A` or `git add .`"),
+            text.contains("goes in the workspace's `drafts` folder"),
             "{text}"
         );
+        assert!(text.contains("never `git add -A` or `git add .`"), "{text}");
     }
 
     let _ = ContextFile {

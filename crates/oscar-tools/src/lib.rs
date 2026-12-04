@@ -10,6 +10,7 @@ pub mod checkpoint;
 pub mod cognee;
 pub mod docker;
 pub mod documents;
+pub mod drafts;
 pub mod env_pass;
 pub mod file_search;
 pub mod file_state;

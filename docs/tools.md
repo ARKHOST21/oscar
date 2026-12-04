@@ -46,6 +46,14 @@ added to the result as a warning — the file is written either way.
 `read_file` on a path that does not exist lists similar names in the nearest
 folder that exists and files of the same name elsewhere in the workspace.
 
+**The `drafts` folder.** Drafts of emails or messages go in the
+workspace's `drafts` folder (the email skills put them there too). When
+that folder is inside a git repository, Oscar adds it to the repository's
+local ignore list (`.git/info/exclude`, never committed) as soon as
+`write_file`, `patch` or a command writes into it, so git does not offer
+its files for a commit. A `drafts` folder the repository already tracks,
+or ignores, is left alone.
+
 **`bash` options.** `workdir` runs the command in another folder (relative
 to the workspace, within reach; the approval prompt shows it as `cd <folder>
 && <command>`). `timeout` is in seconds (default 180); `timeout_ms` still

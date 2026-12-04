@@ -288,6 +288,39 @@ impl Tool for Bash {
         args: serde_json::Value,
         ctx: &ToolContext,
     ) -> Result<ToolOutput, ToolError> {
+        let background = args.get("background").and_then(|v| v.as_bool()) == Some(true);
+        let workdir = args
+            .get("workdir")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && *d != ".")
+            .map(str::to_string);
+        let mut output = self.run_command(args, ctx).await?;
+        // A `drafts` folder the command made in a git repository (the email
+        // skills keep message drafts in `drafts/`) stays out of commits.
+        if self.local() && !background {
+            let dir = match workdir {
+                Some(dir) => crate::resolve_for(ctx, &dir).ok(),
+                None => Some(ctx.workspace.clone()),
+            };
+            if let Some(note) = dir.and_then(|d| crate::drafts::keep_out_of_git(&d.join("drafts")))
+            {
+                output.content.push('\n');
+                output.content.push_str(&note);
+            }
+        }
+        Ok(output)
+    }
+}
+
+impl Bash {
+    /// The command as the tool runs it (see [`Tool::run`], which keeps a
+    /// `drafts` folder it made out of commits).
+    async fn run_command(
+        &self,
+        args: serde_json::Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
         let asked = string_arg("bash", &args, "command")?;
         let command = self.in_workdir(&asked, args.get("workdir").and_then(|v| v.as_str()), ctx)?;
         let pty = args.get("pty").and_then(|v| v.as_bool()) == Some(true);
@@ -354,9 +387,6 @@ impl Tool for Bash {
             Err(e) => Err(ToolError::Failed(e)),
         }
     }
-}
-
-impl Bash {
     /// A finished command's result: output cut to the cap, the exit status
     /// noted when not zero.
     fn finished(&self, text: String, code: i32) -> ToolOutput {

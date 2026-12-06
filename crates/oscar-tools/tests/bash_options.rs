@@ -55,11 +55,17 @@ async fn workdir_and_timeout_in_seconds() {
     assert!(err.to_string().contains("not a folder"), "{err}");
     // `timeout` is seconds.
     let started = std::time::Instant::now();
-    let err = tool
+    let out = tool
         .run(json!({"command": "sleep 20", "timeout": 1}), &ctx)
         .await
-        .unwrap_err();
-    assert!(err.to_string().contains("timed out after 1s"), "{err}");
+        .unwrap();
+    assert!(out.is_error, "{}", out.content);
+    assert!(
+        out.content.contains("timed out after 1s")
+            && out.content.contains("it printed nothing before that"),
+        "{}",
+        out.content
+    );
     assert!(started.elapsed() < Duration::from_secs(10));
     // The schema offers both forms.
     let spec = tool.spec();
@@ -67,6 +73,88 @@ async fn workdir_and_timeout_in_seconds() {
     assert!(spec.parameters["properties"]["timeout_ms"].is_object());
     assert!(spec.parameters["properties"]["workdir"].is_object());
     assert!(spec.parameters["properties"]["pty"].is_object());
+}
+
+#[tokio::test]
+async fn a_command_stopped_at_its_time_limit_keeps_what_it_printed() {
+    let (_root, ws, home) = setup("timeout-output");
+    let tool = Bash::with_executor(Executor::Host(host(&ws, &home)));
+    let ctx = ctx(&ws, &home);
+    let out = tool
+        .run(
+            json!({"command": "echo first-result; echo second-result; sleep 20", "timeout": 1}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error, "{}", out.content);
+    assert!(
+        out.content.contains("first-result\nsecond-result\n"),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content
+            .contains("[timed out after 1s and stopped; above is what it printed until then."),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("`background: true`"),
+        "{}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn a_tracked_command_stopped_at_its_time_limit_keeps_what_it_printed_too() {
+    // Run as a tracked process (as in a chat, where it could step into
+    // the background), with a time limit that comes first.
+    let (_root, ws, home) = setup("timeout-tracked");
+    let reg = Arc::new(ProcessRegistry::default());
+    let tool = Bash::with_executor(Executor::Host(host(&ws, &home)))
+        .with_processes(reg.clone(), "s-tracked")
+        .with_auto_background(Some(Duration::from_secs(60)));
+    let out = tool
+        .run(
+            json!({"command": "echo tracked-result; sleep 20", "timeout": 1}),
+            &ctx(&ws, &home),
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error, "{}", out.content);
+    assert!(
+        out.content.starts_with("tracked-result\n"),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content
+            .contains("[timed out after 1s and stopped; above is what it printed until then."),
+        "{}",
+        out.content
+    );
+    assert!(reg.list("s-tracked").is_empty(), "stopped, not kept");
+}
+
+#[tokio::test]
+async fn a_shell_ended_by_a_signal_reports_it_as_a_shell_does() {
+    let (_root, ws, home) = setup("signal");
+    let tool = Bash::with_executor(Executor::Host(host(&ws, &home)));
+    let out = tool
+        .run(
+            json!({"command": "echo before; kill -TERM $$"}),
+            &ctx(&ws, &home),
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error, "{}", out.content);
+    assert!(out.content.contains("before"), "{}", out.content);
+    assert!(
+        out.content.contains("[exit status 143]"),
+        "128 + SIGTERM, not -1: {}",
+        out.content
+    );
 }
 
 #[tokio::test]

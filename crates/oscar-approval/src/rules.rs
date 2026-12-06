@@ -324,8 +324,7 @@ impl Rules {
         for segment in &parsed.segments {
             match segment {
                 Segment::Redirect { target, .. } => {
-                    let t = target.trim();
-                    if t != "/dev/null" && !crate::is_fd_dup(t) {
+                    if !crate::writes_no_file(target) {
                         return None;
                     }
                 }

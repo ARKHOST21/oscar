@@ -108,3 +108,76 @@ fn a_grant_for_the_session_still_covers_each_kind_of_danger() {
     assert!(allows.remember(&ssh));
     assert!(allows.covers(&prompt("ssh web1 'chown -R root:root /var/www/html'")));
 }
+
+/// A script that changes system files on other machines (`… > /etc/…`
+/// over ssh: refused here, dangerous there), run over a loop of servers.
+fn on_servers(hosts: &str, script: &str) -> String {
+    format!(
+        "for h in {hosts}; do echo \"== $h\"; timeout 60 ssh -o BatchMode=yes $h '{script}' 2>&1 \
+         | tail -2; done"
+    )
+}
+
+#[test]
+fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
+    let first = on_servers(
+        "a.example.invalid b.example.invalid",
+        "set -e\nsystemctl unmask x.timer >/dev/null\nmkdir -p /etc/systemd/system/x.timer.d\n\
+         printf \"[Timer]\\nOnCalendar=hourly\\n\" > /etc/systemd/system/x.timer.d/y.conf\n\
+         systemctl daemon-reload\necho \"$(hostname)\"",
+    );
+    let danger = "redirect > writes to protected path /etc";
+    // Told by its danger alone, not the `set`, `mkdir` and `systemctl`
+    // around it, and granted as that danger.
+    assert_eq!(
+        told(&first),
+        format!(
+            "timeout wraps a dangerous command: ssh runs a dangerous command on the other \
+             side: {danger}"
+        )
+    );
+    assert_eq!(Policy::default().evaluate(&first).kinds, [danger]);
+    let allows = SessionAllows::default();
+    let prompt_first = prompt(&first);
+    assert_eq!(
+        allows.offer(&prompt_first).unwrap().to_string(),
+        format!("for this session (60 min): {danger}")
+    );
+    assert!(allows.remember(&prompt_first));
+    // The next step on other servers, with other work around the same
+    // danger: covered.
+    for later in [
+        on_servers(
+            "c.example.invalid d.example.invalid",
+            "set -e\nprintf \"%s\\n\" \"a\" > /etc/apt/apt.conf.d/99-x.conf\n\
+             systemctl start x.service\necho \"$(hostname)\"",
+        ),
+        "timeout 60 ssh -o BatchMode=yes e.example.invalid 'printf x > /etc/x.conf; \
+         systemctl daemon-reload'"
+            .to_string(),
+    ] {
+        assert!(allows.covers(&prompt(&later)), "{later}");
+    }
+    // Another danger after the refused part is one more kind: told, and
+    // not covered by the grant.
+    let more = on_servers(
+        "c.example.invalid",
+        "printf x > /etc/x.conf; rm -rf /srv/old; mkdir /srv/new",
+    );
+    assert_eq!(
+        told(&more),
+        format!(
+            "timeout wraps a dangerous command: ssh runs a dangerous command on the other \
+             side: {danger}; recursive delete"
+        )
+    );
+    assert_eq!(
+        Policy::default().evaluate(&more).kinds,
+        [danger, "recursive delete"]
+    );
+    assert!(!allows.covers(&prompt(&more)));
+    // Here it stays refused, for the reason it always had.
+    let here = Policy::default().evaluate("printf x > /etc/x.conf; rm -rf /srv/old");
+    assert_eq!(here.tier, Tier::Deny);
+    assert_eq!(here.reason, danger);
+}

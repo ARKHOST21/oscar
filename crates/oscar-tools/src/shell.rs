@@ -375,8 +375,16 @@ impl Bash {
                 jail.exec(&command, timeout).await
             }
             Executor::Host(host) => {
-                host.exec_script(&command, &prepared.script, timeout, prepared.input.as_ref())
+                match host
+                    .run_script(&command, &prepared.script, timeout, prepared.input.as_ref())
                     .await
+                {
+                    Ok(crate::host::Ran::Exited(text, code)) => Ok((text, code)),
+                    Ok(crate::host::Ran::TimedOut(text)) => {
+                        return Ok(self.stopped(prepared.finish(text), timeout));
+                    }
+                    Err(e) => Err(e),
+                }
             }
             Executor::Docker(d) => d.exec(&command, timeout).await,
             Executor::Ssh(s) => s.exec(&command, timeout).await,
@@ -390,6 +398,37 @@ impl Bash {
     /// A finished command's result: output cut to the cap, the exit status
     /// noted when not zero.
     fn finished(&self, text: String, code: i32) -> ToolOutput {
+        let mut body = self.capped(text);
+        if code != 0 {
+            body.push_str(&format!("\n[exit status {code}]"));
+            ToolOutput::error(body)
+        } else {
+            ToolOutput::ok(body)
+        }
+    }
+
+    /// A command stopped at its time limit: what it printed until then,
+    /// cut to the cap, and what to do for one that takes longer.
+    fn stopped(&self, text: String, after: Duration) -> ToolOutput {
+        let mut body = self.capped(text);
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        let printed = if body.trim().is_empty() {
+            "it printed nothing before that"
+        } else {
+            "above is what it printed until then"
+        };
+        body.push_str(&format!(
+            "[timed out after {}s and stopped; {printed}. For a command that takes longer, \
+             give `timeout` more seconds or run it with `background: true`]",
+            after.as_secs()
+        ));
+        ToolOutput::error(body)
+    }
+
+    /// Output cut to the cap.
+    fn capped(&self, text: String) -> String {
         let mut body = text;
         if body.len() > self.output_cap {
             let mut end = self.output_cap;
@@ -402,12 +441,7 @@ impl Bash {
                 self.output_cap / 1024
             ));
         }
-        if code != 0 {
-            body.push_str(&format!("\n[exit status {code}]"));
-            ToolOutput::error(body)
-        } else {
-            ToolOutput::ok(body)
-        }
+        body
     }
 
     /// Start a local command for tracking: on a terminal, or with pipes.
@@ -699,9 +733,12 @@ impl Bash {
             _ = tokio::time::sleep(timeout) => {
                 let proc = guard.keep();
                 registry.forget(&proc.id);
-                let _ = tokio::task::spawn_blocking(move || proc.kill()).await;
+                let stopping = proc.clone();
+                let _ = tokio::task::spawn_blocking(move || stopping.kill()).await;
+                // What it printed until it was stopped, read to the end.
+                let _ = tokio::time::timeout(Duration::from_secs(2), proc.wait_exit()).await;
                 audit(Err(format!("timed out after {}s", timeout.as_secs())));
-                Err(ToolError::Failed(format!("timed out after {}s", timeout.as_secs())))
+                Ok(self.stopped(prepared.finish(proc.attached_output()), timeout))
             }
             () = detach => {
                 let proc = guard.keep();

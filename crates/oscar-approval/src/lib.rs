@@ -80,11 +80,22 @@ impl Verdict {
         self.told.as_deref().unwrap_or(&self.reason)
     }
 
-    /// The kinds of `inner`, the dangerous verdict this one says again
-    /// around what runs it (`ssh … 'rm -rf x'`, `sudo rm -rf x`): the
-    /// danger is the inner one.
+    /// The kinds of danger in this one as part of a line: its kinds when it
+    /// is dangerous, its reason when it is refused and names none.
+    fn danger_kinds(&self) -> Vec<String> {
+        match self.tier {
+            Tier::Confirm => self.kinds.clone(),
+            Tier::Deny if self.kinds.is_empty() => vec![kind_of(&self.reason)],
+            Tier::Deny => self.kinds.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The kinds of `inner`, the dangerous or refused verdict this one
+    /// says again around what runs it (`ssh … 'rm -rf x'`, `sudo rm -rf
+    /// x`, `ssh … 'printf x > /etc/x'`): the danger is the inner one.
     fn carrying(mut self, inner: &Verdict) -> Self {
-        if self.tier == Tier::Confirm && inner.tier == Tier::Confirm && !inner.kinds.is_empty() {
+        if self.tier == Tier::Confirm && inner.tier >= Tier::Confirm && !inner.kinds.is_empty() {
             self.kinds = inner.kinds.clone();
         }
         // `ssh host: <the inner reason>` tells `ssh host: <what it tells>`.
@@ -1746,6 +1757,8 @@ impl Policy {
         // The functions of the line it has called so far, each with where
         // the line stood (see `deleted_by_call`).
         let mut called: Vec<(String, String)> = Vec::new();
+        // What the dangers after a refusal tell (see the end of the loop).
+        let mut told_after: Vec<String> = Vec::new();
         for (at, segment) in parsed.segments.iter().enumerate() {
             // The work for the command is used up (see `work_for`): the
             // rest is not judged, and `evaluate_from` says so.
@@ -1781,8 +1794,16 @@ impl Policy {
                     let redirect = |target: &str, folder: Option<&str>| {
                         if target.trim().is_empty() {
                             Verdict::new(Tier::Ask, format!("redirect {operator} has no target"))
-                        } else if target.trim() == "/dev/null" || is_fd_dup(target) {
+                        } else if writes_no_file(target) {
                             Verdict::new(Tier::Allow, "discarded or duplicated output")
+                        } else if network_path(target) {
+                            Verdict::new(
+                                Tier::Ask,
+                                format!(
+                                    "redirect {operator} opens a network connection ({})",
+                                    target.trim()
+                                ),
+                            )
                         } else if let Some(kind) = self.guard.word_credential(target) {
                             Verdict::new(
                                 Tier::Deny,
@@ -2060,15 +2081,26 @@ impl Policy {
                     verdict
                 }
             };
+            // Refused already: the reason stays what it was up to the
+            // first refusal, and the rest of the line is read on for the
+            // kinds of its dangers alone. The same text run elsewhere
+            // (`ssh host '…'`) is dangerous instead of refused, and a
+            // grant for it covers each of its dangers, not one reason
+            // that lists everything in it.
+            if worst == Tier::Deny {
+                kinds.extend(verdict.danger_kinds());
+                if verdict.tier >= Tier::Confirm {
+                    told_after.push(verdict.told().to_string());
+                }
+                continue;
+            }
             if verdict.tier > worst {
                 worst = verdict.tier;
             }
             if verdict.tier == Tier::Confirm && !verdict.session {
                 session = false;
             }
-            if verdict.tier == Tier::Confirm {
-                kinds.extend(verdict.kinds.iter().cloned());
-            }
+            kinds.extend(verdict.danger_kinds());
             if verdict.tier >= Tier::Confirm {
                 dangers.push(reasons.len());
                 if let Some(told) = &verdict.told {
@@ -2077,9 +2109,6 @@ impl Policy {
             }
             if verdict.tier != Tier::Allow {
                 reasons.push(verdict.reason);
-            }
-            if worst == Tier::Deny {
-                break;
             }
         }
 
@@ -2098,18 +2127,21 @@ impl Policy {
         // A grant for a session is for the exact text. Text that leaves
         // what is deleted or rewritten to a variable or a substitution is
         // another command the next time it runs.
-        let told = (worst == Tier::Confirm && !dangers.is_empty()).then(|| {
+        let told = (worst >= Tier::Confirm && !dangers.is_empty()).then(|| {
             let told: Vec<&str> = dangers
                 .iter()
                 .map(|i| tells.get(i).unwrap_or(&reasons[*i]).as_str())
+                .chain(told_after.iter().map(String::as_str))
                 .collect();
             told.join("; ")
         });
         let mut verdict =
             Verdict::new(worst, reason).for_a_session(session && !decided_elsewhere(command));
         verdict.told = told.filter(|told| *told != verdict.reason);
-        // Each danger's kind, once: a grant must cover all of them.
-        if verdict.tier == Tier::Confirm && !kinds.is_empty() {
+        // Each danger's kind, once: a grant must cover all of them. A
+        // refused line keeps them too, for where it is carried elsewhere
+        // (see `Verdict::carrying`).
+        if verdict.tier >= Tier::Confirm && !kinds.is_empty() {
             verdict.kinds.clear();
             for kind in kinds {
                 if !verdict.kinds.contains(&kind) {
@@ -4924,7 +4956,7 @@ fn placing(read: Read, command: &str) -> Placing {
             Segment::Redirect { target, .. } => {
                 let (opens, closes) = written(&target);
                 let file = target.trim();
-                let writes = !file.is_empty() && file != "/dev/null" && !is_fd_dup(file);
+                let writes = !file.is_empty() && !writes_no_file(file);
                 let alone = bare
                     .binary_search_by_key(&at, |(at, _)| *at)
                     .ok()
@@ -12381,6 +12413,35 @@ fn is_fd_dup(target: &str) -> bool {
         return false;
     };
     !rest.is_empty() && (rest == "-" || rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The command's own output, or the terminal, named as a file: a
+/// redirect there writes no file (`echo hi > /dev/stderr` is `echo hi
+/// >&2`).
+const OUTPUT_FILES: [&str; 7] = [
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/fd/1",
+    "/dev/fd/2",
+    "/proc/self/fd/1",
+    "/proc/self/fd/2",
+    "/dev/tty",
+];
+
+/// A redirect target that is no file written: output thrown away
+/// (`/dev/null`), another descriptor (`&2`), or the command's own output
+/// named as a file.
+pub(crate) fn writes_no_file(target: &str) -> bool {
+    let t = target.trim();
+    t == "/dev/null" || is_fd_dup(t) || OUTPUT_FILES.contains(&t)
+}
+
+/// One of the shell's network paths (`/dev/tcp/HOST/PORT`,
+/// `/dev/udp/HOST/PORT`): a redirect there opens a connection, it writes
+/// no file in `/dev`.
+fn network_path(target: &str) -> bool {
+    let t = target.trim();
+    t.starts_with("/dev/tcp/") || t.starts_with("/dev/udp/")
 }
 
 fn is_duration(arg: &str) -> bool {

@@ -7,6 +7,29 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.48] - 2026-12-06
+
+### Fixed
+- "Allow for this session" on a command that does over `ssh` what Oscar
+  refuses on this machine (writing under `/etc`, for example) covers later
+  commands with the same danger, also on other servers and with other work
+  around it. The prompt names that danger alone, without the ordinary steps
+  around it.
+- Writing to a command's own output by name (`> /dev/stderr`,
+  `/dev/stdout`, `/dev/tty`) is treated like `>&2` instead of being refused
+  as a write into `/dev`.
+- A redirect to the shell's network paths (`> /dev/tcp/HOST/PORT`), as in
+  a quick port check, is a network connection that follows the approval
+  mode instead of being refused.
+- A shell command stopped at its time limit returns what it printed until
+  then, with a note on how to give it more time.
+- A command ended by a signal reports the exit status a shell does (143
+  for SIGTERM) instead of -1.
+- The skill review no longer offers notes on a built-in skill, or a
+  supporting file, that the skill scan refuses when accepted: the chat is
+  told the lesson was not kept and why, instead of getting a proposal that
+  fails when you accept it.
+
 ## [0.1.47] - 2026-12-04
 
 ### Changed
@@ -2490,7 +2513,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.47...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.48...main
+[0.1.48]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.47...v0.1.48
 [0.1.47]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.46...v0.1.47
 [0.1.46]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.45...v0.1.46
 [0.1.45]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.44...v0.1.45

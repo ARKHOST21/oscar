@@ -200,6 +200,20 @@ impl ProposalStore {
     }
 }
 
+/// What the skill scan finds dangerous in `content` (a file named `path`),
+/// in its words; `None` when it passes.
+fn scan_refuses(path: &str, content: &str) -> Option<String> {
+    let report = oscar_skills::hub::guard::scan([(path, content.as_bytes(), false)]);
+    report.dangerous().then(|| {
+        report
+            .findings
+            .iter()
+            .map(|f| f.message.clone())
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
 /// Apply a proposal: in the skill ledger, with a backup of the skill as it
 /// was. A locked skill is refused.
 pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
@@ -213,31 +227,8 @@ pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
     if let Kind::Notes { base, replaces } = &proposal.kind {
         return apply_notes(proposal, base, replaces.as_deref(), library);
     }
-    if let Some(bad) = proposal.files.iter().find(|f| !valid_file_path(&f.path)) {
-        return Err(format!(
-            "the proposal names a file outside references/: {}",
-            bad.path
-        ));
-    }
-    for file in &proposal.files {
-        if let Some(issue) = oscar_skills::privacy_issue(&file.content) {
-            return Err(format!("{}: {issue}", file.path));
-        }
-        // Scanned like an installed skill's files.
-        let report =
-            oscar_skills::hub::guard::scan([(file.path.as_str(), file.content.as_bytes(), false)]);
-        if report.dangerous() {
-            return Err(format!(
-                "{} was refused by the skill scan ({})",
-                file.path,
-                report
-                    .findings
-                    .iter()
-                    .map(|f| f.message.clone())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ));
-        }
+    if let Some(issue) = proposal.files_issue() {
+        return Err(issue);
     }
     let action = match proposal.kind {
         Kind::Create => "create",
@@ -363,6 +354,42 @@ impl Proposal {
 }
 
 impl Proposal {
+    /// Why accepting this would be refused by the skill scan, if it would:
+    /// notes added beside a read-only skill (they load with it) and the
+    /// supporting files are scanned when they are accepted, so one the scan
+    /// refuses is never offered, as no one could accept it. A new skill's
+    /// or an update's own text is the person's to accept.
+    pub fn scan_issue(&self) -> Option<String> {
+        if let Kind::Notes { replaces: None, .. } = &self.kind
+            && !self.body.trim().is_empty()
+            && let Some(found) = scan_refuses(oscar_skills::notes::NOTES_FILE, &self.body)
+        {
+            return Some(format!("the skill scan refuses its notes ({found})"));
+        }
+        self.files_issue()
+            .map(|issue| format!("the skill scan refuses it ({issue})"))
+    }
+
+    /// What is wrong with the supporting files, as accepting checks them:
+    /// one outside `references/`, one holding private data, one the skill
+    /// scan finds dangerous.
+    fn files_issue(&self) -> Option<String> {
+        if let Some(bad) = self.files.iter().find(|f| !valid_file_path(&f.path)) {
+            return Some(format!(
+                "the proposal names a file outside references/: {}",
+                bad.path
+            ));
+        }
+        self.files.iter().find_map(|file| {
+            if let Some(issue) = oscar_skills::privacy_issue(&file.content) {
+                return Some(format!("{}: {issue}", file.path));
+            }
+            // Scanned like an installed skill's files.
+            scan_refuses(&file.path, &file.content)
+                .map(|found| format!("{} was refused by the skill scan ({found})", file.path))
+        })
+    }
+
     /// Why writing or accepting this would be refused by the privacy check
     /// (this machine's hostname, a home path, a credential), if it would:
     /// such a proposal is never offered, as no one could accept it.
@@ -459,20 +486,9 @@ fn apply_notes(
         if let Some(issue) = oscar_skills::privacy_issue(&proposal.body) {
             return Err(format!("the notes: {issue}"));
         }
-        let report = oscar_skills::hub::guard::scan([(
-            oscar_skills::notes::NOTES_FILE,
-            proposal.body.as_bytes(),
-            false,
-        )]);
-        if report.dangerous() {
+        if let Some(found) = scan_refuses(oscar_skills::notes::NOTES_FILE, &proposal.body) {
             return Err(format!(
-                "the notes were refused by the skill scan ({})",
-                report
-                    .findings
-                    .iter()
-                    .map(|f| f.message.clone())
-                    .collect::<Vec<_>>()
-                    .join("; ")
+                "the notes were refused by the skill scan ({found})"
             ));
         }
     }

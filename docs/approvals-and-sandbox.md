@@ -432,7 +432,10 @@ command, inside `sh -c`), and a name alone is written in the folder the
 line stands in when the command runs (`cd ~/.oscar && echo … >
 credentials.env`; a command given a `workdir` there). What is no key file
 is what it was: a redirect or a copy into the workspace, `/tmp` or your
-home asks like any write, `> /dev/null` and `2>&1` write nothing, and a
+home asks like any write, `> /dev/null`, `2>&1` and the command's own
+output by name (`> /dev/stderr`, `/dev/stdout`, `/dev/tty`) write nothing,
+a redirect to the shell's network paths (`> /dev/tcp/HOST/PORT`) is a
+network connection, asked about like `nc`, and a
 `.env` file you make somewhere (`echo PORT=3000 > /srv/app/.env`) is
 asked about like any file, since it is a store only by its name. Oscar's
 settings (`config.toml`), `mcp.json`, skills and memory are no key files
@@ -1096,7 +1099,8 @@ redirects and parentheses are refused.
   on every surface (also `never` and unattended runs). They never apply to
   confirm-tier (dangerous) commands, and nothing turns a deny-tier refusal
   into a run. A compound command runs only when every part of it is covered
-  (each program by a rule or by being read-only, output only to `/dev/null`);
+  (each program by a rule or by being read-only, output only to `/dev/null`
+  or the command's own output);
   a command an allow rule cannot read completely (`$`, backticks, `<(…)`,
   `eval`) still asks. `bash`, `process_manage` and `browser_vault` cannot be
   allowed by name; `*` alone is refused (use `auto` mode for that).
@@ -1197,7 +1201,10 @@ prod`. Where a command holds more than one danger, the prompt's reason
 names the first and the session choice lists them all ("find deletes
 files; recursive delete"), and all of them must have been allowed. What the
 policy refuses stays refused whatever you allowed (`rm -rf ~`, `rm -rf /`,
-`dd of=/dev/sda`, Oscar's own keys): it is never asked about.
+`dd of=/dev/sda`, Oscar's own keys): it is never asked about. On another
+machine it is a danger like any other: `ssh host '… > /etc/x.conf'` asks,
+names it ("redirect > writes to protected path /etc"), and is allowed by
+that kind, whatever else the script does around it.
 
 A read of a secret store is allowed by its kind only in a command that
 names that one place and no pattern: the policy names the first store a

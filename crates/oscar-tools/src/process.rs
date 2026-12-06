@@ -29,6 +29,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// The exit status as a shell reports it: the code, or 128 plus the
+/// signal that ended the process (143 for SIGTERM, 137 for SIGKILL);
+/// -1 when neither is known.
+pub fn shell_status(status: &std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    status.code().unwrap_or(-1)
+}
+
 /// Lines of output kept per process.
 const KEEP_LINES: usize = 5_000;
 /// Processes remembered per registry (finished ones are dropped first).
@@ -757,11 +771,7 @@ impl ProcessRegistry {
         let p = proc.clone();
         let finish = options.finish;
         tokio::spawn(async move {
-            let code = child
-                .wait()
-                .await
-                .map(|s| s.code().unwrap_or(-1))
-                .unwrap_or(-1);
+            let code = child.wait().await.map(|s| shell_status(&s)).unwrap_or(-1);
             for task in tasks {
                 let _ = task.await;
             }

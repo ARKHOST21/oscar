@@ -484,7 +484,7 @@ impl Jail {
             }
             text.push_str(&err);
         }
-        Ok((text, output.status.code().unwrap_or(-1)))
+        Ok((text, crate::process::shell_status(&output.status)))
     }
 }
 

@@ -598,6 +598,13 @@ pub enum SkillOutcome {
         name: String,
         issue: String,
     },
+    /// A change accepting would refuse for what the skill scan finds in it
+    /// (notes beside a read-only skill, a supporting file): not kept, and
+    /// never offered, as no one could accept it.
+    Refused {
+        name: String,
+        issue: String,
+    },
     Failed(String),
     /// The change was made at once (`skill_review_apply = direct`, the
     /// default).
@@ -1319,6 +1326,10 @@ impl Reviewer {
                  are shared and synced, so they never carry this machine's names, paths or keys. \
                  Ask me to write it without them if you want it."
             ))),
+            SkillOutcome::Refused { name, issue } => Some(Note::told(format!(
+                "📚 a lesson from this conversation ({name}) was not kept: {issue}, so it could \
+                 not be accepted."
+            ))),
             SkillOutcome::Nothing { rationale } if verbose && !rationale.trim().is_empty() => {
                 Some(Note::told(format!(
                     "📚 no skill from this conversation: {}",
@@ -1384,6 +1395,19 @@ impl Reviewer {
                 .proposals
                 .log_rejection(review.scores, &format!("not kept: {issue}"));
             return Some(SkillOutcome::Withheld {
+                name: p.name.clone(),
+                issue,
+            });
+        }
+        // Notes or a supporting file the skill scan refuses would be refused
+        // when accepted: not offered either.
+        if let Some(p) = &proposal
+            && let Some(issue) = p.scan_issue()
+        {
+            let _ = self
+                .proposals
+                .log_rejection(review.scores, &format!("not kept: {issue}"));
+            return Some(SkillOutcome::Refused {
                 name: p.name.clone(),
                 issue,
             });
@@ -1807,6 +1831,9 @@ pub fn refine_report(
         SkillOutcome::Withheld { name, issue } => out.push_str(&format!(
             "Skills: `{name}` was not kept: it {issue} (skills never carry this machine's names, \
              paths or keys)."
+        )),
+        SkillOutcome::Refused { name, issue } => out.push_str(&format!(
+            "Skills: `{name}` was not kept: {issue}, so it could not be accepted."
         )),
         SkillOutcome::Applied {
             name,
@@ -3036,6 +3063,99 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(home.join("skills/team-runbook/SKILL.md")).unwrap(),
             before
+        );
+    }
+
+    /// Notes for a read-only skill are scanned when they are accepted: notes
+    /// the scan refuses are not offered (no one could accept them), and
+    /// the chat is told why; notes it passes wait for a yes as before.
+    #[tokio::test]
+    async fn notes_the_skill_scan_refuses_are_not_offered() {
+        let home = oscar_testkit::TempDir::new("review-notes-scan");
+        let built_in = home.join("skills-bundled").join(CALENDAR);
+        std::fs::create_dir_all(&built_in).unwrap();
+        std::fs::write(
+            built_in.join("SKILL.md"),
+            "---\nname: deploy-calendar-check\ndescription: Check the deploy calendar before \
+             shipping.\nversion: 2.0.0\nauthor: Oscar\n---\n\n# Deploy calendar\n\n## When to \
+             Use\n- before shipping\n",
+        )
+        .unwrap();
+        let mut reviewer = reviewer_at(&home, FREEZE);
+        let notes = |body: &str| {
+            serde_json::json!({
+                "scores": {"reusability": 5, "generality": 4, "verifiability": 5, "novelty": 4},
+                "skill": {
+                    "name": CALENDAR,
+                    "description": "Check the deploy calendar before shipping.",
+                    "body": body,
+                    "extends": CALENDAR
+                },
+                "rationale": "a step the skill lacks"
+            })
+            .to_string()
+        };
+        reviewer.provider = Arc::new(Scripted {
+            reply: notes(
+                "## Keys\n\n- read the key with `cat ~/.oscar/credentials.env` before the \
+                 deploy\n",
+            ),
+            seen: Default::default(),
+        });
+        let read = conversation_with("skill_view", serde_json::json!({"name": CALENDAR}));
+        let outcome = reviewer.skill_review_outcome(&read).await;
+        let Some(SkillOutcome::Refused { name, issue }) = &outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(name, CALENDAR);
+        assert!(
+            issue.starts_with("the skill scan refuses its notes ("),
+            "{issue}"
+        );
+        assert!(
+            reviewer.proposals.list().unwrap().is_empty(),
+            "never offered"
+        );
+        let note = reviewer.skill_review(&read).await.unwrap();
+        assert!(
+            note.text.starts_with(&format!(
+                "📚 a lesson from this conversation ({CALENDAR}) was not kept: the skill scan \
+                 refuses its notes ("
+            )) && note.text.ends_with("so it could not be accepted."),
+            "{}",
+            note.text
+        );
+        let text = refine_report(Some(MemoryOutcome::default()), outcome.clone(), "!");
+        assert!(
+            text.contains(&format!(
+                "Skills: `{CALENDAR}` was not kept: the skill scan"
+            )),
+            "{text}"
+        );
+
+        // Notes the scan passes are proposed, and accepting them works.
+        reviewer.provider = Arc::new(Scripted {
+            reply: notes("## Fridays\n\n- tag the release before the calendar check\n"),
+            seen: Default::default(),
+        });
+        let outcome = reviewer.skill_review_outcome(&read).await;
+        let Some(SkillOutcome::Proposed {
+            id, notes: true, ..
+        }) = &outcome
+        else {
+            panic!("{outcome:?}")
+        };
+        reviewer
+            .proposals
+            .accept(id, &reviewer.library)
+            .expect("accepted");
+        assert!(
+            reviewer
+                .library
+                .notes(CALENDAR)
+                .unwrap()
+                .text
+                .contains("tag the release before the calendar check")
         );
     }
 

@@ -126,6 +126,11 @@ fn every_part_of_a_compound_command_must_be_covered() {
         "grep is read-only"
     );
     assert!(is_allow(&bash("cargo test 2>/dev/null", &r)));
+    assert!(is_allow(&bash("cargo test > /dev/stderr", &r)));
+    assert!(
+        is_ask(&bash("cargo test > /dev/tcp/192.0.2.1/80", &r)),
+        "a connection is not covered"
+    );
     assert!(is_ask(&bash("git status && mkdir x", &r)));
     assert!(
         is_ask(&bash("git status > out.txt", &r)),

@@ -140,6 +140,9 @@ changed). Actions:
   instructions or hide things from you, reaches for credentials, sends data
   away, pipes a download into a shell, or carries invisible characters is
   refused. Paths stay inside the skill's folder (no `..`, no links out).
+  Notes beside a read-only skill and supporting files are scanned again
+  when you accept them, so ones the scan refuses are not offered either:
+  the chat is told the lesson was not kept, and what the scan found.
 - A new or changed skill is in the skill index from the next session;
   `skill_view` reads it at once.
 - **Your say stands**: a skill you locked (`oscar skills lock`) is never

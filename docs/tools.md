@@ -57,7 +57,10 @@ or ignores, is left alone.
 **`bash` options.** `workdir` runs the command in another folder (relative
 to the workspace, within reach; the approval prompt shows it as `cd <folder>
 && <command>`). `timeout` is in seconds (default 180); `timeout_ms` still
-works. `bash_auto_background_secs` (off by default) moves a foreground
+works. A command still running when its time is up is stopped, and the call
+returns what it printed until then with a note that it timed out. A command
+ended by a signal reports 128 plus the signal as its exit status (143 for
+SIGTERM), as a shell does. `bash_auto_background_secs` (off by default) moves a foreground
 command that is still running after that many seconds to the background:
 the call returns its `process_id` and what it printed so far, like
 `background: true`, and its exit is reported. `pty: true` runs the command

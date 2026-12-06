@@ -329,6 +329,11 @@ async fn run(
              instead)"
         ));
     }
+    if let Some(issue) = proposal.scan_issue() {
+        return Err(format!(
+            "the skill it gave was not kept: {issue}, so it could not be accepted"
+        ));
+    }
     let refs = if proposal.files.is_empty() {
         String::new()
     } else {

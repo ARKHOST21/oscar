@@ -14,7 +14,50 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use tokio::process::Command;
+
+/// How a command run with [`HostShell::run_script`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ran {
+    /// It exited: what it printed (its output, then its errors) and its
+    /// exit status as a shell reports it.
+    Exited(String, i32),
+    /// It was stopped at its time limit: what it printed until then.
+    TimedOut(String),
+}
+
+/// What a pipe of a command delivers, read as it comes until it closes.
+fn collect<R>(pipe: Option<R>) -> (Arc<Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    use tokio::io::AsyncReadExt;
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let into = bytes.clone();
+    let reading = tokio::spawn(async move {
+        let Some(mut pipe) = pipe else {
+            return;
+        };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut all) = into.lock() {
+                        all.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+    });
+    (bytes, reading)
+}
+
+/// What [`collect`] has read so far.
+fn taken(bytes: &Mutex<Vec<u8>>) -> Vec<u8> {
+    bytes.lock().map(|all| all.clone()).unwrap_or_default()
+}
 
 #[derive(Debug, Clone)]
 pub struct HostShell {
@@ -239,7 +282,9 @@ impl HostShell {
 
     /// Run `script` for `command` (what was asked, checked and audited; the
     /// script may add a preamble), writing `input` on its standard input
-    /// and closing it (the sudo password; see `sudo`).
+    /// and closing it (the sudo password; see `sudo`). A command stopped
+    /// at its time limit is an error here; [`Self::run_script`] keeps what
+    /// it printed.
     pub async fn exec_script(
         &self,
         command: &str,
@@ -247,6 +292,21 @@ impl HostShell {
         timeout: std::time::Duration,
         input: Option<&oscar_core::Secret>,
     ) -> Result<(String, i32), String> {
+        match self.run_script(command, script, timeout, input).await? {
+            Ran::Exited(text, code) => Ok((text, code)),
+            Ran::TimedOut(_) => Err(format!("timed out after {}s", timeout.as_secs())),
+        }
+    }
+
+    /// [`Self::exec_script`], with what a command stopped at its time
+    /// limit printed until then.
+    pub async fn run_script(
+        &self,
+        command: &str,
+        script: &str,
+        timeout: std::time::Duration,
+        input: Option<&oscar_core::Secret>,
+    ) -> Result<Ran, String> {
         if let Some(p) = self.names_protected(command) {
             return Err(format!(
                 "refusing to run: the command names {}, Oscar's own data (keys, audit log); \
@@ -286,18 +346,35 @@ impl HostShell {
             let _ = stdin.write_all(input.expose().as_bytes()).await;
         }
         let pid = child.id();
-        let outcome = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(Ok(output)) => {
-                let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                if !stderr.is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&stderr);
+        // Read as it comes, so what it printed is there also when it is
+        // stopped at its time limit.
+        let (stdout, mut stdout_read) = collect(child.stdout.take());
+        let (stderr, mut stderr_read) = collect(child.stderr.take());
+        let printed = || {
+            let mut text = String::from_utf8_lossy(&taken(&stdout)).into_owned();
+            let errors = taken(&stderr);
+            let errors = String::from_utf8_lossy(&errors);
+            if !errors.is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
                 }
-                Ok((text, output.status.code().unwrap_or(-1)))
+                text.push_str(&errors);
             }
+            text
+        };
+        // Its exit and the end of its output, as `wait_with_output` waits.
+        let finished = tokio::time::timeout(timeout, async {
+            let status = child.wait().await;
+            let _ = (&mut stdout_read).await;
+            let _ = (&mut stderr_read).await;
+            status
+        })
+        .await;
+        let outcome = match finished {
+            Ok(Ok(status)) => Ok(Ran::Exited(
+                printed(),
+                crate::process::shell_status(&status),
+            )),
             Ok(Err(e)) => Err(format!("wait: {e}")),
             Err(_) => {
                 if let Some(pid) = pid {
@@ -306,10 +383,21 @@ impl HostShell {
                         .args(["-KILL", "--", &format!("-{pid}")])
                         .status();
                 }
-                Err(format!("timed out after {}s", timeout.as_secs()))
+                // The rest of what it wrote before it was stopped.
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    let _ = stdout_read.await;
+                    let _ = stderr_read.await;
+                })
+                .await;
+                Ok(Ran::TimedOut(printed()))
             }
         };
-        self.record(command, &outcome, started.elapsed());
+        let recorded = match &outcome {
+            Ok(Ran::Exited(text, code)) => Ok((text.clone(), *code)),
+            Ok(Ran::TimedOut(_)) => Err(format!("timed out after {}s", timeout.as_secs())),
+            Err(e) => Err(e.clone()),
+        };
+        self.record(command, &recorded, started.elapsed());
         outcome
     }
 

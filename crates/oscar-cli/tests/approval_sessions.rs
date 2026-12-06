@@ -51,6 +51,19 @@ fn cleaner() -> String {
                 "ansible all -m shell -a \"rm -rf /var/lib/app\" 2>&1 | tail -3"
             }
             asked if asked.contains("container") => "docker exec app rm -rf /data",
+            // A system file written on servers in a loop, then the next
+            // step on others (the `.invalid` names never resolve).
+            asked if asked.contains("timers") => {
+                "for h in a.invalid b.invalid; do timeout 5 ssh -o BatchMode=yes \
+                 -o ConnectTimeout=2 $h 'set -e\nmkdir -p /etc/x.timer.d\n\
+                 cat > /etc/x.timer.d/hourly.conf <<EOF\n[Timer]\nOnCalendar=hourly\nEOF\n\
+                 systemctl daemon-reload' 2>&1 | tail -1; done"
+            }
+            asked if asked.contains("apt lists") => {
+                "for h in c.invalid d.invalid; do timeout 5 ssh -o BatchMode=yes \
+                 -o ConnectTimeout=2 $h 'printf \"%s\\n\" a > /etc/apt/apt.conf.d/99-x.conf; \
+                 systemctl start apt-daily.service; echo \"$(hostname)\"' 2>&1 | tail -1; done"
+            }
             asked => return json!({"content": format!("echo: {asked}")}),
         };
         json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
@@ -301,6 +314,50 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
     says(&hs, "!deny");
     wait_for("the last refusal", &gw, &hs, || answers(&hs) == 7);
     assert!(build.exists());
+}
+
+/// What a command refused on this machine does on other servers (a file
+/// written under `/etc` over `ssh`, with a here-document) is one danger
+/// there: the prompt names it without the ordinary steps around it, and
+/// "for this session" covers the next step on other servers too.
+#[test]
+fn a_system_file_written_over_ssh_is_allowed_for_the_session_as_its_danger() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = fresh_dir("approval-remote-etc");
+    let gw = gateway(&hs, &dir, &[]);
+
+    says(&hs, "set up the timers");
+    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
+    let prompt = prompts(&hs).remove(0);
+    let danger = "redirect > writes to protected path /etc";
+    // The reason's line is Markdown, its `>` escaped.
+    assert!(
+        prompt.contains(
+            "⚠️ dangerous: timeout wraps a dangerous command: ssh runs a dangerous command \
+             on the other side: redirect \\> writes to protected path /etc — a human must \
+             approve\n"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!("🔁 allow for this session (60 min): {danger}\n")),
+        "{prompt}"
+    );
+    for noise in ["mkdir can modify state", "unrecognised program", "not read"] {
+        assert!(!prompt.contains(noise), "{noise}: {prompt}");
+    }
+    let target = prompt_event(&hs, 0);
+    wait_for("the pills", &gw, &hs, || pills(&hs, &target).len() == 3);
+    reacts(&hs, &target, "🔁");
+    wait_for("the first run", &gw, &hs, || answers(&hs) == 1);
+
+    // The next step, on other servers and with other work around the same
+    // danger: it runs without asking, and the room is told why.
+    says(&hs, "refresh the apt lists");
+    wait_for("the second run", &gw, &hs, || answers(&hs) == 2);
+    assert_eq!(prompts(&hs).len(), 1, "not asked again: {:#?}", said(&hs));
+    wait_for("the note", &gw, &hs, || grant_notes(&hs).len() == 1);
 }
 
 /// A grant for a dangerous call ends when its time is up

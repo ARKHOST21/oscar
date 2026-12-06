@@ -1453,9 +1453,9 @@ pub fn privacy_issue_in(text: &str, home: Option<&str>, host: Option<&str>) -> O
     if let Some(marker) = oscar_core::secret::looks_like_secret(text) {
         return Some(format!("contains what looks like a credential ({marker})"));
     }
-    if let Some(home) = home {
+    if let Some(home) = home.map(|h| h.trim_end_matches('/')) {
         // Not repeated: the reason may be shown in a chat.
-        if home.len() > 1 && text.contains(home) {
+        if !home.is_empty() && names_path(text, home) {
             return Some("contains the absolute home path".to_string());
         }
         // Skills are written on one machine and shared; the literal $HOME may
@@ -1465,7 +1465,7 @@ pub fn privacy_issue_in(text: &str, home: Option<&str>, host: Option<&str>) -> O
             .and_then(|u| u.to_str())
         {
             for prefix in ["/home/", "/Users/"] {
-                if word_contains(text, &format!("{prefix}{user}")) {
+                if names_path(text, &format!("{prefix}{user}")) {
                     return Some("contains an absolute path into a user's home".to_string());
                 }
             }
@@ -1484,6 +1484,37 @@ pub fn privacy_issue_in(text: &str, home: Option<&str>, host: Option<&str>) -> O
         }
     }
     None
+}
+
+/// Whether `text` names the absolute path `path` as one of its own, alone or
+/// with more below it: not the tail of a longer path or address
+/// (`/proc/<pid>/root`, `~/root`, `https://example.com/root` name no
+/// `/root`) and not the start of a longer name (`/rootfs`).
+fn names_path(text: &str, path: &str) -> bool {
+    let continues = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    text.match_indices(path).any(|(start, _)| {
+        let mut after = text[start + path.len()..].chars();
+        let ends = match after.next() {
+            None => true,
+            Some('.') => !after.next().is_some_and(continues),
+            Some(c) => !continues(c),
+        };
+        // What the word holding it has before it; a URL's slashes alone
+        // (`file:///root`) are no path before it.
+        let lead = text[..start]
+            .rsplit(|c: char| c.is_whitespace() || "`'\"([{=:,;|".contains(c))
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        // A path before it, or a name it goes on from (`~`, `$HOME`,
+        // `${dir}`); a redirection (`2>`) or a tag (`<code>`) is neither.
+        let tail = lead.contains('/')
+            || lead
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || "_.~}$".contains(c));
+        ends && !tail
+    })
 }
 
 fn word_contains(haystack: &str, needle: &str) -> bool {

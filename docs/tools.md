@@ -382,7 +382,8 @@ Dialogs handled without the model are listed in its next result.
 
 **`memory`**: `action` `add`, `replace` or `remove` with `scope` (`memory`
 or `user`); `replace` and `remove` name the entry by `index` or by
-`old_text`, a piece of its text only that entry has. `operations` (a list of
+`old_text`, a piece of its text only that entry has (it may start with the
+entry's number as the list shows it, such as `6.`). `operations` (a list of
 such changes) applies them together, all or nothing — remove two stale
 entries and add one in a single call — and the budgets are judged on the
 result. After a refused change the reply lists the entries as they are.

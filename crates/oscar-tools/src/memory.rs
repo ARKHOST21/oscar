@@ -697,6 +697,18 @@ fn find(entries: &[String], target: &Target) -> Result<usize, String> {
                     .map(|(i, _)| i)
                     .collect();
             }
+            // The number the prompt shows before an entry (`6. `), copied in
+            // with its text: that entry, when it holds the rest.
+            if hits.is_empty()
+                && let Some((number, rest)) = needle.split_once(". ")
+                && let Ok(n) = number.parse::<usize>()
+                && !rest.trim().is_empty()
+                && entries
+                    .get(n)
+                    .is_some_and(|e| e.to_lowercase().contains(&rest.trim().to_lowercase()))
+            {
+                return Ok(n);
+            }
             match hits.as_slice() {
                 [i] => Ok(*i),
                 [] => Err(format!("no entry contains {needle:?}")),
@@ -929,6 +941,38 @@ mod tests {
         assert_eq!(entries[0], "first, replaced");
         assert_eq!(entries[1], "second, numbered as the prompt shows it");
         assert_eq!(entries[2], "7. rules of thumb");
+    }
+
+    #[test]
+    fn an_entry_is_found_by_its_text_with_the_number_the_prompt_shows() {
+        let (s, _dir) = store("own-number-match");
+        s.add(Scope::Memory, "first").unwrap();
+        s.add(Scope::Memory, "Backups: nightly, kept 7 days")
+            .unwrap();
+        s.apply(&[Op::Replace {
+            scope: Scope::Memory,
+            target: Target::Text("1. Backups: nightly, kept 7 days".into()),
+            text: "1. Backups: nightly, kept 14 days".into(),
+        }])
+        .unwrap();
+        // Another entry's number does not find it.
+        let err = s
+            .apply(&[Op::Remove {
+                scope: Scope::Memory,
+                target: Target::Text("0. Backups".into()),
+            }])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no entry contains"), "{err}");
+        s.apply(&[Op::Remove {
+            scope: Scope::Memory,
+            target: Target::Text("0. first".into()),
+        }])
+        .unwrap();
+        assert_eq!(
+            s.load(Scope::Memory).unwrap(),
+            vec!["Backups: nightly, kept 14 days".to_string()]
+        );
     }
 
     #[test]

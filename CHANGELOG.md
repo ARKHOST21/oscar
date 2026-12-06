@@ -7,6 +7,16 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.49] - 2026-12-06
+
+### Fixed
+
+- The privacy check for skills counts your home path only as a path of its
+  own: with your home at `/root`, a skill or skill update that names
+  `/proc/<pid>/root` or `/mnt/root` is no longer refused.
+- Replacing or removing a memory entry by its text also works when the text
+  starts with the entry's number as the memory list shows it (`6.`).
+
 ## [0.1.48] - 2026-12-06
 
 ### Fixed
@@ -2513,7 +2523,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.48...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.49...main
+[0.1.49]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.48...v0.1.49
 [0.1.48]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.47...v0.1.48
 [0.1.47]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.46...v0.1.47
 [0.1.46]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.45...v0.1.46

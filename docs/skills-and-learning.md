@@ -132,7 +132,8 @@ changed). Actions:
   rules as `oscar skills lint`; the frontmatter `name` must match), nothing
   may hold a key, your home path or the machine's name (a machine named
   `oscar` or `oscar-agent` does not count, so skills can still name
-  Oscar's commands), and
+  Oscar's commands; a home path counts as a path of its own, so with your
+  home at `/root`, `/proc/<pid>/root` and `~/root` are fine), and
   a change the
   background review or `/learn` would make that holds one is not offered:
   the chat is told the lesson was not kept, and why. Every file is

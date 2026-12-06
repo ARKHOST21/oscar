@@ -7,6 +7,19 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.50] - 2026-12-06
+
+### Fixed
+
+- Tool cards for calls such as a web search, a web fetch or an image
+  question say what was asked (the query, the URL, the image) instead of
+  the tool's name twice, in the chats, the dashboard and editors.
+- In the terminal chats, one of Oscar's commands written as the chat
+  gateways write them (`!steer hold on`) is no longer run as a shell command
+  that fails: the chat says so, and the full-screen chat puts
+  `/steer hold on` in the input. A name the shell knows (`!diff`) still
+  runs.
+
 ## [0.1.49] - 2026-12-06
 
 ### Fixed
@@ -2523,7 +2536,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.49...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.50...main
+[0.1.50]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.49...v0.1.50
 [0.1.49]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.48...v0.1.49
 [0.1.48]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.47...v0.1.48
 [0.1.47]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.46...v0.1.47

@@ -80,3 +80,48 @@ fn the_line_is_one_short_line_with_keys_redacted() {
     assert!(!line.contains("sk-live-abcdef123456"), "{line}");
     assert!(line.contains("<redacted"), "{line}");
 }
+
+#[test]
+fn any_other_tool_says_what_it_was_asked_not_its_name_again() {
+    assert_eq!(
+        summary(
+            "hindsight_recall",
+            json!({"query": "the release checklist"})
+        ),
+        "the release checklist"
+    );
+    assert_eq!(
+        summary(
+            "web_search",
+            json!({"query": "nginx allow list", "limit": 5})
+        ),
+        "nginx allow list"
+    );
+    assert_eq!(
+        summary(
+            "web_fetch",
+            json!({"urls": ["https://a.example/x", "https://b.example/y"]})
+        ),
+        "https://a.example/x, https://b.example/y"
+    );
+    assert_eq!(
+        summary(
+            "vision_analyze",
+            json!({"image_url": "shot.png", "question": "what is on it?"})
+        ),
+        "shot.png"
+    );
+    // Keys redacted, one short line.
+    let line = summary(
+        "hindsight_retain",
+        json!({"content": "the key is sk-live-abcdef123456"}),
+    );
+    assert!(!line.contains("sk-live-abcdef123456"), "{line}");
+    // Nothing that says it: the name, as before.
+    assert_eq!(
+        summary("todo_list", json!({"todos": [{"id": 1}]})),
+        "todo_list"
+    );
+    assert_eq!(summary("mcp_list", json!({})), "mcp_list");
+    assert_eq!(summary("web_search", json!({"query": "  "})), "web_search");
+}

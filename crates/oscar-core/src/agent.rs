@@ -3136,9 +3136,46 @@ pub fn summarize(call: &ToolCall) -> String {
                 one_line(&crate::redact(&line), 80)
             }
         }
-        other => other.to_string(),
+        // Any other tool: what it was asked, by the argument that says it
+        // (a search's query, a fetch's URL), not the tool's name again.
+        other => SAYS_WHAT
+            .iter()
+            .find_map(|key| {
+                let text = match call.arguments.get(*key)? {
+                    serde_json::Value::String(s) => s.clone(),
+                    // Several (`urls`): the strings among them.
+                    serde_json::Value::Array(items) => items
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    _ => return None,
+                };
+                (!text.trim().is_empty()).then_some(text)
+            })
+            .map(|text| one_line(&crate::redact(&text), 80))
+            .unwrap_or_else(|| other.to_string()),
     }
 }
+
+/// The arguments that say what a call was asked, first found first.
+const SAYS_WHAT: [&str; 15] = [
+    "query",
+    "url",
+    "urls",
+    "path",
+    "image_url",
+    "pattern",
+    "name",
+    "command",
+    "question",
+    "prompt",
+    "description",
+    "search",
+    "content",
+    "code",
+    "action",
+];
 
 /// `text` on one line, at most `limit` characters (`…` when cut). Redact
 /// before clipping, so a key cut short is never half shown.

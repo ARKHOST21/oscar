@@ -168,6 +168,47 @@ async fn run_in(shell: &oscar_tools::host::HostShell, command: &str, timeout: Du
     }
 }
 
+/// The command the user meant when `command` starts with the name of one of
+/// Oscar's chat commands that the shell does not know (`!steer …`, written
+/// the way the chat gateways write Oscar's commands): `/steer …`. Run, the
+/// line could only fail as "command not found". A name the shell knows
+/// (`diff`, `clear`, `help`) runs as typed.
+pub fn meant_command(command: &str) -> Option<String> {
+    let word = command.split_whitespace().next()?;
+    let slash = format!("/{word}");
+    if !oscar_tui::complete::COMMANDS
+        .iter()
+        .any(|c| c.name == slash)
+        || shell_knows(word)
+    {
+        return None;
+    }
+    Some(format!("/{}", command.trim()))
+}
+
+/// What to say instead of running a line [`meant_command`] caught.
+pub fn meant_note(meant: &str) -> String {
+    let name = meant.split_whitespace().next().unwrap_or(meant);
+    format!(
+        "Nothing was run: a line starting with ! is a shell command here, and the shell has no \
+         `{}`. Oscar's command is {name}.",
+        name.trim_start_matches('/')
+    )
+}
+
+/// Whether bash runs `word` as something: a program on the PATH, a builtin,
+/// a keyword. When it cannot be asked, the line runs as typed.
+fn shell_knows(word: &str) -> bool {
+    use std::process::{Command, Stdio};
+    Command::new("bash")
+        .args(["-c", "type -t -- \"$1\"", "_", word])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_or(true, |status| status.success())
+}
+
 /// `!` or `!!` and the command after it, for a typed line; `None` when the
 /// line is not shell mode.
 pub fn parse(line: &str) -> Option<(bool, &str)> {
@@ -183,6 +224,27 @@ mod tests {
 
     fn temp(name: &str) -> oscar_testkit::TempDir {
         oscar_testkit::TempDir::new(&format!("shell-mode-{name}"))
+    }
+
+    #[test]
+    fn an_oscar_command_the_shell_does_not_know_is_not_run() {
+        assert_eq!(
+            meant_command("steer also the other two addresses"),
+            Some("/steer also the other two addresses".to_string())
+        );
+        assert_eq!(meant_command("stop"), Some("/stop".to_string()));
+        // Names the shell knows run as typed: a program, a builtin.
+        assert_eq!(meant_command("help"), None);
+        assert_eq!(meant_command("history"), None);
+        // Not one of Oscar's commands.
+        assert_eq!(meant_command("git status"), None);
+        assert_eq!(meant_command("no-such-program-here x"), None);
+        assert_eq!(meant_command(""), None);
+        assert_eq!(
+            meant_note("/steer also"),
+            "Nothing was run: a line starting with ! is a shell command here, and the shell has \
+             no `steer`. Oscar's command is /steer."
+        );
     }
 
     #[test]

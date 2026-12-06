@@ -1,8 +1,9 @@
 # Chat and the full-screen interface
 
 `oscar` (or `oscar chat`) opens a full-screen interface on a terminal:
-transcript, tool cards (`…` running, `✓` done with time, `✗` failed,
-`×` refused), a command palette, the input box, a live dock of running
+transcript, tool cards (what each call was asked, such as its command,
+file, query or URL; `…` running, `✓` done with time, `✗` failed, `×`
+refused), a command palette, the input box, a live dock of running
 helpers and background processes (only while something runs), and a status
 line (see [the status line](#the-status-line)). Under each turn a footer
 says how long it took and what it did (see [the turn footer](#the-turn-footer)).
@@ -179,7 +180,11 @@ turn; the line chat runs it after the turn, and `/stop` stops a running
 one. To send a message that starts with `!`, put a blank before it.
 
 Chat gateways are not affected: there `!` starts Oscar's own commands
-(`!help`).
+(`!help`). Written that way here, one of Oscar's commands the shell has no
+program or builtin for (`!steer hold on`, `!stop`) is not run: the chat
+says so, and the full-screen chat puts the command (`/steer hold on`) in
+the input for Enter to send. One the shell knows (`!diff`, `!clear`) runs
+as typed.
 
 ### Selecting and copying
 Press the left button in the transcript, drag, and let go: the text from

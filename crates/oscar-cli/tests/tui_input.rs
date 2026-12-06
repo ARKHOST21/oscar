@@ -226,6 +226,23 @@ fn the_full_screen_chat_edits_runs_suspends_and_gives_the_terminal_back() {
         "no model turn"
     );
 
+    // `!steer …`, as the chat gateways write Oscar's commands: not run as a
+    // shell command; the command waits in the input instead.
+    screen.typed("!steer hold on");
+    screen.send(b"\r");
+    screen.wait_for("Nothing was run", Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !std::fs::read_to_string(&audit)
+            .unwrap()
+            .contains("steer hold on"),
+        "not run"
+    );
+    // Enter sends what waits in the input, `/steer hold on`: with no turn
+    // running, a message.
+    screen.send(b"\r");
+    wait_sent("hold on", Duration::from_secs(20));
+
     // Ctrl+R finds it again; Esc leaves the draft alone.
     screen.send(b"\x12");
     screen.typed("shell-ok");
@@ -401,6 +418,10 @@ fn the_line_chat_edits_with_shared_history_completion_and_multi_line_input() {
     screen.typed("!echo line-shell-$((6*7))");
     screen.send(b"\r");
     screen.wait_for("line-shell-42", Duration::from_secs(20));
+    // `!steer …` as the chat gateways write it is not run.
+    screen.typed("!steer hold on");
+    screen.send(b"\r");
+    screen.wait_for("Oscar's command is /steer", Duration::from_secs(10));
     // Ctrl+C clears a line; on an empty line, twice leaves.
     screen.typed("not sent");
     screen.send(b"\x03");

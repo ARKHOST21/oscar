@@ -711,6 +711,10 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                 chat.note(shell_mode::USAGE);
                 continue;
             }
+            if let Some(meant) = shell_mode::meant_command(command) {
+                chat.note(&shell_mode::meant_note(&meant));
+                continue;
+            }
             let Some(outcome) = run_shell(&mut chat, input, interactive, command).await else {
                 chat.note("stopped");
                 continue;

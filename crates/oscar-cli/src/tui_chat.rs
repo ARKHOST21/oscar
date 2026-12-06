@@ -4229,6 +4229,15 @@ fn start_shell(chat: &mut Chat<'_>, app: &mut App, command: String, share: bool)
         app.notice(crate::shell_mode::USAGE);
         return;
     }
+    // `!steer …` as the chat gateways write it: the command, ready to send.
+    if let Some(meant) = crate::shell_mode::meant_command(&command) {
+        app.notice(&format!(
+            "{} It is in the input: Enter sends it.",
+            crate::shell_mode::meant_note(&meant)
+        ));
+        app.set_draft(&meant);
+        return;
+    }
     if chat.shell.is_some() {
         app.notice("Your last command is still running (Ctrl-C on an empty prompt stops it).");
         return;

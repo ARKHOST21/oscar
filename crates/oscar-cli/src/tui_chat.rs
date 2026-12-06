@@ -1043,6 +1043,7 @@ fn apply(app: &mut App, event: AgentEvent, show_reasoning: bool) {
         // included, on every provider): the context share follows it
         // through a long turn instead of keeping the turn's first value.
         AgentEvent::Usage(usage) => {
+            app.call_tokens(usage.prompt_tokens + usage.completion_tokens);
             if usage.prompt_tokens > 0
                 && let Some(label) =
                     crate::tuning::context_label(usage.prompt_tokens, app.status.context_window)
@@ -1431,6 +1432,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         if turn.is_some() && !was_running {
             chat.stats = crate::turn_footer::TurnStats::start();
             app.status.turn_started = Some(std::time::Instant::now());
+            app.start_turn_tokens();
         }
         was_running = turn.is_some();
         app.set_work(crate::work::items(&chat.session));
@@ -4388,10 +4390,12 @@ mod tests {
             })
         };
         apply(&mut app, usage(84_000), false);
-        assert_eq!(app.status.context.as_deref(), Some("42%"));
+        assert_eq!(app.status.context.as_deref(), Some("84k · 42%"));
         // A call that reports nothing leaves the share as it is.
         apply(&mut app, usage(0), false);
-        assert_eq!(app.status.context.as_deref(), Some("42%"));
+        assert_eq!(app.status.context.as_deref(), Some("84k · 42%"));
+        // Each call's tokens count on the status line as they come.
+        assert_eq!(app.status.turn_tokens, 84_300 + 300);
         // With no known window there is no share to show.
         app.status.context_window = None;
         app.status.context = None;

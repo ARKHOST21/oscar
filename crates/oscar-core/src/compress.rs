@@ -167,10 +167,17 @@ impl Split {
     }
 }
 
+/// The newest messages a cut keeps whatever their size: the latest
+/// exchange (a reply, or a call with its result).
+pub const TAIL_FLOOR: usize = 2;
+
 /// Where to cut `messages`: the first `keep_head` messages, and a recent
-/// tail of about `tail_tokens` (never fewer than `keep_tail` messages) stay.
-/// Neither end separates an assistant's tool calls from their results.
-/// `None` when nothing would be left to replace.
+/// tail of about `tail_tokens` stay. The tail holds at least `keep_tail`
+/// messages while they fit in twice `tail_tokens` (half of what triggers
+/// compression), and at least [`TAIL_FLOOR`] whatever their size: a few
+/// huge recent messages are summarised, not kept by count, or every turn
+/// would compress again. Neither end separates an assistant's tool calls
+/// from their results. `None` when nothing would be left to replace.
 pub fn plan(messages: &[Message], policy: &CompressionPolicy, tail_tokens: u64) -> Option<Split> {
     let len = messages.len();
     let mut head_end = policy.keep_head.min(len);
@@ -184,9 +191,13 @@ pub fn plan(messages: &[Message], policy: &CompressionPolicy, tail_tokens: u64) 
     }
     let mut tail_start = len;
     let mut kept = 0u64;
+    let ceiling = tail_tokens.saturating_mul(2);
     while tail_start > head_end {
         let next = estimate_message_tokens(&messages[tail_start - 1]);
-        if len - tail_start >= policy.keep_tail && kept + next > tail_tokens {
+        let count = len - tail_start;
+        let over_budget = count >= policy.keep_tail && kept + next > tail_tokens;
+        let over_ceiling = count >= TAIL_FLOOR.min(policy.keep_tail) && kept + next > ceiling;
+        if over_budget || over_ceiling {
             break;
         }
         kept += next;
@@ -621,9 +632,46 @@ mod tests {
         assert_eq!(split.head_end, 1);
         // The tail starts on a call, never on its result.
         assert!(!h[split.tail_start].tool_calls.is_empty());
-        assert!(h.len() - split.tail_start >= policy.keep_tail);
+        assert!(h.len() - split.tail_start >= TAIL_FLOOR);
         // Too short to cut: nothing.
         assert_eq!(plan(&h[..3], &policy, 50), None);
+    }
+
+    #[test]
+    fn huge_recent_messages_are_summarised_not_kept_by_count() {
+        // A pasted log of about 4,000 tokens per exchange: six messages
+        // would hold three of them, as much as the tail may hold twice.
+        let mut h = vec![
+            Message::user("start"),
+            Message::assistant("ready", Vec::new()),
+        ];
+        for i in 0..8 {
+            h.push(Message::user(format!(
+                "part {i}\n{}",
+                "word ".repeat(3_200)
+            )));
+            h.push(Message::assistant(format!("end {i}"), Vec::new()));
+        }
+        let policy = CompressionPolicy::default();
+        let tail_tokens = 4_500;
+        let split = plan(&h, &policy, tail_tokens).unwrap();
+        let kept = estimate_tokens(&h[split.tail_start..]);
+        assert!(
+            kept <= tail_tokens * 2,
+            "the tail holds at most half the trigger: {kept}"
+        );
+        assert!(h.len() - split.tail_start >= TAIL_FLOOR);
+        // Small messages: at least `keep_tail` stay, as before.
+        let small: Vec<Message> = (0..20)
+            .map(|i| Message::user(format!("short {i}")))
+            .collect();
+        let split = plan(&small, &policy, 30).unwrap();
+        assert_eq!(small.len() - split.tail_start, policy.keep_tail);
+        // One message larger than the whole budget still stays: the floor.
+        let mut one = h[..4].to_vec();
+        one.push(Message::user("x".repeat(80_000)));
+        let split = plan(&one, &policy, 100).unwrap();
+        assert!(one.len() - split.tail_start >= 1);
     }
 
     #[test]

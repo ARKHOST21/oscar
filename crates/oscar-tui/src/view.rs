@@ -1149,11 +1149,27 @@ fn field_rank(field: &str) -> u8 {
 }
 
 /// `42%` → 42.
+/// A token count to read at a glance: `950`, `3.6k`, `25k`, `670k`, `1.2M`.
+pub fn short_count(n: u64) -> String {
+    let trimmed = |text: String| text.replace(".0", "");
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=9_949 => trimmed(format!("{:.1}k", n as f64 / 1_000.0)),
+        9_950..=999_499 => format!("{}k", (n + 500) / 1_000),
+        _ => trimmed(format!("{:.1}M", n as f64 / 1_000_000.0)),
+    }
+}
+
+/// The share in a context label (`25k · 3%` → 3).
 fn percent(label: &str) -> Option<u64> {
-    let digits: String = label
+    let before = &label[..label.find('%')?];
+    let digits: String = before
         .chars()
-        .skip_while(|c| !c.is_ascii_digit())
+        .rev()
         .take_while(char::is_ascii_digit)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .collect();
     digits.parse().ok()
 }
@@ -1205,14 +1221,14 @@ fn status_fields(app: &App, theme: &Theme) -> Vec<(&'static str, Vec<Span<'stati
             "branch" => s.branch.as_ref().map(|b| muted(format!("⎇ {b}"))),
             "sandbox" => Some(muted(s.sandbox.clone())),
             "approvals" => Some(muted(format!("approvals {}", s.approve))),
-            "tokens" => Some(muted(format!(
-                "{} tokens{}",
-                s.tokens,
-                s.cost
-                    .as_ref()
-                    .map(|c| format!(", {c}"))
-                    .unwrap_or_default()
-            ))),
+            // What the session cost, or (no price known) the tokens it
+            // used: every request re-sends the conversation, so the total
+            // is far more than what the context holds (`/cost` breaks it
+            // down).
+            "tokens" => Some(muted(match &s.cost {
+                Some(cost) => format!("{cost} spent"),
+                None => format!("{} tokens used", short_count(s.tokens + s.turn_tokens)),
+            })),
             "context" => s.context.as_ref().map(|c| {
                 vec![
                     Span::styled("context ", theme.muted()),

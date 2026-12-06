@@ -40,4 +40,4 @@ pub use theme::{
     BRANDING_KEYS, Branding, Depth, Role, SKIN_KEYS, Theme, ThemeName, background_is_light,
     colorfgbg_is_light, register_skin, xterm256_of,
 };
-pub use view::{LOGO, LOGO_WIDTH, STATUS_FIELDS, TAGLINE, render, transcript_text};
+pub use view::{LOGO, LOGO_WIDTH, STATUS_FIELDS, TAGLINE, render, short_count, transcript_text};

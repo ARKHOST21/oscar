@@ -798,3 +798,70 @@ async fn a_warm_request_reads_the_conversation_and_asks_for_one_token() {
     let agent = agent.with_prompt_cache(false);
     assert!(agent.warm_request().is_none());
 }
+
+/// A model that counts the same text as twice as many tokens as Oscar's
+/// estimate: what Oscar estimates is scaled to match, also once the
+/// reported base is gone (after a compaction).
+#[tokio::test]
+async fn estimates_follow_how_the_model_counts_tokens() {
+    let rate = Arc::new(Mutex::new(0u64));
+    let reported = rate.clone();
+    let (provider, _) = Script::new(vec![Box::new(move |_: &CompletionRequest| {
+        let mut out = done(
+            Message::assistant("a reply of some length", Vec::new()),
+            StopReason::EndTurn,
+        );
+        out.usage.prompt_tokens = *reported.lock().unwrap();
+        Ok(out)
+    })]);
+    let (mut agent, _) = agent(provider);
+    // Oscar's estimate of the first request: the system prompt and tools,
+    // and the message; the model reports twice that.
+    let (empty, _) = agent.context_estimate();
+    let asked = Message::user("hello there");
+    let first = empty + oscar_core::compress::estimate_message_tokens(&asked);
+    *rate.lock().unwrap() = 2 * first;
+    agent.run("hello there", None).await.unwrap();
+    let history = agent.history().to_vec();
+    let local = empty + oscar_core::compress::estimate_tokens(&history);
+    // With the reported base: it, and the reply at the model's rate.
+    let (estimate, _) = agent.context_estimate();
+    assert!(
+        estimate.abs_diff(2 * local) <= 4,
+        "{estimate} ≈ 2 × {local}"
+    );
+    // The reported base dropped (as after a compaction): all estimated, at
+    // the model's rate, not Oscar's.
+    agent.set_history(history);
+    let (estimate, _) = agent.context_estimate();
+    assert!(
+        estimate.abs_diff(2 * local) <= 4,
+        "{estimate} ≈ 2 × {local}"
+    );
+}
+
+/// A ratio learned by an earlier agent is used before the first request
+/// (a chat gateway builds an agent per message), and a new one is told.
+#[tokio::test]
+async fn a_learned_token_ratio_is_used_from_the_start_and_reported() {
+    let (provider, _) = Script::new(vec![Box::new(|_: &CompletionRequest| {
+        let mut out = done(Message::assistant("ok", Vec::new()), StopReason::EndTurn);
+        out.usage.prompt_tokens = 1_000_000;
+        Ok(out)
+    })]);
+    let (agent, _) = agent(provider);
+    let (plain, _) = agent.context_estimate();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seen = told.clone();
+    let mut agent = agent
+        .with_token_ratio(1.6)
+        .with_ratio_learned(Arc::new(move |r| seen.lock().unwrap().push(r)));
+    let (seeded, _) = agent.context_estimate();
+    assert!(
+        seeded.abs_diff((plain as f64 * 1.6).ceil() as u64) <= 1,
+        "{seeded} vs {plain}"
+    );
+    // A report far off is clamped, and told.
+    agent.run("hi", None).await.unwrap();
+    assert_eq!(told.lock().unwrap().as_slice(), &[3.0]);
+}

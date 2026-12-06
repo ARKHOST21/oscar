@@ -635,7 +635,11 @@ pub struct Status {
     /// `host` or `workspace`.
     pub sandbox: String,
     pub session: String,
+    /// The session's tokens, as of the last finished turn.
     pub tokens: u64,
+    /// Tokens of the running turn's model calls so far: shown on top of
+    /// `tokens` while it runs, settled when it ends.
+    pub turn_tokens: u64,
     pub cost: Option<String>,
     pub busy: bool,
     /// The reasoning effort, when one is set (`high`).
@@ -1212,9 +1216,23 @@ impl App {
         self.scroll = 0;
     }
 
-    /// End of a turn: the footer line and the status meter.
+    /// A model call of the running turn used `tokens`: the status line
+    /// counts them as they come, not only when the turn ends.
+    pub fn call_tokens(&mut self, tokens: u64) {
+        self.status.turn_tokens += tokens;
+    }
+
+    /// A turn starts: what an earlier one that did not finish (stopped,
+    /// failed) used so far stays in the count.
+    pub fn start_turn_tokens(&mut self) {
+        self.status.tokens += std::mem::take(&mut self.status.turn_tokens);
+    }
+
+    /// End of a turn: the footer line and the status meter (the turn's
+    /// total replaces what its calls counted on the way).
     pub fn finish_turn(&mut self, tokens: u64, footer: &str) {
         self.close_reply();
+        self.status.turn_tokens = 0;
         self.status.tokens += tokens;
         self.status.busy = false;
         self.status.turn_started = None;

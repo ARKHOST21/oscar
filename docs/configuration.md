@@ -842,7 +842,16 @@ process, and the default is used.
   `compression_model` — any provider, see [side-task models](providers-and-models.md#side-task-models)). The summary
   keeps the goals, decisions, files and commands, results, errors and open
   tasks; the latest request is kept word for word; a tool call never loses
-  its result. The window comes from `context_window`, the model list, what
+  its result. The recent messages kept word for word take about a quarter
+  of the trigger and at most half of it (the newest two always stay), so a
+  few very large ones are summarised rather than making every turn compact
+  again. Sizes are the provider's reported prompt tokens plus Oscar's
+  estimate of what came since, scaled to how the model counts tokens
+  (learned from those reports and kept per provider, endpoint and model in
+  `cache/token-ratios.json` for 30 days, so a chat gateway's agent, built
+  for each message, decides with it before its first request). Replies keep room in the window: with a
+  large `max_output_tokens` compaction starts earlier than the share, and
+  `oscar doctor` says when it really starts. The window comes from `context_window`, the model list, what
   Oscar knows of the family, or 128,000 (32,768 for local servers), and is
   corrected when a provider answers "too long" (the conversation is then
   compressed and sent again). An HTTP 400 on a conversation of more

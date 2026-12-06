@@ -354,6 +354,47 @@ fn the_status_line_shows_branch_speed_cache_and_drops_fields_to_fit() {
 }
 
 #[test]
+fn the_token_count_grows_with_each_model_call_of_a_running_turn() {
+    let mut a = app();
+    a.status.tokens = 1_000;
+    a.status.busy = true;
+    assert!(status_line(&a, 220).contains("1k tokens used"));
+    // Each call of the running turn counts as it comes.
+    a.call_tokens(15_000);
+    a.call_tokens(16_500);
+    assert!(status_line(&a, 220).contains("33k tokens used"));
+    // The finished turn's total replaces what its calls counted.
+    a.finish_turn(31_600, "[done]");
+    assert!(status_line(&a, 220).contains("33k tokens used"));
+    assert_eq!(a.status.tokens, 32_600);
+    // A turn that did not finish keeps what it used when the next starts.
+    a.call_tokens(900);
+    a.start_turn_tokens();
+    assert_eq!((a.status.tokens, a.status.turn_tokens), (33_500, 0));
+    // With a price: what it cost, not a token total that reads like the
+    // context's size.
+    a.status.cost = Some("$0.01".into());
+    let line = status_line(&a, 220);
+    assert!(
+        line.contains("$0.01 spent") && !line.contains("tokens used"),
+        "{line}"
+    );
+}
+
+#[test]
+fn the_context_field_shows_its_size_and_share() {
+    assert_eq!(oscar_tui::short_count(950), "950");
+    assert_eq!(oscar_tui::short_count(3_609), "3.6k");
+    assert_eq!(oscar_tui::short_count(24_400), "24k");
+    assert_eq!(oscar_tui::short_count(670_333), "670k");
+    assert_eq!(oscar_tui::short_count(1_048_576), "1M");
+    assert_eq!(oscar_tui::short_count(1_250_000), "1.2M");
+    let mut a = app();
+    a.status.context = Some("25k · 3%".into());
+    assert!(status_line(&a, 220).contains("context 25k · 3%"));
+}
+
+#[test]
 fn the_context_field_is_coloured_by_how_full_the_window_is() {
     use oscar_tui::ratatui::style::Color;
     let colour_of = |label: &str| {
@@ -386,6 +427,9 @@ fn the_context_field_is_coloured_by_how_full_the_window_is() {
     assert_ne!(green, yellow);
     assert_ne!(yellow, red);
     assert_ne!(green, red);
+    // With the size in front, the share decides: 91k is not 91%.
+    assert_eq!(colour_of("91k · 9%"), green);
+    assert_eq!(colour_of("640k · 64%"), yellow);
 }
 
 #[test]

@@ -246,7 +246,11 @@ Oscar works, `● working` with the turn's time so far and what Enter does;
 what is queued, running in the background, a standing goal, a loop or
 heartbeat, and stashed drafts; then the model (and the reasoning effort,
 `fast`), the workspace with its git branch, the sandbox, the approval mode,
-tokens and cost, how full the context window is (green below half, yellow to
+what the session cost (`$0.01 spent`; without a price, the tokens it used,
+`670k tokens used`: every request sends the whole conversation again, so
+this is far more than the context holds, and a running turn's calls count
+as they come; `/cost` breaks it down), how full the context window is
+(`context 25k · 3%`: the conversation's size now and its share; green below half, yellow to
 80 %, red beyond: time for `/compress`), the session's title and id, how
 long the chat has been open, the last turn's speed (tokens per second), how
 much of its prompt came from the provider's cache, and how often the

@@ -622,8 +622,18 @@ fn compressing<P: Provider, B: Toolbox, A: Approver>(
     let mut agent = agent.with_compression(policy);
     if let Some((provider, base, model)) = tuning.window_key.clone() {
         let home = cfg.home.clone();
+        let (p, b, m) = (provider.clone(), base.clone(), model.clone());
         agent = agent.with_window_learned(std::sync::Arc::new(move |tokens| {
-            crate::learned_windows::save(&home, &provider, &base, &model, tokens)
+            crate::learned_windows::save(&home, &p, &b, &m, tokens)
+        }));
+        // How this model counts tokens, as an earlier agent learned it.
+        if let Some(ratio) = crate::learned_windows::get_ratio(&cfg.home, &provider, &base, &model)
+        {
+            agent = agent.with_token_ratio(ratio);
+        }
+        let home = cfg.home.clone();
+        agent = agent.with_ratio_learned(std::sync::Arc::new(move |ratio| {
+            crate::learned_windows::save_ratio(&home, &provider, &base, &model, ratio)
         }));
     }
     if let Some((provider, model)) = tuning.summarizer(cfg) {
@@ -808,10 +818,10 @@ pub fn report(cfg: &Cfg) -> Vec<(&'static str, String)> {
             "window",
             match &t.compression {
                 Some(policy) => format!(
-                    "{} tokens ({}); compresses at {:.0}% with a summary by {}",
+                    "{} tokens ({}); compresses at {} with a summary by {}",
                     t.context_window,
                     t.context_from,
-                    policy.share() * 100.0,
+                    trigger_text(policy, t.context_window, t.max_output_tokens),
                     t.compression_model.as_deref().unwrap_or("the main model")
                 ),
                 None => format!(
@@ -1088,10 +1098,46 @@ pub fn event_note(event: &oscar_core::AgentEvent) -> Option<String> {
 }
 
 /// How full the context window is, for status lines (`42%`).
+/// When `policy` compresses a `window` whose replies may take
+/// `max_output` tokens: the share, and when the room kept for a reply moves
+/// the trigger below it, the tokens and why (`49% (126,976 tokens: 128,000
+/// stay free for the reply)`).
+pub fn trigger_text(policy: &CompressionPolicy, window: u64, max_output: u32) -> String {
+    let share = policy.share();
+    let trigger = policy.trigger_tokens(u64::from(max_output));
+    let nominal = (window as f64 * share) as u64;
+    if window == 0 || trigger >= nominal {
+        return format!("{:.0}%", share * 100.0);
+    }
+    format!(
+        "{}% ({} tokens: {} stay free for the reply; {:.0}% when replies are capped lower, \
+         max_output_tokens)",
+        trigger.saturating_mul(100) / window,
+        thousands(trigger),
+        thousands(u64::from(max_output)),
+        share * 100.0
+    )
+}
+
+/// `1234567` as `1,234,567`.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// How full the window is, its size first: `25k · 3%`.
 pub fn context_label(estimate: u64, window: Option<u64>) -> Option<String> {
     let window = window.filter(|w| *w > 0)?;
     Some(format!(
-        "{}%",
+        "{} · {}%",
+        oscar_tui::short_count(estimate),
         (estimate.saturating_mul(100) / window).min(999)
     ))
 }
@@ -1099,6 +1145,22 @@ pub fn context_label(estimate: u64, window: Option<u64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_trigger_text_says_when_the_reply_room_moves_it() {
+        let policy = CompressionPolicy::for_window(1_000_000);
+        assert_eq!(trigger_text(&policy, 1_000_000, 384_000), "50%");
+        // 256k at 75%, but 128k kept free for a reply: about half.
+        let policy = CompressionPolicy::for_window(256_000);
+        assert_eq!(
+            trigger_text(&policy, 256_000, 128_000),
+            "49% (126,976 tokens: 128,000 stay free for the reply; 75% when replies are \
+             capped lower, max_output_tokens)"
+        );
+        assert_eq!(trigger_text(&policy, 256_000, 16_384), "75%");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1,000");
+    }
 
     #[test]
     fn reasoning_arguments_parse() {
@@ -1145,7 +1207,10 @@ mod tests {
         assert!(
             note.contains("40 earlier messages are now a summary") && note.contains("900 → 200")
         );
-        assert_eq!(context_label(50_000, Some(200_000)).as_deref(), Some("25%"));
+        assert_eq!(
+            context_label(50_000, Some(200_000)).as_deref(),
+            Some("50k · 25%")
+        );
         assert_eq!(context_label(1, None), None);
     }
 

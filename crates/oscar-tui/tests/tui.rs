@@ -412,7 +412,7 @@ fn the_screen_shows_the_wordmark_labels_tools_and_status() {
     assert!(shown.contains("✓ read_file  hello.txt"));
     assert!(shown.contains("oscar › It says hello."));
     assert!(shown.contains(
-        "opencode-go · deepseek-v4.1-flash │ /root/oscar-test-ws │ host │ approvals ask │ 2888 tokens"
+        "opencode-go · deepseek-v4.1-flash │ /root/oscar-test-ws │ host │ approvals ask │ 2.9k tokens used"
     ));
 }
 
@@ -957,13 +957,16 @@ fn reasoning_shows_dimmed_apart_from_the_reply() {
 fn the_status_line_shows_reasoning_and_context_when_known() {
     let mut a = app();
     a.status.reasoning = Some("high".into());
-    a.status.context = Some("42%".into());
+    a.status.context = Some("84k · 42%".into());
     let shown = screen(&a, 160, 30);
     assert!(
         shown.contains("deepseek-v4.1-flash │ reasoning high │"),
         "{shown}"
     );
-    assert!(shown.contains("0 tokens │ context 42% │ s-1"), "{shown}");
+    assert!(
+        shown.contains("0 tokens used │ context 84k · 42% │ s-1"),
+        "{shown}"
+    );
 }
 
 #[test]

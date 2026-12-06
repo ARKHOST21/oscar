@@ -28,7 +28,11 @@ fn now() -> u64 {
 }
 
 fn load(home: &Path) -> Value {
-    std::fs::read_to_string(path(home))
+    load_file(&path(home))
+}
+
+fn load_file(file: &Path) -> Value {
+    std::fs::read_to_string(file)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .filter(Value::is_object)
@@ -61,7 +65,11 @@ pub(crate) fn save(home: &Path, provider: &str, base: &str, model: &str, tokens:
     let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = load(home);
     all[key(provider, base, model)] = json!({"tokens": tokens, "learned_at": now()});
-    let file = path(home);
+    write(&path(home), FILE, &all, &SAVES);
+}
+
+/// Write `all` to `file` whole: a temporary file, renamed.
+fn write(file: &Path, name: &str, all: &Value, saves: &std::sync::atomic::AtomicU64) {
     let Some(dir) = file.parent() else { return };
     if std::fs::create_dir_all(dir).is_err() {
         return;
@@ -70,13 +78,52 @@ pub(crate) fn save(home: &Path, provider: &str, base: &str, model: &str, tokens:
     // temporary file is this save's own, so another process (or a save
     // that died) never has its bytes mixed in.
     let tmp = dir.join(format!(
-        ".{FILE}.{}.{}",
+        ".{name}.{}.{}",
         std::process::id(),
-        SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        saves.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    if std::fs::write(&tmp, all.to_string()).is_err() || std::fs::rename(&tmp, &file).is_err() {
+    if std::fs::write(&tmp, all.to_string()).is_err() || std::fs::rename(&tmp, file).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
+}
+
+/// How the model counts tokens against Oscar's estimate (≈4 characters a
+/// token), learned from reported prompt sizes and kept in
+/// `cache/token-ratios.json` the same way, so an agent decides on
+/// compaction with it before its first request.
+const RATIOS: &str = "token-ratios.json";
+
+fn ratios_path(home: &Path) -> PathBuf {
+    home.join("cache").join(RATIOS)
+}
+
+/// The ratio learned for this provider, endpoint and model in the last 30
+/// days.
+pub(crate) fn get_ratio(home: &Path, provider: &str, base: &str, model: &str) -> Option<f64> {
+    let all = load_file(&ratios_path(home));
+    let entry = &all[key(provider, base, model)];
+    let at = entry["learned_at"].as_u64()?;
+    if now().saturating_sub(at) > KEEP_SECS {
+        return None;
+    }
+    entry["ratio"]
+        .as_f64()
+        .filter(|r| r.is_finite() && *r > 0.0)
+}
+
+/// Keep `ratio` for this provider, endpoint and model.
+pub(crate) fn save_ratio(home: &Path, provider: &str, base: &str, model: &str, ratio: f64) {
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return;
+    }
+    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let file = ratios_path(home);
+    let mut all = load_file(&file);
+    let rounded = (ratio * 1000.0).round() / 1000.0;
+    all[key(provider, base, model)] = json!({"ratio": rounded, "learned_at": now()});
+    write(&file, RATIOS, &all, &SAVES);
 }
 
 #[cfg(test)]
@@ -104,6 +151,34 @@ mod tests {
             None,
             "another provider"
         );
+    }
+
+    #[test]
+    fn a_learned_token_ratio_is_kept_beside_the_windows() {
+        let dir = oscar_testkit::TempDir::new("learned-ratios");
+        let home = dir.path();
+        assert_eq!(
+            get_ratio(home, "opencode-go", "https://x/v1", "claude-haiku"),
+            None
+        );
+        save_ratio(home, "opencode-go", "https://x/v1/", "claude-haiku", 1.5678);
+        assert_eq!(
+            get_ratio(home, "opencode-go", "https://x/v1", "claude-haiku"),
+            Some(1.568)
+        );
+        assert_eq!(get_ratio(home, "opencode-go", "https://x/v1", "glm"), None);
+        // The windows' file is a file of its own.
+        save(home, "opencode-go", "https://x/v1", "claude-haiku", 200_000);
+        assert_eq!(
+            get(home, "opencode-go", "https://x/v1", "claude-haiku"),
+            Some(200_000)
+        );
+        assert_eq!(
+            get_ratio(home, "opencode-go", "https://x/v1", "claude-haiku"),
+            Some(1.568)
+        );
+        save_ratio(home, "p", "b", "m", f64::NAN);
+        assert_eq!(get_ratio(home, "p", "b", "m"), None);
     }
 
     #[test]

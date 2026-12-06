@@ -7,6 +7,29 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.51] - 2026-12-06
+
+### Fixed
+
+- Compaction no longer runs again on every turn when the latest messages
+  are large: the recent messages kept word for word take at most half of
+  what triggers compaction (the newest two always stay), so a few large
+  pastes or tool outputs are summarised instead of kept by count.
+- Oscar's size estimates follow how the model counts tokens, learned from
+  the prompt size the provider reports; a model that counts the same text as
+  more tokens (Claude's count is about 1.6 times another's) is compacted in
+  time, also right after a compaction.
+- `oscar doctor` shows when compaction really starts: where the room kept
+  for a reply moves it below the configured share (a 256k window with
+  128k-token replies compacts at about half, not at 75%), it says so, with
+  the tokens.
+- The full-screen chat's status line says what its numbers are: `context
+  25k · 3%` (the conversation's size now, and its share of the window), and
+  what the session cost (`$0.01 spent`), or the tokens it used when no
+  price is known (`670k tokens used`), instead of a token total that read
+  like the context's size. That count grows with each model call of a
+  running turn; it stayed at the earlier total until the turn ended.
+
 ## [0.1.50] - 2026-12-06
 
 ### Fixed
@@ -2536,7 +2559,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.50...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.51...main
+[0.1.51]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.50...v0.1.51
 [0.1.50]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.49...v0.1.50
 [0.1.49]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.48...v0.1.49
 [0.1.48]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.47...v0.1.48

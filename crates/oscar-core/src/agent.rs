@@ -478,6 +478,10 @@ pub struct Agent<P, B, A> {
     /// Told the context window learned from a provider's "too long" answer,
     /// so it can be kept for later agents (a gateway builds one per message).
     window_learned: Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>,
+    /// Told [`Agent::token_ratio`] when a reported prompt moves it, so later
+    /// agents start from it (a gateway builds one per message, and decides
+    /// on compaction before its first request).
+    ratio_learned: Option<std::sync::Arc<dyn Fn(f64) + Send + Sync>>,
     memory: Option<std::sync::Arc<dyn crate::memory_provider::MemoryProvider>>,
     /// The provider's name as the user knows it (e.g. `opencode-go`), told to
     /// the model with the model id.
@@ -493,6 +497,11 @@ pub struct Agent<P, B, A> {
     /// Prompt tokens the provider reported for the last request, and how
     /// long the history was then: the base of the next size estimate.
     last_prompt: Option<(u64, usize)>,
+    /// Tokens the provider counts for each token Oscar estimates (≈4
+    /// characters a token), learned from the last reported prompt: models
+    /// tokenize differently (one counts the same text as 1.6 times as many
+    /// as another), so what is estimated is scaled by it.
+    token_ratio: f64,
     /// Tokens spent outside the turn's own requests (summaries), not yet
     /// counted in a run's usage.
     side_usage: Usage,
@@ -534,6 +543,12 @@ where it stopped: no repetition, no preamble.]";
 /// longer middle are left to the earlier summary.
 const MAX_SUMMARY_PASSES: usize = 6;
 
+/// The bounds of [`Agent::token_ratio`]: a reported size far off either way
+/// is a provider's quirk (cached input left out, a whole-request count), not
+/// a tokenizer.
+const TOKEN_RATIO_MIN: f64 = 0.5;
+const TOKEN_RATIO_MAX: f64 = 3.0;
+
 impl<P, B, A> Agent<P, B, A>
 where
     P: Provider,
@@ -561,6 +576,7 @@ where
             compression: None,
             conversation: None,
             window_learned: None,
+            ratio_learned: None,
             memory: None,
             provider_label: None,
             memory_saves: Vec::new(),
@@ -568,6 +584,7 @@ where
             call: CallSettings::default(),
             summarizer: None,
             last_prompt: None,
+            token_ratio: 1.0,
             side_usage: Usage::default(),
             summary_failed: false,
             manual_keep: None,
@@ -748,6 +765,25 @@ where
         learned: std::sync::Arc<dyn Fn(u64) + Send + Sync>,
     ) -> Self {
         self.window_learned = Some(learned);
+        self
+    }
+
+    /// Start from `ratio` tokens of this model per token Oscar estimates
+    /// (learned by an earlier agent), instead of 1.
+    pub fn with_token_ratio(mut self, ratio: f64) -> Self {
+        if ratio.is_finite() {
+            self.token_ratio = ratio.clamp(TOKEN_RATIO_MIN, TOKEN_RATIO_MAX);
+        }
+        self
+    }
+
+    /// Called with the token ratio when a reported prompt moves it by more
+    /// than a twentieth.
+    pub fn with_ratio_learned(
+        mut self,
+        learned: std::sync::Arc<dyn Fn(f64) + Send + Sync>,
+    ) -> Self {
+        self.ratio_learned = Some(learned);
         self
     }
 
@@ -1182,6 +1218,16 @@ where
             // The history as the request that answered saw it (a recovery
             // may have compressed it on the way).
             if completion.usage.prompt_tokens > 0 {
+                let estimated = self.local_prompt_tokens();
+                if estimated > 0 {
+                    let ratio = (completion.usage.prompt_tokens as f64 / estimated as f64)
+                        .clamp(TOKEN_RATIO_MIN, TOKEN_RATIO_MAX);
+                    let moved = (ratio - self.token_ratio).abs() > self.token_ratio / 20.0;
+                    self.token_ratio = ratio;
+                    if moved && let Some(tell) = &self.ratio_learned {
+                        tell(ratio);
+                    }
+                }
                 self.last_prompt = Some((completion.usage.prompt_tokens, self.history.len()));
             }
 
@@ -2280,16 +2326,25 @@ where
     fn estimate_prompt_tokens(&self) -> u64 {
         match self.last_prompt {
             Some((reported, len)) if len <= self.history.len() => {
-                reported + compress::estimate_tokens(&self.history[len..])
+                reported + self.scaled(compress::estimate_tokens(&self.history[len..]))
             }
-            _ => {
-                let specs = self.toolbox.specs();
-                let tools = serde_json::to_string(&specs).map(|s| s.len()).unwrap_or(0);
-                compress::estimate_tokens(&self.history)
-                    + compress::estimate_tokens(&self.prefill)
-                    + ((self.system_text(&specs).len() + tools) as u64).div_ceil(4)
-            }
+            _ => self.scaled(self.local_prompt_tokens()),
         }
+    }
+
+    /// The next request's size by Oscar's own estimate alone (≈4
+    /// characters a token), not scaled to the model's tokenizer.
+    fn local_prompt_tokens(&self) -> u64 {
+        let specs = self.toolbox.specs();
+        let tools = serde_json::to_string(&specs).map(|s| s.len()).unwrap_or(0);
+        compress::estimate_tokens(&self.history)
+            + compress::estimate_tokens(&self.prefill)
+            + ((self.system_text(&specs).len() + tools) as u64).div_ceil(4)
+    }
+
+    /// `estimated` tokens as this model counts them ([`Agent::token_ratio`]).
+    fn scaled(&self, estimated: u64) -> u64 {
+        (estimated as f64 * self.token_ratio).ceil() as u64
     }
 
     /// Compress the conversation if `why` calls for it: the middle becomes a
@@ -2313,7 +2368,10 @@ where
         // compression (or of the conversation, when asked for sooner), an
         // eighth when the provider said it does not fit.
         let mut planning = policy.clone();
-        let base = compress::estimate_tokens(&self.history).min(trigger);
+        // Messages are measured by Oscar's own estimate; the trigger is in
+        // the model's tokens.
+        let trigger_estimated = (trigger as f64 / self.token_ratio) as u64;
+        let base = compress::estimate_tokens(&self.history).min(trigger_estimated);
         let tail_tokens = match why {
             Squeeze::Overflow => {
                 planning.keep_tail = planning.keep_tail.min(2);
@@ -2360,7 +2418,9 @@ where
             reported: self
                 .last_prompt
                 .filter(|(_, len)| *len <= self.history.len())
-                .map(|(reported, len)| reported + compress::estimate_tokens(&self.history[len..])),
+                .map(|(reported, len)| {
+                    reported + self.scaled(compress::estimate_tokens(&self.history[len..]))
+                }),
             window: self.compression.as_ref().and_then(|p| p.context_window),
         }
     }

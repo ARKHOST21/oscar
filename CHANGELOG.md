@@ -7,6 +7,19 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.52] - 2026-12-07
+
+### Fixed
+
+- "Allow for this session" on dangerous work over `ssh` also covers the
+  later lines that do more around that work on the same server: a script
+  given as input (`ssh server 'bash -s' <<'EOF'`), a file sent there or
+  edited here first (`scp`, a `python3` script), `cd`, comments, and a
+  server named first (`H=203.0.113.7; ssh root@$H …`). These asked again
+  each time. A line with a danger on this machine, a second server, or
+  anything that changes how `ssh` is found or the line runs (`PATH=…`, a
+  function, `if`, a loop, `$(…)`) still asks.
+
 ## [0.1.51] - 2026-12-06
 
 ### Fixed
@@ -2559,7 +2572,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.51...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.52...main
+[0.1.52]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.51...v0.1.52
 [0.1.51]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.50...v0.1.51
 [0.1.50]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.49...v0.1.50
 [0.1.49]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.48...v0.1.49

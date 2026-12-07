@@ -345,7 +345,6 @@ fn dangerous_work_on_a_server_over_ssh_is_granted_for_that_server() {
 fn ssh_that_does_more_here_is_not_granted_as_its_server() {
     for command in [
         "ssh root@server.example 'rm -rf /srv/data' && rm -rf build",
-        "ssh root@server.example 'rm -rf /srv/data'; true",
         "ssh root@server.example 'rm -rf /srv/data' > out.log",
         "ssh root@server.example 'rm -rf /srv/data' 2>&1 | tee log",
         "ssh root@server.example 'rm -rf /srv/data' 2>/tmp/err",
@@ -758,4 +757,100 @@ fn a_line_of_ssh_commands_to_one_server_is_granted_as_that_server() {
             );
         }
     }
+}
+
+/// Work on a server is often more than one `ssh` in a line: a file sent
+/// there first, a script given as input, the server named first. A grant
+/// for the server covers the line while every danger in it is there.
+#[test]
+fn a_line_that_works_on_one_server_is_granted_as_that_server() {
+    let first = bash(
+        "ssh root@203.0.113.7 'for t in a.example:443 b.example:587; do h=${t%:*}; p=${t#*:}; docker exec app sh -c \"timeout 8 bash -c \\\"</dev/tcp/$h/$p\\\"\"; done' 2>&1",
+    );
+    assert_eq!(
+        covers(&first),
+        "dangerous commands over ssh to root@203.0.113.7"
+    );
+    let allows = SessionAllows::default();
+    assert!(allows.remember(&first));
+    for later in [
+        // A file edited here and sent there, then a script for the server
+        // as its input.
+        "cd /ws/fix && python3 - <<'EOF'\np='app.conf'\ns=open(p).read()\nopen(p,'w').write(s.replace('a','b'))\nprint('ok')\nEOF\nscp -q app.conf root@203.0.113.7:/tmp/app.conf.new && ssh -o BatchMode=yes root@203.0.113.7 'bash -s' <<'EOF'\ninstall -m 644 /tmp/app.conf.new /etc/app/app.conf\nfor t in a.example:443; do h=${t%:*}; p=${t#*:}; docker exec app sh -c \"timeout 8 bash -c \\\"</dev/tcp/$h/$p\\\"\"; done\nrm -rf /srv/old\nEOF",
+        // The server or the command named first.
+        "H=203.0.113.7; ssh -o BatchMode=yes root@$H 'rm -rf /srv/old' 2>&1",
+        "H=203.0.113.7\nssh \"root@${H}\" 'rm -rf /srv/old'",
+        "S=\"ssh -o BatchMode=yes\"; $S root@203.0.113.7 'rm -rf /srv/old'",
+        // Comments, lines that go on, a command that does nothing.
+        "# clean up there\nssh root@203.0.113.7 'rm -rf /srv/old' # old builds\nssh root@203.0.113.7 \\\n  'rm -rf /srv/tmp'",
+        "ssh root@203.0.113.7 'rm -rf /srv/old'; true",
+        "set -euo pipefail\nssh root@203.0.113.7 'bash -s' <<-EOF\n\trm -rf /srv/old\n\tEOF\necho done",
+    ] {
+        let prompt = bash(later);
+        assert!(allows.covers(&prompt), "{later}: {}", covers(&prompt));
+        assert_eq!(
+            covers(&prompt),
+            "dangerous commands over ssh to root@203.0.113.7",
+            "{later}"
+        );
+    }
+}
+
+/// A danger here in the line, a name that may not hold what it was set
+/// to, or a command that changes how `ssh` is found or run: the line is
+/// not the server's.
+#[test]
+fn a_line_that_does_more_than_work_there_is_not_granted_as_the_server() {
+    let allows = SessionAllows::default();
+    assert!(allows.remember(&bash("ssh root@203.0.113.7 'rm -rf /srv/old'")));
+    for other in [
+        // A danger here.
+        "rm -rf build\nssh root@203.0.113.7 'rm -rf /srv/old'",
+        "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('/srv/data')\nEOF\nssh root@203.0.113.7 'rm -rf /srv/old'",
+        "ssh root@203.0.113.7 'bash -s' <<'EOF' && rm -rf /srv/local\nrm -rf /srv/old\nEOF",
+        // A here-document the shell works out here.
+        "ssh root@203.0.113.7 'bash -s' <<EOF\nrm -rf $(cat list)\nEOF",
+        "ssh root@203.0.113.7 'bash -s' <<EOF\nrm -rf $HOME/old\nEOF",
+        // A here-document that does not end, or ends elsewhere than it
+        // seems: a backslash at the end of a line joins the next to it.
+        "ssh root@203.0.113.7 'bash -s' <<'EOF'\nrm -rf /srv/old",
+        "cat > run.sh <<EOF\necho \\\nEOF\nssh root@203.0.113.7 'rm -rf /srv/old'\nEOF\nbash run.sh; rm -rf build",
+        // A name that may not be set, is set twice, or to another server.
+        "false && H=203.0.113.7; ssh root@$H 'rm -rf /srv/old'",
+        "H=203.0.113.7; H=198.51.100.9; ssh root@$H 'rm -rf /srv/old'",
+        "H=203.0.113.7; read H; ssh root@$H 'rm -rf /srv/old'",
+        "H=$(cat host); ssh root@$H 'rm -rf /srv/old'",
+        // How the shell finds or runs ssh changed.
+        "PATH=/tmp/bin:$PATH; ssh root@203.0.113.7 'rm -rf /srv/old'",
+        "PATH=/tmp/bin; ssh root@203.0.113.7 'rm -rf /srv/old'",
+        "ssh() { echo; }; ssh root@203.0.113.7 'rm -rf /srv/old'",
+        "function ssh { echo; }\nssh root@203.0.113.7 'rm -rf /srv/old'",
+        "shopt -s expand_aliases; alias ssh=./x; ssh root@203.0.113.7 'rm -rf /srv/old'",
+        "hash -p ./x ssh; ssh root@203.0.113.7 'rm -rf /srv/old'",
+        "set -a; ssh root@203.0.113.7 'rm -rf /srv/old'",
+        // More than one command after another, or more than one server.
+        "for h in 203.0.113.7 198.51.100.9; do ssh root@$h 'rm -rf /srv/old'; done",
+        "ssh root@203.0.113.7 'rm -rf /srv/old' && ssh root@198.51.100.9 'rm -rf /srv/old'",
+        "ssh root@203.0.113.7 'rm -rf /srv/old' & rm -rf build",
+        "cd /srv && ssh -F ./ssh_config root@203.0.113.7 'rm -rf /srv/old'",
+        "echo \"$(ssh root@203.0.113.7 'rm -rf /srv/old')\"",
+    ] {
+        if let Gate::Ask(prompt) = gated("bash", &json!({"command": other}))
+            && prompt.dangerous
+        {
+            assert!(!allows.covers(&prompt), "{other}");
+            assert!(
+                !covers(&prompt).starts_with("dangerous commands over ssh"),
+                "{other}: {}",
+                covers(&prompt)
+            );
+        }
+    }
+    // Another server named first is that server's.
+    let elsewhere = bash("H=198.51.100.9; ssh root@$H 'rm -rf /srv/old'");
+    assert_eq!(
+        covers(&elsewhere),
+        "dangerous commands over ssh to root@198.51.100.9"
+    );
+    assert!(!allows.covers(&elsewhere));
 }

@@ -1190,7 +1190,7 @@ What it covers:
 | The call | What "for this session" covers |
 |---|---|
 | a shell command | **each kind of danger in it**, as the policy names them ("recursive delete", "force push rewrites remote history", "reading an SSH private key"): a later command whose every danger is of a kind you allowed runs without asking, wherever it works: another folder, outside the workspace, behind `sudo`, over `ssh`, in a container. A command with a danger you did not allow asks (`rm -rf build && git push --force` after you allowed only `rm -rf build`) |
-| `ssh [options] server command` whose dangers are all on the other side | **dangerous commands over ssh to that server** ("dangerous commands over ssh to root@203.0.113.7"), whatever they are; another server, login, port, jump host or configuration file asks |
+| `ssh [options] server command` whose dangers are all on the other side, alone or in a line whose other commands are not dangerous | **dangerous commands over ssh to that server** ("dangerous commands over ssh to root@203.0.113.7"), whatever they are; another server, login, port, jump host or configuration file asks |
 | a tool of an untrusted MCP server | that tool, whatever the arguments |
 | a command not read to the end (too long, nested too deeply, more variables or folder changes than the policy follows, a quote or here-document that does not end), a read or write of a secret store in a command that names more than one place or a pattern, and any other dangerous call | **that exact command in that folder** (or that exact call), nothing like it |
 
@@ -1213,12 +1213,22 @@ command reads, so `cat ~/.ssh/id_rsa ~/.codex/auth.json` or `cat
 allowed for `cat ~/.ssh/id_rsa`.
 
 The grant for a server is for `ssh` where nothing on this machine changes
-the command: no `$` or backticks outside single quotes, no second command,
-pipe or redirect but its own output merged or dropped (`2>&1`,
-`>/dev/null`), no `ProxyCommand`, `LocalCommand` or `KnownHostsCommand`, no
-log file written here (`-E`), and no options after the server unless `--`
-ends them. The same `ssh` with a harmless command must not be dangerous.
-Any other `ssh` line is judged by its kinds like any command.
+the command: no `$` or backticks outside single quotes, no pipe or
+redirect but its own output merged or dropped (`2>&1`, `>/dev/null`), no
+`ProxyCommand`, `LocalCommand` or `KnownHostsCommand`, no log file written
+here (`-E`), and no options after the server unless `--` ends them. The
+same `ssh` with a harmless command must not be dangerous.
+
+It also covers a line that does more around that work, while every danger
+in it is on the server: a script for the server as input (`ssh server
+'bash -s' <<'EOF'`), a file sent there first (`scp app.conf
+server:/tmp/`), a file edited here first, `cd`, comments, and the server or
+the `ssh` command named first (`H=203.0.113.7; ssh root@$H …`, set once,
+not after `&&` or `||`). The line with a harmless command for each `ssh`
+must not be dangerous, all of them must go to the same server, and nothing
+in it may change how `ssh` is found or how the line runs (`PATH=…`, a
+function or alias, `if`, a loop, a subshell, `$(…)`). Any other `ssh` line
+is judged by its kinds like any command.
 
 If a task works somewhere you do not trust, answer "allow once".
 

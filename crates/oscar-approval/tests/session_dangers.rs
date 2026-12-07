@@ -87,29 +87,6 @@ fn grant(granted: &str, same: &[&str], other: &[&str]) {
     }
 }
 
-/// A dangerous command whose grant is for that exact command.
-fn exact(command: &str) {
-    let prompt = bash(command);
-    assert_eq!(
-        covers(&prompt),
-        format!("this exact command in {WORKSPACE}"),
-        "{command}: {}",
-        prompt.phrase
-    );
-    let allows = SessionAllows::default();
-    assert!(allows.remember(&prompt), "{command}");
-    assert!(allows.covers(&bash(command)), "{command}: the same again");
-    for other in [
-        format!("{command} extra"),
-        format!("{command}; true"),
-        "rm -rf build".to_string(),
-    ] {
-        if let Gate::Ask(prompt) = gated("bash", &json!({"command": other})) {
-            assert!(!allows.covers(&prompt), "{command} must not cover {other}");
-        }
-    }
-}
-
 #[test]
 fn the_session_option_says_what_it_covers_and_for_how_long() {
     let allows = SessionAllows::default();
@@ -124,7 +101,7 @@ fn the_session_option_says_what_it_covers_and_for_how_long() {
     );
     assert_eq!(
         said("cat ~/.codex/auth.json"),
-        "for this session (60 min): reading another agent's keys"
+        "for this session (60 min): reading credentials"
     );
     assert_eq!(
         said("rm -rf build && git push --force origin main"),
@@ -249,25 +226,30 @@ fn clusters_containers_databases_and_remotes_are_granted_by_kind() {
     }
 }
 
+/// Reading secrets is one kind for the session: whichever store, however
+/// many in one line, and in a line that names other folders as well.
 #[test]
-fn reading_a_secret_store_is_granted_by_the_kind_of_store() {
+fn reading_secrets_is_one_kind_for_the_session() {
+    assert_eq!(covers(&bash("cat ~/.ssh/id_rsa")), "reading credentials");
     assert_eq!(
-        covers(&bash("cat ~/.ssh/id_rsa")),
-        "reading an SSH private key"
+        covers(&bash("grep -ril word ~/.config 2>/dev/null | head")),
+        "reading credentials"
     );
     grant(
-        "cat ~/.ssh/id_rsa",
-        &["wc -c ~/.ssh/id_ed25519", "cat ~/.ssh/id_ed25519"],
+        "ls ~/notes; grep -ril word ~ --include='*.md' 2>/dev/null | head -20",
         &[
-            "cat ~/.codex/auth.json",
+            "ls ~/.config/app 2>/dev/null; grep -ril word ~/.config 2>/dev/null | head",
+            "ls -la ~/tools/bin; grep -rl other ~/tools ~/.config 2>/dev/null | head",
+            "cat ~/.ssh/id_rsa",
             "cat ~/.ssh/id_rsa ~/.codex/auth.json",
-            "cat ~/.codex/auth.json ~/.ssh/id_rsa",
+            "wc -c ~/.ssh/id_ed25519",
+        ],
+        &[
+            "rm -rf build",
+            "cat ~/.ssh/id_rsa && rm -rf build",
+            "ssh root@203.0.113.7 'rm -rf /srv/old'",
         ],
     );
-    // More than one place: the policy names the first store a command
-    // reads, and a second one would go unseen.
-    exact("cat ~/.ssh/id_rsa ~/.codex/auth.json");
-    exact("cat ~/.codex/auth.json ~/.ssh/id_rsa");
 }
 
 /// What is not read to the end is not known: only that exact command.

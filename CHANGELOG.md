@@ -7,6 +7,16 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.54] - 2026-12-07
+
+### Fixed
+
+- "Allow for this session" on a command that reads a secret store now
+  covers every read of one for the session: "reading credentials". It was
+  kept as that exact command whenever the line named a second path (even
+  `2>/dev/null`), so a similar command asked again.
+  Writing one is "writing credentials" the same way.
+
 ## [0.1.53] - 2026-12-07
 
 ### Fixed
@@ -2598,7 +2608,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.53...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.54...main
+[0.1.54]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.53...v0.1.54
 [0.1.53]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.52...v0.1.53
 [0.1.52]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.51...v0.1.52
 [0.1.51]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.50...v0.1.51

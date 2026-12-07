@@ -16,8 +16,9 @@
 //!   them ([`crate::Verdict::kinds`]): "recursive delete", "reading an SSH
 //!   private key". A later command is covered when every danger in it is
 //!   of a kind granted, wherever it works: on this machine, in another
-//!   folder, behind `sudo` or `ssh`. A command not read to the end is
-//!   never covered this way;
+//!   folder, behind `sudo` or `ssh`. Reading any secret store is one kind,
+//!   "reading credentials", and writing one is "writing credentials". A
+//!   command not read to the end is never covered this way;
 //! - for `ssh [options] destination command` whose dangers are all on the
 //!   other side (the same `ssh` with a harmless command is not dangerous),
 //!   the server: "dangerous commands over ssh to root@203.0.113.7", the
@@ -320,32 +321,46 @@ fn danger_kinds(command: &str, why: &str, folder: &str) -> Option<Vec<String>> {
     {
         verdict = policy.evaluate_from(rest, Some(dir));
     }
-    let reads = verdict.kinds.iter().any(|kind| {
-        ["reading ", "writing ", "changing "]
-            .iter()
-            .any(|store| kind.starts_with(store))
-            || kind.contains("credential")
-    });
     (verdict.tier == Tier::Confirm
         && why == shown(&verdict)
         && !verdict.kinds.is_empty()
-        && !verdict.kinds.iter().any(|kind| kind == UNREADABLE)
-        && (!reads || one_place(command)))
-    .then_some(verdict.kinds)
+        && !verdict.kinds.iter().any(|kind| kind == UNREADABLE))
+    .then(|| {
+        let mut kinds: Vec<String> = Vec::new();
+        for kind in verdict.kinds.iter().map(|kind| secrets(kind)) {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds
+    })
 }
 
-/// Whether `command` names one place and no pattern: words with a `/`, or
-/// that start at a home or a dot. A read or write of a secret store is
-/// granted by its kind only then: the policy names the first store a
-/// command reads, and a second one in it would go unseen (`cat
-/// ~/.ssh/id_rsa ~/.codex/auth.json`).
-fn one_place(command: &str) -> bool {
-    let places = command
-        .split_whitespace()
-        .map(|word| word.trim_matches(['\'', '"']))
-        .filter(|word| word.contains('/') || word.starts_with(['~', '.']))
-        .count();
-    places == 1 && !command.contains(['*', '?', '['])
+/// Reading a secret store is one kind, "reading credentials", whichever
+/// store and however many a command reads (an SSH key, `~/.config`
+/// searched through, a line that names other folders as well); writing
+/// one is "writing credentials". The person allowed that for the session,
+/// not one file. A kind that holds more than one danger stays what it is.
+fn secrets(kind: &str) -> String {
+    let said = |phrases: &[&str]| {
+        !kind.contains("; ") && phrases.iter().any(|phrase| kind.contains(phrase))
+    };
+    if kind.starts_with("writing ")
+        || kind.starts_with("changing ")
+        || said(&["writes a credential file", "changes a credential file"])
+    {
+        "writing credentials".into()
+    } else if kind.starts_with("reading ")
+        || said(&[
+            "reads a credential file",
+            "reads a folder of credential files",
+            "reads a folder that holds credential files",
+        ])
+    {
+        "reading credentials".into()
+    } else {
+        kind.to_string()
+    }
 }
 
 /// The options of `ssh` that take a value (ssh(1)).

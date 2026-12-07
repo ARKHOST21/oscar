@@ -242,19 +242,15 @@ pub const PROFILES: &[ProviderSpec] = &[
         key_env: "OPENCODE_GO_API_KEY",
         base_env: "OPENCODE_GO_BASE_URL",
         routes: Routes::OpenCodeGo,
-        aux_model: "glm-5",
+        aux_model: "deepseek-v4.1-flash",
         fallback_models: &[
             "deepseek-v4.1-flash",
-            "deepseek-v4-flash",
             "deepseek-v4-pro",
             "glm-5.3",
             "glm-5.3-flash",
             "kimi-k3",
-            "kimi-k2.7-code",
             "minimax-m3",
-            "mimo-v2.5-pro",
             "qwen3.8-max",
-            "qwen3.7-max",
         ],
         detect_url: false,
         ..BASE
@@ -642,12 +638,7 @@ pub const PROFILES: &[ProviderSpec] = &[
         base_env: "XIAOMI_BASE_URL",
         // Its /v1/models answers 401 even with a valid key.
         listing: Listing::Static,
-        fallback_models: &[
-            "mimo-v2.6-pro",
-            "mimo-v2.6-flash",
-            "mimo-v2.5-pro",
-            "mimo-v2.5",
-        ],
+        fallback_models: &["mimo-v2.6-pro", "mimo-v2.6-flash"],
         ..BASE
     },
     ProviderSpec {
@@ -688,7 +679,7 @@ pub const PROFILES: &[ProviderSpec] = &[
         default_base: "https://api.upstage.ai/v1",
         key_env: "UPSTAGE_API_KEY",
         base_env: "UPSTAGE_BASE_URL",
-        fallback_models: &["solar-pro3"],
+        fallback_models: &["solar-pro4"],
         ..BASE
     },
     ProviderSpec {
@@ -762,7 +753,7 @@ pub const PROFILES: &[ProviderSpec] = &[
         base_env: "OPENCODE_ZEN_BASE_URL",
         routes: Routes::OpenCodeZen,
         headers: Headers::Attribution,
-        aux_model: "gemini-3-flash",
+        aux_model: "deepseek-v4.1-flash",
         fallback_models: &[
             "kimi-k3",
             "glm-5.3",
@@ -816,11 +807,11 @@ pub const PROFILES: &[ProviderSpec] = &[
         key_env: "FIREWORKS_API_KEY",
         base_env: "FIREWORKS_BASE_URL",
         headers: Headers::Attribution,
-        aux_model: "accounts/fireworks/models/glm-5p2",
+        aux_model: "accounts/fireworks/models/glm-5p3-flash",
         fallback_models: &[
-            "accounts/fireworks/models/kimi-k2p6",
-            "accounts/fireworks/models/glm-5p2",
-            "accounts/fireworks/models/kimi-k2p7-code",
+            "accounts/fireworks/models/kimi-k3",
+            "accounts/fireworks/models/glm-5p3",
+            "accounts/fireworks/models/minimax-m3",
         ],
         ..BASE
     },
@@ -847,12 +838,12 @@ pub const PROFILES: &[ProviderSpec] = &[
         default_base: "https://api.novita.ai/openai/v1",
         key_env: "NOVITA_API_KEY",
         base_env: "NOVITA_BASE_URL",
-        aux_model: "deepseek/deepseek-v3-0324",
+        aux_model: "deepseek/deepseek-v4.1-flash",
         fallback_models: &[
-            "moonshotai/kimi-k2.5",
-            "minimax/minimax-m2.7",
-            "zai-org/glm-5",
-            "deepseek/deepseek-v3-0324",
+            "moonshotai/kimi-k3",
+            "minimax/minimax-m3",
+            "zai-org/glm-5.3",
+            "deepseek/deepseek-v4.1-flash",
         ],
         ..BASE
     },
@@ -893,9 +884,9 @@ pub const PROFILES: &[ProviderSpec] = &[
         listing: Listing::Url("https://api.tokenfactory.nebius.com/v1/models?verbose=true"),
         aux_model: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
         fallback_models: &[
-            "deepseek-ai/DeepSeek-V4-Pro",
-            "zai-org/GLM-5.1",
-            "moonshotai/Kimi-K2.5-fast",
+            "deepseek-ai/DeepSeek-V4-Pro-0813",
+            "zai-org/GLM-5.3",
+            "moonshotai/Kimi-K3",
         ],
         ..BASE
     },

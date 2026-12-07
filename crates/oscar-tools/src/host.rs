@@ -72,6 +72,9 @@ pub struct HostShell {
     /// Secret variables passed anyway (skills' declared ones, the
     /// configured list).
     env: Option<crate::env_pass::EnvPass>,
+    /// The user's own commands (shell mode), not a tool's: no
+    /// [`TOOL_SHELL_VAR`](oscar_approval::oscar_self::TOOL_SHELL_VAR).
+    users_own: bool,
 }
 
 /// The size of the terminal `pty: true` commands get.
@@ -104,7 +107,16 @@ impl HostShell {
             audit,
             event: "host_command",
             env: None,
+            users_own: false,
         }
+    }
+
+    /// Commands the user types themselves (shell mode): they run like a
+    /// command in a terminal, so the oscar binary lets them change its
+    /// settings, which it refuses to Oscar's own tools.
+    pub fn as_users_own(mut self) -> Self {
+        self.users_own = true;
+        self
     }
 
     /// Record its commands under `event` in the audit log.
@@ -125,11 +137,13 @@ impl HostShell {
         let mut passed = self.env.as_ref().map(|e| e.vars()).unwrap_or_default();
         // Every tool shell says so: the oscar binary then refuses the
         // subcommands that change its security posture
-        // (`oscar_approval::oscar_self`).
-        passed.push((
-            oscar_approval::oscar_self::TOOL_SHELL_VAR.into(),
-            "1".into(),
-        ));
+        // (`oscar_approval::oscar_self`). The user's own commands do not.
+        if !self.users_own {
+            passed.push((
+                oscar_approval::oscar_self::TOOL_SHELL_VAR.into(),
+                "1".into(),
+            ));
+        }
         let removed = std::env::vars_os()
             .map(|(name, _)| name)
             .filter(|name| {

@@ -2649,10 +2649,18 @@ impl Settings {
             })
             .or_else(|| {
                 // An auto-detected provider with no model chosen: the first
-                // model its table row suggests.
+                // model its table row suggests that the provider still
+                // lists (as last fetched; providers retire models), else
+                // the first.
+                if !auto_model {
+                    return None;
+                }
+                let base = env(spec.base_env);
+                let cache = home.join("cache");
                 spec.fallback_models
-                    .first()
-                    .filter(|_| auto_model)
+                    .iter()
+                    .find(|m| !oscar_providers::retired(p, base.as_deref(), m, &cache))
+                    .or(spec.fallback_models.first())
                     .map(|m| {
                         (
                             m.to_string(),
@@ -2984,7 +2992,18 @@ impl Settings {
             )
         })?;
         let base = self.base.as_ref().map(|(b, _)| b.as_str());
+        // The APIs the provider's model list (as last fetched) says serve
+        // the model: a model whose family's usual API does not serve it
+        // goes to one that does.
+        let listed = self
+            .custom
+            .is_none()
+            .then(|| oscar_providers::cached_catalog(*provider, base, &self.home.join("cache")))
+            .flatten()
+            .and_then(|list| list.find(model).map(|e| e.apis.clone()))
+            .unwrap_or_default();
         Ok(Target::new(*provider, model, base)
+            .with_listed_apis(listed)
             .with_routing(self.routing.to_json())
             .with_custom(self.custom.as_ref().map(|c| c.wire()))
             .with_streaming(self.tuned.as_ref().and_then(|t| t.streaming))

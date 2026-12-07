@@ -175,11 +175,7 @@ fn models(cfg: &Cfg, provider: Arc<dyn Provider>, model: &str) -> Vec<(Arc<dyn P
         }
         None => {}
     }
-    let side = cfg
-        .settings
-        .provider_id()
-        .map(|p| p.spec().aux_model.to_string())
-        .filter(|m| !m.is_empty());
+    let side = crate::side_models::builtin(cfg, &cfg.settings);
     if let Some(side) = side.filter(|m| m != model) {
         let mut settings = cfg.settings.clone();
         settings.model = Some((side.clone(), Source::Flag("session titles")));

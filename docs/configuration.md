@@ -321,7 +321,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 
 # Models (see providers-and-models.md): side tasks on any provider,
 # aliases, named custom providers and per-model settings.
-# aux_model = "openrouter:google/gemini-3-flash"   # the default for side tasks (not vision)
+# aux_model = "openrouter:google/gemini-3-flash-preview"   # the default for side tasks (not vision)
 # title_model = "deepseek:deepseek-flash"          # session titles
 # [model_aliases]
 # fav = "openrouter:anthropic/claude-sonnet-5"

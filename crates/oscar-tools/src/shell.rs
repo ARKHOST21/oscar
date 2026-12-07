@@ -259,6 +259,68 @@ fn timeout_of(args: &serde_json::Value) -> Duration {
     DEFAULT_TIMEOUT
 }
 
+/// What a non-zero exit status means, where it is well known, and whether
+/// it is no error, as the reference agent tells its model: `grep` finding
+/// nothing, `diff` finding a difference and a false `test` are no error;
+/// others name their cause. The last command of a line sets the status.
+/// Above 128 it is usually a signal that ended the command.
+fn exit_meaning(command: &str, code: i32) -> Option<(String, bool)> {
+    if code > 128 {
+        let signal = code - 128;
+        let what = match signal {
+            3 => "SIGQUIT (quit from the keyboard)",
+            4 => "SIGILL (illegal instruction: a broken binary or the wrong architecture)",
+            6 => "SIGABRT (abort: a failed assertion or a fatal runtime error)",
+            7 => "SIGBUS (bus error: bad memory access)",
+            8 => "SIGFPE (fatal arithmetic error, such as a division by zero)",
+            9 => "SIGKILL (often the system running out of memory, or kill -9)",
+            11 => "SIGSEGV (segmentation fault: the program crashed)",
+            13 => "SIGPIPE (it wrote to a pipe whose reader had exited)",
+            15 => "SIGTERM (it was told to stop)",
+            24 => "SIGXCPU (CPU time limit exceeded)",
+            25 => "SIGXFSZ (file size limit exceeded)",
+            _ => return None,
+        };
+        return Some((
+            format!("usually the command was ended by signal {signal}, {what}"),
+            false,
+        ));
+    }
+    let line = command.replace("&&", ";").replace("||", ";");
+    let last = line
+        .split(['|', ';', '\n'])
+        .map(str::trim)
+        .rfind(|segment| !segment.is_empty())?;
+    let program = last
+        .split_whitespace()
+        .find(|word| !word.contains('=') || word.starts_with('-'))?;
+    let program = program.rsplit('/').next().unwrap_or(program);
+    let (meaning, no_error) = match (program, code) {
+        ("grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack", 1) => {
+            ("no matches found, which is not an error", true)
+        }
+        ("diff" | "colordiff", 1) => ("the files differ, which is not an error", true),
+        ("test" | "[", 1) => ("the condition is false, which is not an error", true),
+        ("find", 1) => (
+            "some folders could not be read; what it found may still be valid",
+            false,
+        ),
+        ("curl", 6) => ("could not resolve the host", false),
+        ("curl", 7) => ("could not connect to the host", false),
+        ("curl", 22) => (
+            "the server answered with an HTTP error (such as 404 or 500)",
+            false,
+        ),
+        ("curl", 28) => ("the request timed out", false),
+        ("git", 1) => (
+            "often normal: `git diff` returns 1 when files differ, for example",
+            false,
+        ),
+        _ => return None,
+    };
+    Some((meaning.to_string(), no_error))
+}
+
 #[async_trait]
 impl Tool for Bash {
     fn spec(&self) -> ToolSpec {
@@ -391,19 +453,32 @@ impl Bash {
             Executor::Unavailable(why) => return Err(ToolError::Unavailable(why.clone())),
         };
         match result {
-            Ok((text, code)) => Ok(self.finished(prepared.finish(text), code)),
+            Ok((text, code)) => Ok(self.finished(&command, prepared.finish(text), code)),
             Err(e) => Err(ToolError::Failed(e)),
         }
     }
     /// A finished command's result: output cut to the cap, the exit status
-    /// noted when not zero.
-    fn finished(&self, text: String, code: i32) -> ToolOutput {
+    /// noted when not zero, with what it means where that is known (see
+    /// [`exit_meaning`]). A status that is no error (`grep` finding
+    /// nothing) is not a failed call.
+    fn finished(&self, command: &str, text: String, code: i32) -> ToolOutput {
         let mut body = self.capped(text);
-        if code != 0 {
-            body.push_str(&format!("\n[exit status {code}]"));
-            ToolOutput::error(body)
-        } else {
-            ToolOutput::ok(body)
+        if code == 0 {
+            return ToolOutput::ok(body);
+        }
+        match exit_meaning(command, code) {
+            Some((meaning, no_error)) => {
+                body.push_str(&format!("\n[exit status {code}: {meaning}]"));
+                if no_error {
+                    ToolOutput::ok(body)
+                } else {
+                    ToolOutput::error(body)
+                }
+            }
+            None => {
+                body.push_str(&format!("\n[exit status {code}]"));
+                ToolOutput::error(body)
+            }
         }
     }
 
@@ -728,7 +803,7 @@ impl Bash {
                 if let Some(why) = proc.refused_reason() {
                     return Err(ToolError::Failed(format!("refusing to run: {why}")));
                 }
-                Ok(self.finished(prepared.finish(proc.attached_output()), code))
+                Ok(self.finished(command, prepared.finish(proc.attached_output()), code))
             }
             _ = tokio::time::sleep(timeout) => {
                 let proc = guard.keep();

@@ -19,9 +19,17 @@
 pub const TOOL_SHELL_VAR: &str = "OSCAR_TOOL_SHELL";
 
 /// Settings `oscar config set` may change without a human: display and
-/// conversation preferences that loosen nothing.
-const HARMLESS_KEYS: [&str; 29] = [
+/// conversation preferences, and the models Oscar works with, which
+/// loosen nothing. The judge of smart approvals (`approval_model`) is not
+/// one of them.
+const HARMLESS_KEYS: [&str; 35] = [
     "model",
+    "aux_model",
+    "compression_model",
+    "title_model",
+    "review_model",
+    "vision_model",
+    "helper_model",
     "theme",
     "mouse",
     "copy_on_select",
@@ -193,10 +201,42 @@ fn positionals(words: &[String]) -> Vec<usize> {
     out
 }
 
+/// Global flags that take a value.
+const VALUE_FLAGS: [&str; 5] = [
+    "--profile",
+    "-p",
+    "--home",
+    "--workspace",
+    "--allow-home-workspace",
+];
+
+/// Whether the words ask for help, which prints it and changes nothing:
+/// `--help` (or `-h`) after the command and at most one action of it
+/// (`setup --help`, `config set --help`), or `help` as the command. With
+/// any other word (a key, a value, a name) they are read as the command.
+fn asks_for_help(words: &[String]) -> bool {
+    let mut plain: Vec<&str> = Vec::new();
+    let mut help = false;
+    let mut words = words.iter().map(String::as_str).take_while(|w| *w != "--");
+    while let Some(word) = words.next() {
+        if word == "--help" || word == "-h" {
+            help = true;
+        } else if VALUE_FLAGS.contains(&word) {
+            words.next();
+        } else if !is_flag(word) {
+            plain.push(word);
+        }
+    }
+    (help && plain.len() <= 2) || plain.first() == Some(&"help")
+}
+
 /// Why running Oscar with `args` (the words after the program name) would
 /// change its security posture, or `None`.
 pub fn security_change(args: &[String]) -> Option<String> {
     let words: Vec<String> = args.iter().map(|w| unescape(w)).collect();
+    if asks_for_help(&words) {
+        return None;
+    }
     for i in positionals(&words) {
         let command = words[i].as_str();
         let rest = &words[i + 1..];

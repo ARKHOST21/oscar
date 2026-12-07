@@ -42,7 +42,7 @@ const fn switch(efforts: &'static [ReasoningEffort]) -> Reasoning {
     }
 }
 
-/// Go's list as of 2026-12-04. A model not here is sent nothing.
+/// Go's list as of 2026-12-07. A model not here is sent nothing.
 const MODELS: &[(&str, Reasoning)] = &[
     ("deepseek-v4.1-flash", levels(&[Low, High, Max])),
     ("deepseek-v4-pro", levels(&[High, Max])),
@@ -61,11 +61,11 @@ const MODELS: &[(&str, Reasoning)] = &[
     ("qwen3.8-flash", switch(&[Low, Medium, Xhigh])),
     ("qwen3.8-max", switch(&[Low, Medium, Xhigh])),
     ("qwen4-max", switch(&[Low, High, Xhigh])),
-    ("hy3", levels(&[None, Low, High])),
     ("hy4", levels(&[None, High])),
     ("hy4-flash", levels(&[None, High])),
-    ("hy4-preview", levels(&[None, High])),
     ("beam-contributor", levels(&[Low, Medium, High, Xhigh, Max])),
+    ("longcat-2.5", switch(&[])),
+    ("subq-savant-1.4-free", levels(&[Low, High, Max])),
     ("gemini-4-argon", levels(&[Low, Medium, High])),
     (
         "gpt-5.6-luna",

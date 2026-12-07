@@ -990,8 +990,11 @@ same line in two layers:
   posture in the confirm tier — a human answers, in every mode (allowed
   for the session, it is that exact command only), and with nobody to ask
   it is refused: `oscar config set|unset` of anything
-  but display settings (`theme`, `model`, `personality`, `timestamps`, the
-  `*_typing`/`*_progress` switches …) and `oscar config edit`; `oscar
+  but display settings (`theme`, `personality`, `timestamps`, the
+  `*_typing`/`*_progress` switches …) and the models Oscar works with
+  (`model`, `aux_model`, `compression_model`, `title_model`,
+  `review_model`, `vision_model`, `helper_model`; not `approval_model`,
+  the judge of smart approvals), and `oscar config edit`; `oscar
   approvals add|remove|suggest`; `oscar mcp add|enable|login`; `oscar
   profile install|update|use|import`; `oscar hooks allow`; `oscar plugins
   install|enable|update`; `oscar skills install|update|tap|trust`; `oscar
@@ -1002,15 +1005,19 @@ same line in two layers:
   `sudo`, `nohup`, `command`, inside `sh -c`, `$( … )`, backticks, `eval`
   or a quoted command string, after global flags (`-p work`), and a program
   the shell computes (`$(which oscar) config set …`). A command that
-  mentions `OSCAR_TOOL_SHELL` is confirm-tier too.
+  mentions `OSCAR_TOOL_SHELL` is confirm-tier too. Asking for help
+  changes nothing and needs no one: `oscar setup --help`,
+  `oscar config set --help`, `oscar help mcp`.
 - **The binary**: every shell a tool starts (the host, the workspace
   sandbox, a container) has `OSCAR_TOOL_SHELL=1`, and there the same
   subcommands refuse to run — so a call the classifier did not catch (a
   script that runs `oscar config set …`) still fails. There is no "type yes"
   way past it, since a tool can get a terminal of its own and type the
   answer: such a change is made from your own terminal, even when you
-  approved the command in a chat. (If a shell of your own ever carries the
-  variable, `unset OSCAR_TOOL_SHELL` there.)
+  approved the command in a chat. A command you type yourself in a chat
+  (`!oscar config set …`, [shell mode](chat-and-tui.md#shell-mode)) is
+  yours, not a tool's, and works there. (If a shell of your own ever
+  carries the variable, `unset OSCAR_TOOL_SHELL` there.)
 
 Neither layer is a sandbox: with `sandbox = "host"` and auto approvals the
 agent runs code as you, and the workspace sandbox or a container is what
@@ -1071,8 +1078,8 @@ The terminal shows each decision as an `[approve:smart]` line.
 
 The reviewer is `approval_model` (config key, or `OSCAR_APPROVAL_MODEL`) on
 the same provider and key as the main model, without the fallback chain;
-unset, the provider's cheap model where Oscar knows one, else the main
-model. `oscar doctor` names it. What the reviewer is shown is data, and it is
+unset, the provider's cheap model where Oscar knows one (and the provider
+still lists it), else the main model. `oscar doctor` names it. What the reviewer is shown is data, and it is
 told so, but it is still a model reading text the agent chose: keep `smart`
 for work where an occasional wrong "approve" of an ask-tier command is
 acceptable, and use rules for what must never run.

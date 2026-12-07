@@ -475,6 +475,10 @@ one per model and never falls back to another protocol silently:
 - **OpenCode Zen**: Anthropic messages for `claude-`, `union-alpha` and
   `qwen` models, the Responses API for `gpt-`, `grok-` and `muse-spark`,
   chat completions for the rest.
+- Both OpenCode lists also say which APIs serve each model. When the
+  family's API is not one of them, Oscar uses the one the list recommends
+  (the Responses API for `subq-savant-1.4-free`, chat completions for
+  `minimax-m3.1-flash`), from the list it reads once a day.
 - **Azure AI Foundry**: see above.
 - For the model APIs, most aggregators and `custom`, a base URL ending in
   `/anthropic` (or Kimi Code's `/coding`) switches to Anthropic messages.
@@ -703,7 +707,7 @@ reviews and image descriptions for a model that cannot see. Each can run on
 any provider:
 
 ```toml
-aux_model = "openrouter:google/gemini-3-flash"   # the default for every side task but vision
+aux_model = "openrouter:google/gemini-3-flash-preview"   # the default for every side task but vision
 compression_model = "cheap"                      # an alias works too
 title_model = "deepseek:deepseek-flash"
 approval_model = "anthropic:claude-haiku-4-5-20251001"
@@ -721,8 +725,14 @@ sign-in, base URL and key pool the way the main model does. Summaries and
 titles fall back along the main chain when their model fails; the judge and
 the vision model do not (a judge that cannot answer means a person is
 asked). Unset, a task uses `aux_model`, then the provider's documented cheap
-model (titles, the judge), then the main model. `oscar doctor` shows which
-model each task uses. `oscar import` sets them from the side-task models of
+model (titles, the judge, reviews), then the main model. Providers retire
+models: Oscar reads the provider's model list once a day in the
+background, and when it no longer has the cheap model, the main model does
+these tasks (an auto-detected provider likewise starts on the first
+suggested model it still has). `oscar doctor` shows which model each task
+uses, and Oscar can set these models itself
+(`oscar config set aux_model …`, see
+[approvals](approvals-and-sandbox.md#oscars-own-settings)). `oscar import` sets them from the side-task models of
 your previous agent where they are not set yet (see
 [getting started](getting-started.md#coming-from-another-agent)).
 

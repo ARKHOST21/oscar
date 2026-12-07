@@ -131,7 +131,13 @@ pub fn install(home: &Path, settings: &Settings) {
 /// Whether this setup fetches at all: on, and talking to a hosted
 /// provider.
 fn fetches(home: &Path, settings: &Settings) -> bool {
-    let local = settings.provider_id().is_some_and(|p| {
+    enabled(home) && settings.provider_id().is_some() && !local(settings)
+}
+
+/// Whether the model runs on this machine: a local provider on its default
+/// address, or any provider pointed at a loopback address.
+fn local(settings: &Settings) -> bool {
+    settings.provider_id().is_some_and(|p| {
         p.spec().group == oscar_providers::Group::Local
             && settings
                 .base
@@ -140,8 +146,7 @@ fn fetches(home: &Path, settings: &Settings) -> bool {
     }) || settings
         .base
         .as_ref()
-        .is_some_and(|(b, _)| oscar_providers::registry::is_loopback(b));
-    enabled(home) && settings.provider_id().is_some() && !local
+        .is_some_and(|(b, _)| oscar_providers::registry::is_loopback(b))
 }
 
 /// The refresh in flight, or when the last one failed.
@@ -192,6 +197,49 @@ pub fn ensure_fresh(home: &Path, settings: &Settings) {
         if let Ok(mut state) = refreshing().lock() {
             *state = (false, failed);
         }
+    });
+}
+
+/// Start a background fetch of the provider's own model list (cached in
+/// `$OSCAR_HOME/cache`, as the full-screen chat and `/model` fetch it)
+/// at most once a day per process: it says which models the provider
+/// still has, so a retired built-in model is skipped, and which take
+/// images. Not for a model on this machine: a local server's list says
+/// neither, and one that serves a request at a time would make the turn
+/// wait. Returns at once.
+pub fn ensure_provider_list(home: &Path, settings: &Settings) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let Some(provider) = settings.provider_id() else {
+        return;
+    };
+    if local(settings) {
+        return;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    {
+        let Ok(mut last) = LAST.lock() else {
+            return;
+        };
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(24 * 3600)) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let base = settings.base.as_ref().map(|(b, _)| b.clone());
+    let key = settings.key().map(str::to_string);
+    let cache = cache_dir(home);
+    runtime.spawn(async move {
+        let list = oscar_providers::catalog(
+            provider,
+            base.as_deref(),
+            key.as_deref(),
+            Some(&cache),
+            false,
+        )
+        .await;
+        tracing::debug!(source = ?list.source, models = list.entries.len(), "provider model list");
     });
 }
 
@@ -371,6 +419,7 @@ mod model_note_tests {
             vision: None,
             context,
             max_output: None,
+            apis: Vec::new(),
         }
     }
 

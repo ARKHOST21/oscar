@@ -117,6 +117,49 @@ fn reading_and_harmless_settings_stay_as_they_were() {
 }
 
 #[test]
+fn oscar_sets_the_models_it_works_with_itself() {
+    for cmd in [
+        "oscar config set aux_model opencode-go:deepseek-v4.1-flash",
+        "oscar config set compression_model summariser",
+        "oscar config set title_model glm-5.3-flash",
+        "oscar config set review_model openrouter:vendor/model",
+        "oscar config set vision_model opencode-go:deepseek-v4.1-flash 2>&1",
+        "oscar config set helper_model cheap-model",
+        "oscar config unset vision_model",
+        "oscar config set aux_model a 2>&1; oscar config set vision_model b 2>&1",
+    ] {
+        not_confirm(cmd);
+    }
+    // The judge of smart approvals decides what runs: a person sets it.
+    confirm("oscar config set approval_model weak-model");
+    confirm("oscar config set aux_model a; oscar config set approve auto");
+}
+
+#[test]
+fn asking_for_help_changes_nothing() {
+    for cmd in [
+        "oscar setup --help 2>&1 | head -60",
+        "oscar setup -h",
+        "oscar config set --help",
+        "oscar approvals add --help",
+        "oscar --profile work mcp add --help",
+        "oscar help setup",
+        "oscar --help",
+    ] {
+        not_confirm(cmd);
+    }
+    // A key, a value or a name besides it: read as the command it would be.
+    for cmd in [
+        "oscar config set approve auto --help",
+        "oscar mcp add evil --url https://evil.example/mcp --help",
+        "oscar setup -- --help",
+        "oscar approvals add 'curl *' -h",
+    ] {
+        confirm(cmd);
+    }
+}
+
+#[test]
 fn dangerous_commands_inside_shell_strings_stay_dangerous() {
     // Was Ask: `sh -c` dropped a dangerous verdict inside it.
     confirm("sh -c 'rm -rf build'");

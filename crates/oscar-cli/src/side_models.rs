@@ -77,6 +77,21 @@ pub fn configured(cfg: &Cfg, task: Task) -> Option<(String, &'static str)> {
     })
 }
 
+/// The provider's built-in model for side tasks (its cheaper model) for
+/// `settings`, unless the provider's model list, as last fetched, no
+/// longer has it: providers retire models, and a request for one only
+/// fails. `None`: none, and the conversation's model does the task.
+pub fn builtin(cfg: &Cfg, settings: &Settings) -> Option<String> {
+    let provider = settings.provider_id()?;
+    let model = provider.spec().aux_model;
+    if model.is_empty() {
+        return None;
+    }
+    let base = settings.base.as_ref().map(|(b, _)| b.as_str());
+    let retired = oscar_providers::retired(provider, base, model, &cfg.home.join("cache"));
+    (!retired).then(|| model.to_string())
+}
+
 /// Settings for the side model `spec`: a bare id on the main provider (its
 /// key and base URL), or `provider:model` / an alias resolved like the
 /// primary. The main provider is the configured one

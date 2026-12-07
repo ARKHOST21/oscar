@@ -114,13 +114,20 @@ impl Outcome {
 /// secrets left out, the protected paths refused, audited as
 /// `user_command`.
 fn shell(cfg: &Cfg) -> oscar_tools::host::HostShell {
-    oscar_tools::host::HostShell::new(
-        &cfg.workspace,
-        cfg.protected(),
-        Some(cfg.home.join("audit").join("commands.jsonl")),
+    users(
+        oscar_tools::host::HostShell::new(
+            &cfg.workspace,
+            cfg.protected(),
+            Some(cfg.home.join("audit").join("commands.jsonl")),
+        )
+        .with_readable(cfg.readable_dirs()),
     )
-    .with_readable(cfg.readable_dirs())
-    .with_audit_event("user_command")
+}
+
+/// `shell` as the user's own: audited as `user_command`, and not one of
+/// Oscar's tool shells, so `oscar config set …` works as in a terminal.
+fn users(shell: oscar_tools::host::HostShell) -> oscar_tools::host::HostShell {
+    shell.with_audit_event("user_command").as_users_own()
 }
 
 /// Run `command` as the user's own (see the module notes).
@@ -263,14 +270,18 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         let audit = home.join("audit").join("commands.jsonl");
-        let shell =
-            oscar_tools::host::HostShell::new(&workspace, vec![home.clone()], Some(audit.clone()))
-                .with_audit_event("user_command");
+        let shell = users(oscar_tools::host::HostShell::new(
+            &workspace,
+            vec![home.clone()],
+            Some(audit.clone()),
+        ));
         // HOME and PATH are passed like in a terminal; secret-named
-        // variables (here: any `*_TOKEN` Oscar's process has) are not.
+        // variables (here: any `*_TOKEN` Oscar's process has) are not, and
+        // it is no tool shell (the oscar binary takes settings from it).
         let out = run_in(
             &shell,
-            "pwd; env | grep -c '_TOKEN=' || true; echo to-stderr >&2; exit 3",
+            "pwd; env | grep -c '_TOKEN=' || true; env | grep -c '^OSCAR_TOOL_SHELL=' || true; \
+             echo to-stderr >&2; exit 3",
             Duration::from_secs(20),
         )
         .await;
@@ -282,6 +293,7 @@ mod tests {
             workspace.canonicalize().unwrap()
         );
         assert_eq!(lines[1], "0", "no secret-named variable reaches it");
+        assert_eq!(lines[2], "0", "not marked as one of Oscar's tool shells");
         assert!(out.output.contains("to-stderr"));
         assert!(out.summary().starts_with("exit 3 · "));
         let log = std::fs::read_to_string(&audit).unwrap();

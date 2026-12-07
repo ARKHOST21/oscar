@@ -103,6 +103,19 @@ impl ApiMode {
         }
     }
 
+    /// The surface a [`label`](Self::label) names.
+    pub fn from_label(label: &str) -> Option<Self> {
+        [
+            Self::ChatCompletions,
+            Self::AnthropicMessages,
+            Self::Responses,
+            Self::BedrockConverse,
+            Self::ClaudeCode,
+        ]
+        .into_iter()
+        .find(|m| m.label() == label)
+    }
+
     /// Whether Oscar has an adapter for this surface. All of them do today;
     /// a surface added here without an adapter must return false so `build`
     /// refuses it instead of falling back to another API.
@@ -191,6 +204,16 @@ fn url_mode(base: &str) -> Option<ApiMode> {
         return Some(ApiMode::AnthropicMessages);
     }
     None
+}
+
+/// `chosen` (by model family), unless the provider's list names the APIs
+/// that serve the model and `chosen` is not one of them: then the first it
+/// names (the recommended one). Lists that name none leave `chosen`.
+pub fn listed_mode(chosen: ApiMode, listed: &[ApiMode]) -> ApiMode {
+    match listed.first() {
+        Some(&first) if !listed.contains(&chosen) => first,
+        _ => chosen,
+    }
 }
 
 /// Which API surface serves `model` on `provider` at its default base URL.
@@ -341,6 +364,9 @@ pub struct Target {
     /// where Oscar knows one (`web_search_native`; see
     /// [`native_search_support`]). Off by default.
     pub native_search: bool,
+    /// The APIs the provider's model list says serve the model (see
+    /// [`listed_mode`]); empty when it does not say.
+    pub listed_apis: Vec<ApiMode>,
 }
 
 /// What a named custom provider adds to a target: the API it speaks, extra
@@ -371,7 +397,15 @@ impl Target {
             custom: None,
             streaming: None,
             native_search: false,
+            listed_apis: Vec::new(),
         }
+    }
+
+    /// The APIs the provider's model list says serve this model, the
+    /// recommended one first (see [`listed_mode`]).
+    pub fn with_listed_apis(mut self, apis: Vec<ApiMode>) -> Self {
+        self.listed_apis = apis;
+        self
     }
 
     /// Offer the provider's own web search tool where it has one.
@@ -413,7 +447,10 @@ impl Target {
         if let Some(mode) = self.custom.as_ref().and_then(|c| c.mode) {
             return mode;
         }
-        api_mode_at(self.provider, &self.model, &self.base)
+        listed_mode(
+            api_mode_at(self.provider, &self.model, &self.base),
+            &self.listed_apis,
+        )
     }
 
     /// Base URL for the model's API surface.

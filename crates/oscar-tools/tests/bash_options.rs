@@ -151,10 +151,63 @@ async fn a_shell_ended_by_a_signal_reports_it_as_a_shell_does() {
     assert!(out.is_error, "{}", out.content);
     assert!(out.content.contains("before"), "{}", out.content);
     assert!(
-        out.content.contains("[exit status 143]"),
-        "128 + SIGTERM, not -1: {}",
+        out.content
+            .contains("[exit status 143: usually the command was ended by signal 15, SIGTERM"),
+        "128 + SIGTERM, not -1, and what it means: {}",
         out.content
     );
+}
+
+#[tokio::test]
+async fn a_status_that_is_no_error_says_so_and_is_no_failed_call() {
+    let (_root, ws, home) = setup("meaning");
+    let tool = Bash::with_executor(Executor::Host(host(&ws, &home)));
+    let ctx = ctx(&ws, &home);
+    std::fs::write(ws.join("a.txt"), "one\n").unwrap();
+    std::fs::write(ws.join("b.txt"), "two\n").unwrap();
+    // The last command of the line sets the status: grep finding nothing,
+    // diff finding a difference and a false test are no error.
+    for (command, said) in [
+        (
+            "ls; grep -i nothing-here a.txt",
+            "no matches found, which is not an error",
+        ),
+        (
+            "echo x | grep -c zzz",
+            "no matches found, which is not an error",
+        ),
+        (
+            "diff a.txt b.txt",
+            "the files differ, which is not an error",
+        ),
+        (
+            "[ -f missing.txt ]",
+            "the condition is false, which is not an error",
+        ),
+        (
+            "ls /etc/passwd && test -d a.txt",
+            "the condition is false, which is not an error",
+        ),
+    ] {
+        let out = tool.run(json!({"command": command}), &ctx).await.unwrap();
+        assert!(!out.is_error, "{command}: {}", out.content);
+        assert!(
+            out.content.contains(&format!("[exit status 1: {said}]")),
+            "{command}: {}",
+            out.content
+        );
+    }
+    // A real error stays one, with or without a known cause.
+    for (command, said) in [
+        ("grep -q x a.txt; ls missing.txt", "[exit status 2]"),
+        ("cat missing.txt 2>&1", "[exit status 1]"),
+        ("grep zzz missing.txt", "[exit status 2]"),
+        ("echo x | grep zzz; exit 3", "[exit status 3]"),
+    ] {
+        let out = tool.run(json!({"command": command}), &ctx).await.unwrap();
+        assert!(out.is_error, "{command}: {}", out.content);
+        assert!(out.content.ends_with(said), "{command}: {}", out.content);
+    }
 }
 
 #[tokio::test]

@@ -275,10 +275,9 @@ pub(crate) fn judge_model(cfg: &Cfg) -> Option<(String, &'static str)> {
     // The judge is a side task: on the main provider, whatever model the
     // conversation runs on.
     let main = cfg.main_settings();
-    let provider = main.provider_id()?;
-    let aux = provider.spec().aux_model;
-    if !aux.is_empty() {
-        return Some((aux.to_string(), "the provider's cheap model"));
+    main.provider_id()?;
+    if let Some(aux) = crate::side_models::builtin(cfg, main) {
+        return Some((aux, "the provider's cheap model"));
     }
     main.model_id().map(|m| {
         (

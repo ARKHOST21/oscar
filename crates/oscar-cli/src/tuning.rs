@@ -584,6 +584,7 @@ fn resolved(cfg: &Cfg, model: &str, pace: Pace) -> Tuning {
     // The catalogue refreshes in the background when it is due; this turn
     // uses what is cached.
     crate::catalogue::ensure_fresh(&cfg.home, &cfg.settings);
+    crate::catalogue::ensure_provider_list(&cfg.home, &cfg.settings);
     let tuning = Tuning::load_for(cfg, model, pace);
     for note in &tuning.notes {
         crate::notes::warn_once(note);

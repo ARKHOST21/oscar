@@ -278,11 +278,11 @@ pub fn review_route(
         }
         None => {}
     }
-    if let Some(id) = cfg.settings.provider_id() {
-        let aux = id.spec().aux_model;
-        if !aux.is_empty() {
-            return (provider, oscar_providers::normalize_model(id, aux));
-        }
+    if let (Some(id), Some(aux)) = (
+        cfg.settings.provider_id(),
+        crate::side_models::builtin(cfg, &cfg.settings),
+    ) {
+        return (provider, oscar_providers::normalize_model(id, &aux));
     }
     (provider, model.to_string())
 }

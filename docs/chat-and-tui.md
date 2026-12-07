@@ -172,7 +172,9 @@ own tools are sandboxed). There is no approval prompt, since you typed it,
 but the guards of host commands still apply: Oscar's secrets (API keys,
 tokens and password-manager sessions in its environment) are not passed to
 it, a command naming Oscar's own data is refused, and every command goes to
-the audit log as `user_command` (`oscar logs audit` shows them). Its input
+the audit log as `user_command` (`oscar logs audit` shows them). Being
+yours, it may change Oscar's settings (`!oscar config set approve ask`),
+which Oscar's own tools may not. Its input
 is not connected, so interactive programs belong in a terminal (Ctrl+Z gets
 you there, `fg` back). It is stopped after ten minutes; Ctrl-C on an empty
 prompt stops it sooner. In the full-screen chat it runs beside a running

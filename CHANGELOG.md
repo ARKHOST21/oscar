@@ -7,6 +7,43 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.55] - 2026-12-07
+
+### Changed
+
+- Oscar can set the models it works with itself: `oscar config set` of
+  `aux_model`, `compression_model`, `title_model`, `review_model`,
+  `vision_model` and `helper_model` runs from its own tools, as `model`
+  already did. `approval_model`, the judge of smart approvals, is still
+  yours to set.
+- `bash` says what a known exit status means. `grep` finding nothing,
+  `diff` finding a difference and a false `test` are no error, and the
+  call no longer shows as failed; `find`, `curl`, `git` and signals name
+  their cause.
+
+### Fixed
+
+- OpenCode Go and OpenCode Zen models that take images were taken for
+  text-only, because their model lists name image types (`image/png`).
+  Pictures now go to the model itself.
+- Built-in models that providers have retired are no longer used. Session
+  titles, background reviews and the smart-approval judge ran on a
+  provider's built-in side model even after the provider dropped it (on
+  OpenCode Go and OpenCode Zen, for example), so they failed. Oscar now
+  reads the provider's model list once a day in the background and skips a
+  built-in model it no longer has: the chat's model does the task, and an
+  auto-detected provider starts on the first suggested model it still has.
+- The built-in side models and suggested models are up to date for OpenCode
+  Go and Zen, Fireworks, Novita, Nebius, Xiaomi and Upstage.
+- OpenCode models whose family's usual API does not serve them failed,
+  some after their first tool call (`subq-savant-1.4-free`,
+  `minimax-m3.1-flash`). Oscar now uses the API OpenCode's model list names
+  for the model, and reads the context window from that list too.
+- Asking Oscar's command line for help from its own tools
+  (`oscar setup --help`) shows the help; it was refused.
+- A command you type yourself in a chat (`!oscar config set …`) was
+  refused as if one of Oscar's tools ran it. It now runs as in a terminal.
+
 ## [0.1.54] - 2026-12-07
 
 ### Fixed
@@ -2608,7 +2645,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.54...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.55...main
+[0.1.55]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.54...v0.1.55
 [0.1.54]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.53...v0.1.54
 [0.1.53]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.52...v0.1.53
 [0.1.52]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.51...v0.1.52

@@ -40,14 +40,14 @@ pub use failover::{Candidate, Cooldowns, Failover, Failure, Pooled, Retrying, St
 pub use makers::maker;
 pub use mock::Mock;
 pub use models::{
-    Catalog, CatalogSource, ModelEntry, cached_catalog, catalog, static_catalog, static_models,
-    verify, verify_with, vision_rule,
+    Catalog, CatalogSource, ModelEntry, cached_catalog, catalog, retired, static_catalog,
+    static_models, verify, verify_with, vision_rule,
 };
 pub use openai::{OpenAiCompat, ReasoningWire};
 pub use profiles::{Auth, Group, OAuthFlow, ProviderSpec};
 pub use registry::{
     ApiMode, CustomWire, ProviderId, Target, api_mode, api_mode_at, build, build_with, caching,
-    chat_reasoning_wire, effort_sent, fast_support, native_search_support, normalize_base,
-    normalize_model, reasoning_support,
+    chat_reasoning_wire, effort_sent, fast_support, listed_mode, native_search_support,
+    normalize_base, normalize_model, reasoning_support,
 };
 pub use responses::Responses;

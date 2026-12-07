@@ -649,6 +649,114 @@ async fn image_input_comes_from_the_catalogue_modalities_and_is_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn image_types_in_opencode_go_lists_are_image_input() {
+    // OpenCode's lists name file types, not the word "image".
+    let models = serde_json::json!({"data": [
+        {"id": "deepseek-v4.1-flash", "type": "chat",
+         "modalities": {"input": ["text", "image/jpeg", "image/png"], "output": ["text"]},
+         "limit": {"context": 1000000, "output": 384000}},
+        {"id": "glm-5.3", "type": "chat",
+         "modalities": {"input": ["text"], "output": ["text"]}},
+        {"id": "gemini-4-argon", "type": "chat",
+         "modalities": {"input": ["text", "video/mp4", "image/webp", "application/pdf"]}}
+    ]})
+    .to_string();
+    let (url, _) = mock(vec![("/models", 200, models)]);
+    let cat = catalog(ProviderId::OpenCodeGo, Some(&url), None, None, true).await;
+    let flash = cat.find("deepseek-v4.1-flash").unwrap();
+    assert_eq!(flash.vision, Some(true));
+    assert_eq!(
+        flash.context,
+        Some(1_000_000),
+        "models.dev-style limit.context"
+    );
+    assert_eq!(cat.find("glm-5.3").unwrap().vision, Some(false));
+    assert_eq!(cat.find("gemini-4-argon").unwrap().vision, Some(true));
+}
+
+#[tokio::test]
+async fn a_model_the_provider_list_no_longer_has_is_retired() {
+    let dir = oscar_testkit::TempDir::new("catalog-retired");
+    let none_yet = oscar_providers::retired(ProviderId::OpenCodeGo, None, "glm-5", &dir);
+    assert!(!none_yet, "no list yet: nothing to tell");
+    let models = serde_json::json!({"data": [
+        {"id": "deepseek-v4.1-flash"}, {"id": "glm-5.3"}
+    ]})
+    .to_string();
+    let (url, _) = mock(vec![("/models", 200, models)]);
+    catalog(ProviderId::OpenCodeGo, Some(&url), None, Some(&dir), true).await;
+    let retired = |model| oscar_providers::retired(ProviderId::OpenCodeGo, Some(&url), model, &dir);
+    assert!(retired("glm-5"));
+    assert!(!retired("deepseek-v4.1-flash"));
+    assert!(
+        !retired("opencode-go/glm-5.3"),
+        "named with the provider's prefix"
+    );
+}
+
+#[tokio::test]
+async fn the_api_an_opencode_list_names_wins_over_the_family_guess() {
+    use oscar_providers::{ApiMode, Target};
+    let dir = oscar_testkit::TempDir::new("catalog-apis");
+    // As OpenCode Go lists them: the recommended API and every API served.
+    let models = serde_json::json!({"data": [
+        {"id": "subq-savant-1.4-free", "recommended_api": "responses",
+         "api": {"responses": {}}},
+        {"id": "minimax-m3.1-flash", "recommended_api": "chat-completions",
+         "api": {"chat-completions": {}}},
+        {"id": "claude-haiku-5-5", "recommended_api": "messages",
+         "api": {"messages": {}, "chat-completions": {}}},
+        {"id": "gemini-4-argon", "recommended_api": "interactions",
+         "api": {"generate-content": {}, "interactions": {}}},
+        {"id": "deepseek-v4.1-flash"}
+    ]})
+    .to_string();
+    let (url, _) = mock(vec![("/models", 200, models)]);
+    let cat = catalog(ProviderId::OpenCodeGo, Some(&url), None, Some(&dir), true).await;
+    let mode = |id: &str| cat.find(id).unwrap().mode;
+    // Not a family with an API of its own: chat completions was guessed,
+    // but only the Responses API serves it.
+    assert_eq!(mode("subq-savant-1.4-free"), ApiMode::Responses);
+    // The family's API (Anthropic messages) does not serve this one.
+    assert_eq!(mode("minimax-m3.1-flash"), ApiMode::ChatCompletions);
+    // The family's API serves it: kept.
+    assert_eq!(mode("claude-haiku-5-5"), ApiMode::AnthropicMessages);
+    // Only APIs Oscar does not speak, or nothing said: the family's.
+    assert_eq!(mode("gemini-4-argon"), ApiMode::ChatCompletions);
+    assert_eq!(mode("deepseek-v4.1-flash"), ApiMode::ChatCompletions);
+
+    // The cache keeps them, and a request target built with them follows.
+    let cached = oscar_providers::cached_catalog(ProviderId::OpenCodeGo, Some(&url), &dir).unwrap();
+    let apis = cached.find("subq-savant-1.4-free").unwrap().apis.clone();
+    assert_eq!(apis, vec![ApiMode::Responses]);
+    let target = Target::new(ProviderId::OpenCodeGo, "subq-savant-1.4-free", None);
+    assert_eq!(
+        target.mode(),
+        ApiMode::ChatCompletions,
+        "without the list: the guess"
+    );
+    assert_eq!(target.with_listed_apis(apis).mode(), ApiMode::Responses);
+
+    // A cache an older version wrote (no form, image input misread) is not
+    // trusted: it is fetched again.
+    let file = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("models-opencode-go-")
+        })
+        .unwrap();
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("format");
+    std::fs::write(&file, old.to_string()).unwrap();
+    assert!(oscar_providers::cached_catalog(ProviderId::OpenCodeGo, Some(&url), &dir).is_none());
+}
+
 #[test]
 fn the_family_rule_knows_only_the_well_known() {
     use oscar_providers::vision_rule;

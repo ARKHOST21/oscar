@@ -31,6 +31,9 @@ pub struct RawModel {
     pub context: Option<u64>,
     /// Most output tokens per request, when the catalogue says.
     pub max_output: Option<u64>,
+    /// The APIs the list says serve the model, of those Oscar speaks, the
+    /// recommended one first (OpenCode's lists say; others do not).
+    pub apis: Vec<ApiMode>,
 }
 
 impl RawModel {
@@ -41,6 +44,7 @@ impl RawModel {
             vision: None,
             context: None,
             max_output: None,
+            apis: Vec::new(),
         }
     }
 }
@@ -70,6 +74,10 @@ pub struct ModelEntry {
     /// Most output tokens per request, when the catalogue says (OpenRouter's
     /// `top_provider.max_completion_tokens`, Anthropic's `max_tokens`).
     pub max_output: Option<u64>,
+    /// The APIs the list says serve the model, of those Oscar speaks, the
+    /// recommended one first; empty when it does not say. `mode` is one of
+    /// them when there are any (see [`Target::with_listed_apis`]).
+    pub apis: Vec<ApiMode>,
 }
 
 impl ModelEntry {
@@ -129,12 +137,13 @@ fn entries(provider: ProviderId, base: &str, raw: RawModels) -> Vec<ModelEntry> 
         .map(|m| {
             let id = normalize_model(provider, &m.id);
             ModelEntry {
-                mode: api_mode_at(provider, &id, base),
+                mode: crate::registry::listed_mode(api_mode_at(provider, &id, base), &m.apis),
                 id,
                 tools: m.tools,
                 vision: m.vision,
                 context: m.context,
                 max_output: m.max_output,
+                apis: m.apis,
             }
         })
         .collect();
@@ -154,9 +163,17 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// (fetched_at, models) from a cache file.
+/// The cache file's form. A file of an older form is not read (it is
+/// fetched again): it lacks what later versions keep (the APIs that serve
+/// each model) or kept something wrong (image input from OpenCode's lists).
+const CACHE_FORMAT: u64 = 2;
+
+/// (fetched_at, models) from a cache file of the current form.
 fn read_cache(path: &Path) -> Option<(u64, RawModels)> {
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if value["format"].as_u64() != Some(CACHE_FORMAT) {
+        return None;
+    }
     let fetched = value["fetched_at"].as_u64()?;
     let models = value["models"]
         .as_array()?
@@ -168,6 +185,14 @@ fn read_cache(path: &Path) -> Option<(u64, RawModels)> {
                 vision: m["vision"].as_bool(),
                 context: m["context"].as_u64(),
                 max_output: m["max_output"].as_u64(),
+                apis: m["apis"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|a| a.as_str().and_then(ApiMode::from_label))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
         })
         .collect();
@@ -176,6 +201,7 @@ fn read_cache(path: &Path) -> Option<(u64, RawModels)> {
 
 fn write_cache(path: &Path, base: &str, models: &[RawModel]) {
     let value = serde_json::json!({
+        "format": CACHE_FORMAT,
         "fetched_at": now_secs(),
         "base": base,
         "models": models
@@ -183,7 +209,8 @@ fn write_cache(path: &Path, base: &str, models: &[RawModel]) {
             .map(|m| {
                 serde_json::json!({
                     "id": m.id, "tools": m.tools, "vision": m.vision, "context": m.context,
-                    "max_output": m.max_output
+                    "max_output": m.max_output,
+                    "apis": m.apis.iter().map(|a| a.label()).collect::<Vec<_>>(),
                 })
             })
             .collect::<Vec<_>>(),
@@ -196,7 +223,8 @@ fn write_cache(path: &Path, base: &str, models: &[RawModel]) {
 
 /// Image input from a catalogue entry: OpenRouter's
 /// `architecture.input_modalities`, a models.dev-style `modalities.input`,
-/// or a plain `input_modalities` list. `None` when the entry has none.
+/// or a plain `input_modalities` list, naming `image` or image types
+/// (`image/png`, as OpenCode's lists do). `None` when the entry has none.
 fn catalogue_vision(entry: &serde_json::Value) -> Option<bool> {
     [
         "/architecture/input_modalities",
@@ -205,12 +233,43 @@ fn catalogue_vision(entry: &serde_json::Value) -> Option<bool> {
     ]
     .iter()
     .find_map(|path| entry.pointer(path).and_then(|v| v.as_array()))
-    .map(|list| list.iter().any(|m| m == "image"))
+    .map(|list| {
+        list.iter()
+            .filter_map(|m| m.as_str())
+            .any(|m| m == "image" || m.starts_with("image/"))
+    })
+}
+
+/// The APIs a list entry says serve the model, of those Oscar speaks, the
+/// recommended one first: OpenCode's `recommended_api` and the keys of its
+/// `api` object (`chat-completions`, `responses`, `messages`). Empty when
+/// the entry does not say.
+fn listed_apis(entry: &serde_json::Value) -> Vec<ApiMode> {
+    let spoken = |name: &str| match name {
+        "chat-completions" => Some(ApiMode::ChatCompletions),
+        "responses" => Some(ApiMode::Responses),
+        "messages" => Some(ApiMode::AnthropicMessages),
+        _ => None,
+    };
+    let mut out: Vec<ApiMode> = entry["recommended_api"]
+        .as_str()
+        .and_then(spoken)
+        .into_iter()
+        .collect();
+    if let Some(offered) = entry["api"].as_object() {
+        for mode in offered.keys().filter_map(|k| spoken(k)) {
+            if !out.contains(&mode) {
+                out.push(mode);
+            }
+        }
+    }
+    out
 }
 
 /// The context window a catalogue entry states: OpenRouter's
 /// `context_length` (or its `top_provider`'s), `context_window`,
-/// `max_context_length`, vLLM's `max_model_len`, `max_input_tokens`.
+/// `max_context_length`, vLLM's `max_model_len`, `max_input_tokens`,
+/// models.dev's `limit.context` (as OpenCode's lists give it).
 fn catalogue_context(entry: &serde_json::Value) -> Option<u64> {
     [
         "/context_length",
@@ -219,6 +278,7 @@ fn catalogue_context(entry: &serde_json::Value) -> Option<u64> {
         "/max_context_length",
         "/max_model_len",
         "/max_input_tokens",
+        "/limit/context",
     ]
     .iter()
     .find_map(|path| entry.pointer(path).and_then(serde_json::Value::as_u64))
@@ -313,6 +373,14 @@ pub fn cached_catalog(
         source: CatalogSource::Cache,
         note: None,
     })
+}
+
+/// Whether `provider`'s model list at `base`, as last fetched (the cache
+/// in `cache_dir`), no longer has `model`: providers retire models, and a
+/// request for one only fails. `false` when there is no list to tell.
+pub fn retired(provider: ProviderId, base: Option<&str>, model: &str, cache_dir: &Path) -> bool {
+    cached_catalog(provider, base, cache_dir)
+        .is_some_and(|list| !list.entries.is_empty() && list.find(model).is_none())
 }
 
 /// The built-in fallback catalogue for `provider` at `base` (what
@@ -438,6 +506,7 @@ pub async fn fetch_models(
                 vision: catalogue_vision(m),
                 context: catalogue_context(m),
                 max_output: catalogue_output(m, spec.listing == Listing::Anthropic),
+                apis: listed_apis(m),
             })
         })
         .collect();

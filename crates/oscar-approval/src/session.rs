@@ -25,7 +25,8 @@
 //!   the commands there are. Also for a line of such `ssh` to that server
 //!   and other commands that are not dangerous (`scp` of a file there
 //!   first, a script given as input with `<<'EOF'`, the server named first
-//!   in `H=…`);
+//!   in `H=…`, `timeout` in front, `| tail` behind), and for `ansible
+//!   HOSTS -m shell -a …` the same way, as those hosts;
 //! - the tool, for a tool of an untrusted MCP server;
 //! - for anything else, that exact command in that folder, or that exact
 //!   call.
@@ -278,7 +279,10 @@ fn command(command: &str, why: &str, folder: &str) -> Kind {
     if let Some(target) = ssh_target(command, folder) {
         return Kind {
             keys: vec![format!("dangerous\u{0}ssh\u{0}{folder}\u{0}{target}")],
-            covers: format!("dangerous commands over ssh to {target}"),
+            covers: match target.strip_prefix("ansible ") {
+                Some(hosts) => format!("dangerous commands through ansible on {hosts}"),
+                None => format!("dangerous commands over ssh to {target}"),
+            },
             also: kinds.into_iter().map(|(keys, _)| keys).collect(),
         };
     }
@@ -369,9 +373,10 @@ const SSH_OUTPUT: [&str; 5] = [
     "&>/dev/null",
 ];
 
-/// Where the `ssh` commands of a line go, when every danger of the line
-/// is theirs, on the other side (`root@203.0.113.7`, `admin@db -p
-/// 2222`): each goes to that one server, the same `ssh` with `true` for
+/// Where the `ssh` commands of a line go (or `ansible HOSTS -m shell -a
+/// …`, as `ansible HOSTS`), when every danger of the line is theirs, on
+/// the other side (`root@203.0.113.7`, `admin@db -p 2222`; `timeout`
+/// in front of them changes nothing): each goes to that one server, the same `ssh` with `true` for
 /// its command is not dangerous, and nothing here works out a word of its
 /// command, so it reaches the server as it is written; a here-document it
 /// is given (`ssh host 'bash -s' <<'EOF'`) is its input there. Other
@@ -409,11 +414,14 @@ fn ssh_target(command: &str, folder: &str) -> Option<String> {
         }
     }
     let target = target?;
-    // Another command may have moved to where a configuration file named
-    // from there picks another server (`cd x && ssh -F ./ssh_config …`).
-    let relative_config = target.split(" -F ").skip(1).any(|value| {
-        let path = value.split(' ').next().unwrap_or("");
-        !path.starts_with(['/', '~'])
+    // Another command may have moved to where a configuration file or an
+    // inventory named from there picks another server (`cd x && ssh -F
+    // ./ssh_config …`, `ansible -i hosts …`).
+    let relative_config = [" -F ", " -i "].iter().any(|option| {
+        target.split(option).skip(1).any(|value| {
+            let path = value.split(' ').next().unwrap_or("");
+            !path.starts_with(['/', '~'])
+        })
     });
     if others && relative_config {
         return None;
@@ -432,7 +440,7 @@ struct Statement {
     /// Where its words stand, a comment after them left out.
     head: std::ops::Range<usize>,
     /// What joins it to the command before it: `""` for the first, `;`, a
-    /// line break, `&&` or `||`.
+    /// line break, `&&`, `||` or `|`.
     joined: &'static str,
     /// The here-documents it is given, in order.
     documents: Vec<Document>,
@@ -473,7 +481,7 @@ impl Open {
         let text = &line[self.start..end];
         let head = self.start + (text.len() - text.trim_start().len())
             ..end - (text.len() - text.trim_end().len());
-        let joins = matches!(self.joined, "&&" | "||");
+        let joins = matches!(self.joined, "&&" | "||" | "|");
         if head.is_empty() {
             return match ends {
                 "\n" => Some(()),
@@ -491,9 +499,9 @@ impl Open {
     }
 }
 
-/// The commands of `line` that `;`, `&&`, `||` and line breaks join,
-/// outside quotes, comments and here-documents (a pipe, a `&` and the
-/// rest stay in the command). `None` when a quote or here-document does
+/// The commands of `line` that `;`, `&&`, `||`, `|` and line breaks join,
+/// outside quotes, comments and here-documents (a `&` and the rest stay
+/// in the command). `None` when a quote or here-document does
 /// not end, a command is missing, a line of a here-document whose word is
 /// not quoted ends in a backslash, or there is a `$'…'`, whose quotes the
 /// shell reads otherwise.
@@ -553,6 +561,8 @@ fn statements_of(line: &str) -> Option<Vec<Statement>> {
             b';' => ";",
             b'&' if bytes.get(i + 1) == Some(&b'&') => "&&",
             b'|' if bytes.get(i + 1) == Some(&b'|') => "||",
+            b'|' if bytes.get(i + 1) == Some(&b'&') => return None,
+            b'|' => "|",
             b'\n' => "\n",
             _ => {
                 i += 1;
@@ -682,18 +692,23 @@ fn ssh_statement(
             if document.quoted || !line[document.lines.clone()].contains(['$', '`', '\\']) => {}
         _ => return None,
     }
-    let values = values_set_before(line, &statements[..at]);
+    let values = values_set_before(line, statements, at);
     ssh_target_here(&as_written(line, statement, &values), folder)
 }
 
-/// The names the commands of `before` set to a plain value (`H=web1`,
-/// `S="ssh -o BatchMode=yes"`) where nothing before them may pass over
-/// them (after `;` or a line break, not `&&` or `||`), each set nowhere
-/// else in `line` and named there only as `$NAME` or `${NAME}`.
-fn values_set_before(line: &str, before: &[Statement]) -> Vec<(String, String)> {
-    before
+/// The names the commands before the one at `at` set to a plain value
+/// (`H=web1`, `S="ssh -o BatchMode=yes"`) where nothing before them may
+/// pass over them (after `;` or a line break, not `&&` or `||`) and not in
+/// a pipe (whose commands set nothing for the line), each set nowhere else
+/// in `line` and named there only as `$NAME` or `${NAME}`.
+fn values_set_before(line: &str, statements: &[Statement], at: usize) -> Vec<(String, String)> {
+    statements[..at]
         .iter()
-        .filter(|statement| matches!(statement.joined, "" | ";" | "\n"))
+        .enumerate()
+        .filter(|(i, statement)| {
+            matches!(statement.joined, "" | ";" | "\n") && statements[i + 1].joined != "|"
+        })
+        .map(|(_, statement)| statement)
         .filter(|statement| statement.documents.is_empty())
         .filter_map(|statement| plain_assignment(&line[statement.head.clone()]))
         .filter(|(name, _)| named_once(line, name))
@@ -907,6 +922,90 @@ fn with_edits(line: &str, mut edits: Vec<(std::ops::Range<usize>, String)>) -> S
     out
 }
 
+/// A word of a command, with where it starts (see [`local_words`]).
+type Word = (usize, String);
+
+/// The program `timeout` runs and its words: past `timeout`'s own options
+/// and the duration. `None` for an option it does not know.
+fn past_timeout(words: &[Word]) -> Option<(&Word, &[Word])> {
+    let mut at = 0;
+    while let Some((_, word)) = words.get(at) {
+        match word.as_str() {
+            "-s" | "-k" | "--signal" | "--kill-after" => at += 2,
+            "--foreground" | "--preserve-status" | "-v" | "--verbose" => at += 1,
+            _ if word.starts_with("--signal=") || word.starts_with("--kill-after=") => at += 1,
+            _ if word.starts_with('-') => return None,
+            _ => break,
+        }
+    }
+    let duration = &words.get(at)?.1;
+    let number = duration.trim_end_matches(['s', 'm', 'h', 'd']);
+    if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let (program, rest) = words.get(at + 1..)?.split_first()?;
+    Some((program, rest))
+}
+
+/// The modules of `ansible` that run their arguments as a command there.
+const ANSIBLE_COMMANDS: [&str; 3] = ["shell", "command", "raw"];
+
+/// [`ssh_target`] for `ansible HOSTS -m shell -a COMMAND` (the words after
+/// `ansible`): `ansible HOSTS` with the inventory, login, limit and `-b`
+/// it gives, and the same call with `true` for its command. Only the
+/// options named here: any other (`-e`, `-c local`, `--ssh-common-args`,
+/// `--tree`) may run or write something here, or pick another machine.
+fn ansible_target(words: &[Word], folder: &str) -> Option<(String, String)> {
+    let mut hosts: Option<&str> = None;
+    let mut module = "command";
+    let mut code = false;
+    let mut target = Vec::new();
+    let mut at = 0;
+    while let Some((_, word)) = words.get(at) {
+        let value = words.get(at + 1).map(|(_, value)| value.as_str());
+        match word.as_str() {
+            "-m" | "--module-name" => module = value?,
+            "-a" | "--args" => code = value.is_some(),
+            "-i" | "--inventory" | "-u" | "--user" | "-l" | "--limit" | "--become-user" => {
+                target.push(format!("{word} {}", crate::shell_word(value?)));
+            }
+            "-f" | "--forks" | "-T" | "--timeout" => {
+                value?;
+            }
+            "-b" | "--become" => {
+                target.push(word.clone());
+                at += 1;
+                continue;
+            }
+            "-o" | "--one-line" | "-v" | "-vv" | "-vvv" => {
+                at += 1;
+                continue;
+            }
+            _ if word.starts_with('-') || hosts.is_some() => return None,
+            _ => {
+                hosts = Some(word);
+                at += 1;
+                continue;
+            }
+        }
+        at += 2;
+    }
+    let module = module.rsplit('.').next().unwrap_or(module);
+    if !code || !ANSIBLE_COMMANDS.contains(&module) {
+        return None;
+    }
+    let target = std::iter::once(format!("ansible {}", crate::shell_word(hosts?)))
+        .chain(target)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let harmless = format!("{target} -m command -a true");
+    let guard = PathGuard::process_default().with_workspace(folder);
+    if Policy::default().with_guard(guard).evaluate(&harmless).tier >= Tier::Confirm {
+        return None;
+    }
+    Some((target, harmless))
+}
+
 /// [`ssh_target`] for one command: the server, and the same `ssh` with
 /// `true` for its command.
 fn ssh_target_here(command: &str, folder: &str) -> Option<(String, String)> {
@@ -920,6 +1019,14 @@ fn ssh_target_here(command: &str, folder: &str) -> Option<(String, String)> {
     }
     let words = local_words(command)?;
     let (program, rest) = words.split_first()?;
+    // `timeout 60 ssh …`: only how long it may take.
+    let (program, rest) = match program.1.as_str() {
+        "timeout" => past_timeout(rest)?,
+        _ => (program, rest),
+    };
+    if program.1 == "ansible" {
+        return ansible_target(rest, folder);
+    }
     if program.1 != "ssh" {
         return None;
     }

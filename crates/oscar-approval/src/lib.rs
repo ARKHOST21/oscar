@@ -2127,12 +2127,18 @@ impl Policy {
         // A grant for a session is for the exact text. Text that leaves
         // what is deleted or rewritten to a variable or a substitution is
         // another command the next time it runs.
+        // Each danger once: three `rsync --delete` say it once.
         let told = (worst >= Tier::Confirm && !dangers.is_empty()).then(|| {
-            let told: Vec<&str> = dangers
+            let mut told: Vec<&str> = Vec::new();
+            for part in dangers
                 .iter()
                 .map(|i| tells.get(i).unwrap_or(&reasons[*i]).as_str())
                 .chain(told_after.iter().map(String::as_str))
-                .collect();
+            {
+                if !told.contains(&part) {
+                    told.push(part);
+                }
+            }
             told.join("; ")
         });
         let mut verdict =
@@ -3348,6 +3354,10 @@ impl Policy {
         if let Some(why) = self.credential_write(base, args) {
             return Verdict::new(Tier::Deny, why);
         }
+        // System configuration a program writes, as `> /etc/x` does.
+        if let Some(why) = system_config_write(base, args) {
+            return Verdict::new(Tier::Confirm, why);
+        }
         if base == "rm"
             && let Some(why) = self.catastrophic_rm(args)
         {
@@ -3993,6 +4003,59 @@ fn is_outside_or_absolute(target: &str) -> bool {
     t.starts_with('/') || t.starts_with('~') || t == "/dev/null"
 }
 
+/// Why `program args` writes system configuration, as a redirect into
+/// `/etc` does (upstream asks for these too): the files `tee` writes, what
+/// `mv` takes from `/etc` or puts there, where `cp` or `install` puts a
+/// copy, and the files `sed -i` edits.
+fn system_config_write(base: &str, args: &[String]) -> Option<String> {
+    let closed = without_closing(args);
+    let args = closed.as_deref().unwrap_or(args);
+    // Not options, and not a redirect or the file it names (`< /etc/x`).
+    let mut operands: Vec<&str> = Vec::new();
+    let mut redirected = false;
+    for arg in args.iter().map(String::as_str) {
+        let redirect = arg.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+        if std::mem::take(&mut redirected) || arg.starts_with('-') {
+            continue;
+        }
+        if redirect.starts_with(['<', '>']) {
+            redirected = redirect.trim_start_matches(['<', '>', '&', '|']).is_empty();
+            continue;
+        }
+        operands.push(arg);
+    }
+    let given = |names: &[&str]| {
+        args.iter().any(|arg| {
+            names
+                .iter()
+                .any(|name| arg == name || arg.starts_with(&format!("{name}=")))
+        })
+    };
+    let written: Vec<&str> = match base {
+        "tee" | "mv" => operands,
+        "cp" | "install" => {
+            let named = args
+                .iter()
+                .enumerate()
+                .find_map(|(i, arg)| match arg.as_str() {
+                    "-t" | "--target-directory" => args.get(i + 1).map(String::as_str),
+                    _ => arg.strip_prefix("--target-directory="),
+                });
+            named.or(operands.last().copied()).into_iter().collect()
+        }
+        "sed" if given(&["-i", "--in-place"]) || args.iter().any(|a| a.starts_with("-i")) => {
+            // The script is the first word unless an option gives it.
+            let script = !given(&["-e", "-f", "--expression", "--file"]);
+            operands.into_iter().skip(usize::from(script)).collect()
+        }
+        _ => return None,
+    };
+    written
+        .iter()
+        .any(|word| system_path(word).as_deref() == Some("/etc"))
+        .then(|| format!("{base} writes system configuration in /etc"))
+}
+
 fn system_path(target: &str) -> Option<String> {
     // `//etc/x` and `/etc//x` are `/etc/x`.
     let mut t = String::with_capacity(target.len());
@@ -4441,8 +4504,6 @@ struct Read {
     /// A `$'…'` was read, or a `'` inside `"${…}"`: `sh` reads the line
     /// otherwise (see [`Shell`]).
     sh_differs: bool,
-    /// A pipe outside every here-document.
-    pipe: bool,
     /// The program segments a pipe feeds (`… | sh`).
     fed: Vec<usize>,
     heredocs: Vec<Heredoc>,
@@ -5245,8 +5306,27 @@ impl Read {
     /// `cat` something else (a function, an alias, another place to look
     /// programs up), or the output goes into a pipe or a process
     /// substitution. Looked for outside the lines that are text.
+    ///
+    /// Into a pipe: the `cat` or `tee`, or a compound command it stands
+    /// in, runs apart from the line ([`Read::apart`]: it feeds a `|`, or
+    /// `&` puts it in the background): `cat <<'EOF' | sh`, `{ cat <<'EOF';
+    /// } | sh`. A pipe elsewhere in the line takes nothing of what it
+    /// prints (`cat > notes.txt <<'EOF' … EOF`, then `git log | head`).
     fn runs_what_it_prints(&self, all: &[char]) -> bool {
-        if self.pipe || self.renames() {
+        if self.renames() {
+            return true;
+        }
+        let piped = |heredoc: &Heredoc| {
+            heredoc
+                .program
+                .is_none_or(|at| self.apart.iter().any(|run| run.contains(&at)))
+        };
+        if self
+            .heredocs
+            .iter()
+            .filter(|heredoc| heredoc.text && !heredoc.message)
+            .any(piped)
+        {
             return true;
         }
         let process = |text: &[char]| text.windows(2).any(|pair| matches!(pair, ['<' | '>', '(']));
@@ -7239,7 +7319,6 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                 }
                 if c == '|' {
                     r.out.parsed.has_pipe = true;
-                    r.out.pipe = true;
                     // `|` and `|&` feed the next command; `||` runs it
                     // instead.
                     r.piped = chars.next_if_eq(&'|').is_none();

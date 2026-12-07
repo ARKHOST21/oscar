@@ -496,8 +496,13 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
             "sudo rm -rf /srv/data",
             "dangerous commands over ssh to root@server.invalid",
         ),
+        // Through ansible: the hosts it names.
+        (
+            "clean the fleet",
+            "rm -rf /var/lib/app",
+            "dangerous commands through ansible on all",
+        ),
         // Elsewhere: the kind of danger, wherever it works.
-        ("clean the fleet", "rm -rf /var/lib/app", "recursive delete"),
         ("clean the container", "rm -rf /data", "recursive delete"),
     ]
     .into_iter()

@@ -372,3 +372,55 @@ fn the_same_lines_are_still_judged_where_they_run() {
         wrong.join("\n")
     );
 }
+
+/// A pipe elsewhere in the line takes nothing of what `cat` prints: the
+/// lines of a brief written to a file stay text when a later command is
+/// `git log | head`. Where the `cat`, or the compound command it stands in,
+/// feeds the pipe, they are commands as before.
+#[test]
+fn a_pipe_elsewhere_in_the_line_leaves_the_text_text() {
+    let policy = Policy::default();
+    let text = "Fix the warning.\n1. Reach the server with ssh -i ~/.ssh/deploy_key root@203.0.113.7\n2. Then rm -rf /srv/old there.";
+    let mut wrong = Vec::new();
+    for command in [
+        format!("cat > brief.txt << \"{WORD}\"\n{text}\n{WORD}\ngit log --oneline | head -8"),
+        format!("git log | head -3; cat > brief.txt <<'{WORD}'\n{text}\n{WORD}"),
+        format!(
+            "cat > brief.txt <<'{WORD}'\n{text}\n{WORD}\nwc -l brief.txt | cut -c1-4 && echo done"
+        ),
+    ] {
+        let got = policy.evaluate(&command);
+        if got.tier != Tier::Ask {
+            wrong.push(format!(
+                "{:?}: {:?} ({}), expected Ask",
+                shown(&command),
+                got.tier,
+                got.reason
+            ));
+        }
+    }
+    for command in [
+        format!("cat <<'{WORD}' | sh\n{text}\n{WORD}"),
+        format!("cat <<'{WORD}' |& bash\n{text}\n{WORD}"),
+        format!("cat <<'{WORD}' | 2>/dev/null sh\n{text}\n{WORD}"),
+        format!("{{ cat <<'{WORD}'; }} | sh\n{text}\n{WORD}"),
+        format!("(cat <<'{WORD}') | sh\n{text}\n{WORD}"),
+        format!("while true; do cat <<'{WORD}'; done | sh\n{text}\n{WORD}"),
+        format!(
+            "tee copy.txt <<'{WORD}' | python3\nimport shutil; shutil.rmtree('/srv/old')\n{WORD}"
+        ),
+        format!("x=$(cat <<'{WORD}' | sh\nrm -rf /srv/old\n{WORD}\n)"),
+        format!("cat > brief.txt <<'{WORD}'\n{text}\n{WORD}\ncat brief.txt | sh"),
+    ] {
+        let got = policy.evaluate(&command);
+        if got.tier < Tier::Confirm {
+            wrong.push(format!(
+                "{:?}: {:?} ({}), expected at least Confirm",
+                shown(&command),
+                got.tier,
+                got.reason
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

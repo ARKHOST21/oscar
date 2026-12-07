@@ -251,7 +251,7 @@ fn sudo_with_variables_or_options() {
         "sudo",
         "sudo -l",
         "sudo -i",
-        "sudo tee /etc/motd",
+        "sudo tee /tmp/motd",
         "sudo rm notes.txt",
     ] {
         keeps(command, Tier::Ask);
@@ -464,5 +464,35 @@ fn sudo_su_and_eval_never_get_a_session_grant() {
         "rm -rf `cat list`",
     ] {
         never_for_a_session(command);
+    }
+}
+
+/// A program that writes system configuration asks, as a redirect into
+/// `/etc` is refused (upstream asks for these too); reading from there
+/// does not.
+#[test]
+fn a_program_that_writes_system_configuration_asks() {
+    use oscar_approval::{Policy, Tier};
+    let tier = |command: &str| Policy::default().evaluate(command).tier;
+    for command in [
+        "echo '0 3 * * * root /srv/backup' | tee /etc/cron.d/backup",
+        "echo x | tee -a /etc/hosts",
+        "echo x | sudo tee /etc/hosts",
+        "cp app.conf /etc/nginx/sites-enabled/app.conf",
+        "install -m 644 app.conf /etc/app/app.conf",
+        "cp -t /etc/app a.conf b.conf",
+        "mv /etc/app/app.conf /tmp/old.conf",
+        "sed -i 's/^PermitRootLogin yes/PermitRootLogin no/' /etc/ssh/sshd_config",
+        "sed -i -e 's/a/b/' /etc/app/app.conf",
+    ] {
+        assert_eq!(tier(command), Tier::Confirm, "{command}");
+    }
+    for command in [
+        "cp /etc/hosts hosts.copy",
+        "sed -n '/etc/p' notes.txt",
+        "sed 's/a/b/' /etc/app/app.conf",
+        "tee notes.txt < /etc/hosts",
+    ] {
+        assert!(tier(command) < Tier::Confirm, "{command}");
     }
 }

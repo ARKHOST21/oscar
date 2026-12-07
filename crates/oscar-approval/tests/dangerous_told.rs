@@ -181,3 +181,18 @@ fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
     assert_eq!(here.tier, Tier::Deny);
     assert_eq!(here.reason, danger);
 }
+
+/// The same danger more than once in a line is told once.
+#[test]
+fn each_danger_is_told_once() {
+    assert_eq!(
+        told(
+            "rsync -a --delete a/ host:/a/ && rsync -a --delete b/ host:/b/ && rsync -a --delete c/ host:/c/"
+        ),
+        "rsync deletes files on another machine"
+    );
+    assert_eq!(
+        told("ssh root@203.0.113.7 'echo a > /etc/a.conf; echo b > /etc/b.conf'"),
+        "ssh runs a dangerous command on the other side: redirect > writes to protected path /etc"
+    );
+}

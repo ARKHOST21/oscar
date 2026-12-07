@@ -63,9 +63,10 @@ fn redirects_into_git_hooks_ask() {
 #[test]
 fn download_and_decode_pipelines_ask() {
     // Once silently allowed, then asked; a shell fed by a pipe is now
-    // dangerous (see `destructive_tools.rs`).
+    // dangerous (see `destructive_tools.rs`), and so is writing system
+    // configuration (see `dangerous_forms.rs`).
     check("echo aGk= | base64 -d | sh", Tier::Confirm);
-    check("sudo tee /etc/motd", Tier::Ask);
+    check("sudo tee /etc/motd", Tier::Confirm);
 }
 
 #[test]

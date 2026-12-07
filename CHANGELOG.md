@@ -7,6 +7,32 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.53] - 2026-12-07
+
+### Fixed
+
+- "Allow for this session" for work on a server also covers that work
+  with a time limit in front (`timeout 60 ssh …`) and a filter for what it
+  prints behind (`| tail -20`); these asked again each time.
+- `ansible HOSTS -m shell -a …` (or `command`, `raw`) is granted for those
+  hosts like `ssh` for its server: "dangerous commands through ansible on
+  web1". Other hosts, another login or inventory, and options that run
+  something here (`-c local`, `-e`, `--ssh-common-args`) still ask.
+- A text file written with `cat > notes.txt <<'EOF'` is no longer read as
+  commands because a later command in the line has a pipe (`git log |
+  head`): text that named a key file, or a line starting with a number,
+  asked as "1. may run a dangerous command".
+- A prompt names each danger once: three `rsync --delete` in one line say
+  "rsync deletes files on another machine" once.
+
+### Changed
+
+- A program that writes system configuration asks, as upstream does:
+  `tee /etc/hosts`, `cp app.conf /etc/nginx/…`, `install … /etc/…`, `mv`
+  in or out of `/etc`, `sed -i … /etc/…`. These ran without asking in
+  auto mode, while `> /etc/…` is refused. "Allow for this session" covers
+  the later ones of the same program.
+
 ## [0.1.52] - 2026-12-07
 
 ### Fixed
@@ -2572,7 +2598,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.52...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.53...main
+[0.1.53]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.52...v0.1.53
 [0.1.52]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.51...v0.1.52
 [0.1.51]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.50...v0.1.51
 [0.1.50]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.49...v0.1.50

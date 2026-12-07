@@ -529,7 +529,7 @@ and keep the list short.
 |---|---|---|
 | allow | `ls`, `cat`, `grep`, `head` | runs |
 | ask | writing files, `git commit`, `cargo build`, unknown programs, pipelines | asks (auto mode approves, smart mode lets the reviewer decide first, an allow rule runs it) |
-| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) or [writing](#writing-a-secret-store) another program's (`echo … >> ~/.npmrc`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed it [for the session](#answers) (what that covers is in the prompt; an hour unless set otherwise); refused when nobody can answer |
+| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, writing system configuration (`tee /etc/hosts`, `cp app.conf /etc/nginx/…`, `sed -i … /etc/ssh/sshd_config`; a redirect into `/etc` is refused), `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) or [writing](#writing-a-secret-store) another program's (`echo … >> ~/.npmrc`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed it [for the session](#answers) (what that covers is in the prompt; an hour unless set otherwise); refused when nobody can answer |
 | deny | `rm -rf /`, `rm -rf ~` (a home folder or all in it, however it is spelled, `cd ~ && rm -rf *` included), writing to block devices, `mkfs`, `shred`, writing or deleting a credential file or one of Oscar's own keys (`echo … >> ~/.oscar/credentials.env`), invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
 
 Where this page says a command "asks a person every time", it is in the
@@ -1191,6 +1191,7 @@ What it covers:
 |---|---|
 | a shell command | **each kind of danger in it**, as the policy names them ("recursive delete", "force push rewrites remote history", "reading an SSH private key"): a later command whose every danger is of a kind you allowed runs without asking, wherever it works: another folder, outside the workspace, behind `sudo`, over `ssh`, in a container. A command with a danger you did not allow asks (`rm -rf build && git push --force` after you allowed only `rm -rf build`) |
 | `ssh [options] server command` whose dangers are all on the other side, alone or in a line whose other commands are not dangerous | **dangerous commands over ssh to that server** ("dangerous commands over ssh to root@203.0.113.7"), whatever they are; another server, login, port, jump host or configuration file asks |
+| `ansible hosts -m shell -a command` (or `command`, `raw`) the same way | **dangerous commands through ansible on those hosts**; other hosts, another login or inventory, and any option but `-i`, `-u`, `-l`, `-b`, `--become-user`, `-f`, `-T`, `-o` and `-v` ask |
 | a tool of an untrusted MCP server | that tool, whatever the arguments |
 | a command not read to the end (too long, nested too deeply, more variables or folder changes than the policy follows, a quote or here-document that does not end), a read or write of a secret store in a command that names more than one place or a pattern, and any other dangerous call | **that exact command in that folder** (or that exact call), nothing like it |
 
@@ -1220,11 +1221,12 @@ here (`-E`), and no options after the server unless `--` ends them. The
 same `ssh` with a harmless command must not be dangerous.
 
 It also covers a line that does more around that work, while every danger
-in it is on the server: a script for the server as input (`ssh server
-'bash -s' <<'EOF'`), a file sent there first (`scp app.conf
+in it is on the server: a time limit in front (`timeout 60 ssh …`), a
+filter for what it prints (`| tail -20`), a script for the server as input
+(`ssh server 'bash -s' <<'EOF'`), a file sent there first (`scp app.conf
 server:/tmp/`), a file edited here first, `cd`, comments, and the server or
 the `ssh` command named first (`H=203.0.113.7; ssh root@$H …`, set once,
-not after `&&` or `||`). The line with a harmless command for each `ssh`
+not after `&&` or `||`, not in a pipe). The line with a harmless command for each `ssh`
 must not be dangerous, all of them must go to the same server, and nothing
 in it may change how `ssh` is found or how the line runs (`PATH=…`, a
 function or alias, `if`, a loop, a subshell, `$(…)`). Any other `ssh` line

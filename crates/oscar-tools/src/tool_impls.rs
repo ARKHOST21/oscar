@@ -43,6 +43,13 @@ fn bad(message: impl Into<String>) -> ToolError {
     }
 }
 
+/// What a call with `replace` hears: the reference memory tool dropped it
+/// for `patch`, since a model that names a piece of an entry to change it
+/// would otherwise lose the rest of the entry.
+const REPLACE_GONE: &str = "replace is not available; use patch: old_text is the exact text to \
+change and text is its new text; the rest of the entry is kept. To rewrite a whole entry, set \
+old_text to the whole entry. Nothing was written.";
+
 /// One operation from its JSON (`action`, `scope`, `text`, `index`,
 /// `old_text`).
 fn op_of(value: &serde_json::Value, default_scope: Scope) -> Result<Op, ToolError> {
@@ -77,11 +84,18 @@ fn op_of(value: &serde_json::Value, default_scope: Scope) -> Result<Op, ToolErro
             scope,
             text: text()?,
         },
-        "replace" => Op::Replace {
+        "patch" => Op::Patch {
             scope,
-            target: target()?,
+            old_text: value
+                .get("old_text")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    bad("patch needs `old_text`: the exact text to change, from one entry")
+                })?,
             text: text()?,
         },
+        "replace" => return Err(bad(REPLACE_GONE)),
         "remove" => Op::Remove {
             scope,
             target: target()?,
@@ -116,7 +130,7 @@ impl Tool for MemoryTool {
         let op_schema = json!({
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["add", "replace", "remove"]},
+                "action": {"type": "string", "enum": ["add", "patch", "remove"]},
                 "scope": {"type": "string", "enum": self.scopes()},
                 "text": {"type": "string"},
                 "index": {"type": "integer"},
@@ -131,20 +145,22 @@ impl Tool for MemoryTool {
                 "Persistent memory: what it holds at the start of a session is in your prompt \
                  (changes are saved at once and show in the prompt from the next session). {}. \
                  Keep entries short and durable, never secrets or one-off task state. \
-                 replace/remove name an entry by `index` or by `old_text`, a piece of its text \
-                 only that entry has. `operations` applies several adds, replaces and removes \
-                 together, all or nothing (e.g. remove two stale entries and add one). When a \
-                 file is full, consolidate: replace related entries with one, remove stale \
-                 ones.{approval}",
+                 patch changes `old_text`, exact text that occurs once in one entry, to `text` \
+                 and keeps the rest of the entry (to rewrite a whole entry, give all of it as \
+                 old_text). remove names an entry by `index` or by `old_text`, a piece of its \
+                 text only that entry has. `operations` applies several adds, patches and \
+                 removes together, all or nothing (e.g. remove two stale entries and add one). \
+                 When a file is full, consolidate in one call: remove stale entries, shorten \
+                 one with patch, or merge related ones (remove them and add one).{approval}",
                 files.join(" or ")
             ),
             schema(
                 json!({
-                    "action": {"type": "string", "enum": ["list", "add", "replace", "remove", "batch"], "description": "batch: apply `operations`"},
+                    "action": {"type": "string", "enum": ["list", "add", "patch", "remove", "batch"], "description": "batch: apply `operations`"},
                     "scope": {"type": "string", "enum": self.scopes()},
-                    "text": {"type": "string"},
-                    "index": {"type": "integer"},
-                    "old_text": {"type": "string", "description": "replace/remove: a unique piece of the entry's text, instead of index"},
+                    "text": {"type": "string", "description": "add: the new entry; patch: the new text for old_text"},
+                    "index": {"type": "integer", "description": "remove: the entry's number"},
+                    "old_text": {"type": "string", "description": "patch: the exact text to change, occurring once in one entry; remove: a unique piece of the entry's text, instead of index"},
                     "operations": {"type": "array", "items": op_schema, "description": "several changes applied together"}
                 }),
                 &[],

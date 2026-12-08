@@ -376,7 +376,7 @@ Dialogs handled without the model are listed in its next result.
 ## Memory and skills
 | Tool | Asks | What it does |
 |---|---|---|
-| `memory` | no (unless `memory_write_approval = "ask"`) | add, replace or remove entries in `MEMORY.md` / `USER.md`, one at a time or several together |
+| `memory` | no (unless `memory_write_approval = "ask"`) | add, patch or remove entries in `MEMORY.md` / `USER.md`, one at a time or several together |
 | `skill_view` | no | load a skill, or one of its files; checks what the skill needs and hands it its settings ([skills](skills-and-learning.md#what-a-skill-needs-and-its-settings)) |
 | `skills_list` | no | every skill with its description and origin (user, agent, bundled, plugin, project, extra) |
 | `skill_manage` | yes | create, change and delete your own skills and their files ([skills](skills-and-learning.md#changing-your-skills-skill_manage)); never a locked skill, never deletes a pinned one; every change in the skill ledger |
@@ -384,10 +384,14 @@ Dialogs handled without the model are listed in its next result.
 | `session_search` | no | search earlier conversations, or scroll through one |
 | `hindsight_recall` / `_reflect` / `_retain` | no | long-term memory in Hindsight (optional) |
 
-**`memory`**: `action` `add`, `replace` or `remove` with `scope` (`memory`
-or `user`); `replace` and `remove` name the entry by `index` or by
-`old_text`, a piece of its text only that entry has (it may start with the
-entry's number as the list shows it, such as `6.`). `operations` (a list of
+**`memory`**: `action` `add`, `patch` or `remove` with `scope` (`memory`
+or `user`). `patch` changes `old_text`, exact text that occurs once in one
+entry, to `text` and keeps the rest of the entry (to rewrite a whole entry,
+`old_text` is all of it); `replace` is refused with that explanation, since
+a model that names a piece of an entry would lose the rest. `remove` names
+the entry by `index` or by `old_text`, a piece of its text only that entry
+has (it may start with the entry's number as the list shows it, such as
+`6.`). `operations` (a list of
 such changes) applies them together, all or nothing — remove two stale
 entries and add one in a single call — and the budgets are judged on the
 result. After a refused change the reply lists the entries as they are.
@@ -650,6 +654,10 @@ searching files, `bash`, the web, `skill_view`, `memory`, `todo_list`,
   `tool_search_max_chars`); `"on"` always leaves the non-core tools out,
   `"off"` always lists everything. Helpers (`task`) use it the same way.
   `oscar doctor` shows whether it is on, and the numbers.
+- `browser_vault` waits behind `tool_search` by default, with every other
+  tool listed (unless `tool_search = "off"`): it is long to describe and
+  rarely needed, so it never counts toward the thresholds above, and the
+  `browser` tool's description says to load it on a sign-in form.
 
 ## Hooks
 Your own commands can run before and after tool calls and refuse calls you

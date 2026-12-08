@@ -2013,6 +2013,14 @@ fn toolbox(
         off.extend(slash_cmds::tools_off(id));
     }
     let base: Arc<dyn Toolbox> = hooked(Arc::new(oscar_core::Without::new(registry, off)));
+    // On a sign-in form the model decides how to fill the password while it
+    // reads the browser's description: there it is pointed to the vault.
+    let base: Arc<dyn Toolbox> = Arc::new(oscar_core::WithNote::new(
+        base,
+        "browser",
+        "browser_vault",
+        oscar_browser::VAULT_NOTE,
+    ));
     // Scripts call the base tools only: never execute_code or task.
     let mut parts = vec![base.clone()];
     if selection.is_on("execute_code") {

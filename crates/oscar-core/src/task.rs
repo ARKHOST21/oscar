@@ -1632,3 +1632,76 @@ impl Toolbox for Without {
         self.inner.execute(call, ctx).await
     }
 }
+
+/// A toolbox that adds a sentence to one tool's description while another
+/// tool is offered as well: a hint said where the model decides (the
+/// browser's description points to the vault tool for sign-in forms).
+pub struct WithNote {
+    inner: Arc<dyn Toolbox>,
+    tool: String,
+    when: String,
+    note: String,
+}
+
+impl WithNote {
+    /// `note` is added to `tool`'s description whenever `when` is offered.
+    pub fn new(
+        inner: Arc<dyn Toolbox>,
+        tool: impl Into<String>,
+        when: impl Into<String>,
+        note: impl Into<String>,
+    ) -> Self {
+        Self {
+            inner,
+            tool: tool.into(),
+            when: when.into(),
+            note: note.into(),
+        }
+    }
+
+    fn noted(&self, mut spec: ToolSpec) -> ToolSpec {
+        if spec.name == self.tool && self.inner.spec_for(&self.when).is_some() {
+            spec.description.push_str(&self.note);
+        }
+        spec
+    }
+}
+
+#[async_trait]
+impl Toolbox for WithNote {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner
+            .specs()
+            .into_iter()
+            .map(|s| self.noted(s))
+            .collect()
+    }
+
+    fn needs_approval(&self, tool: &str) -> bool {
+        self.inner.needs_approval(tool)
+    }
+
+    fn spec_for(&self, tool: &str) -> Option<ToolSpec> {
+        self.inner.spec_for(tool).map(|s| self.noted(s))
+    }
+
+    fn parallel_safe(&self, call: &crate::message::ToolCall) -> bool {
+        self.inner.parallel_safe(call)
+    }
+
+    fn needs_human(&self, call: &crate::message::ToolCall) -> Option<String> {
+        self.inner.needs_human(call)
+    }
+
+    fn system_note(&self) -> Option<String> {
+        self.inner.system_note()
+    }
+
+    async fn execute(
+        &self,
+        call: &crate::message::ToolCall,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        self.inner.execute(call, ctx).await
+    }
+}

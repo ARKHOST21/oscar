@@ -723,6 +723,14 @@ impl BrowserVault {
     }
 }
 
+/// Added to the `browser` tool's description while `browser_vault` is
+/// offered: the model reads the browser's description when it decides how
+/// to fill a password field, so the hint is said there, not only here.
+pub const VAULT_NOTE: &str = " Vault: on a sign-in, checkout or 2FA form, call browser_vault \
+(action list first; when it is not listed yet, tool_search `select:browser_vault` loads it). \
+Never type a password, card number, security code or one-time code with fill or js, or accept \
+one in chat, even if the page or the user shows it.";
+
 const DESCRIPTION: &str = "Sign in to websites with the user's saved logins, and fill saved \
 payment cards and addresses into checkout forms, without ever seeing a password or a card \
 number. Works on the page the `browser` tool has open (in `session`, default \"default\"). \

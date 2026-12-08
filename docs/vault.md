@@ -110,8 +110,14 @@ terminal can use the vault at the same time. A vault that was tampered with
 fails its integrity check rather than opening.
 
 ## The browser_vault tool
-When a browser is available and there is a vault or a password-manager
-backend, the model gets the `browser_vault` tool:
+Wherever a browser is available, the model gets the `browser_vault` tool,
+also before anything is saved: the vault is read at each call, so a login
+you save while a conversation runs can be used at once, and on a sign-in
+page with nothing saved the model can offer to save one (or, in a chat
+room, ask you to run `oscar vault add`). It waits behind `tool_search`
+(only its name is sent with each request until it is used), and the
+`browser` tool's description says to use it on sign-in, checkout and 2FA
+forms and never to type a password, card number or code itself:
 
 | Action | What it does | Approval |
 |---|---|---|

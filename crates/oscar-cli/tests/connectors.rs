@@ -107,6 +107,20 @@ fn oscar(
     cmd.args(args).output().unwrap()
 }
 
+/// The description of the tool `name` in a request body ("" when absent).
+fn description(body: &serde_json::Value, name: &str) -> String {
+    body["tools"]
+        .as_array()
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|t| t["function"]["name"] == name)
+                .and_then(|t| t["function"]["description"].as_str())
+        })
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn tool_names(body: &serde_json::Value) -> Vec<String> {
     body["tools"]
         .as_array()
@@ -706,6 +720,57 @@ fn the_browser_is_offered_only_when_a_backend_is_usable() {
     );
     let body = log.lock().unwrap()[0].1.clone();
     assert!(tool_names(&body).contains(&"browser".to_string()));
+    // The vault tool rides with the browser, also before anything is saved
+    // (a login saved later is read at its call). It waits behind
+    // tool_search, every other tool still listed, and the browser's own
+    // description points to it for sign-in forms.
+    assert!(!dir.join("home/vault").exists());
+    let names = tool_names(&body);
+    assert!(!names.contains(&"browser_vault".to_string()), "{names:?}");
+    assert!(names.contains(&"tool_search".to_string()), "{names:?}");
+    assert!(names.contains(&"web_search".to_string()), "{names:?}");
+    assert!(description(&body, "tool_search").contains("browser_vault"));
+    assert!(
+        description(&body, "browser").contains("call browser_vault"),
+        "{}",
+        description(&body, "browser")
+    );
+
+    // tool_search off: everything listed, the vault tool too.
+    std::fs::write(dir.join("home/config.toml"), "tool_search = \"off\"\n").unwrap();
+    log.lock().unwrap().clear();
+    let out = oscar(
+        &dir,
+        &url,
+        &[
+            ("BROWSER_MODE", "local"),
+            ("BROWSER_EXECUTABLE", "/bin/true"),
+        ],
+        &["run", "open a page"],
+    );
+    assert!(out.status.success());
+    let body = log.lock().unwrap()[0].1.clone();
+    assert!(tool_names(&body).contains(&"browser_vault".to_string()));
+    assert!(!tool_names(&body).contains(&"tool_search".to_string()));
+
+    // The vault tool turned off: the browser says nothing about it.
+    std::fs::write(dir.join("home/config.toml"), "tools = \"-browser_vault\"\n").unwrap();
+    log.lock().unwrap().clear();
+    let out = oscar(
+        &dir,
+        &url,
+        &[
+            ("BROWSER_MODE", "local"),
+            ("BROWSER_EXECUTABLE", "/bin/true"),
+        ],
+        &["run", "open a page"],
+    );
+    assert!(out.status.success());
+    let body = log.lock().unwrap()[0].1.clone();
+    assert!(tool_names(&body).contains(&"browser".to_string()));
+    assert!(!tool_names(&body).contains(&"browser_vault".to_string()));
+    assert!(!tool_names(&body).contains(&"tool_search".to_string()));
+    assert!(!description(&body, "browser").contains("browser_vault"));
 
     // Off by config, or a missing executable: not offered, and doctor says why.
     std::fs::write(dir.join("home/config.toml"), "browser = \"off\"\n").unwrap();
@@ -719,6 +784,7 @@ fn the_browser_is_offered_only_when_a_backend_is_usable() {
     assert!(out.status.success());
     let body = log.lock().unwrap()[0].1.clone();
     assert!(!tool_names(&body).contains(&"browser".to_string()));
+    assert!(!tool_names(&body).contains(&"browser_vault".to_string()));
     let doctor = stdout(&oscar(&dir, &url, &[], &["doctor"]));
     assert!(doctor.contains("browser     off"), "{doctor}");
 

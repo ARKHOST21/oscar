@@ -679,14 +679,15 @@ a new conversation in a chat gateway; the agent knows what it saved. A chat
 gateway takes each conversation's snapshot when the conversation is first
 seen, not when the gateway started.
 
-The `memory` tool edits them: `add`, `replace` and `remove`, an entry named
-by its number or by a piece of its text (`old_text`), and `operations` for
+The `memory` tool edits them: `add`, `patch` (exact text in one entry
+becomes new text, the rest of the entry stays) and `remove` (an entry named
+by its number or by a piece of its text, `old_text`), and `operations` for
 several changes at once, applied together or not at all (free space, then
 add). `oscar memory list|add|remove` does the same from the shell. They are a
 curated snapshot, not an archive: when a file is full, a new entry is refused
-and the agent is told to consolidate (merge related entries, drop stale
-ones); a refused change answers with the entries as they are, and a
-replace that would overflow names the entry it targets and its current
+and the agent is told to consolidate (remove stale entries, shorten one with
+a patch, or merge related ones); a refused change answers with the entries as
+they are, and a change that would overflow names the entry it targets and its current
 length (a stale index is plain to see). After each write the reply says how
 full each file is now, with every entry's length. Blank lines inside an
 entry become single line breaks when it is saved (entries are separated by

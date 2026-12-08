@@ -12,7 +12,7 @@ fn root(tag: &str) -> oscar_testkit::TempDir {
 }
 
 #[tokio::test]
-async fn replace_and_remove_by_text_and_batches() {
+async fn patch_and_remove_by_text_and_batches() {
     let dir = root("text");
     let tool = MemoryTool::new(MemoryStore::new(&dir));
     let ctx = ToolContext::new(&dir);
@@ -27,12 +27,18 @@ async fn replace_and_remove_by_text_and_batches() {
     }
     let out = tool
         .run(
-            json!({"action": "replace", "old_text": "ship.sh", "text": "deploy with ./release.sh"}),
+            json!({"action": "patch", "old_text": "./ship.sh", "text": "./release.sh"}),
             &ctx,
         )
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.content);
+    assert!(
+        out.content
+            .contains("patched entry 1 of MEMORY.md, which now reads: deploy with ./release.sh"),
+        "{}",
+        out.content
+    );
     let out = tool
         .run(json!({"action": "remove", "old_text": "4 minutes"}), &ctx)
         .await
@@ -216,16 +222,21 @@ async fn the_same_text_again_changes_nothing_and_a_write_says_it_is_done() {
         .unwrap();
     assert!(out.content.contains("added to USER.md"), "{}", out.content);
     assert!(out.content.contains("do not repeat it"), "{}", out.content);
-    let replace = json!({"action": "replace", "scope": "user", "index": 0,
-                         "text": "banner: no figure, night street"});
-    let out = tool.run(replace.clone(), &ctx).await.unwrap();
-    assert!(out.content.contains("replaced entry 0"), "{}", out.content);
-    // Again, word for word: nothing to write, and it says so.
-    let out = tool.run(replace, &ctx).await.unwrap();
+    let patch = json!({"action": "patch", "scope": "user", "old_text": "no figure",
+                       "text": "no figure, night street"});
+    let out = tool.run(patch, &ctx).await.unwrap();
+    assert!(out.content.contains("patched entry 0"), "{}", out.content);
+    // The same entry again, word for word: nothing to write, and it says so.
+    let out = tool
+        .run(
+            json!({"action": "add", "scope": "user", "text": "banner: no figure, night street"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
     assert!(!out.is_error, "{}", out.content);
     assert!(
-        out.content
-            .contains("entry 0 of USER.md already reads exactly this"),
+        out.content.contains("USER.md already has it as entry 0"),
         "{}",
         out.content
     );
@@ -257,4 +268,116 @@ async fn the_same_text_again_changes_nothing_and_a_write_says_it_is_done() {
     );
     let entries = MemoryStore::new(&dir).load(Scope::User).unwrap();
     assert_eq!(entries, vec!["banner: no figure, night street".to_string()]);
+}
+
+#[tokio::test]
+async fn a_patch_changes_only_its_text_and_replace_is_refused() {
+    let dir = root("patch");
+    let tool = MemoryTool::new(MemoryStore::new(&dir));
+    let ctx = ToolContext::new(&dir);
+    let entry = "Deploys use the key /root/.ssh/old_key, strict host checking, no agent forwarding. \
+                 Restores: test the backup first; keep the last seven snapshots.";
+    tool.run(json!({"action": "add", "text": entry}), &ctx)
+        .await
+        .unwrap();
+    tool.run(
+        json!({"action": "add", "text": "old_key notes live in the wiki"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    // Only the named text changes; the rest of the entry stays.
+    let out = tool
+        .run(
+            json!({"action": "patch", "old_text": "/root/.ssh/old_key", "text": "/root/.ssh/new_key"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.content);
+    let store = MemoryStore::new(&dir);
+    assert_eq!(
+        store.load(Scope::Memory).unwrap()[0],
+        entry.replace("old_key", "new_key")
+    );
+
+    // replace is gone: told to patch, and nothing is written.
+    let before = store.load(Scope::Memory).unwrap();
+    let err = tool
+        .run(
+            json!({"action": "replace", "old_text": "new_key", "text": "Deploys use /root/.ssh/k3"}),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("replace is not available; use patch"), "{err}");
+    assert!(err.contains("Nothing was written"), "{err}");
+    let err = tool
+        .run(
+            json!({"operations": [{"action": "replace", "index": 0, "text": "x"}]}),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("use patch"), "{err}");
+    assert_eq!(store.load(Scope::Memory).unwrap(), before);
+
+    // A text twice in its entry, or a patch that changes nothing: refused,
+    // with the entries as they are.
+    let out = tool
+        .run(
+            json!({"action": "patch", "old_text": "first; keep", "text": "first; keep"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.content.contains("changes nothing"),
+        "{}",
+        out.content
+    );
+    tool.run(
+        json!({"action": "add", "text": "port 22 open, port 22 filtered upstream"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let out = tool
+        .run(
+            json!({"action": "patch", "old_text": "port 22", "text": "port 2222"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.content.contains("appears 2 times"),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("nothing was changed"),
+        "{}",
+        out.content
+    );
+
+    // In a batch, with the others, all or nothing.
+    let out = tool
+        .run(
+            json!({"operations": [
+                {"action": "patch", "old_text": "in the wiki", "text": "in the handbook"},
+                {"action": "remove", "old_text": "port 22 open"}
+            ]}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(
+        store.load(Scope::Memory).unwrap()[1],
+        "old_key notes live in the handbook"
+    );
+    assert_eq!(store.load(Scope::Memory).unwrap().len(), 2);
 }

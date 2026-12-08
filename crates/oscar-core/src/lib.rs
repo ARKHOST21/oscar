@@ -82,7 +82,7 @@ pub use secret_prompt::{
 };
 pub use task::{
     CompositeToolbox, HelperPlace, HelperPlaces, HelperRoute, HelperRouter, OneAtATime, Only,
-    TaskTool, ToolGroups, Without, looks_like_code_change,
+    TaskTool, ToolGroups, WithNote, Without, looks_like_code_change,
 };
 pub use tool::{
     Reach, Remote, RemoteFs, RemoteKind, RemoteStat, Tool, ToolContext, ToolError, ToolOutput,

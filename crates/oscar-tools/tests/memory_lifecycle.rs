@@ -376,7 +376,7 @@ async fn the_memory_tools_changes_are_mirrored() {
     .await
     .unwrap();
     tool.run(
-        json!({"action": "replace", "scope": "user", "index": 0, "text": "Likes green tea."}),
+        json!({"action": "patch", "scope": "user", "old_text": "tea", "text": "green tea"}),
         &ctx(),
     )
     .await
@@ -393,7 +393,7 @@ async fn the_memory_tools_changes_are_mirrored() {
     // A failed write is not mirrored.
     let _ = tool
         .run(
-            json!({"action": "replace", "scope": "user", "index": 9, "text": "x"}),
+            json!({"action": "patch", "scope": "user", "old_text": "coffee", "text": "x"}),
             &ctx(),
         )
         .await;

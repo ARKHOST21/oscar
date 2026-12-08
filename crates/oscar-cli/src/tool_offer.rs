@@ -5,8 +5,8 @@
 //! this way.
 
 use crate::connectors::Lookup;
-use oscar_core::Toolbox;
 use oscar_core::tool_search::{CORE_TOOLS, Mode, Threshold, ToolSearch, definitions_size, wanted};
+use oscar_core::{ToolSpec, Toolbox};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -79,13 +79,39 @@ fn core_names(home: &Path, toolbox: &dyn Toolbox) -> Vec<String> {
     core
 }
 
-/// `toolbox` as the model sees it: behind tool search when the settings
-/// call for it.
-pub fn wrap(home: &Path, toolbox: Arc<dyn Toolbox>) -> Arc<dyn Toolbox> {
+/// Tools that wait behind `tool_search` by default, as in the reference
+/// agent: rarely needed and long to describe (the vault rides with the
+/// browser). One of them turns tool search on, every other tool still
+/// listed; they never count toward the thresholds, so offering one never
+/// moves another out of the list. `tool_search = "off"` lists them too.
+pub const DEFERRED: &[&str] = &["browser_vault"];
+
+/// The names listed when tool search is on for `toolbox`; `None` when every
+/// tool is listed.
+fn listed(home: &Path, toolbox: &dyn Toolbox) -> Option<Vec<String>> {
     let offer = Offer::load(home);
-    let core = core_names(home, toolbox.as_ref());
-    let core: Vec<&str> = core.iter().map(String::as_str).collect();
-    ToolSearch::wrap(toolbox, offer.mode, offer.threshold, &core)
+    let specs = toolbox.specs();
+    let measured: Vec<ToolSpec> = specs
+        .iter()
+        .filter(|s| !DEFERRED.contains(&s.name.as_str()))
+        .cloned()
+        .collect();
+    let core = core_names(home, toolbox);
+    let core_names: Vec<&str> = core.iter().map(String::as_str).collect();
+    if wanted(offer.mode, &measured, &core_names, offer.threshold) {
+        return Some(core);
+    }
+    let deferred = specs.len() > measured.len();
+    (deferred && offer.mode != Mode::Off).then(|| measured.into_iter().map(|s| s.name).collect())
+}
+
+/// `toolbox` as the model sees it: behind tool search when the settings
+/// call for it, or when it has a tool that waits there by default.
+pub fn wrap(home: &Path, toolbox: Arc<dyn Toolbox>) -> Arc<dyn Toolbox> {
+    match listed(home, toolbox.as_ref()) {
+        Some(names) => Arc::new(ToolSearch::new(toolbox, names)),
+        None => toolbox,
+    }
 }
 
 /// The `doctor` line for a set of tools (the built-in, MCP and Lua ones;
@@ -94,21 +120,29 @@ pub fn report(home: &Path, toolbox: &dyn Toolbox) -> Vec<(&'static str, String)>
     let offer = Offer::load(home);
     let specs = toolbox.specs();
     let size = definitions_size(&specs);
-    let core = core_names(home, toolbox);
-    let core: Vec<&str> = core.iter().map(String::as_str).collect();
-    let on = wanted(offer.mode, &specs, &core, offer.threshold);
-    let state = if on {
-        let listed = specs
-            .iter()
-            .filter(|s| core.contains(&s.name.as_str()))
-            .count();
-        format!(
-            "on ({}): {listed} core tools listed, {} found through tool_search",
-            offer.mode.as_str(),
-            specs.len() - listed
-        )
-    } else {
-        format!("off ({}): every tool is listed", offer.mode.as_str())
+    let state = match listed(home, toolbox) {
+        Some(names) => {
+            let hidden: Vec<&str> = specs
+                .iter()
+                .map(|s| s.name.as_str())
+                .filter(|n| !names.iter().any(|l| l == n))
+                .collect();
+            if hidden.iter().all(|n| DEFERRED.contains(n)) {
+                format!(
+                    "on ({}): every tool is listed but {}, found through tool_search",
+                    offer.mode.as_str(),
+                    hidden.join(", ")
+                )
+            } else {
+                format!(
+                    "on ({}): {} core tools listed, {} found through tool_search",
+                    offer.mode.as_str(),
+                    specs.len() - hidden.len(),
+                    hidden.len()
+                )
+            }
+        }
+        None => format!("off ({}): every tool is listed", offer.mode.as_str()),
     };
     let mut lines = vec![(
         "tool search",

@@ -7,6 +7,23 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.56] - 2026-12-08
+
+### Fixed
+
+- A login saved in the vault is used from the next step on, also in a
+  conversation that started before it was saved: `browser_vault` is offered
+  wherever the browser is, even before anything is saved, and reads the
+  vault at each call. It waits behind `tool_search` without moving other
+  tools out of the list, and the `browser` tool now says to use it on
+  sign-in, checkout and 2FA forms, and never to type a password, card
+  number or code itself.
+- Changing part of a memory entry no longer drops the rest of it. The
+  `memory` tool's new `patch` changes exactly the text it names and keeps
+  the rest of the entry; `replace`, which rewrote the whole entry from a
+  piece of it, is refused and points to `patch`. A change waiting for
+  approval that rewrites a whole entry says so.
+
 ## [0.1.55] - 2026-12-07
 
 ### Changed
@@ -2645,7 +2662,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.55...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.56...main
+[0.1.56]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.55...v0.1.56
 [0.1.55]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.54...v0.1.55
 [0.1.54]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.53...v0.1.54
 [0.1.53]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.52...v0.1.53

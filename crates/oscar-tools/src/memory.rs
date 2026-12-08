@@ -32,6 +32,10 @@ pub const MEMORY_CHAR_LIMIT: usize = 2_200;
 pub const USER_CHAR_LIMIT: usize = 1_375;
 /// Operations in one batch.
 pub const MAX_OPERATIONS: usize = 20;
+/// A patch cannot drop text by itself, and `remove` would drop the rest of
+/// the entry with it.
+const PATCH_DROP_HINT: &str = "To drop text inside an entry, patch a longer span that contains \
+it; remove deletes the whole entry.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -141,9 +145,20 @@ pub enum Op {
         scope: Scope,
         text: String,
     },
+    /// The whole entry becomes `text`. The `memory` tool no longer offers
+    /// it (a model that names a piece of an entry to change it would lose
+    /// the rest); kept for changes saved before, the dashboard and the
+    /// command line.
     Replace {
         scope: Scope,
         target: Target,
+        text: String,
+    },
+    /// `old_text`, exact and once in one entry, becomes `text`; the rest of
+    /// the entry stays.
+    Patch {
+        scope: Scope,
+        old_text: String,
         text: String,
     },
     Remove {
@@ -155,7 +170,10 @@ pub enum Op {
 impl Op {
     pub fn scope(&self) -> Scope {
         match self {
-            Op::Add { scope, .. } | Op::Replace { scope, .. } | Op::Remove { scope, .. } => *scope,
+            Op::Add { scope, .. }
+            | Op::Replace { scope, .. }
+            | Op::Patch { scope, .. }
+            | Op::Remove { scope, .. } => *scope,
         }
     }
 
@@ -167,7 +185,15 @@ impl Op {
                 scope,
                 target,
                 text,
-            } => format!("~ {} {target} → {text}", scope.file_name()),
+            } => format!(
+                "~ {} {target}, the whole entry, becomes: {text}",
+                scope.file_name()
+            ),
+            Op::Patch {
+                scope,
+                old_text,
+                text,
+            } => format!("~ {}: {old_text:?} → {text:?}", scope.file_name()),
             Op::Remove { scope, target } => format!("- {} {target}", scope.file_name()),
         }
     }
@@ -356,6 +382,47 @@ impl MemoryStore {
                         joined_note(text)
                     ));
                 }
+                Op::Patch { old_text, text, .. } => {
+                    if old_text.trim().is_empty() {
+                        return Err(fail(
+                            "patch needs `old_text`: the exact text to change, from one entry"
+                                .into(),
+                        ));
+                    }
+                    if text.trim().is_empty() {
+                        return Err(fail(format!(
+                            "patch needs `text`, the new text for {old_text:?}. {PATCH_DROP_HINT}"
+                        )));
+                    }
+                    let i = find(entries, &Target::Text(old_text.clone())).map_err(fail)?;
+                    let count = entries[i].matches(old_text.as_str()).count();
+                    if count != 1 {
+                        return Err(fail(format!(
+                            "{old_text:?} appears {count} times in entry {i}, and patch changes \
+                             one place: include more of the text around it so it occurs once"
+                        )));
+                    }
+                    let patched = entries[i].replacen(old_text.as_str(), text, 1);
+                    if patched == entries[i] {
+                        return Err(fail(format!(
+                            "patch changes nothing: {old_text:?} → {text:?} leaves entry {i} as it is"
+                        )));
+                    }
+                    let entry = validate(&patched).map_err(|e| fail(e.to_string()))?;
+                    let old = entries[i].chars().count();
+                    let new = entry.chars().count();
+                    if new > old {
+                        let start: String = entries[i].chars().take(40).collect();
+                        grown.push((scope, i, old, new, start));
+                    }
+                    entries[i] = entry;
+                    applied.indexes.push(i);
+                    applied.notes.push(format!(
+                        "patched entry {i} of {}, which now reads: {}",
+                        scope.file_name(),
+                        entries[i]
+                    ));
+                }
                 Op::Remove { target, .. } => {
                     let i = find(entries, target).map_err(fail)?;
                     let removed = entries.remove(i);
@@ -384,17 +451,17 @@ impl MemoryStore {
                     .filter(|g| g.0 == scope)
                     .map(|(_, i, old, new, start)| {
                         format!(
-                            " The replace targets entry {i} (\"{start}…\"), {old} characters now; \
-                             your text is {new}. If that is not the entry you meant, list \
+                            " The change targets entry {i} (\"{start}…\"), {old} characters now; \
+                             it would be {new}. If that is not the entry you meant, list \
                              memory first: indexes shift when entries are removed."
                         )
                     })
                     .collect();
                 return Err(ToolError::Failed(format!(
                     "{} is full: {before}/{limit} characters used, this change would make it \
-                     {after}.{} Consolidate first: replace related entries with one shorter \
-                     entry, or remove entries that no longer matter (several operations in one \
-                     call apply together), then try again.",
+                     {after}.{} Consolidate first, in one call (several operations apply \
+                     together): remove entries that no longer matter, shorten one with patch, \
+                     or merge related ones (remove them and add one), then try again.",
                     scope.file_name(),
                     named.concat()
                 )));
@@ -991,7 +1058,7 @@ mod tests {
         assert!(err.contains("MEMORY.md is full"), "{err}");
         assert!(
             err.contains("entry 0 (\"short note…\"), 10 characters now")
-                && err.contains("your text is 35"),
+                && err.contains("it would be 35"),
             "{err}"
         );
         assert!(err.contains("indexes shift"), "{err}");

@@ -1042,6 +1042,9 @@ fn a_local_file_reaches_mcp_tools_whole_and_the_conversation_keeps_the_reference
 #[test]
 fn the_file_note_is_in_the_prompt_only_when_mcp_tools_are_offered() {
     let dir = setup("filenote");
+    // No browser, whatever this machine has: its vault tool would turn tool
+    // search on, whose note shares the prompt part measured here.
+    std::fs::write(dir.join("home/config.toml"), "browser = \"off\"\n").unwrap();
     let (model_url, model_log) = model(|_, _| vec![serde_json::json!({"content": "done"})]);
     let out = command(&dir, &model_url, &[])
         .args(["run", "hello"])

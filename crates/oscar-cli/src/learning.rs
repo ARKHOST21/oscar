@@ -295,9 +295,10 @@ answered, personal details they chose to share.\n\
 - scope \"memory\" (MEMORY.md): facts about the environment: hosts, paths, project conventions, \
 tool quirks, decisions that will matter again.\n\
 Save only what is durable and useful in a future session, short and in your own words. Never \
-save secrets, one-off task state, or anything already in memory (it is listed below). If a file \
-is full, consolidate: replace related entries with one. If nothing is worth saving, reply \
-\"Nothing to save.\" and stop.";
+save secrets, one-off task state, or anything already in memory (it is listed below). To change \
+part of an entry, patch exactly that text; the rest of the entry stays. If a file is full, \
+consolidate in one call: remove stale entries, shorten one with patch, or merge related ones \
+(remove them and add one). If nothing is worth saving, reply \"Nothing to save.\" and stop.";
 
 /// Steps counted for the cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

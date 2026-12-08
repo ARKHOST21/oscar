@@ -132,24 +132,21 @@ fn vault_config(home: &Path) -> VaultConfig {
     VaultConfig::from_lookup(home, &lookup.as_fn())
 }
 
-/// The `browser_vault` tool for an agent with this browser: offered when a
-/// local vault exists or a password-manager backend is configured, and on
-/// a surface that can ask, when `op` or `bw` is installed (it offers to
-/// unlock it once).
+/// The `browser_vault` tool for an agent with this browser: offered
+/// wherever the browser is, also before anything is saved, so a login
+/// saved while a conversation runs is there at once (the vault is read at
+/// each call) and the model can offer to save the first one.
 pub fn tool(
     home: &Path,
     browser: Arc<oscar_browser::BrowserTool>,
     prompt: Arc<dyn SecretPrompt>,
 ) -> Option<Box<dyn oscar_core::Tool>> {
     let vault = Vault::new(vault_config(home));
-    let offered = vault.usable() || (prompt.available() && !vault.detected().is_empty());
-    offered.then(|| {
-        Box::new(oscar_browser::BrowserVault::new(
-            browser,
-            Arc::new(vault),
-            prompt,
-        )) as Box<dyn oscar_core::Tool>
-    })
+    Some(Box::new(oscar_browser::BrowserVault::new(
+        browser,
+        Arc::new(vault),
+        prompt,
+    )))
 }
 
 // ---- hidden input ----

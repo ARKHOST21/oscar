@@ -7,6 +7,25 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.57] - 2026-12-09
+
+### Changed
+
+- On the ChatGPT plan (`openai-codex`), `codex_context = "extended"` uses
+  the larger context window the plan also accepts for some models, up to
+  900,000 tokens: for every model, or for one in its own
+  `[models."openai-codex:<model>"]` table. `oscar doctor` and the model
+  picker show both windows. Models whose names end in `-900k` in another
+  agent's settings are imported without the ending, with this setting.
+
+### Fixed
+
+- On the ChatGPT plan, Oscar used the context window of OpenAI's API
+  (1,050,000 tokens) instead of the plan's, which is 272,000 tokens for most
+  models. It now reads each model's window from your account's model list
+  and compresses before the plan's limit, instead of sending more than the
+  plan gives, which some models refused.
+
 ## [0.1.56] - 2026-12-08
 
 ### Fixed
@@ -2662,7 +2681,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.56...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.57...main
+[0.1.57]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.56...v0.1.57
 [0.1.56]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.55...v0.1.56
 [0.1.55]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.54...v0.1.55
 [0.1.54]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.53...v0.1.54

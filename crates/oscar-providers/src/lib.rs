@@ -13,6 +13,7 @@ pub mod affinity;
 mod anthropic;
 pub mod bedrock;
 pub mod claude_code;
+pub mod codex_windows;
 pub mod credential;
 pub mod failover;
 pub mod go_reasoning;

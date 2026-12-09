@@ -312,6 +312,9 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("helper_max_turns", "OSCAR_HELPER_MAX_TURNS"),
     ("max_output_tokens", "OSCAR_MAX_OUTPUT_TOKENS"),
     ("context_window", "OSCAR_CONTEXT_WINDOW"),
+    // The ChatGPT plan's Codex backend: its standard window (default) or
+    // the larger one it also accepts (`extended`, at most 900,000 tokens).
+    ("codex_context", "OSCAR_CODEX_CONTEXT"),
     ("prompt_caching", "OSCAR_PROMPT_CACHING"),
     ("prompt_cache_ttl", "OSCAR_PROMPT_CACHE_TTL"),
     // Keep Anthropic's prompt cache warm while a terminal chat is idle:

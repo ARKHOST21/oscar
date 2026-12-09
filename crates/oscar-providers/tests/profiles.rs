@@ -417,30 +417,59 @@ async fn catalogues_follow_each_listing_kind() {
     assert_eq!(cat.source, CatalogSource::Live);
     assert!(cat.find("gemini-3.6-flash").is_some());
 
-    // The Codex backend lists `models[].slug`, asked as the newest client.
+    // The Codex backend lists `models[].slug`, asked as the newest client,
+    // with each model's standard and largest window.
     let (url, seen) = serve(|req| {
         if req.query().get("client_version").map(String::as_str) == Some("99.0.0") {
             Reply::json(
                 200,
-                serde_json::json!({"models": [{"slug": "gpt-6-sol"}, {"slug": "gpt-5.5"}]}),
+                serde_json::json!({"models": [
+                    {"slug": "gpt-6-sol", "context_window": 272_000,
+                     "max_context_window": 920_000},
+                    {"slug": "gpt-5.5", "context_window": 272_000},
+                    {"slug": "gpt-5.4-mini"}
+                ]}),
             )
         } else {
             Reply::json(400, serde_json::json!({}))
         }
     });
     let token = common::jwt(serde_json::json!({"exp": common::now() + 600}));
-    let cat = catalog(
-        ProviderId::parse("openai-codex").unwrap(),
-        Some(&url),
-        Some(&token),
-        None,
-        true,
-    )
-    .await;
+    let codex = ProviderId::parse("openai-codex").unwrap();
+    let cache = oscar_testkit::TempDir::new("codex-list");
+    let cat = catalog(codex, Some(&url), Some(&token), Some(&cache), true).await;
     assert_eq!(cat.source, CatalogSource::Live, "{:?}", cat.note);
-    assert_eq!(cat.entries.len(), 2);
+    assert_eq!(cat.entries.len(), 3);
     assert_eq!(cat.find("gpt-6-sol").unwrap().mode, ApiMode::Responses);
     assert_eq!(seen.lock().unwrap()[0].path(), "/models");
+    let windows = |cat: &oscar_providers::Catalog, id: &str| {
+        let e = cat.find(id).unwrap();
+        (e.context, e.max_context)
+    };
+    assert_eq!(windows(&cat, "gpt-6-sol"), (Some(272_000), Some(920_000)));
+    assert_eq!(windows(&cat, "gpt-5.5"), (Some(272_000), None));
+    assert_eq!(windows(&cat, "gpt-5.4-mini"), (None, None));
+    // The cache keeps both.
+    let cached = oscar_providers::cached_catalog(codex, Some(&url), &cache).unwrap();
+    assert_eq!(
+        windows(&cached, "gpt-6-sol"),
+        (Some(272_000), Some(920_000))
+    );
+    // A file an older version wrote, without the larger window, is still
+    // read: the window it lacks is unknown.
+    let file = std::fs::read_dir(cache.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().contains("models-openai-codex-"))
+        .unwrap();
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for model in old["models"].as_array_mut().unwrap() {
+        model.as_object_mut().unwrap().remove("max_context");
+    }
+    std::fs::write(&file, old.to_string()).unwrap();
+    let cached = oscar_providers::cached_catalog(codex, Some(&url), &cache).unwrap();
+    assert_eq!(windows(&cached, "gpt-6-sol"), (Some(272_000), None));
 
     // A public list is fetched without the key.
     let (url, seen) = serve(|_| {

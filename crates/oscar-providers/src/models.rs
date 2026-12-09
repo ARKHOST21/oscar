@@ -31,6 +31,9 @@ pub struct RawModel {
     pub context: Option<u64>,
     /// Most output tokens per request, when the catalogue says.
     pub max_output: Option<u64>,
+    /// A larger window the provider also accepts when asked, when the list
+    /// says (the Codex backend's `max_context_window`).
+    pub max_context: Option<u64>,
     /// The APIs the list says serve the model, of those Oscar speaks, the
     /// recommended one first (OpenCode's lists say; others do not).
     pub apis: Vec<ApiMode>,
@@ -44,6 +47,7 @@ impl RawModel {
             vision: None,
             context: None,
             max_output: None,
+            max_context: None,
             apis: Vec::new(),
         }
     }
@@ -74,6 +78,10 @@ pub struct ModelEntry {
     /// Most output tokens per request, when the catalogue says (OpenRouter's
     /// `top_provider.max_completion_tokens`, Anthropic's `max_tokens`).
     pub max_output: Option<u64>,
+    /// A larger window the provider also accepts when asked, when the list
+    /// says (the Codex backend's `max_context_window`; see
+    /// [`crate::codex_windows`]).
+    pub max_context: Option<u64>,
     /// The APIs the list says serve the model, of those Oscar speaks, the
     /// recommended one first; empty when it does not say. `mode` is one of
     /// them when there are any (see [`Target::with_listed_apis`]).
@@ -143,6 +151,7 @@ fn entries(provider: ProviderId, base: &str, raw: RawModels) -> Vec<ModelEntry> 
                 vision: m.vision,
                 context: m.context,
                 max_output: m.max_output,
+                max_context: m.max_context,
                 apis: m.apis,
             }
         })
@@ -166,6 +175,9 @@ fn now_secs() -> u64 {
 /// The cache file's form. A file of an older form is not read (it is
 /// fetched again): it lacks what later versions keep (the APIs that serve
 /// each model) or kept something wrong (image input from OpenCode's lists).
+/// A field added later and missing from a file reads as unknown: the Codex
+/// backend's windows, which [`crate::codex_windows`] stands in for until the
+/// list is fetched again (within [`CACHE_TTL`]).
 const CACHE_FORMAT: u64 = 2;
 
 /// (fetched_at, models) from a cache file of the current form.
@@ -185,6 +197,7 @@ fn read_cache(path: &Path) -> Option<(u64, RawModels)> {
                 vision: m["vision"].as_bool(),
                 context: m["context"].as_u64(),
                 max_output: m["max_output"].as_u64(),
+                max_context: m["max_context"].as_u64(),
                 apis: m["apis"]
                     .as_array()
                     .map(|list| {
@@ -209,7 +222,7 @@ fn write_cache(path: &Path, base: &str, models: &[RawModel]) {
             .map(|m| {
                 serde_json::json!({
                     "id": m.id, "tools": m.tools, "vision": m.vision, "context": m.context,
-                    "max_output": m.max_output,
+                    "max_output": m.max_output, "max_context": m.max_context,
                     "apis": m.apis.iter().map(|a| a.label()).collect::<Vec<_>>(),
                 })
             })
@@ -506,6 +519,7 @@ pub async fn fetch_models(
                 vision: catalogue_vision(m),
                 context: catalogue_context(m),
                 max_output: catalogue_output(m, spec.listing == Listing::Anthropic),
+                max_context: None,
                 apis: listed_apis(m),
             })
         })
@@ -526,7 +540,8 @@ fn default_listing_base(provider: ProviderId) -> String {
 
 /// The Codex backend's list: `{base}/models?client_version=...`, asked as
 /// the newest client first (older versions see a frozen legacy list), then
-/// as `0.0.0`.
+/// as `0.0.0`. Each model's `context_window` and `max_context_window` are
+/// kept (see [`crate::codex_windows`]).
 async fn fetch_codex(http: &reqwest::Client, base: &str, key: &str) -> Result<RawModels, String> {
     if key.is_empty() {
         return Err("not signed in".into());
@@ -552,10 +567,13 @@ async fn fetch_codex(http: &reqwest::Client, base: &str, key: &str) -> Result<Ra
             .into_iter()
             .flatten()
             .filter_map(|m| {
-                m["slug"]
-                    .as_str()
-                    .or_else(|| m["id"].as_str())
-                    .map(RawModel::bare)
+                let positive = |v: &serde_json::Value| v.as_u64().filter(|n| *n > 0);
+                let id = m["slug"].as_str().or_else(|| m["id"].as_str())?;
+                Some(RawModel {
+                    context: positive(&m["context_window"]),
+                    max_context: positive(&m["max_context_window"]),
+                    ..RawModel::bare(id)
+                })
             })
             .collect();
         if !models.is_empty() {

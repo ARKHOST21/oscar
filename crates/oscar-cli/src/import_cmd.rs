@@ -505,6 +505,27 @@ struct SettingsPlan {
     /// (key, value) to write into config.toml.
     set: Vec<(&'static str, String)>,
     notes: Vec<String>,
+    /// Codex models the previous agent named with the suffix that asked for
+    /// the larger window (see [`codex_model`]).
+    codex_extended: Vec<String>,
+}
+
+/// A model on the ChatGPT plan's Codex backend that the previous agent
+/// named with the suffix asking for the larger window (`gpt-6.2-sol-900k`):
+/// the model the backend knows, without it. Remembered in `plan`, so
+/// `codex_context = "extended"` asks Oscar for that window.
+fn codex_model(id: oscar_providers::ProviderId, model: String, plan: &mut SettingsPlan) -> String {
+    if !id.spec().codex_backend {
+        return model;
+    }
+    match oscar_providers::codex_windows::without_variant_suffix(&model) {
+        Some(base) => {
+            let base = base.to_string();
+            plan.codex_extended.push(model);
+            base
+        }
+        None => model,
+    }
 }
 
 fn as_text(value: &Value) -> Option<String> {
@@ -560,8 +581,8 @@ fn plan_settings(config: &Value, file: Option<&FileConfig>) -> SettingsPlan {
         (None, Some((_, Ok(id)))) => {
             plan.set.push(("provider", id.id().to_string()));
             if let Some(model) = &model {
-                plan.set
-                    .push(("model", oscar_providers::normalize_model(id, model)));
+                let model = codex_model(id, oscar_providers::normalize_model(id, model), &mut plan);
+                plan.set.push(("model", model));
             }
             if let Some(base) = &base
                 && base.trim_end_matches('/') != id.spec().default_base
@@ -608,6 +629,7 @@ fn plan_settings(config: &Value, file: Option<&FileConfig>) -> SettingsPlan {
         };
         match map_provider(&p, as_text(&entry["base_url"]).as_deref()) {
             Ok(id) => {
+                let m = codex_model(id, m, &mut plan);
                 let item = format!("{}:{m}", id.id());
                 if !chain.contains(&item) {
                     chain.push(item);
@@ -680,6 +702,22 @@ fn plan_settings(config: &Value, file: Option<&FileConfig>) -> SettingsPlan {
             plan.notes.push(format!(
                 "{limit}: your previous agent allowed {n} characters; Oscar's budget is {ours}"
             ));
+        }
+    }
+
+    if !plan.codex_extended.is_empty() {
+        let names = and_list(&plan.codex_extended);
+        match current.connectors.get("codex_context") {
+            Some(ours) => plan.notes.push(format!(
+                "{names}: taken without `-900k`; Oscar keeps codex_context = \"{ours}\""
+            )),
+            None => {
+                plan.set.push(("codex_context", "extended".into()));
+                plan.notes.push(format!(
+                    "{names}: taken without `-900k`; codex_context = \"extended\" gives \
+                     Oscar's ChatGPT plan models the larger window"
+                ));
+            }
         }
     }
     plan
@@ -775,7 +813,7 @@ fn plan_side_models(
         let spec = format!(
             "{}:{}",
             id.id(),
-            oscar_providers::normalize_model(id, &model)
+            codex_model(id, oscar_providers::normalize_model(id, &model), plan)
         );
         if ours.is_some() && (entry.get("base_url").is_some() || entry.get("api_key").is_some()) {
             plan.notes.push(format!(
@@ -1924,6 +1962,59 @@ mod tests {
         assert!(off.notes[0].contains("keeps asking"));
         let smart = plan_settings(&json!({"approvals": {"mode": "smart"}}), None);
         assert_eq!(smart.set, [("approve", "ask".to_string())]);
+    }
+
+    #[test]
+    fn a_codex_model_asking_for_the_larger_window_becomes_codex_context() {
+        let plan = plan_settings(
+            &json!({"model": {"default": "gpt-6.2-sol-900k", "provider": "openai-codex"},
+                    "fallback_providers": [{"provider": "openai-codex", "model": "gpt-6-luna"}],
+                    "auxiliary": {
+                        "compression": {"provider": "openai-codex", "model": "gpt-6-astra-900k"},
+                        "approval": {"provider": "openai-codex", "model": "gpt-6-astra-900k"}}}),
+            None,
+        );
+        assert!(plan.set.contains(&("model", "gpt-6.2-sol".to_string())));
+        assert!(
+            plan.set
+                .contains(&("fallback", "openai-codex:gpt-6-luna".to_string()))
+        );
+        assert!(
+            plan.set
+                .contains(&("aux_model", "openai-codex:gpt-6-astra".to_string())),
+            "{:?}",
+            plan.set
+        );
+        assert!(
+            plan.set
+                .contains(&("codex_context", "extended".to_string()))
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("gpt-6.2-sol-900k")
+                    && n.contains("codex_context = \"extended\"")),
+            "{:?}",
+            plan.notes
+        );
+
+        // A setting of its own is kept; another provider's model is left as named.
+        let ours = FileConfig {
+            connectors: [("codex_context".to_string(), "standard".to_string())].into(),
+            ..FileConfig::default()
+        };
+        let plan = plan_settings(
+            &json!({"model": {"default": "gpt-6-sol-900k", "provider": "openai-codex"},
+                    "fallback_providers": [{"provider": "openrouter", "model": "x/y-900k"}]}),
+            Some(&ours),
+        );
+        assert!(plan.set.contains(&("model", "gpt-6-sol".to_string())));
+        assert!(
+            plan.set
+                .contains(&("fallback", "openrouter:x/y-900k".to_string()))
+        );
+        assert!(!plan.set.iter().any(|(k, _)| *k == "codex_context"));
+        assert!(plan.notes.iter().any(|n| n.contains("keeps codex_context")));
     }
 
     #[test]

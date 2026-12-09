@@ -174,8 +174,9 @@ pub fn provider_settings_table(header: &str) -> Option<String> {
 }
 
 /// Keys a `[models."<provider>:<model>"]` table may hold.
-pub const MODEL_KEYS: [&str; 6] = [
+pub const MODEL_KEYS: [&str; 7] = [
     "context_window",
+    "codex_context",
     "max_output_tokens",
     "compression_threshold",
     "reasoning_effort",
@@ -705,6 +706,8 @@ impl Table {
                         if oscar_core::ReasoningEffort::parse(t).is_some()),
                     "prompt_cache_ttl" => matches!(&value, SettingValue::Text(t)
                         if oscar_core::CacheTtl::parse(t).is_some()),
+                    "codex_context" => matches!(&value, SettingValue::Text(t)
+                        if crate::tuning::parse_codex_context(t).is_some()),
                     _ => true,
                 };
                 if !ok {
@@ -715,6 +718,7 @@ impl Table {
                             "supports_vision" => "true or false",
                             "compression_threshold" => "a share of the window, \"60%\" or \"0.6\"",
                             "reasoning_effort" => oscar_core::ReasoningEffort::NAMES,
+                            "codex_context" => "\"standard\" or \"extended\"",
                             _ => "\"5m\" or \"1h\"",
                         }
                     ));

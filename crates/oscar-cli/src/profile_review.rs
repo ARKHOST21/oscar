@@ -45,7 +45,7 @@ pub(crate) struct Setting {
 
 /// Settings beyond [`oscar_approval::oscar_self::harmless_setting`] that a
 /// profile brings without a question: limits and conversation behaviour.
-const FREE: [&str; 35] = [
+const FREE: [&str; 36] = [
     "provider",
     "skills_disabled",
     "skills_disabled_cli",
@@ -61,6 +61,7 @@ const FREE: [&str; 35] = [
     "helper_max_turns",
     "max_output_tokens",
     "context_window",
+    "codex_context",
     "prompt_caching",
     "prompt_cache_ttl",
     "parallel_tools",

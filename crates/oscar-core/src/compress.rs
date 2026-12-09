@@ -35,6 +35,10 @@ pub struct CompressionPolicy {
     /// Share of the window at which the conversation is compressed. `None`:
     /// [`default_threshold`].
     pub threshold: Option<f64>,
+    /// The provider counts the reply apart from the window (the ChatGPT
+    /// plan's Codex backend, which takes no output cap): no room is kept
+    /// free of the window for it.
+    pub reply_outside_window: bool,
 }
 
 impl Default for CompressionPolicy {
@@ -45,6 +49,7 @@ impl Default for CompressionPolicy {
             budget_chars: 24_000,
             context_window: None,
             threshold: None,
+            reply_outside_window: false,
         }
     }
 }
@@ -79,6 +84,12 @@ impl CompressionPolicy {
         self
     }
 
+    /// See [`CompressionPolicy::reply_outside_window`].
+    pub fn with_reply_outside_window(mut self) -> Self {
+        self.reply_outside_window = true;
+        self
+    }
+
     /// The share of the window that triggers compression, within 0.2–0.95.
     pub fn share(&self) -> f64 {
         self.threshold
@@ -88,8 +99,14 @@ impl CompressionPolicy {
     }
 
     /// Estimated prompt tokens at which to compress. `reserve` (the output
-    /// cap) is kept free of the window as well.
+    /// cap) is kept free of the window as well, unless the provider counts
+    /// the reply apart from it.
     pub fn trigger_tokens(&self, reserve: u64) -> u64 {
+        let reserve = if self.reply_outside_window {
+            0
+        } else {
+            reserve
+        };
         match self.context_window {
             Some(window) => {
                 let by_share = (window as f64 * self.share()) as u64;
@@ -613,6 +630,13 @@ mod tests {
         assert_eq!(silly.share(), 0.95);
         // No window: the character budget, as before.
         assert_eq!(CompressionPolicy::default().trigger_tokens(0), 6_000);
+        // A reply counted apart from the window takes none of it.
+        let codex = CompressionPolicy::for_window(272_000).with_reply_outside_window();
+        assert_eq!(codex.trigger_tokens(128_000), 204_000);
+        assert_eq!(
+            CompressionPolicy::for_window(272_000).trigger_tokens(128_000),
+            272_000 - 128_000 - 1_024
+        );
     }
 
     #[test]

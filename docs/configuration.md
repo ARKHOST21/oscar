@@ -158,6 +158,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # helper_max_turns = "250"          # each helper's own budget (`task`)
 # max_output_tokens = "64000"       # output cap per reply (default: the model's own limit)
 # context_window = "200000"         # the model's window, when Oscar cannot know it
+# codex_context = "standard"        # ChatGPT plan (openai-codex): standard | extended window
 # prompt_caching = "on"             # on | off
 # prompt_cache_ttl = "auto"         # auto (1h in chats, 5m for one-shot runs) | 1h | 5m
 # cache_keep_warm = "off"           # off | minutes: keep Anthropic's cache warm while a terminal chat is idle
@@ -343,6 +344,8 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # reasoning_effort = "high"
 # supports_vision = true
 # prompt_cache_ttl = "1h"
+# [models."openai-codex:gpt-6.2-sol"]
+# codex_context = "extended"
 # How a built-in provider is reached, over the settings for every provider:
 # [provider_settings.openrouter]
 # request_timeout = 300             # seconds for a reply to start (over request_timeout)
@@ -394,8 +397,8 @@ is `exec`; a built-in command or a skill of the same name wins).
 tables `{ k = "v" }` for `extra_headers` and `extra_body`, numbers for the
 limits, `true`/`false` for `streaming`); a `[models."<provider>:<model>"]`
 table takes `context_window`, `max_output_tokens` (numbers),
-`compression_threshold`, `reasoning_effort`, `prompt_cache_ttl` (strings)
-and `supports_vision` (`true`/`false`). A `[provider_settings.<id>]` table
+`compression_threshold`, `reasoning_effort`, `prompt_cache_ttl`,
+`codex_context` (strings) and `supports_vision` (`true`/`false`). A `[provider_settings.<id>]` table
 (a built-in provider's id or alias) takes `request_timeout`,
 `connect_timeout`, `max_retries` (numbers) and `streaming` (`true`/`false`);
 a custom provider keeps these in its own `[providers.<name>]` table. A
@@ -603,6 +606,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_PLUGIN_CATALOG` | plugin catalog indexes, comma-separated `https://` URLs or files (config `plugin_catalog`; see [plugins.md](plugins.md#finding-plugins-catalogs)) |
 | `OSCAR_MAX_OUTPUT_TOKENS` | output cap per reply (default: the model's limit) (config `max_output_tokens`) |
 | `OSCAR_CONTEXT_WINDOW` | the model's context window in tokens, when Oscar cannot know it (config `context_window`) |
+| `OSCAR_CODEX_CONTEXT` | on the ChatGPT plan (`openai-codex`): `standard` (default), the window the plan gives each model, or `extended`, the larger one it also accepts for some models, at most 900,000 tokens (config `codex_context`; see [providers-and-models.md](providers-and-models.md#context-windows-on-the-chatgpt-plan)) |
 | `OSCAR_REASONING_REPLAY` | `off`: the reasoning a chat-completions model streams (`reasoning_content`: GLM, DeepSeek, Kimi, Qwen, MiniMax …, or OpenRouter's `reasoning`) is not sent back. By default each reply's reasoning is kept with it (stored with the session) and goes back with it for the whole conversation, in the field it came in, so the model keeps its plan between tool calls instead of repeating what it just did; DeepSeek, Kimi and MiMo get the field on every assistant message (a space where none is stored), as their APIs require, and Z.ai keeps earlier turns' thinking (`clear_thinking: false`) when thinking is on. A reply's reasoning longer than about 16,000 tokens is not kept (never cut). An endpoint that refuses it (HTTP 400, 422 or 500) gets the request again without it, and none after once the refusal named it or it happened twice; Mistral, Groq, Cerebras and SambaNova never get it. What a provider attaches to its tool calls (Gemini's thought signatures) always goes back, whatever this says |
 | `OSCAR_PROMPT_CACHING`, `OSCAR_PROMPT_CACHE_TTL` | `off` sends no prompt-cache markers (config `prompt_caching`; default on); how long marked prefixes live where the provider lets Oscar choose: `auto` (an hour in chats, five minutes for one-shot runs), `1h` or `5m` (config `prompt_cache_ttl`) |
 | `OSCAR_CACHE_KEEP_WARM` | `off` (default) or minutes (1-240): while a terminal chat on Anthropic's API is idle, re-read the conversation through the prompt cache before it expires, for that long, at most 10 pings a session, each one's cost shown (config `cache_keep_warm`; see [providers-and-models.md](providers-and-models.md#keeping-the-cache-warm)) |

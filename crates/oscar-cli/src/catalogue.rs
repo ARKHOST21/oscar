@@ -87,27 +87,41 @@ pub fn lookup(home: &Path, settings: &Settings, model: &str) -> Option<(String, 
 
 /// The note a model picker shows next to a catalogue entry: the lab that
 /// makes it and its context window (from the provider's list, else the
-/// catalogue), e.g. `Z.ai · 200k window`. Empty when neither is known.
+/// catalogue), e.g. `Z.ai · 200k window`. On the Codex backend, the
+/// plan's window and the larger one `codex_context = "extended"` gives
+/// (`OpenAI · 272k window · 872k extended`). Empty when nothing is known.
 pub fn model_note(
     home: &Path,
     provider: oscar_providers::ProviderId,
     base: Option<&str>,
     entry: &oscar_providers::ModelEntry,
 ) -> String {
-    let context = entry.context.or_else(|| {
-        if !enabled(home) {
-            return None;
-        }
-        current(home)?
-            .lookup(Some(provider), base, &entry.id)
-            .and_then(|(_, e)| e.context)
-    });
+    use oscar_providers::codex_windows;
+    let codex = provider.spec().codex_backend;
+    let context = if codex {
+        // Not the API's window from the catalogue: the plan's.
+        codex_windows::standard(&entry.id, entry.context)
+    } else {
+        entry.context.or_else(|| {
+            if !enabled(home) {
+                return None;
+            }
+            current(home)?
+                .lookup(Some(provider), base, &entry.id)
+                .and_then(|(_, e)| e.context)
+        })
+    };
     let mut parts: Vec<String> = Vec::new();
     if let Some(lab) = oscar_providers::maker(&entry.id) {
         parts.push(lab.to_string());
     }
     if let Some(context) = context.filter(|c| *c >= 1000) {
         parts.push(format!("{}k window", context / 1000));
+    }
+    if codex
+        && let Some(extended) = codex_windows::extended(&entry.id, entry.context, entry.max_context)
+    {
+        parts.push(format!("{}k extended", extended / 1000));
     }
     parts.join(" · ")
 }
@@ -419,6 +433,7 @@ mod model_note_tests {
             vision: None,
             context,
             max_output: None,
+            max_context: None,
             apis: Vec::new(),
         }
     }
@@ -439,5 +454,30 @@ mod model_note_tests {
             model_note(&home, provider, None, &entry("beam-free", None)),
             ""
         );
+    }
+
+    #[test]
+    fn a_codex_model_shows_the_plans_windows() {
+        let home = oscar_testkit::TempDir::new("model-note-codex");
+        let codex = ProviderId::parse("openai-codex").unwrap();
+        let listed = |id: &str, context, max_context| ModelEntry {
+            max_context,
+            ..entry(id, context)
+        };
+        let note = |e: &ModelEntry| model_note(&home, codex, None, e);
+        assert_eq!(
+            note(&listed("gpt-6.2-sol", Some(500_000), Some(872_000))),
+            "OpenAI · 500k window · 872k extended"
+        );
+        assert_eq!(
+            note(&listed("gpt-5.5", Some(272_000), Some(272_000))),
+            "OpenAI · 272k window"
+        );
+        // Without the account's list: the plan's usual windows.
+        assert_eq!(
+            note(&entry("gpt-6-sol", None)),
+            "OpenAI · 272k window · 900k extended"
+        );
+        assert_eq!(note(&entry("gpt-5.5", None)), "OpenAI · 272k window");
     }
 }

@@ -241,6 +241,7 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         "clarify_timeout" => number(value, 0, 86_400),
         "parallel_tools" => number(value, 1, 32),
         "prompt_cache_ttl" => one_of(value, &["5m", "1h", "auto"]),
+        "codex_context" => one_of(value, &["standard", "extended"]),
         "cache_keep_warm" => crate::keep_warm::parse(value).map(|_| ()),
         "automation_suggestions" | "acp_mcp" => boolean(),
         "skills_auto_load" => {

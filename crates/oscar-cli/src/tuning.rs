@@ -125,6 +125,15 @@ pub fn parse_share(value: &str) -> Option<f64> {
     (0.2..=0.95).contains(&share).then_some(share)
 }
 
+/// `codex_context`: `standard` (`false`) or `extended` (`true`).
+pub fn parse_codex_context(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "standard" => Some(false),
+        "extended" => Some(true),
+        _ => None,
+    }
+}
+
 /// `unlimited` and the like, for `max_turns`.
 fn unlimited(value: &str) -> bool {
     matches!(
@@ -286,6 +295,58 @@ impl Tuning {
         let learned_window = window_key
             .as_ref()
             .and_then(|(p, b, m)| crate::learned_windows::get(&cfg.home, p, b, m));
+        // The ChatGPT plan's Codex backend holds a model to a smaller window
+        // than OpenAI's API (which models.dev describes): the account's list
+        // says which, and `codex_context = "extended"` takes the larger one
+        // it also accepts.
+        let codex = target
+            .as_ref()
+            .is_some_and(|t| t.provider.spec().codex_backend);
+        let mut codex_note = None;
+        let extended_wanted = match own_text("codex_context")
+            .map(|raw| (parse_codex_context(&raw), raw))
+            .or_else(|| {
+                get("OSCAR_CODEX_CONTEXT")
+                    .filter(|raw| !raw.trim().is_empty())
+                    .map(|raw| (parse_codex_context(&raw), raw))
+            }) {
+            Some((Some(extended), _)) => extended,
+            Some((None, raw)) => {
+                codex_note = Some(format!(
+                    "codex_context `{raw}` is not standard or extended; standard"
+                ));
+                false
+            }
+            None => false,
+        };
+        let codex_window = codex
+            .then(|| {
+                use oscar_providers::codex_windows;
+                let listed = catalogue.as_ref().and_then(|e| e.context);
+                let listed_max = catalogue.as_ref().and_then(|e| e.max_context);
+                let extended = codex_windows::extended(model, listed, listed_max);
+                if extended_wanted && let Some(window) = extended {
+                    return Some((
+                        window,
+                        "the ChatGPT plan's extended window, codex_context = extended".to_string(),
+                    ));
+                }
+                let window = codex_windows::standard(model, listed)?;
+                let from = if listed.is_some() {
+                    "the ChatGPT plan's model list"
+                } else {
+                    "the ChatGPT plan's usual window for this model"
+                };
+                let more = match extended {
+                    Some(larger) => {
+                        format!("; codex_context = extended allows {larger}")
+                    }
+                    None if extended_wanted => "; this model has no extended window".to_string(),
+                    None => String::new(),
+                };
+                Some((window, format!("{from}{more}")))
+            })
+            .flatten();
         let (context_window, context_from) = match own_number("context_window")
             .or(configured_window)
             .or(custom_window)
@@ -303,6 +364,7 @@ impl Tuning {
                 learned_window.unwrap_or_default(),
                 "learned from the provider's \"too long\" answer".to_string(),
             ),
+            None if codex_window.is_some() => codex_window.unwrap_or_default(),
             None => match (
                 catalogue.as_ref().and_then(|e| e.context),
                 dev.as_ref().and_then(|(_, e)| e.context),
@@ -322,6 +384,7 @@ impl Tuning {
             256,
             1_000_000,
         );
+        notes.extend(codex_note);
         let custom_output = custom.as_ref().and_then(|c| c.max_output_tokens);
         let (max_output, max_output_from) = match (
             own_number("max_output_tokens"),
@@ -468,7 +531,12 @@ impl Tuning {
             },
         };
         let compression = compress.then(|| {
-            let policy = CompressionPolicy::for_window(context_window);
+            let mut policy = CompressionPolicy::for_window(context_window);
+            if codex {
+                // The Codex backend takes no output cap and counts the reply
+                // apart from the window.
+                policy = policy.with_reply_outside_window();
+            }
             match threshold {
                 Some(t) => policy.with_threshold(t),
                 None => policy,
@@ -1146,6 +1214,7 @@ pub fn context_label(estimate: u64, window: Option<u64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oscar_testkit::http::{FakeServer, Response};
 
     #[test]
     fn the_trigger_text_says_when_the_reply_room_moves_it() {
@@ -1681,5 +1750,116 @@ mod tests {
             assert!(built.compression().is_none(), "{pace:?}");
             assert_eq!(trigger(&built), None, "{pace:?}");
         }
+    }
+
+    /// The ChatGPT plan's Codex backend at a fake server whose model list
+    /// is `models`, read into the home's cache as Oscar reads it.
+    fn codex_cfg(home: &std::path::Path, models: serde_json::Value) -> (Cfg, FakeServer) {
+        let body = serde_json::json!({ "models": models }).to_string();
+        let server = FakeServer::start(move |_| Response::json(200, body.clone()));
+        let url = server.url().to_string();
+        let provider = oscar_providers::ProviderId::parse("openai-codex").unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(oscar_providers::catalog(
+                provider,
+                Some(&url),
+                Some("token"),
+                Some(&home.join("cache")),
+                true,
+            ));
+        std::fs::write(
+            home.join("config.toml"),
+            "provider = \"openai-codex\"\nmodel = \"gpt-6.2-sol\"\n",
+        )
+        .unwrap();
+        let file = crate::config::FileConfig::load(home).unwrap();
+        let env = |name: &str| (name == "OPENAI_CODEX_BASE_URL").then(|| url.clone());
+        let settings = crate::config::Settings::resolve(
+            home,
+            &crate::config::Flags::default(),
+            &env,
+            file.as_ref(),
+            &crate::config::Credentials::default(),
+        )
+        .unwrap();
+        let mut cfg = cfg_in(home, "");
+        cfg.settings = settings;
+        (cfg, server)
+    }
+
+    #[test]
+    fn the_codex_backend_uses_the_plans_windows_not_the_apis() {
+        let home = oscar_testkit::TempDir::new("tuning-codex");
+        let (cfg, _server) = codex_cfg(
+            &home,
+            serde_json::json!([
+                {"slug": "gpt-6.2-sol", "context_window": 500_000, "max_context_window": 872_000},
+                {"slug": "gpt-5.5", "context_window": 272_000, "max_context_window": 272_000},
+            ]),
+        );
+        let none = settings_of(&[]);
+        let resolve = |model: &str, get: &dyn Fn(&str) -> Option<String>| {
+            Tuning::resolve(&cfg, model, Pace::Chat, get)
+        };
+
+        // The standard window from the account's list, and what the larger
+        // one would be.
+        let standard = resolve("gpt-6.2-sol", &none);
+        assert_eq!(standard.context_window, 500_000);
+        assert!(
+            standard.context_from.contains("model list")
+                && standard.context_from.contains("allows 872000"),
+            "{}",
+            standard.context_from
+        );
+        // Three quarters of it: the reply is counted apart, so none of the
+        // window is kept free for it.
+        let built = applied(agent(), &cfg, &standard);
+        assert_eq!(trigger(&built), Some(375_000));
+
+        // Asked for: the larger window, compressed at half.
+        let extended = settings_of(&[("OSCAR_CODEX_CONTEXT", "extended")]);
+        let large = resolve("gpt-6.2-sol", &extended);
+        assert_eq!(large.context_window, 872_000);
+        assert!(
+            large.context_from.contains("extended"),
+            "{}",
+            large.context_from
+        );
+        assert_eq!(trigger(&applied(agent(), &cfg, &large)), Some(436_000));
+
+        // A model the list does not extend keeps its window and says so.
+        let capped = resolve("gpt-5.5", &extended);
+        assert_eq!(capped.context_window, 272_000);
+        assert!(
+            capped.context_from.contains("no extended window"),
+            "{}",
+            capped.context_from
+        );
+
+        // A model the list leaves out: the plan's usual window, not the
+        // 1,050,000 of OpenAI's API.
+        let unlisted = resolve("gpt-6-luna", &none);
+        assert_eq!(unlisted.context_window, 272_000);
+        assert!(unlisted.context_from.contains("usual window"));
+
+        // A window set by hand still wins, and a wrong value is named.
+        let set = settings_of(&[
+            ("OSCAR_CONTEXT_WINDOW", "300000"),
+            ("OSCAR_CODEX_CONTEXT", "huge"),
+        ]);
+        let by_hand = resolve("gpt-6.2-sol", &set);
+        assert_eq!(by_hand.context_window, 300_000);
+        assert!(
+            by_hand
+                .notes
+                .iter()
+                .any(|n| n.contains("codex_context `huge`")),
+            "{:?}",
+            by_hand.notes
+        );
     }
 }

@@ -161,7 +161,25 @@ also takes a plain key in `QWEN_API_KEY`.
 The `anthropic` provider is API-key only, on purpose: it uses
 `ANTHROPIC_API_KEY`, never signs in with a Claude subscription and never
 reads subscription tokens such as `CLAUDE_CODE_OAUTH_TOKEN`. A Claude
-subscription is used through your own Claude Code instead (next section).
+subscription is used through your own Claude Code instead
+([Claude Code](#claude-code-your-claude-subscription)).
+
+### Context windows on the ChatGPT plan
+
+The ChatGPT plan holds a model to a smaller window than OpenAI's API gives
+the same model: 272,000 tokens for most, 500,000 for GPT-6.1 and GPT-6.2
+Sol. Oscar reads each model's window from your account's model list and
+compresses before it. For some models the list also names a larger window
+the plan accepts (872,000 tokens or more); `codex_context = "extended"`
+uses it, up to 900,000 tokens, for every model on the plan, or for one model
+in its own `[models."openai-codex:<model>"]` table. A larger window keeps
+more of the conversation word for word, but every request sends all of it,
+so it uses up the plan's limits faster. `oscar doctor` shows the window in
+use and the larger one, and the model picker shows both
+(`272k window · 900k extended`). When the account's list cannot be read,
+Oscar uses the plan's usual windows. Models whose names end in `-900k` in
+another agent's settings are imported without the ending, with
+`codex_context = "extended"`.
 
 ## Claude Code (your Claude subscription)
 With `claude-code`, the model is your own Claude Code: the `claude` program,
@@ -540,7 +558,9 @@ in order: your setting (`context_window`, `max_output_tokens`), a window
 the provider taught by answering "too long" (kept 30 days per provider,
 endpoint and model), the provider's own model list (`oscar model list`),
 the catalogue, what Oscar knows of the model family, then a default. `oscar doctor` says which one
-each came from ("200000 tokens (models.dev: anthropic)").
+each came from ("200000 tokens (models.dev: anthropic)"). On the ChatGPT
+plan, the plan's own windows come before the catalogue, which gives the
+API's (see [Context windows on the ChatGPT plan](#context-windows-on-the-chatgpt-plan)).
 
 **Prices and costs.** Each turn's cost is computed from the catalogue's
 price for the model, or from Oscar's built-in table for the main families

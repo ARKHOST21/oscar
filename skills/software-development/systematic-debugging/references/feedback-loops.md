@@ -62,7 +62,7 @@ The optional `browser` tool (a real Chromium; `oscar doctor` shows whether it is
 - Reproduce with `open`, `snapshot` (numbered elements), `click`, `fill`, `press`. Snapshot again after the page changes: the numbers are reassigned.
 - Assert with `js`, on the exact symptom: an element's text (`document.querySelector('#total').textContent`), `location.href`, `window.__errs`, a value from the app's state. `text` reads what the user sees.
 - Network failures: `js` `performance.getEntriesByType('resource').filter(r => r.responseStatus >= 400).map(r => [r.name, r.responseStatus])` (Chromium fills `responseStatus` for most requests).
-- `screenshot` writes an image into the workspace for the user; Oscar cannot look at it.
+- `screenshot` writes an image into the workspace; a model that sees images also gets it back as a picture, otherwise it is for the user.
 
 Run the same steps before and after the fix, and record them in the report so the user can repeat them.
 

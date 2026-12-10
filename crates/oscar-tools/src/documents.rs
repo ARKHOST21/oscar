@@ -193,7 +193,7 @@ fn pdf_text(bytes: &[u8]) -> Result<String, String> {
     }
     if !any_text {
         return Err(
-            "the PDF has no extractable text (it may be scanned images; try vision_analyze on a screenshot)"
+            "the PDF has no extractable text (it may be scanned: render a page to PNG with pdftoppm and look at it with vision_analyze if that is offered, or OCR it)"
                 .into(),
         );
     }

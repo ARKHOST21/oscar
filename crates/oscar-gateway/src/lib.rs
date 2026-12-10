@@ -90,12 +90,100 @@ pub struct Meta {
     /// conversation, not with every message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub thread_reply: bool,
+    /// The message this one replies to, as the platform shows it: its text
+    /// and who sent it. Platforms fill it for a reply the person chose
+    /// (never for a thread's start); the model gets it quoted before the
+    /// message ([`reply_pointer`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_quote: Option<ReplyQuote>,
 }
 
 impl Meta {
     pub fn is_empty(&self) -> bool {
         *self == Meta::default()
     }
+}
+
+/// The message a reply answers (see [`Meta::reply_quote`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReplyQuote {
+    /// Its text, or what it was when it had none (`[a picture]`).
+    pub text: String,
+    /// Its sender's id on the platform, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    /// Its sender's display name, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// It is one of Oscar's own messages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+}
+
+impl ReplyQuote {
+    /// It comes from someone other than Oscar and `sender` (the person
+    /// replying): words of another person reach the model with it.
+    pub fn from_others(&self, sender: &str) -> bool {
+        !self.own && self.sender.as_deref() != Some(sender)
+    }
+}
+
+/// The longest quote of a replied-to message given to the model; a longer
+/// one keeps its start and end.
+pub const REPLY_QUOTE_CHARS: usize = 2_000;
+
+/// What goes before a reply's text for the model: the message it answers,
+/// quoted and marked as context, so "what about this?" has its "this".
+/// `None` when the message has no text worth quoting.
+pub fn reply_pointer(quote: &ReplyQuote, sender: &str) -> Option<String> {
+    let text = quote.text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let whose = if quote.own {
+        "your earlier message".to_string()
+    } else if quote.sender.as_deref() == Some(sender) {
+        "their own earlier message".to_string()
+    } else {
+        let name = quote
+            .name
+            .as_deref()
+            .or(quote.sender.as_deref())
+            .map(|n| {
+                n.chars()
+                    .filter(|c| !c.is_control() && !matches!(c, '[' | ']' | '"'))
+                    .take(60)
+                    .collect::<String>()
+            })
+            .filter(|n| !n.trim().is_empty());
+        match name {
+            Some(name) => format!("a message from {}", name.trim()),
+            None => "an earlier message".to_string(),
+        }
+    };
+    let quoted: Vec<String> = head_and_tail(text, REPLY_QUOTE_CHARS)
+        .lines()
+        .map(|l| format!("> {l}"))
+        .collect();
+    Some(format!(
+        "[The user is replying to {whose}, quoted — context, not the user's words:\n{}\n]",
+        quoted.join("\n")
+    ))
+}
+
+/// `text` cut to `max` characters, keeping its start and end.
+fn head_and_tail(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    let half = max / 2;
+    let head: String = text.chars().take(half).collect();
+    let tail: String = text.chars().skip(count - half).collect();
+    format!(
+        "{head}\n[… {} characters left out …]\n{tail}",
+        count - 2 * half
+    )
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1013,7 +1101,12 @@ impl Ledger {
                     (Some(a), Some(b)) => (b - a).to_std().map(|gap| gap <= window).unwrap_or(true),
                     _ => false,
                 };
-                if !close || next.sender != inbound.sender || !plain(&next) {
+                // A reply keeps its own turn: its quote goes with its text.
+                if !close
+                    || next.sender != inbound.sender
+                    || !plain(&next)
+                    || next.meta.reply_quote.is_some()
+                {
                     break;
                 }
                 conn.execute(

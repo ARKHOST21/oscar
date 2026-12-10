@@ -1128,6 +1128,56 @@ fn media_of(message: &Value) -> Vec<Media> {
         .unwrap_or_default()
 }
 
+/// The message `message` replies to, for the model: Discord sends it along
+/// with a reply as `referenced_message` (a forward has none). Its words,
+/// what its files were, and an embed's text (another bot's card).
+fn reply_quote_of(
+    message: &Value,
+    me: &BotUser,
+    settings: &DiscordSettings,
+) -> Option<oscar_gateway::ReplyQuote> {
+    let reply = message
+        .get("referenced_message")
+        .filter(|r| r.is_object())?;
+    let mut parts: Vec<String> = media_of(reply)
+        .into_iter()
+        .map(|m| match m.kind {
+            MediaKind::Image => "[a picture]".to_string(),
+            MediaKind::Audio if m.voice => "[a voice message]".to_string(),
+            MediaKind::Audio => "[an audio file]".to_string(),
+            MediaKind::Video => "[a video]".to_string(),
+            MediaKind::File => match m.name {
+                Some(name) => format!("[a file: {name}]"),
+                None => "[a file]".to_string(),
+            },
+        })
+        .collect();
+    let words = reply["content"].as_str().unwrap_or("").trim();
+    if !words.is_empty() {
+        parts.push(words.to_string());
+    }
+    if let Some(embed) = reply["embeds"].as_array().and_then(|e| e.first()) {
+        for key in ["title", "description"] {
+            if let Some(t) = embed[key].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                parts.push(t.to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let author = &reply["author"];
+    Some(oscar_gateway::ReplyQuote {
+        text: parts.join(" "),
+        sender: Some(identity(author, settings)).filter(|s| !s.is_empty()),
+        name: author["global_name"]
+            .as_str()
+            .or_else(|| author["username"].as_str())
+            .map(str::to_string),
+        own: author["id"].as_str() == Some(me.id.as_str()),
+    })
+}
+
 /// The attachment the handler gets and a note naming the rest.
 fn pick_media(mut all: Vec<Media>) -> (Option<Media>, Option<String>) {
     if all.is_empty() {
@@ -1301,6 +1351,7 @@ pub fn parse_message_in(
         reply_to: message["message_reference"]["message_id"]
             .as_str()
             .map(str::to_string),
+        reply_quote: reply_quote_of(message, me, settings),
         ..meta
     };
     Parsed::Message(Received {
@@ -1777,6 +1828,46 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_reply_carries_the_message_it_answers() {
+        let s = DiscordSettings::default();
+        let quote_of = |m: Value| match parse_message(&m, &me(), &s, None) {
+            Parsed::Message(m) => m.inbound.meta.reply_quote,
+            other => panic!("{other:?}"),
+        };
+        let own = quote_of(message(
+            "and then?",
+            json!({"guild_id": null, "type": 19,
+                   "message_reference": {"message_id": "999"},
+                   "referenced_message": {"id": "999", "content": "Step one is done.",
+                                          "author": {"id": "900", "username": "oscar", "bot": true}}}),
+        ))
+        .unwrap();
+        assert_eq!((own.text.as_str(), own.own), ("Step one is done.", true));
+        let other = quote_of(message(
+            "what is this?",
+            json!({"guild_id": null, "type": 19,
+                   "message_reference": {"message_id": "998"},
+                   "referenced_message": {"id": "998", "content": "look",
+                                          "attachments": [{"url": "https://cdn/x.png", "filename": "x.png",
+                                                           "content_type": "image/png"}],
+                                          "author": {"id": "6", "username": "bob", "global_name": "Bob"}}}),
+        ))
+        .unwrap();
+        assert_eq!(other.text, "[a picture] look");
+        assert_eq!(
+            (other.sender.as_deref(), other.name.as_deref(), other.own),
+            (Some("6"), Some("Bob"), false)
+        );
+        // A forward carries no referenced message; a plain message nothing.
+        let forward = message(
+            "fyi",
+            json!({"guild_id": null, "message_reference": {"type": 1, "message_id": "997"}}),
+        );
+        assert_eq!(quote_of(forward), None);
+        assert_eq!(quote_of(message("hi", json!({"guild_id": null}))), None);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 A page has no text layer when `pdffonts` lists no fonts for it, when
 `pdftotext` returns nothing or garbage for it, or when
 `pdf_read.py --meta` lists it under `likely_scanned_pages`. Do not report
-such pages as empty; OCR them or say they could not be read.
+such pages as empty; OCR them, look at them (`vision_analyze`, when
+offered), or say they could not be read.
 
 ## Choosing a Route
 
@@ -11,6 +12,7 @@ such pages as empty; OCR them or say they could not be read.
 |---|---|---|
 | `ocrmypdf` | ocrmypdf, tesseract | whole documents; adds a searchable text layer and writes plain text |
 | `pdftoppm` + `tesseract` | poppler, tesseract | a few pages; per-word confidence |
+| `pdftoppm` + `vision_analyze` | poppler, a model that sees images (`vision_analyze` offered) | a few pages, handwriting, stamps, charts; nothing else to install |
 | PyMuPDF | `pymupdf` | fast text, blocks, and tables from PDFs that do have text |
 | marker-pdf | `marker-pdf` (PyTorch and models, several GB) | difficult layouts, equations, tables in scans |
 

@@ -990,6 +990,53 @@ fn route(
             }
             None => (404, json!({"errcode": "M_NOT_FOUND"})),
         },
+        ("GET", ["rooms", room, "event", event]) => {
+            let found = state.rooms.get(*room).and_then(|r| {
+                r.timeline
+                    .iter()
+                    .find(|e| e["event_id"].as_str() == Some(*event))
+                    .cloned()
+            });
+            match found {
+                Some(event) => (200, event),
+                None => (404, json!({"errcode": "M_NOT_FOUND"})),
+            }
+        }
+        // Edits of an event, newest first (`dir=b`), as the relations API
+        // gives them: by the cleartext relation, encrypted ones too.
+        (
+            "GET",
+            [
+                "",
+                "_matrix",
+                "client",
+                "v1",
+                "rooms",
+                room,
+                "relations",
+                event,
+                "m.replace",
+            ],
+        ) => match state.rooms.get(*room) {
+            Some(r) => {
+                let chunk: Vec<Value> = r
+                    .timeline
+                    .iter()
+                    .rev()
+                    .filter(|e| {
+                        e.pointer("/content/m.relates_to/rel_type")
+                            .and_then(|v| v.as_str())
+                            == Some("m.replace")
+                            && e.pointer("/content/m.relates_to/event_id")
+                                .and_then(|v| v.as_str())
+                                == Some(*event)
+                    })
+                    .cloned()
+                    .collect();
+                (200, json!({"chunk": chunk}))
+            }
+            None => (404, json!({"errcode": "M_NOT_FOUND"})),
+        },
         ("GET", ["rooms", room, "state", "m.room.encryption"]) => match state.rooms.get(*room) {
             Some(r) if r.encrypted => (200, json!({"algorithm": "m.megolm.v1.aes-sha2"})),
             _ => (404, json!({"errcode": "M_NOT_FOUND"})),

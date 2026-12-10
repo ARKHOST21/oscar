@@ -701,6 +701,50 @@ impl MatrixClient {
         .map(|_| ())
     }
 
+    /// One event of a room, as the homeserver keeps it (encrypted in an
+    /// encrypted room), answered within `timeout`.
+    pub async fn event(
+        &self,
+        room: &str,
+        event_id: &str,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, MatrixError> {
+        self.get_within(
+            &format!(
+                "/_matrix/client/v3/rooms/{}/event/{}",
+                encode_segment(room),
+                encode_segment(event_id)
+            ),
+            timeout,
+        )
+        .await
+    }
+
+    /// The latest edits (`m.replace`) of an event, newest first, answered
+    /// within `timeout`.
+    pub async fn edits(
+        &self,
+        room: &str,
+        event_id: &str,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<serde_json::Value>, MatrixError> {
+        let value = self
+            .get_within(
+                &format!(
+                    "/_matrix/client/v1/rooms/{}/relations/{}/m.replace?dir=b&limit=10",
+                    encode_segment(room),
+                    encode_segment(event_id)
+                ),
+                timeout,
+            )
+            .await?;
+        Ok(value
+            .get("chunk")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
     /// Joined members of a room (the users whose devices get room keys).
     pub async fn room_members(&self, room: &str) -> Result<Vec<String>, MatrixError> {
         let value = self
@@ -1041,6 +1085,10 @@ pub struct MentionSignals {
     pub body: String,
     /// The event the message replies to, if it is a reply.
     pub reply_to: Option<String>,
+    /// [`MentionSignals::reply_to`] is only the fallback a thread message
+    /// carries for clients without threads (`is_falling_back`), not a
+    /// message the person chose to reply to.
+    pub falling_back: bool,
     /// An edit (`m.replace`) of a message already answered: never a new
     /// message for the gateway.
     pub edit: bool,
@@ -1072,6 +1120,10 @@ impl MentionSignals {
                 .pointer("/m.relates_to/m.in_reply_to/event_id")
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
+            falling_back: content
+                .pointer("/m.relates_to/is_falling_back")
+                .and_then(|v| v.as_bool())
+                == Some(true),
             edit: content
                 .pointer("/m.relates_to/rel_type")
                 .and_then(|v| v.as_str())
@@ -1110,6 +1162,57 @@ impl MentionSignals {
                     .is_some_and(|c| matches!(c, ':' | ',' | ' ' | '!' | '?'))
         };
         opens_with(local) || display.is_some_and(opens_with)
+    }
+}
+
+/// What a message says, for quoting it to the model: its body (without the
+/// quote an older client put in front of a reply), or what it was when it
+/// is a file (`[a picture]`, `[a file: report.pdf]`). `None` for anything
+/// else (a redacted message has no content).
+pub fn quote_text(content: &serde_json::Value) -> Option<String> {
+    let body = content.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    let named = |what: &str| {
+        let name = content
+            .get("filename")
+            .and_then(|v| v.as_str())
+            .unwrap_or(body)
+            .trim();
+        // A caption is a body beside a file name of its own.
+        let caption = content
+            .get("filename")
+            .and_then(|v| v.as_str())
+            .filter(|f| *f != body)
+            .map(|_| body.trim())
+            .filter(|c| !c.is_empty());
+        match (what, caption) {
+            ("file", Some(caption)) => format!("[a file: {name}] {caption}"),
+            ("file", None) if !name.is_empty() => format!("[a file: {name}]"),
+            ("file", None) => "[a file]".to_string(),
+            (what, Some(caption)) => format!("[{what}] {caption}"),
+            (what, None) => format!("[{what}]"),
+        }
+    };
+    let text = match content.get("msgtype").and_then(|v| v.as_str())? {
+        "m.text" | "m.notice" | "m.emote" => strip_reply_fallback(body).trim().to_string(),
+        "m.image" => named("a picture"),
+        "m.video" => named("a video"),
+        "m.audio" if content.get("org.matrix.msc3245.voice").is_some() => named("a voice message"),
+        "m.audio" => named("an audio file"),
+        "m.file" => named("file"),
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+/// `body` without the quote older clients put in front of a reply
+/// (`> <@alice:server> what she said` lines, then an empty line).
+fn strip_reply_fallback(body: &str) -> &str {
+    if !body.starts_with("> <") {
+        return body;
+    }
+    match body.find("\n\n") {
+        Some(end) if body[..end].lines().all(|l| l.starts_with('>')) => &body[end + 2..],
+        _ => body,
     }
 }
 

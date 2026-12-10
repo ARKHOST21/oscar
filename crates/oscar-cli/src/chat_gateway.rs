@@ -1649,7 +1649,7 @@ impl ChatHandler {
             return None;
         }
         let busy = self.busy_mode(inbound);
-        let text = self.tagged(inbound, &inbound.text);
+        let text = self.framed(inbound, &inbound.text);
         let taken = match busy {
             BusyMode::Interrupt => control.redirect(text),
             BusyMode::Steer => control.steer(text),
@@ -1701,6 +1701,21 @@ impl ChatHandler {
             && lane.user.is_none()
             && access.may_approve_as(sender, roles)
             && (access.approvers.is_some() || !access.allow_all_users)
+    }
+
+    /// The text of a message as the model sees it: the message it replies
+    /// to quoted before it (see [`oscar_gateway::reply_pointer`]), and in a
+    /// group room who said it in front ([`ChatHandler::tagged`]).
+    fn framed(&self, inbound: &Inbound, text: &str) -> String {
+        match inbound
+            .meta
+            .reply_quote
+            .as_ref()
+            .and_then(|quote| oscar_gateway::reply_pointer(quote, &inbound.sender))
+        {
+            Some(pointer) => self.tagged(inbound, &format!("{pointer}\n\n{text}")),
+            None => self.tagged(inbound, text),
+        }
     }
 
     /// The text as the model sees it in a group room: who said it in
@@ -3535,10 +3550,10 @@ impl ChatHandler {
                 media::Prepared::Reply(reply) => return Ok(reply),
             }
         };
-        // In a group room the model sees who said it; what came before rides
-        // along unrecorded, and what the room is goes under the system
-        // prompt.
-        let input = self.tagged(inbound, &input);
+        // The message a reply answers goes quoted before it; in a group room
+        // the model sees who said it; what came before rides along
+        // unrecorded, and what the room is goes under the system prompt.
+        let input = self.framed(inbound, &input);
         // Observed group messages (Telegram observe mode, memory only) ride
         // along like the backfill, unrecorded.
         let observed = if inbound.meta.group {
@@ -3553,7 +3568,14 @@ impl ChatHandler {
         // Other people's words reached this turn (observed or earlier room
         // messages, another bot's message): the background reviews treat
         // the conversation as having read untrusted content.
-        let from_others = observed.is_some() || backfill.is_some() || inbound.meta.from_bot;
+        let from_others = observed.is_some()
+            || backfill.is_some()
+            || inbound.meta.from_bot
+            || inbound
+                .meta
+                .reply_quote
+                .as_ref()
+                .is_some_and(|quote| quote.from_others(&inbound.sender));
         for earlier in [backfill, observed].into_iter().flatten() {
             context = Some(match context.take() {
                 Some(skill) => format!("{skill}\n\n{earlier}"),
@@ -4435,6 +4457,8 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                 {
                     inbound.text = format!("{quoted}\n\n{}", inbound.text);
                     inbound.mentioned = true;
+                    // The result is quoted already, with its job named.
+                    inbound.meta.reply_quote = None;
                 }
                 // A room's own mention rule: one that wants a mention ignores
                 // the rest of the chatter; one that does not answers it.

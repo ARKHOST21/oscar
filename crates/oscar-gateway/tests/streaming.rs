@@ -213,6 +213,34 @@ async fn a_cut_reply_keeps_what_was_shown_and_says_so() {
 }
 
 #[test]
+fn a_reply_is_never_folded_into_the_message_before_it() {
+    let (ledger, _dir) = ledger("burst-reply");
+    let mut answer = inbound("$b", "this one");
+    answer.meta.reply_quote = Some(oscar_gateway::ReplyQuote {
+        text: "the second option".into(),
+        own: true,
+        ..Default::default()
+    });
+    let plan = oscar_gateway::Plan {
+        admit: vec![inbound("$a", "first"), answer, inbound("$c", "and more")],
+        resolve: Vec::new(),
+        cursor: Some("c1".into()),
+    };
+    ledger.commit_plan_for("test", &plan).unwrap();
+    let claim = || {
+        ledger
+            .claim_queued_burst("test", Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(claim().text, "first");
+    // The reply keeps its quote; a plain message after it joins it.
+    let reply = claim();
+    assert_eq!(reply.text, "this one\n\nand more");
+    assert_eq!(reply.meta.reply_quote.unwrap().text, "the second option");
+}
+
+#[test]
 fn a_burst_is_one_turn_and_the_queue_can_be_listed_and_dropped() {
     let (ledger, _dir) = ledger("burst");
     let plan = oscar_gateway::Plan {

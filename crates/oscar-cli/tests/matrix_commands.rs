@@ -1157,3 +1157,37 @@ fn a_reply_in_the_thread_under_a_result_carries_it() {
         "{body}"
     );
 }
+
+/// A reply to one of Oscar's answers (a client sends only the event id, no
+/// quote): the model gets that answer quoted before the reply.
+#[test]
+fn a_reply_to_an_answer_carries_that_answer_to_the_model() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let gw = start(&hs, "reply-quote");
+    assert_eq!(ask(&hs, &gw, "hello"), "echo: hello");
+    let answer = wait_for(&hs, &gw, "the answer", |e| {
+        e["sender"] == OSCAR && e["content"]["body"] == "echo: hello"
+    });
+    let id = answer["event_id"].as_str().unwrap().to_string();
+    hs.inject(
+        ROOM,
+        YURI,
+        "m.room.message",
+        serde_json::json!({"msgtype": "m.text", "body": "and then?",
+                           "m.relates_to": {"m.in_reply_to": {"event_id": id}}}),
+    );
+    let reply = wait_for(&hs, &gw, "the answer to the reply", |e| {
+        e["sender"] == OSCAR
+            && e["content"]["body"]
+                .as_str()
+                .is_some_and(|b| b.contains("and then?"))
+    });
+    let body = reply["content"]["body"].as_str().unwrap();
+    assert!(
+        body.contains("[The user is replying to your earlier message, quoted")
+            && body.contains("> echo: hello")
+            && body.ends_with("and then?"),
+        "{body}"
+    );
+}

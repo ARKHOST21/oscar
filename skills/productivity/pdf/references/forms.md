@@ -83,7 +83,7 @@ Letter 612 x 792).
   option, each with a small caption; `value` preselects one. A radio group
   needs at least two options.
 
-Loop until clean, because you cannot look at the page:
+Loop until clean (the checks do not need to see the page):
 
 1. `python3 SKILL_DIR/scripts/pdf_form_layout.py spec.json` (exit 0 = clean)
    checks that boxes are well formed and inside the page, entry boxes are at
@@ -94,4 +94,6 @@ Loop until clean, because you cannot look at the page:
 3. `python3 SKILL_DIR/scripts/pdf_read.py form.pdf --fields` lists every spec
    field with the right type and options.
 
-Offer the user a quick look in their own viewer before sending the form on.
+With `vision_analyze` offered, render a page (`pdftoppm -r 100 -png -f 1 -l 1
+form.pdf check`) and look at it. Either way, offer the user a quick look in
+their own viewer before sending the form on.

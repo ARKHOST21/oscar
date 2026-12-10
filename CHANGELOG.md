@@ -7,6 +7,25 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.58] - 2026-12-10
+
+### Added
+
+- In the chat gateways, a message sent as a reply reaches the model with
+  the message it answers quoted before it, so "what about this one?" has
+  its "this". Telegram and Discord send that message along with the reply;
+  on Matrix, where clients no longer include it, Oscar fetches it from the
+  homeserver, decrypts it in encrypted rooms and takes its latest edit.
+
+### Fixed
+
+- Eight bundled skills (`pdf`, `microsoft-office`, `visual-design`,
+  `infographic`, `architecture-diagram`, `p5js`, `dogfood` and
+  `systematic-debugging`) said the model cannot see images, and the `pdf`
+  skill said `read_file` and `web_fetch` cannot read PDFs. They now read a
+  PDF's text with `read_file` and, when the model can see images, look at
+  renders and screenshots through `vision_analyze` or the browser.
+
 ## [0.1.57] - 2026-12-09
 
 ### Changed
@@ -2681,7 +2700,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.57...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.58...main
+[0.1.58]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.57...v0.1.58
 [0.1.57]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.56...v0.1.57
 [0.1.56]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.55...v0.1.56
 [0.1.55]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.54...v0.1.55

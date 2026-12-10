@@ -1,7 +1,7 @@
 ---
 name: p5js
 description: Generative art and interactive sketches as p5.js HTML files.
-version: 1.2.0
+version: 1.2.1
 author: Oscar
 license: MIT
 metadata:
@@ -71,7 +71,7 @@ The first is a high-res PNG, the second a 10 s MP4. Frames are exact for sketche
 3. Host mode with Chrome installed: `node SKILL_DIR/scripts/capture.mjs sketches/name.html --frames 1 --out check` actually runs the sketch; it prints page errors and console errors or warnings, and exits with an error if no canvas appears.
 4. If the `browser` tool is available and the sketch has an http(s) address (it cannot open `file:`; serving it locally needs the user's `BROWSER_ALLOW_PRIVATE=true`): `open` it, then `js` checks such as `document.querySelector('canvas')?.width` and `frameCount` read twice (it grows unless the sketch uses `noLoop()`); `press` `Space` (pause in the template) and read `frameCount` again; `screenshot` to a workspace path for the user. Serving, console capture and more checks: `skill_view name=visual-design file=references/render-checks.md`.
 
-Oscar cannot view the frames; tell the user what was checked and ask what they see.
+When `vision_analyze` is offered, look at the frame step 3 saved (`check/frame-00000.png`); otherwise tell the user what was checked and ask what they see.
 
 ## Pitfalls
 - `Math.random()` for visuals breaks seed reproducibility.

@@ -1,8 +1,10 @@
 # Render Checks
 
-Oscar cannot see images. Everything here either prints errors, measures the
-page, or saves a screenshot for the user to look at. Never report a page as
-visually checked.
+Everything here prints errors, measures the page, or saves a screenshot.
+Look at a screenshot when you can: the `browser` tool's `screenshot` comes
+back as a picture for a model that sees images, and `vision_analyze` (when
+offered) looks at a PNG saved from bash. Without either, the screenshot is
+for the user, and a page is never reported as visually checked.
 
 ## Headless Chromium from bash (host mode)
 

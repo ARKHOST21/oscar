@@ -1,7 +1,7 @@
 ---
 name: visual-design
 description: Design landing pages, prototypes and decks as HTML files.
-version: 1.2.0
+version: 1.2.1
 author: Oscar
 license: MIT
 metadata:
@@ -11,7 +11,7 @@ metadata:
 
 # Visual Design
 
-A design process for one-off visual artifacts: scope the brief, gather context, commit to a composition, define a small design system, build a self-contained HTML file, then audit it for generic "AI design" tells. Oscar writes the file and checks it with scripts; it cannot look at images, so even a screenshot is for the user, and the final report says what was and was not verified.
+A design process for one-off visual artifacts: scope the brief, gather context, commit to a composition, define a small design system, build a self-contained HTML file, then audit it for generic "AI design" tells. Oscar writes the file and checks it with scripts, looks at a screenshot when it can see images, and the final report says what was and was not verified.
 
 For "make it look like Stripe / Linear / Notion", load `popular-web-designs` as well: it supplies the tokens, this skill supplies the process.
 
@@ -29,7 +29,7 @@ If the user wants production code in an existing app, build in that repo's stack
 - `references/render-checks.md`: headless Chromium, and the `browser` tool route.
 
 ## Start From Context
-Look for, in order: brand docs, screenshots (Oscar cannot view images; ask for key colors and fonts as text), repo components and tokens, UI kits, earlier mockups, copy docs, constraints. In a repo, read the theme, tokens, global CSS and core components (button, card, nav, form) before designing. For a public site or repo, `web_fetch` the specific page or raw file.
+Look for, in order: brand docs, screenshots (pictures sent with a message reach a model that sees images; otherwise ask for key colors and fonts as text), repo components and tokens, UI kits, earlier mockups, copy docs, constraints. In a repo, read the theme, tokens, global CSS and core components (button, card, nav, form) before designing. For a public site or repo, `web_fetch` the specific page or raw file.
 
 Ask briefly when the work is new, ambiguous, high-fidelity or public: format, audience, fidelity, sources, brand system, number of variants, conservative or exploratory, which dimension matters most. Skip questions for small tweaks; state key assumptions in one line each.
 
@@ -101,16 +101,16 @@ Always:
 2. `python3 SKILL_DIR/scripts/check_html.py page.html` checks tags and script syntax.
 3. Re-read CSS for undefined custom properties and JS for element IDs missing from the markup.
 
-Host mode with Chromium installed (`command -v chromium chromium-browser google-chrome`): a headless load prints console errors and saves a screenshot for the user.
+Host mode with Chromium installed (`command -v chromium chromium-browser google-chrome`): a headless load prints console errors and saves a screenshot: look at it with `vision_analyze` when that is offered, otherwise it is for the user.
 ```bash
 chromium --headless --disable-gpu --enable-logging=stderr --v=0 --virtual-time-budget=3000 \
   --window-size=1440,900 --screenshot="$PWD/shot.png" "file://$PWD/Landing Page.html" 2>&1 | grep -E 'CONSOLE|Uncaught'
 ```
 No output from the grep means no console messages; `--no-sandbox` only if it refuses to start as root.
 
-If the `browser` tool is available and the page has an http(s) address (it cannot open `file:`), it complements that run: click through states and slides, measure overflow with `js`, try a phone width, screenshot for the user. Steps: `references/render-checks.md`.
+If the `browser` tool is available and the page has an http(s) address (it cannot open `file:`), it complements that run: click through states and slides, measure overflow with `js`, try a phone width, screenshot (a model that sees images gets it back as a picture; give the path to the user). Steps: `references/render-checks.md`.
 
-Workspace mode: stop at the static checks (remote fonts and libraries cannot load without network). Never claim visual verification; Oscar cannot see screenshots, so ask the user to look.
+Workspace mode: stop at the static checks (remote fonts and libraries cannot load without network). There is no screenshot to look at there, so never claim visual verification; ask the user to look.
 
 ## Final Response
 Short: path, what it contains, what was verified and how, the next step. Example: "Created `Command Palette Prototype.html` with three variants and a Tweaks panel. Checked: tags balanced, scripts parse, no console errors on a headless load; screenshot at `shot.png`, not reviewed by me. Next: pick a direction."

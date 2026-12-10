@@ -1,7 +1,7 @@
 ---
 name: systematic-debugging
 description: Find the root cause with a tight repro before any fix.
-version: 1.2.0
+version: 1.2.1
 author: Oscar
 license: MIT
 metadata:

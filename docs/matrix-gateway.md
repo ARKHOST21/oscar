@@ -33,7 +33,10 @@ chats never need a mention. The model sees who wrote each group message
 (`[Yuri K|@yuri:example.org] …`, from the room's member names) and the
 room's name, and may stay silent there (see
 [chat-gateways.md](chat-gateways.md#in-a-chat)). Edits (`m.replace`) are
-never answered as new messages.
+never answered as new messages. A reply brings the message it answers
+along: Oscar fetches it from the homeserver (and decrypts it), since
+clients no longer copy it into the reply (see
+[replies](chat-gateways.md#in-a-chat)).
 
 | Variable (config key) | Meaning |
 |---|---|

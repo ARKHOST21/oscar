@@ -1,7 +1,7 @@
 ---
 name: pdf
 description: Extract text, merge, split, stamp, fill forms; OCR scans.
-version: 1.2.0
+version: 1.2.1
 author: Oscar
 license: MIT
 metadata:
@@ -15,10 +15,12 @@ Read, build, and change PDF files with command-line tools (poppler, qpdf,
 ghostscript, tesseract) and Python libraries (pypdf, pdfplumber, reportlab,
 PyMuPDF), run through `bash`.
 
-`read_file` reads text only: never point it at a PDF; extract to text first.
-`web_fetch` cannot decode PDFs either. There is no image-viewing tool, so
-visual checks are done through extracted text, page counts, and form-field
-read-back.
+`read_file` gives a PDF's text directly (`web_fetch` too, for a URL), which
+is enough to read and quote it. Use the tools below when layout, tables,
+forms or page ranges matter. When `vision_analyze` is offered (the model
+sees images, or a `vision_model` is set), render a page to PNG and look at
+it to read a scan or check a result; without it, check through extracted
+text, page counts and form-field read-back.
 
 ## When to Use
 
@@ -106,10 +108,12 @@ stay in the workspace.
 
 1. Inspect first: `pdfinfo` for page count and `Encrypted:`, `pdffonts` for
    a text layer (or `pdf_read.py --meta`). Decrypt before anything else.
-2. Extract: `pdftotext -layout` page by page for long files, then
-   `read_file` the text. Keep page numbers with anything you quote.
-3. Empty or garbled text means a scan: follow the OCR reference. Never
-   report a scanned page as "no content", and never fill gaps by guessing.
+2. Extract: `read_file` on the PDF, or `pdftotext -layout` page by page
+   when columns matter or the file is long. Keep page numbers with anything
+   you quote.
+3. Empty or garbled text means a scan: follow the OCR reference (for a few
+   pages, looking at them with `vision_analyze` also works). Never report a
+   scanned page as "no content", and never fill gaps by guessing.
 4. Change with `qpdf` or poppler tools; use `pypdf` when a task needs
    page-level logic.
 5. Verify (below), then give the exact output path.
@@ -141,5 +145,8 @@ or merged-cell tables need cleanup, so spot-check totals against the source.
 - Forms: `pdf_read.py --fields` shows every value exactly, including
   non-ASCII text.
 - Stamp: `pdftotext` on a stamped page shows the stamp text.
+- Appearance (a filled form, a stamp, a new PDF): with `vision_analyze`,
+  render the page (`pdftoppm -r 100 -png -f 1 -l 1 out.pdf check`) and look
+  at it; without it, rely on the checks above.
 - Encrypt: `pdfinfo` reports `Encrypted: yes`; after decrypt, extracted
   text matches the original.

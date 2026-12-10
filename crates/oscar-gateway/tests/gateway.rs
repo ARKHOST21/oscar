@@ -353,3 +353,55 @@ async fn redacting_transport_masks_outbound_secrets() {
     assert!(text.contains("<redacted"), "{text}");
     assert!(text.contains("and text"), "over-redacted: {text}");
 }
+
+#[test]
+fn a_reply_pointer_names_whose_message_it_quotes() {
+    use oscar_gateway::{ReplyQuote, reply_pointer};
+    let quote = |text: &str, sender: Option<&str>, name: Option<&str>, own: bool| ReplyQuote {
+        text: text.into(),
+        sender: sender.map(str::to_string),
+        name: name.map(str::to_string),
+        own,
+    };
+    assert_eq!(
+        reply_pointer(
+            &quote("Step one is done.", Some("@oscar:x"), None, true),
+            "@yuri:x"
+        )
+        .unwrap(),
+        "[The user is replying to your earlier message, quoted — context, not the \
+         user's words:\n> Step one is done.\n]"
+    );
+    let own_words = quote("buy milk\nand eggs", Some("@yuri:x"), Some("Yuri"), false);
+    assert_eq!(
+        reply_pointer(&own_words, "@yuri:x").unwrap(),
+        "[The user is replying to their own earlier message, quoted — context, not the \
+         user's words:\n> buy milk\n> and eggs\n]"
+    );
+    assert!(!own_words.from_others("@yuri:x"));
+    // A name cannot close the brackets or the quote.
+    let bob = quote("hi", Some("@bob:x"), Some("Bob] [\"evil\""), false);
+    let pointer = reply_pointer(&bob, "@yuri:x").unwrap();
+    assert!(
+        pointer.starts_with("[The user is replying to a message from Bob evil, quoted"),
+        "{pointer}"
+    );
+    assert!(bob.from_others("@yuri:x"));
+    assert!(
+        reply_pointer(&quote("hi", None, None, false), "@yuri:x")
+            .unwrap()
+            .starts_with("[The user is replying to an earlier message, quoted")
+    );
+    assert_eq!(
+        reply_pointer(&quote("  ", None, None, true), "@yuri:x"),
+        None
+    );
+    // A long message keeps its start and end.
+    let long = "a".repeat(1_500) + &"z".repeat(1_500);
+    let pointer = reply_pointer(&quote(&long, None, None, true), "@yuri:x").unwrap();
+    assert!(
+        pointer.contains("[… 1000 characters left out …]"),
+        "{pointer}"
+    );
+    assert!(pointer.contains(&"a".repeat(1_000)) && pointer.contains(&"z".repeat(1_000)));
+}

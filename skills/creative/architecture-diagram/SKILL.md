@@ -1,7 +1,7 @@
 ---
 name: architecture-diagram
 description: Dark-themed system and cloud diagrams as HTML with SVG.
-version: 1.2.0
+version: 1.2.1
 author: Oscar
 license: MIT
 metadata:
@@ -62,7 +62,7 @@ Use something else for scientific figures, physical objects, floor plans or hand
    chromium --headless --disable-gpu --enable-logging=stderr --v=0 --virtual-time-budget=2000 \
      --window-size=1280,1000 --screenshot="$PWD/architecture.png" "file://$PWD/project-architecture.html" 2>&1 | grep -E 'CONSOLE|Uncaught'
    ```
-   Add `--no-sandbox` only if it refuses to run as root. Oscar cannot view the PNG; it is a deliverable, not a check.
+   Add `--no-sandbox` only if it refuses to run as root. The PNG is a deliverable; when `vision_analyze` is offered, look at it as a check too, otherwise do not call it visually checked.
 4. If the `browser` tool is available and the page has an http(s) address (it cannot open `file:`), measure step 2 instead of estimating it: after `open`, `js` lists SVG labels that overlap or leave the drawing, and a `screenshot` to a workspace path gives the user an image. Snippets and how to serve the file: `skill_view name=visual-design file=references/render-checks.md`.
 
 In workspace mode stop after steps 1-2 and say the layout was checked by coordinates, not visually.

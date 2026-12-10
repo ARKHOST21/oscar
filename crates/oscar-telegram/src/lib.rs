@@ -1489,6 +1489,7 @@ fn parse_message(m: &Value, me: &Me, settings: &TelegramSettings) -> Parsed {
                 reply_to: m["reply_to_message"]["message_id"]
                     .as_i64()
                     .map(|id| id.to_string()),
+                reply_quote: reply_quote_of(m, me, settings),
                 more_media,
                 ..meta
             },
@@ -1553,6 +1554,77 @@ fn has_album(updates: &[Value]) -> bool {
 }
 
 /// How people see a user: first and last name, else the @username.
+/// What a message without words was, in words: `[a picture]`, `[a file:
+/// report.pdf]`, a sticker or a location as [`note_of`] says it.
+fn what_it_was(message: &Value) -> Option<String> {
+    if let Some(note) = note_of(message) {
+        return Some(note);
+    }
+    let media = media_of(message)?;
+    Some(match media.kind {
+        MediaKind::Image => "[a picture]".into(),
+        MediaKind::Audio if media.voice => "[a voice note]".into(),
+        MediaKind::Audio => "[an audio file]".into(),
+        MediaKind::Video => "[a video]".into(),
+        MediaKind::File => match media.name {
+            Some(name) => format!("[a file: {name}]"),
+            None => "[a file]".into(),
+        },
+    })
+}
+
+/// The message `m` replies to, for the model: the part the person selected
+/// (Telegram's quote), else its text or caption, else what it was. The
+/// first message of a forum topic, which every message in the topic
+/// "replies" to, is not a reply anyone chose.
+fn reply_quote_of(
+    m: &Value,
+    me: &Me,
+    settings: &TelegramSettings,
+) -> Option<oscar_gateway::ReplyQuote> {
+    let selected = m["quote"]["text"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let Some(reply) = m.get("reply_to_message") else {
+        // A reply to a message of another chat: only the selected part is
+        // known.
+        m.get("external_reply")?;
+        return Some(oscar_gateway::ReplyQuote {
+            text: selected?.to_string(),
+            ..Default::default()
+        });
+    };
+    if reply.get("forum_topic_created").is_some()
+        && m["message_thread_id"].as_i64() == reply["message_id"].as_i64()
+    {
+        return None;
+    }
+    let text = match selected {
+        Some(part) => part.to_string(),
+        None => {
+            let words = reply["text"]
+                .as_str()
+                .or_else(|| reply["caption"].as_str())
+                .unwrap_or("")
+                .trim();
+            match (what_it_was(reply), words.is_empty()) {
+                (Some(what), false) => format!("{what} {words}"),
+                (Some(what), true) => what,
+                (None, false) => words.to_string(),
+                (None, true) => return None,
+            }
+        }
+    };
+    let from = &reply["from"];
+    Some(oscar_gateway::ReplyQuote {
+        text,
+        sender: Some(identity(from, settings)).filter(|s| !s.is_empty()),
+        name: display_name(from),
+        own: from["id"].as_i64() == Some(me.id),
+    })
+}
+
 fn display_name(user: &Value) -> Option<String> {
     let first = user["first_name"].as_str().unwrap_or("").trim();
     let last = user["last_name"].as_str().unwrap_or("").trim();
@@ -1908,6 +1980,57 @@ mod tests {
             parse_update(&topic, &me, &s),
             Parsed::Skip("not addressed to the bot")
         );
+    }
+
+    #[test]
+    fn a_reply_carries_the_message_it_answers() {
+        let (me, s) = (me(), settings());
+        let quote_of = |update: Value| match parse_update(&update, &me, &s) {
+            Parsed::Message(m) => m.inbound.meta.reply_quote,
+            other => panic!("{other:?}"),
+        };
+        // A reply to Oscar's own message.
+        let own = quote_of(group(
+            "and then?",
+            json!({"reply_to_message": {"message_id": 2, "text": "Step one is done.",
+                                        "from": {"id": 99, "is_bot": true, "first_name": "Oscar"}}}),
+        ))
+        .unwrap();
+        assert_eq!(own.text, "Step one is done.");
+        assert!(own.own);
+        // Someone else's picture with a caption, by its sender's name.
+        let other = quote_of(group(
+            "@oscar_bot what is this?",
+            json!({"entities": [{"type": "mention", "offset": 0, "length": 10}],
+                   "reply_to_message": {"message_id": 3, "caption": "found it",
+                                        "photo": [{"file_id": "p1"}],
+                                        "from": {"id": 6, "first_name": "Bob"}}}),
+        ))
+        .unwrap();
+        assert_eq!(other.text, "[a picture] found it");
+        assert_eq!(
+            (other.sender.as_deref(), other.name.as_deref(), other.own),
+            (Some("6"), Some("Bob"), false)
+        );
+        // The part the person selected wins over the whole message.
+        let part = quote_of(group(
+            "this one",
+            json!({"quote": {"text": "second item", "position": 12},
+                   "reply_to_message": {"message_id": 2, "text": "first item, second item",
+                                        "from": {"id": 99, "is_bot": true}}}),
+        ))
+        .unwrap();
+        assert_eq!(part.text, "second item");
+        // No reply, and a forum topic's first message: nothing.
+        assert_eq!(quote_of(group("/status", json!({}))), None);
+        let topic = group(
+            "/status",
+            json!({"message_thread_id": 2, "is_topic_message": true,
+                   "chat": {"id": -100, "type": "supergroup", "is_forum": true},
+                   "reply_to_message": {"message_id": 2, "from": {"id": 5},
+                                        "forum_topic_created": {"name": "t"}}}),
+        );
+        assert_eq!(quote_of(topic), None);
     }
 
     #[test]

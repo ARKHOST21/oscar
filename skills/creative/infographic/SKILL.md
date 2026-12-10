@@ -1,7 +1,7 @@
 ---
 name: infographic
 description: Turn text or data into a styled one-page HTML/SVG graphic.
-version: 1.2.0
+version: 1.2.1
 author: Oscar
 license: MIT
 metadata:
@@ -96,7 +96,7 @@ chromium --headless --disable-gpu --enable-logging=stderr --v=0 --virtual-time-b
   --window-size=1600,900 --hide-scrollbars --screenshot="$PWD/infographic.png" "file://$PWD/infographic.html" 2>&1 | grep -E 'CONSOLE|Uncaught'
 chromium --headless --disable-gpu --no-pdf-header-footer --print-to-pdf="$PWD/infographic.pdf" "file://$PWD/infographic.html"
 ```
-Match `--window-size` to the poster ratio; add `--no-sandbox` only if it refuses to run as root. Web fonts load because host mode has network. Oscar cannot view the PNG, so it is a deliverable, not a visual check.
+Match `--window-size` to the poster ratio; add `--no-sandbox` only if it refuses to run as root. Web fonts load because host mode has network. The PNG is the deliverable; when `vision_analyze` is offered, look at it as well (cut-off labels, overlaps, contrast), otherwise do not call it visually checked.
 
 If the `browser` tool is available and the page has an http(s) address (it cannot open `file:`), it measures what step 3 estimates: `js` lists SVG labels that overlap or fall outside the poster, and `cdp` `Emulation.setDeviceMetricsOverride` at the poster size before a `screenshot` gives the user another image. Snippets and how to serve the file: `skill_view name=visual-design file=references/render-checks.md`.
 

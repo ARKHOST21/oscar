@@ -1,7 +1,7 @@
 ---
 name: dogfood
 description: Exploratory QA of a web app in the browser, with a report.
-version: 1.0.0
+version: 1.0.1
 author: Oscar
 license: MIT
 metadata:
@@ -20,10 +20,12 @@ Use the app the way a user would, systematically: walk its pages and flows,
 try the inputs people really type, collect evidence for every problem, and
 hand over a structured report.
 
-Oscar cannot look at images. Findings come from what the browser returns as
-text: `snapshot`, `text`, and `js` checks (console errors, failed requests,
-DOM measurements). Screenshots are saved into the workspace as evidence for
-the user; never describe what a screenshot "shows".
+Findings come mainly from what the browser returns as text: `snapshot`,
+`text`, and `js` checks (console errors, failed requests, DOM measurements).
+Screenshots are saved into the workspace as evidence for the user. A model
+that sees images also gets each one back as a picture and may report what
+it shows (a broken layout, overlapping elements); a model that does not
+never describes what a screenshot "shows".
 
 ## When to Use
 - "QA this site", "dogfood our app", "click through the signup flow and tell

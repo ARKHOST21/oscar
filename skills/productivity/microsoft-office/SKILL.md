@@ -1,7 +1,7 @@
 ---
 name: microsoft-office
 description: Read, create, and edit Word, PowerPoint, and Excel files.
-version: 1.2.0
+version: 1.2.1
 author: Oscar
 license: MIT
 metadata:
@@ -19,8 +19,9 @@ Office itself is never needed.
 - Creating and editing use `python-docx`, `python-pptx`, and `openpyxl`.
 - LibreOffice (`soffice`), if installed, converts formats and exports PDF.
 
-There is no image-viewing tool, so check results by reading them back, never
-by "looking" at a render.
+Check results by reading them back. When `vision_analyze` is offered, a
+render (`soffice --headless --convert-to pdf`, then `pdftoppm -png`) can be
+looked at as well; reading back stays the main check.
 
 ## When to Use
 

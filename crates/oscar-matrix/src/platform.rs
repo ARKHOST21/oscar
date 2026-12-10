@@ -26,6 +26,9 @@ const PAUSE: Duration = Duration::from_millis(300);
 
 /// How long telling a room that a message could not be read may take.
 const NOTICE_WITHIN: Duration = Duration::from_secs(120);
+/// How long one lookup of a replied-to message may take (the event, then
+/// its edits); a reply whose message does not come in time goes without.
+const REPLY_LOOKUP: Duration = Duration::from_secs(8);
 
 struct State {
     pending: PendingDecryptions,
@@ -160,6 +163,72 @@ impl MatrixPlatform {
             }),
             settings: MatrixSettings::default(),
         }
+    }
+
+    /// An event as the model may read it: decrypted in an encrypted room
+    /// (when encrypted rooms are on and the key is here), as it is
+    /// otherwise. `None`: it cannot be read.
+    async fn readable(&self, room: &str, event: serde_json::Value) -> Option<serde_json::Value> {
+        if event.get("type").and_then(|v| v.as_str()) != Some("m.room.encrypted") {
+            return Some(event);
+        }
+        let crypto = self.crypto.as_ref().filter(|_| self.e2ee)?;
+        match crypto.decrypt(room, &event).await {
+            crate::crypto::Decryption::Plain(plain) => Some(plain),
+            _ => None,
+        }
+    }
+
+    /// The message a reply answers: clients no longer copy it into the
+    /// reply, so it is fetched, decrypted, and read as last edited (Oscar's
+    /// own replies stream as edits). `None` when it cannot be read in time.
+    async fn replied(
+        &self,
+        room: &str,
+        event_id: &str,
+        names: &HashMap<(String, String), String>,
+    ) -> Option<oscar_gateway::ReplyQuote> {
+        let fetched = self.client.event(room, event_id, REPLY_LOOKUP).await;
+        let event = match fetched {
+            Ok(event) => self.readable(room, event).await?,
+            Err(e) => {
+                eprintln!("matrix: the message {event_id} replied to in {room}: {e}");
+                return None;
+            }
+        };
+        let sender = event.get("sender").and_then(|v| v.as_str())?.to_string();
+        let mut content = event.get("content").cloned()?;
+        // The newest edit by its sender, when it has one: the homeserver
+        // says so beside the event, and Oscar's own messages are always
+        // asked about (a streamed reply is its edits).
+        let edited = event.pointer("/unsigned/m.relations/m.replace").is_some();
+        if edited || sender == self.bot {
+            match self.client.edits(room, event_id, REPLY_LOOKUP).await {
+                Ok(edits) => {
+                    for edit in edits {
+                        if edit.get("sender").and_then(|v| v.as_str()) != Some(sender.as_str()) {
+                            continue;
+                        }
+                        if let Some(new) = self
+                            .readable(room, edit)
+                            .await
+                            .and_then(|e| e.pointer("/content/m.new_content").cloned())
+                        {
+                            content = new;
+                            break;
+                        }
+                    }
+                }
+                Err(e) => eprintln!("matrix: the edits of {event_id} in {room}: {e}"),
+            }
+        }
+        let text = crate::quote_text(&content)?;
+        Some(oscar_gateway::ReplyQuote {
+            text,
+            name: names.get(&(room.to_string(), sender.clone())).cloned(),
+            own: sender == self.bot,
+            sender: Some(sender),
+        })
     }
 
     /// Where to answer in group rooms (default: when mentioned).
@@ -428,6 +497,15 @@ impl Platform for MatrixPlatform {
             };
             if mentioned {
                 inbound.text = strip_mention(&inbound.text, &self.bot);
+            }
+            // A reply the person chose (not a thread's fallback for clients
+            // without threads) carries the message it answers.
+            if let Some(target) = signals
+                .reply_to
+                .as_deref()
+                .filter(|_| !signals.falling_back)
+            {
+                inbound.meta.reply_quote = self.replied(&m.room, target, &state.names).await;
             }
             if !direct {
                 inbound.meta.group = true;

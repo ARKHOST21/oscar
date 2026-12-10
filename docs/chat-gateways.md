@@ -246,12 +246,26 @@ at once, even while a turn runs:
   The queue is kept in the gateway's delivery ledger, so it survives a
   restart; `queue` lists it and `queue clear` empties it. Several short
   messages sent in a row (within a second and a half of each other) are
-  folded into one turn. A redirect refuses an approval that was still
+  folded into one turn (a reply starts one of its own, with its quote). A redirect refuses an approval that was still
   waiting (you moved on); `approve`, `approve always`, `deny` and answers to a question are
   never taken as a redirect. Each message sent during a turn is acknowledged
   — ⚡ redirected, ⏳ queued, ⏩ steered — as a reaction on Matrix,
   Discord and Slack and as a short silent note on Telegram (`busy_ack = "off"` turns
   that off).
+- **Replies**: a message sent as a reply to an earlier one (the platform's
+  reply feature) reaches the model with that message quoted before it and
+  marked as context, so "what about this one?" has its "this": one of
+  Oscar's own answers, your own earlier message, or someone else's in a
+  group (by name). Telegram (only the part you selected, when you quote a
+  part) and Discord send the message along with the reply; on Matrix,
+  where clients no longer copy it into the reply, Oscar fetches it, decrypts
+  it in an encrypted room, and takes its latest edit (Oscar's own answers
+  stream as edits). A long message is quoted by its start and end (2,000
+  characters in all). A reply to a scheduled job's result quotes the result
+  instead ([scheduling](scheduling.md#replying-to-a-result)). Slack's
+  threads are conversations, not replies. A reply's quote counts as
+  someone else's words for the background reviews when it is not yours or
+  Oscar's.
 - **A bare "yes" or "no"** while an approval waits answers it: "yes", "y",
   "ok", "okay", "go", "sure", "approve" allow once; "no", "n", "nope",
   "deny" refuse (any case, trailing punctuation allowed). It counts from the

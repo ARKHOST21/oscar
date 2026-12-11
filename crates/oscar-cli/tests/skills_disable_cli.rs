@@ -233,6 +233,77 @@ fn skills_turn_off_by_name_category_bundled_and_surface() {
     assert!(!ok && err.contains("needs a terminal"), "{err}");
 }
 
+/// `oscar skills list --source … --off`: the skills from one place or
+/// several, the custom ones (everything not shipped with Oscar), those
+/// turned off; and a filter nothing matches says so.
+#[test]
+fn the_list_picks_skills_by_where_they_come_from_and_by_being_off() {
+    let dir = root("list");
+    let url = "http://127.0.0.1:9";
+    let skills = dir.join("home/skills");
+    skill(&skills, "my-notes");
+    std::fs::create_dir_all(skills.join("tidy-up")).unwrap();
+    std::fs::write(
+        skills.join("tidy-up/SKILL.md"),
+        "---\nname: tidy-up\ndescription: Tidies things for tests.\ncreated_by: agent\n---\n# \
+         tidy-up\n",
+    )
+    .unwrap();
+    let (ok, out, err) = oscar(&dir, url, &["skills", "disable", "pdf", "my-notes"]);
+    assert!(ok, "{out}{err}");
+    let list = |args: &[&str]| -> Vec<String> {
+        let mut all = vec!["skills", "list"];
+        all.extend_from_slice(args);
+        let (ok, out, err) = oscar(&dir, url, &all);
+        assert!(ok, "{out}{err}");
+        out.lines().map(str::to_string).collect()
+    };
+    let names = |lines: &[String]| -> Vec<String> {
+        let mut names: Vec<String> = lines
+            .iter()
+            .map(|l| l.split("  ").next().unwrap_or("").to_string())
+            .collect();
+        names.sort();
+        names
+    };
+
+    let bundled = list(&["--source", "bundled"]);
+    assert!(bundled.len() > 20, "{bundled:?}");
+    assert!(
+        bundled.iter().all(|l| l.contains("[bundled, read-only]")),
+        "{bundled:?}"
+    );
+    assert!(bundled.iter().any(|l| l.starts_with("pdf ")));
+    assert_eq!(
+        names(&list(&["--source", "custom"])),
+        ["my-notes", "tidy-up"]
+    );
+    assert_eq!(
+        names(&list(&["--source", "user,agent"])),
+        ["my-notes", "tidy-up"]
+    );
+    let agent = list(&["--source", "agent"]);
+    assert_eq!(names(&agent), ["tidy-up"]);
+    assert!(agent[0].ends_with("[agent-managed]"), "{agent:?}");
+    let user = list(&["--source", "user"]);
+    assert!(
+        user[0].starts_with("my-notes ") && user[0].ends_with(") [off]"),
+        "{user:?}"
+    );
+    assert_eq!(names(&list(&["--off"])), ["my-notes", "pdf"]);
+    assert_eq!(names(&list(&["--source", "bundled", "--off"])), ["pdf"]);
+    assert_eq!(list(&["--source", "project"]), ["no skills: project"]);
+    assert_eq!(
+        list(&["--source", "plugin", "--off"]),
+        ["no skills: plugin, off"]
+    );
+    let (ok, _, err) = oscar(&dir, url, &["skills", "list", "--source", "nope"]);
+    assert!(
+        !ok && err.contains("possible values: bundled, custom"),
+        "{err}"
+    );
+}
+
 /// A skill turned off on the CLI is out of `oscar run`'s index, and the
 /// model's `skill_view` of it is refused, naming the setting; turned off
 /// on another surface only, the run has it as before.

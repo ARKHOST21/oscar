@@ -3662,6 +3662,20 @@ fn term_command(
     line: &str,
 ) -> Result<Option<Next>> {
     use crate::term_cmds;
+    if name == "/skills" {
+        let surface = crate::toolsets::Surface::Tui;
+        if let Some(lines) = term_cmds::skills_listing(chat.cfg, rest, surface) {
+            app.styled_notice(lines);
+            return Ok(Some(Next::Stay));
+        }
+        // Skills turned off or on: this chat's skill commands follow.
+        if let Some(text) = term_cmds::skills_switch(chat.cfg, rest) {
+            chat.skills = crate::live::skill_commands(chat.cfg, Some(surface));
+            app.completer.skills = chat.skills.clone();
+            app.notice(&text);
+            return Ok(Some(Next::Stay));
+        }
+    }
     match name {
         "/focus" => {
             let text = term_cmds::focus(app, rest);
@@ -3715,7 +3729,9 @@ fn term_command(
             let (cfg, ui, line) = (chat.cfg.clone(), chat.ui.clone(), line.to_string());
             app.notice(&format!("{name}: working on it…"));
             tokio::spawn(async move {
-                if let Some(text) = term_cmds::command_async(&line, &cfg).await {
+                if let Some(text) =
+                    term_cmds::command_async(&line, &cfg, crate::toolsets::Surface::Tui).await
+                {
                     let _ = ui.send(UiRequest::Notice(text));
                 }
             });

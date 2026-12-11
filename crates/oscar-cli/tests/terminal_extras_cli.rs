@@ -114,6 +114,95 @@ fn loops_and_heartbeats_come_back_when_the_session_is_resumed() {
     assert!(both.contains("No loop is set"), "{both}");
 }
 
+/// `/skills` in a terminal chat: each skill with where it comes from, the
+/// filters, turning skills off and on (as `oscar skills disable | enable`),
+/// a turned-off skill still listed (marked, no longer a command), and the
+/// categories.
+#[test]
+fn the_line_chat_lists_skills_by_source_and_turns_them_off_and_on() {
+    let dir = fresh_dir("h2-skills");
+    let model = model();
+    let mine = dir.join("home/skills/my-notes");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(
+        mine.join("SKILL.md"),
+        "---\nname: my-notes\ndescription: Keeps notes for tests.\n---\n# my-notes\n",
+    )
+    .unwrap();
+    let (out, err) = line_chat(
+        &dir,
+        &model,
+        &[],
+        &[
+            "/skills custom",
+            "/skills disable my-notes pdf",
+            "/my-notes hi",
+            "/skills off",
+            "/skills list nope",
+            "/skills OFF",
+            "/skills enable pdf",
+            "/skills disable no-such-skill",
+            "/skills categories",
+            "/skills disable pdf --on cli",
+            "/skills bundled",
+            "/skills enable my-notes",
+            "/my-notes hi",
+            "/exit",
+        ],
+    );
+    let both = format!("{out}{err}");
+    assert!(both.contains("1 of "), "{both}");
+    assert!(both.contains("skills (custom):"), "{both}");
+    assert!(
+        both.contains("  /my-notes  Keeps notes for tests."),
+        "{both}"
+    );
+    assert!(
+        both.contains("turned off everywhere (skills_disabled): my-notes, pdf"),
+        "{both}"
+    );
+    // Turned off: no longer a command in this chat, at once.
+    assert!(both.contains("unknown command /my-notes"), "{both}");
+    // Off: listed without the slash, marked.
+    assert!(both.contains("skills (off):"), "{both}");
+    assert!(
+        both.contains("  my-notes  Keeps notes for tests. [off]"),
+        "{both}"
+    );
+    assert!(both.contains("[bundled, read-only] [off]"), "{both}");
+    assert!(both.contains("usage: /skills list [bundled"), "{both}");
+    // The words are lower case, as the other subcommands.
+    assert!(both.contains("usage: /skills [list] [bundled"), "{both}");
+    assert!(both.contains("on again everywhere: pdf"), "{both}");
+    assert!(
+        both.contains("no skill or category named no-such-skill (`/skills list`"),
+        "{both}"
+    );
+    assert!(
+        both.contains("`/skills disable <category>` turns one off"),
+        "{both}"
+    );
+    // Off on this chat's own surface: no slash here either.
+    assert!(
+        both.contains("turned off on cli (skills_disabled_cli): pdf"),
+        "{both}"
+    );
+    assert!(both.contains("[bundled, read-only] [off on cli]"), "{both}");
+    assert!(
+        both.lines()
+            .any(|l| l.starts_with("  pdf  ") && l.ends_with("[off on cli]")),
+        "{both}"
+    );
+    // On again: a command again, at once.
+    assert!(
+        both.contains("skill loaded for this turn: my-notes"),
+        "{both}"
+    );
+    let config = std::fs::read_to_string(dir.join("home/config.toml")).unwrap_or_default();
+    assert!(config.contains("skills_disabled_cli = \"pdf\""), "{config}");
+    assert!(!config.contains("skills_disabled ="), "{config}");
+}
+
 #[test]
 fn the_line_chat_shows_versions_history_settings_and_tools() {
     let dir = fresh_dir("h2-commands");

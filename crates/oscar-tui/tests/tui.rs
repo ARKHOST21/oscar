@@ -1489,3 +1489,38 @@ fn a_pop_up_leaves_no_cut_off_words_of_the_chat_beside_it() {
     }]);
     assert_nothing_beside(&screen(&a, 100, 30), "? question");
 }
+
+/// A styled notice (the skill list): each part in its own colour, the
+/// words as they are.
+#[test]
+fn a_styled_notice_shows_each_part_in_its_colour() {
+    use oscar_tui::{ThemeName, Tone};
+    let mut a = app();
+    a.styled_notice(vec![
+        vec![(Tone::Muted, "3 skills: 1 bundled, 2 custom; 1 off:".into())],
+        vec![
+            (Tone::Strong, "/deploy-site".into()),
+            (Tone::Muted, "  Ships the site.".into()),
+            (Tone::Accent, " [agent-managed]".into()),
+        ],
+        vec![
+            (Tone::Strong, "old-notes".into()),
+            (Tone::Bad, " [off]".into()),
+            (Tone::Warn, " [local notes: check them]".into()),
+        ],
+    ]);
+    let theme = Theme::named(Depth::TrueColor, ThemeName::Oscar);
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    terminal.draw(|f| oscar_tui::render(f, &a, &theme)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    assert_eq!(colour_of(&buffer, "3 skills"), theme.muted().fg);
+    assert_eq!(colour_of(&buffer, "Ships the site"), theme.muted().fg);
+    assert_eq!(colour_of(&buffer, "agent-managed"), theme.accent().fg);
+    assert_eq!(colour_of(&buffer, "off]"), theme.bad().fg);
+    assert_eq!(colour_of(&buffer, "local notes"), theme.ask().fg);
+    let plain = screen(&a, 100, 20);
+    assert!(
+        plain.contains("/deploy-site  Ships the site. [agent-managed]"),
+        "{plain}"
+    );
+}

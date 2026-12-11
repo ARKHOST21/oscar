@@ -2,12 +2,12 @@
 //! typing a command), input box, status bar; an approval prompt is drawn over
 //! the transcript.
 
-use crate::app::{App, DiffLine, Entry, ToolBody, ToolState, WorkItem, WorkKind, WorkState};
+use crate::app::{App, DiffLine, Entry, Tone, ToolBody, ToolState, WorkItem, WorkKind, WorkState};
 use crate::select::{RowInfo, Rows, Sink};
 use crate::theme::Theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
@@ -459,6 +459,24 @@ fn entries_layout(app: &App, theme: &Theme, width: usize, from: usize) -> (Rows,
                         width,
                         0,
                     );
+                }
+            }
+            Entry::Styled(lines) => {
+                for line in lines {
+                    let spans = line
+                        .iter()
+                        .map(|(tone, text)| {
+                            let style = match tone {
+                                Tone::Strong => Style::default().add_modifier(Modifier::BOLD),
+                                Tone::Muted => theme.muted(),
+                                Tone::Accent => theme.accent(),
+                                Tone::Warn => theme.ask(),
+                                Tone::Bad => theme.bad(),
+                            };
+                            Span::styled(text.clone(), style)
+                        })
+                        .collect();
+                    push_wrapped(&mut out, spans, width, 0);
                 }
             }
             Entry::Error(text) => {

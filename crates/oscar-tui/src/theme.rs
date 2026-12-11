@@ -831,6 +831,10 @@ impl Theme {
         self.fg(self.name.palette().warn)
             .add_modifier(Modifier::BOLD)
     }
+    /// Picked out in the accent colour (a tag worth seeing).
+    pub fn accent(&self) -> Style {
+        self.fg(self.name.palette().accent)
+    }
     pub fn bad(&self) -> Style {
         self.fg(self.name.palette().bad)
     }

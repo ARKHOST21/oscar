@@ -445,6 +445,9 @@ Options for a helper (next to `task`, or in each of `tasks`; given next to
   `shell`, `web`, …, as in toolsets) or a prefix ending in `*`. Never more than
   the caller has: something it lacks is refused, and the helper's own helpers
   get no more than it. Without `task` in the list the helper cannot delegate.
+  A tool waiting behind [tool search](#tool-search) (such as `browser_vault`,
+  so a helper can sign in with your saved logins) can be named too, and is
+  listed for the helper; its approval is the same as for Oscar.
 - **`output_schema`**: a JSON schema the final answer must match (`type`,
   `properties`, `required`, `items`, `enum`, `additionalProperties`). The
   helper is told the schema; its answer (a fenced ```json block is fine) is

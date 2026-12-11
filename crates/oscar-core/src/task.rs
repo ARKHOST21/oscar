@@ -712,7 +712,15 @@ impl TaskTool {
 
     /// The tools a helper of a caller at `depth` could be given, by name.
     fn offered(&self, depth: u8) -> Vec<String> {
-        let mut names: Vec<String> = self.toolbox.specs().into_iter().map(|s| s.name).collect();
+        // Tools behind tool search too: the caller has them, found or not
+        // (and so the search itself is not one to hand on).
+        let mut names: Vec<String> = self
+            .toolbox
+            .all_specs()
+            .into_iter()
+            .map(|s| s.name)
+            .filter(|name| name != crate::tool_search::TOOL_SEARCH)
+            .collect();
         if depth.saturating_add(1) < self.max_depth {
             names.push("task".into());
         }
@@ -1415,12 +1423,19 @@ impl Only {
 
 #[async_trait]
 impl Toolbox for Only {
+    /// Every tool it shows, also one the toolbox inside keeps out of its
+    /// list (a tool behind tool search): the caller picked these few by
+    /// name, so they are listed.
     fn specs(&self) -> Vec<ToolSpec> {
         self.inner
-            .specs()
+            .all_specs()
             .into_iter()
             .filter(|s| self.shows(&s.name))
             .collect()
+    }
+
+    fn all_specs(&self) -> Vec<ToolSpec> {
+        self.specs()
     }
 
     fn needs_approval(&self, tool: &str) -> bool {
@@ -1514,6 +1529,10 @@ impl Toolbox for CompositeToolbox {
         self.parts.iter().flat_map(|p| p.specs()).collect()
     }
 
+    fn all_specs(&self) -> Vec<ToolSpec> {
+        self.parts.iter().flat_map(|p| p.all_specs()).collect()
+    }
+
     fn needs_approval(&self, tool: &str) -> bool {
         self.spec_for(tool)
             .map(|s| s.needs_approval)
@@ -1586,6 +1605,14 @@ impl Toolbox for Without {
     fn specs(&self) -> Vec<ToolSpec> {
         self.inner
             .specs()
+            .into_iter()
+            .filter(|s| !self.hides(&s.name))
+            .collect()
+    }
+
+    fn all_specs(&self) -> Vec<ToolSpec> {
+        self.inner
+            .all_specs()
             .into_iter()
             .filter(|s| !self.hides(&s.name))
             .collect()
@@ -1672,6 +1699,14 @@ impl Toolbox for WithNote {
     fn specs(&self) -> Vec<ToolSpec> {
         self.inner
             .specs()
+            .into_iter()
+            .map(|s| self.noted(s))
+            .collect()
+    }
+
+    fn all_specs(&self) -> Vec<ToolSpec> {
+        self.inner
+            .all_specs()
             .into_iter()
             .map(|s| self.noted(s))
             .collect()

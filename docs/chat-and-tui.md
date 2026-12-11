@@ -876,7 +876,14 @@ changes are not in checkpoints.
   `/config` line holding a secret is never kept in the input history.
 - **`/toolsets`** lists the tool groups and which tools this chat offers
   (on or off, and why); **`/plugins`** lists the plugins and their status.
-- **`/skills`** lists your skills; `/skills show <name>` shows one;
+- **`/skills`** lists your skills, each with where it comes from and where
+  it is turned off (in colour in the full-screen chat); `/skills bundled`,
+  `/skills custom`, `/skills off` (or `installed`, `user`, `agent`,
+  `plugin`, `project`, `extra`, several at once) list only those;
+  `/skills disable <names or categories…>` and `/skills enable …` turn
+  skills off and on again for new conversations, like `oscar skills
+  disable | enable` (`--bundled`, `--on <surface>`), and `/skills
+  categories` shows the categories; `/skills show <name>` shows one;
   `/skills search <words>` searches the skill hubs; `/skills install <id>`
   fetches a skill and shows its files, lint and security scan, and installs
   nothing: **`/skills install confirm`** installs exactly what was shown. A

@@ -118,15 +118,15 @@ fn stderr_tail(buf: &Arc<Mutex<VecDeque<String>>>) -> String {
     }
 }
 
-fn temp_profile() -> std::io::Result<PathBuf> {
+fn temp_profile(root: &Path) -> std::io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir =
-        std::env::temp_dir().join(format!("oscar-browser-{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir_all(root)?;
+    let dir = root.join(format!("oscar-browser-{}-{nanos}-{n}", std::process::id()));
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -135,6 +135,55 @@ fn temp_profile() -> std::io::Result<PathBuf> {
     }
     builder.create(&dir)?;
     Ok(dir)
+}
+
+/// Where a temporary profile goes: the system temp folder, or, for a
+/// browser installed as a snap (Ubuntu's Chromium), the snap's own folder in
+/// the home directory (`~/snap/chromium/common`). A snap has a /tmp of its
+/// own: a profile in the system's is one the browser cannot see, so it
+/// writes its DevTools port where Oscar never finds it.
+fn profile_root(exe: &Path) -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match (snap_name(exe), home) {
+        (Some(name), Some(home)) => home.join("snap").join(name).join("common"),
+        _ => std::env::temp_dir(),
+    }
+}
+
+/// The snap `exe` runs, if it is one: a command in /snap/bin (a link to
+/// `snap` itself), a program inside /snap/<name>/, or a small script that
+/// starts /snap/bin/<name> (Ubuntu's `chromium-browser`).
+pub(crate) fn snap_name(exe: &Path) -> Option<String> {
+    let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let named = |name: &std::ffi::OsStr| {
+        let name = name.to_str()?;
+        let ok = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        ok.then(|| name.to_string())
+    };
+    if real.file_name().is_some_and(|n| n == "snap") || exe.starts_with("/snap/bin") {
+        return exe.file_name().filter(|n| *n != "snap").and_then(named);
+    }
+    if let Ok(rest) = real.strip_prefix("/snap") {
+        return rest.iter().next().and_then(named);
+    }
+    // A wrapper script: only its first few kilobytes are read.
+    let mut head = vec![0u8; 4096];
+    let read = std::fs::File::open(&real)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .ok()?;
+    let head = String::from_utf8_lossy(&head[..read]);
+    if !head.starts_with("#!") {
+        return None;
+    }
+    let at = head.find("/snap/bin/")? + "/snap/bin/".len();
+    let name: String = head[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
 }
 
 /// The command line, minus the executable.
@@ -195,7 +244,7 @@ pub(crate) async fn launch(
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let from = crate::profile::locate(source.as_deref(), name, home.as_deref())
                 .map_err(|e| fail(e, "set BROWSER_PROFILE_PATH (and BROWSER_PROFILE_NAME)"))?;
-            let dir = temp_profile().map_err(|e| {
+            let dir = temp_profile(&profile_root(exe)).map_err(|e| {
                 fail(
                     format!("cannot create a temporary browser profile: {e}"),
                     "check that the temp directory is writable",
@@ -225,7 +274,7 @@ pub(crate) async fn launch(
             (dir.clone(), false)
         }
         (_, None) => (
-            temp_profile().map_err(|e| {
+            temp_profile(&profile_root(exe)).map_err(|e| {
                 fail(
                     format!("cannot create a temporary browser profile: {e}"),
                     "check that the temp directory is writable",
@@ -352,6 +401,39 @@ fn startup_hint(stderr: &str, cfg: &BrowserConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A snap browser is recognised by its link to `snap`, its place under
+    /// /snap, or a script that starts it; anything else is not a snap.
+    #[test]
+    fn a_snap_browser_is_recognised_however_it_is_started() {
+        let dir = oscar_testkit::TempDir::new("snap-name");
+        let snap = dir.join("snap");
+        std::fs::write(&snap, b"\x7fELF").unwrap();
+        let link = dir.join("chromium");
+        std::os::unix::fs::symlink(&snap, &link).unwrap();
+        assert_eq!(snap_name(&link).as_deref(), Some("chromium"));
+        assert_eq!(snap_name(&snap), None);
+        assert_eq!(
+            snap_name(Path::new("/snap/bin/chromium")).as_deref(),
+            Some("chromium")
+        );
+        assert_eq!(
+            snap_name(Path::new(
+                "/snap/chromium/3302/usr/lib/chromium-browser/chrome"
+            ))
+            .as_deref(),
+            Some("chromium")
+        );
+        let script = dir.join("chromium-browser");
+        std::fs::write(&script, "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n").unwrap();
+        assert_eq!(snap_name(&script).as_deref(), Some("chromium"));
+        let other = dir.join("chrome-wrapper");
+        std::fs::write(&other, "#!/bin/sh\nexec /opt/google/chrome/chrome \"$@\"\n").unwrap();
+        assert_eq!(snap_name(&other), None);
+        let binary = dir.join("chrome");
+        std::fs::write(&binary, b"\x7fELF /snap/bin/chromium").unwrap();
+        assert_eq!(snap_name(&binary), None);
+    }
 
     #[test]
     fn command_line() {

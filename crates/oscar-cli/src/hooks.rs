@@ -1429,6 +1429,10 @@ impl Toolbox for HookedToolbox {
         self.inner.specs()
     }
 
+    fn all_specs(&self) -> Vec<ToolSpec> {
+        self.inner.all_specs()
+    }
+
     fn needs_approval(&self, tool: &str) -> bool {
         self.inner.needs_approval(tool)
     }

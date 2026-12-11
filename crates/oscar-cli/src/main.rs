@@ -376,7 +376,16 @@ enum ApproveMode {
 #[derive(Subcommand)]
 enum SkillsCmd {
     /// Every skill and where it comes from, and folders not yet trusted.
-    List,
+    List {
+        /// Only the skills from there: bundled, custom (every skill not
+        /// shipped with Oscar), plugin, installed, user, agent, project or
+        /// extra; several with commas (`user,agent`).
+        #[arg(long, value_enum, value_name = "SOURCE", value_delimiter = ',')]
+        source: Vec<skills_cmd::Source>,
+        /// Only the skills turned off (everywhere or on a surface).
+        #[arg(long)]
+        off: bool,
+    },
     Lint,
     /// The skill index the model sees (--on SURFACE: as that surface has it,
     /// its own turned-off skills left out too).
@@ -3912,75 +3921,33 @@ fn skills(cfg: &Cfg, cmd: SkillsCmd) -> Result<()> {
     let lib = library(cfg);
     // Skills installed from elsewhere: their provenance, and the lint for
     // skills someone else wrote.
-    let installed = oscar_skills::hub::Lock::load(lib.root())
-        .map(|lock| lock.skills)
-        .unwrap_or_default();
+    let installed = skills_cmd::installed(&lib);
     match cmd {
-        SkillsCmd::List => {
+        SkillsCmd::List { source, off } => {
             let (skills, shadowed, unreadable) = lib.survey()?;
+            let filtered = !source.is_empty() || off;
+            let mut shown = 0;
             for skill in skills {
-                let from = installed
-                    .get(&skill.name)
-                    .filter(|_| !skill.origin.is_bundled() && !skill.origin.is_external())
-                    .map(|entry| format!(" [from {}]", visible_inline(&entry.source)));
-                let folder = || {
-                    skill
-                        .path
-                        .parent()
-                        .and_then(Path::parent)
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default()
-                };
-                let plugin = skill
-                    .path
-                    .strip_prefix(cfg.home.join("plugins"))
-                    .ok()
-                    .and_then(|rest| rest.components().next())
-                    .map(|c| c.as_os_str().to_string_lossy().to_string());
-                let tag = match skill.origin {
-                    oscar_skills::Origin::Bundled if plugin.is_some() => {
-                        format!(" [plugin {}, read-only]", plugin.unwrap_or_default())
-                    }
-                    oscar_skills::Origin::Bundled => " [bundled, read-only]".to_string(),
-                    _ if from.is_some() => from.unwrap_or_default(),
-                    oscar_skills::Origin::User => String::new(),
-                    oscar_skills::Origin::Agent => " [agent-managed]".to_string(),
-                    oscar_skills::Origin::Project => {
-                        format!(" [project, {}]", visible_inline(&folder()))
-                    }
-                    oscar_skills::Origin::Extra => {
-                        format!(" [extra, {}]", visible_inline(&folder()))
-                    }
-                };
-                // Notes kept beside it, and whether they need a look.
-                let tag = if oscar_skills::notes::takes_notes(&skill)
-                    && lib.notes(&skill.name).is_some()
-                {
-                    let check = if lib.notes_stale(&skill) {
-                        ": written for an earlier version, check them"
-                    } else {
-                        ""
-                    };
-                    format!("{tag} [local notes{check}]")
-                } else {
-                    tag
-                };
-                // Where it is turned off.
-                let off = lib.disabled_where(&skill.name);
-                let tag = if off.everywhere {
-                    format!("{tag} [off]")
-                } else if !off.surfaces.is_empty() {
-                    format!("{tag} [off on {}]", off.surfaces.join(", "))
-                } else {
-                    tag
-                };
+                let listed = skills_cmd::listed(&cfg.home, &lib, &installed, &skill);
+                if !skills_cmd::picked(&source, off, &listed) {
+                    continue;
+                }
+                shown += 1;
                 println!(
                     "{}  {}  ({}){}",
                     visible_inline(&skill.name),
                     visible_inline(&skill.description),
                     skill.version,
-                    tag
+                    listed.tags()
                 );
+            }
+            if filtered {
+                if shown == 0 {
+                    println!("no skills: {}", skills_cmd::filter_words(&source, off));
+                }
+                // The notes on skills left out and folders not trusted are
+                // for the whole list.
+                return Ok(());
             }
             for s in shadowed {
                 println!(

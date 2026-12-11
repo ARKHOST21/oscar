@@ -26,6 +26,182 @@ use oscar_skills::{Flags, Library, Skill};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// Where a skill comes from: what `oscar skills list` and the chat's
+/// `/skills` show beside it, and what `--source` picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Source {
+    /// Shipped with Oscar.
+    Bundled,
+    /// Every skill not shipped with Oscar: all of those below.
+    Custom,
+    /// Came with a plugin.
+    Plugin,
+    /// Installed with `oscar skills install`, or imported.
+    Installed,
+    /// Written by you.
+    User,
+    /// Written and kept up by Oscar (agent-managed).
+    Agent,
+    /// In a project's `.oscar/skills/` or `.agents/skills/`.
+    Project,
+    /// In a folder named in `skill_dirs`.
+    Extra,
+}
+
+impl Source {
+    /// Whether a skill from `from` is one this choice picks.
+    pub fn picks(self, from: Source) -> bool {
+        self == from || (self == Source::Custom && from != Source::Bundled)
+    }
+
+    /// The word for it (`bundled`, `custom`, …).
+    pub fn word(self) -> &'static str {
+        match self {
+            Source::Bundled => "bundled",
+            Source::Custom => "custom",
+            Source::Plugin => "plugin",
+            Source::Installed => "installed",
+            Source::User => "user",
+            Source::Agent => "agent",
+            Source::Project => "project",
+            Source::Extra => "extra",
+        }
+    }
+
+    /// The choice a word names (lower case, as the other words of the
+    /// commands).
+    pub fn parse(word: &str) -> Option<Source> {
+        <Source as clap::ValueEnum>::from_str(word, false).ok()
+    }
+}
+
+/// One skill as the lists show it: where it comes from and its tags.
+pub struct Listed {
+    pub from: Source,
+    /// Where it comes from (` [bundled, read-only]`, ` [from …]`; none for
+    /// your own).
+    pub origin: String,
+    /// ` [local notes]`, and whether they need a look.
+    pub notes: Option<(String, bool)>,
+    /// ` [off]` or ` [off on telegram]`.
+    pub off: Option<String>,
+    pub off_everywhere: bool,
+    /// The surfaces it is turned off on by their own lists.
+    pub off_on: Vec<String>,
+}
+
+impl Listed {
+    /// All its tags, as `oscar skills list` prints them.
+    pub fn tags(&self) -> String {
+        let notes = self.notes.as_ref().map(|(n, _)| n.as_str());
+        [Some(self.origin.as_str()), notes, self.off.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+}
+
+/// Whether a listed skill is one the filters pick: from one of `sources`
+/// (any, when none) and, with `off`, turned off somewhere.
+pub fn picked(sources: &[Source], off: bool, listed: &Listed) -> bool {
+    (sources.is_empty() || sources.iter().any(|s| s.picks(listed.from)))
+        && (!off || listed.off.is_some())
+}
+
+/// The filters in words (`custom, off`), for "no skills: …".
+pub fn filter_words(sources: &[Source], off: bool) -> String {
+    let mut words: Vec<&str> = sources.iter().map(|s| s.word()).collect();
+    if off {
+        words.push("off");
+    }
+    words.join(", ")
+}
+
+/// The skills installed from elsewhere, by name (their provenance).
+pub fn installed(lib: &Library) -> BTreeMap<String, oscar_skills::hub::Installed> {
+    oscar_skills::hub::Lock::load(lib.root())
+        .map(|lock| lock.skills)
+        .unwrap_or_default()
+}
+
+/// How `skill` shows in `oscar skills list` and `/skills`.
+pub fn listed(
+    home: &Path,
+    lib: &Library,
+    installed: &BTreeMap<String, oscar_skills::hub::Installed>,
+    skill: &Skill,
+) -> Listed {
+    use oscar_skills::Origin;
+    let source = installed
+        .get(&skill.name)
+        .filter(|_| !skill.origin.is_bundled() && !skill.origin.is_external())
+        .map(|entry| entry.source.clone());
+    let folder = || {
+        skill
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    };
+    let plugin = skill
+        .path
+        .strip_prefix(home.join("plugins"))
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .map(|c| c.as_os_str().to_string_lossy().to_string());
+    let (from, origin) = match (skill.origin, plugin, source) {
+        (Origin::Bundled, Some(plugin), _) => (
+            Source::Plugin,
+            format!(" [plugin {}, read-only]", visible_inline(&plugin)),
+        ),
+        (Origin::Bundled, None, _) => (Source::Bundled, " [bundled, read-only]".to_string()),
+        (_, _, Some(source)) => (
+            Source::Installed,
+            format!(" [from {}]", visible_inline(&source)),
+        ),
+        (Origin::User, ..) => (Source::User, String::new()),
+        (Origin::Agent, ..) => (Source::Agent, " [agent-managed]".to_string()),
+        (Origin::Project, ..) => (
+            Source::Project,
+            format!(" [project, {}]", visible_inline(&folder())),
+        ),
+        (Origin::Extra, ..) => (
+            Source::Extra,
+            format!(" [extra, {}]", visible_inline(&folder())),
+        ),
+    };
+    // Notes kept beside it, and whether they need a look.
+    let notes =
+        (oscar_skills::notes::takes_notes(skill) && lib.notes(&skill.name).is_some()).then(|| {
+            if lib.notes_stale(skill) {
+                (
+                    " [local notes: written for an earlier version, check them]".to_string(),
+                    true,
+                )
+            } else {
+                (" [local notes]".to_string(), false)
+            }
+        });
+    // Where it is turned off.
+    let where_off = lib.disabled_where(&skill.name);
+    let off = if where_off.everywhere {
+        Some(" [off]".to_string())
+    } else if !where_off.surfaces.is_empty() {
+        Some(format!(" [off on {}]", where_off.surfaces.join(", ")))
+    } else {
+        None
+    };
+    Listed {
+        from,
+        origin,
+        notes,
+        off,
+        off_everywhere: where_off.everywhere,
+        off_on: where_off.surfaces,
+    }
+}
+
 #[derive(Subcommand)]
 pub enum MoreCmd {
     /// Keep a skill: never marked stale or archived by the curator, never
@@ -174,6 +350,7 @@ fn resolve(
     words: &[String],
     bundled: bool,
     listed: &[String],
+    cmd: &str,
 ) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     let mut unknown = Vec::new();
@@ -197,7 +374,7 @@ fn resolve(
     }
     if !unknown.is_empty() {
         bail!(
-            "no skill or category named {} (`oscar skills list`, `oscar skills categories`)",
+            "no skill or category named {} (`{cmd} list`, `{cmd} categories`)",
             unknown.join(", ")
         );
     }
@@ -234,14 +411,17 @@ fn some_names<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
     }
 }
 
-/// `oscar skills disable | enable`.
-fn switch(
+/// `oscar skills disable | enable`, and `/skills disable | enable` in the
+/// terminal chats: `cmd` is how the hints name the command (`oscar skills`,
+/// `/skills`).
+pub fn switch(
     home: &Path,
     lib: &Library,
     words: &[String],
     bundled: bool,
     on: Option<&str>,
     off: bool,
+    cmd: &str,
 ) -> Result<String> {
     if words.is_empty() && !bundled {
         bail!("name the skills or categories (or --bundled for every bundled skill)");
@@ -249,7 +429,7 @@ fn switch(
     let surface = surface_arg(on)?;
     let skills = categorized(lib)?;
     let listed = crate::disabled_skills_on(home, surface);
-    let mut chosen = resolve(&skills, words, bundled, &listed)?;
+    let mut chosen = resolve(&skills, words, bundled, &listed, cmd)?;
     let mut out = Vec::new();
     let essential: Vec<String> = chosen
         .iter()
@@ -302,10 +482,10 @@ fn switch(
             let still = lib.disabled_where(name);
             match surface {
                 Some(_) if still.everywhere => out.push(format!(
-                    "{name} is still off everywhere (skills_disabled): `oscar skills enable {name}`"
+                    "{name} is still off everywhere (skills_disabled): `{cmd} enable {name}`"
                 )),
                 None if !still.surfaces.is_empty() => out.push(format!(
-                    "{name} is still off on {} (`oscar skills enable {name} --on {}`)",
+                    "{name} is still off on {} (`{cmd} enable {name} --on {}`)",
                     still.surfaces.join(", "),
                     still.surfaces[0]
                 )),
@@ -319,8 +499,9 @@ fn switch(
     Ok(out.join("\n"))
 }
 
-/// `oscar skills categories`.
-fn categories_report(lib: &Library, on: Option<&str>) -> Result<String> {
+/// `oscar skills categories` (`/skills categories` in the terminal chats:
+/// `cmd` as for [`switch`]).
+pub fn categories_report(lib: &Library, on: Option<&str>, cmd: &str) -> Result<String> {
     let surface = surface_arg(on)?;
     let mut by: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for (skill, category) in categorized(lib)? {
@@ -342,11 +523,13 @@ fn categories_report(lib: &Library, on: Option<&str>) -> Result<String> {
             if skills.len() == 1 { "" } else { "s" }
         ));
     }
-    lines.push(
+    lines.push(if cmd == "oscar skills" {
         "`oscar skills disable <category>` turns one off; `oscar skills toggle --categories` \
          ticks them in a list"
-            .into(),
-    );
+            .into()
+    } else {
+        format!("`{cmd} disable <category>` turns one off")
+    });
     Ok(lines.join("\n"))
 }
 
@@ -433,16 +616,35 @@ pub fn run(home: &Path, cmd: MoreCmd) -> Result<()> {
         MoreCmd::Disable { names, bundled, on } => {
             println!(
                 "{}",
-                switch(home, &lib, &names, bundled, on.as_deref(), true)?
+                switch(
+                    home,
+                    &lib,
+                    &names,
+                    bundled,
+                    on.as_deref(),
+                    true,
+                    "oscar skills"
+                )?
             );
         }
         MoreCmd::Enable { names, bundled, on } => {
             println!(
                 "{}",
-                switch(home, &lib, &names, bundled, on.as_deref(), false)?
+                switch(
+                    home,
+                    &lib,
+                    &names,
+                    bundled,
+                    on.as_deref(),
+                    false,
+                    "oscar skills"
+                )?
             );
         }
-        MoreCmd::Categories { on } => println!("{}", categories_report(&lib, on.as_deref())?),
+        MoreCmd::Categories { on } => println!(
+            "{}",
+            categories_report(&lib, on.as_deref(), "oscar skills")?
+        ),
         MoreCmd::Toggle { categories, on } => {
             let surface = surface_arg(on.as_deref())?;
             let skills = categorized(&lib)?;

@@ -870,6 +870,15 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
         // The chat's tools: `/status`, `/context`, `/queue`, `/rollback`,
         // `/plan`, quick commands… (shared with the full-screen chat).
         // Settings, versions and the skill hub (see `term_cmds`).
+        // Skills turned off or on: this chat's skill commands follow.
+        if !literal_now
+            && let Some(args) = line.strip_prefix("/skills ")
+            && let Some(text) = crate::term_cmds::skills_switch(cfg, args)
+        {
+            chat.skills = live::skill_commands(cfg, Some(toolsets::Surface::Cli));
+            println!("{text}");
+            continue;
+        }
         if !literal_now
             && line.starts_with('/')
             && let Some(text) = term_line(cfg, &store, &chat.session, &line).await
@@ -2174,7 +2183,9 @@ async fn term_line(
              the input history).",
             visible_inline(rest)
         )),
-        _ if term_cmds::is_async(line) => term_cmds::command_async(line, cfg).await,
+        _ if term_cmds::is_async(line) => {
+            term_cmds::command_async(line, cfg, crate::toolsets::Surface::Cli).await
+        }
         _ => term_cmds::command(line, cfg, store, session, crate::toolsets::Surface::Cli),
     }
 }

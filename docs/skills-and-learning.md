@@ -19,11 +19,23 @@ Where they live:
   one; `~/` is your home directory, a relative path is in `$OSCAR_HOME`);
   the archive, the curator's state and installed skills stay here.
 - **Installed** skills (`$OSCAR_HOME/skills/` too): skills someone else
-  wrote, installed with `oscar skills install` (below). `oscar skills list`
-  shows where each came from.
+  wrote, installed with `oscar skills install` (below).
 - **Project** skills (`.oscar/skills/` and `.agents/skills/` in the
   workspace) and **extra** folders (`skill_dirs`): read in place once you
   trust them (below).
+
+`oscar skills list` (and `/skills` in the terminal chats) shows each skill
+with where it comes from: `[bundled, read-only]`, `[plugin NAME, read-only]`,
+`[from SOURCE]` for an installed or imported one, `[agent-managed]`,
+`[project, FOLDER]`, `[extra, FOLDER]`, or nothing for your own; and where it
+is turned off (`[off]`, `[off on telegram]`).
+
+```bash
+oscar skills list --source bundled        # only the skills Oscar ships
+oscar skills list --source custom         # every other one
+oscar skills list --source user,agent     # bundled, custom, plugin, installed, user, agent, project, extra
+oscar skills list --off                   # the ones turned off (everywhere or on a surface)
+```
 
 ### Where a skill is offered
 A skill's frontmatter (top level or under `metadata`) can keep it out of
@@ -64,7 +76,12 @@ oscar skills enable pdf [--on telegram]    # on again (names, categories, --bund
 oscar skills toggle [--categories] [--on <surface>]   # tick them in a list
 oscar skills categories [--on <surface>]   # each category, its skills, what is off
 oscar skills index --on telegram           # the index as that surface sees it
+oscar skills list --off                    # what is off, and where
 ```
+
+In the terminal chats, `/skills disable <names or categories…>` and
+`/skills enable …` do the same (with `--bundled` and `--on <surface>`), and
+`/skills off` lists what is off.
 
 - **Everywhere**: `skills_disabled` in config.toml (comma-separated names);
   the dashboard's Skills page switches the same list.

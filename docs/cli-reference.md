@@ -548,6 +548,8 @@ See [operations.md](operations.md) for each in detail.
 - `oscar skills list|lint|index` — inspect and check skills (`list` shows
   where each skill comes from, where it is turned off, project and extra
   folders not yet trusted, and skills left out because of a name clash;
+  `list --source <bundled|custom|plugin|installed|user|agent|project|extra>`
+  (several with commas) and `--off` show only those;
   `index --on <surface>` shows the index as that surface sees it).
 - `oscar skills disable|enable <names or categories…> [--bundled] [--on
   <surface>]` — turn skills off or on again: by name, a whole category, or

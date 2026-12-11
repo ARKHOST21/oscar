@@ -361,6 +361,14 @@ impl<T: Tool + ?Sized> Tool for std::sync::Arc<T> {
 #[async_trait]
 pub trait Toolbox: Send + Sync {
     fn specs(&self) -> Vec<ToolSpec>;
+
+    /// Every tool this toolbox runs, listed or not: [`Toolbox::specs`] and
+    /// the tools a wrapper keeps out of the list to keep requests small
+    /// (tool search). A helper's tools are chosen from these. Wrappers pass
+    /// it on.
+    fn all_specs(&self) -> Vec<ToolSpec> {
+        self.specs()
+    }
     fn needs_approval(&self, tool: &str) -> bool;
 
     /// The published schema for a tool. Required: approval and execution must
@@ -393,6 +401,10 @@ pub trait Toolbox: Send + Sync {
 impl<T: Toolbox + ?Sized> Toolbox for std::sync::Arc<T> {
     fn specs(&self) -> Vec<ToolSpec> {
         (**self).specs()
+    }
+
+    fn all_specs(&self) -> Vec<ToolSpec> {
+        (**self).all_specs()
     }
 
     fn spec_for(&self, tool: &str) -> Option<ToolSpec> {

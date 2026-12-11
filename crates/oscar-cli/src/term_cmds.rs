@@ -13,6 +13,7 @@
 
 use crate::{Cfg, visible};
 use oscar_state::Store;
+use oscar_tui::Tone;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -45,10 +46,14 @@ pub fn command(
 
 /// The commands that may reach the network (`/skills`, `/update`), run
 /// beside the chat. `None`: not one of them.
-pub async fn command_async(line: &str, cfg: &Cfg) -> Option<String> {
+pub async fn command_async(
+    line: &str,
+    cfg: &Cfg,
+    surface: crate::toolsets::Surface,
+) -> Option<String> {
     let (name, rest) = split(line);
     Some(match name {
-        "/skills" => skills(cfg, rest).await,
+        "/skills" => skills(cfg, rest, surface).await,
         "/update" => update(&cfg.home, rest).await,
         _ => return None,
     })
@@ -402,7 +407,7 @@ fn show_key(home: &Path, key: &str) -> String {
 /// waiting for `/skills install confirm` (one at a time, for this process).
 static PENDING: Mutex<Option<oscar_skills::hub::Prepared>> = Mutex::new(None);
 
-pub async fn skills(cfg: &Cfg, args: &str) -> String {
+pub async fn skills(cfg: &Cfg, args: &str, surface: crate::toolsets::Surface) -> String {
     // The proposals: `pending`, `approve <id…|all>`, `reject …`, `diff <id>`,
     // `approval [on|off]`.
     if let Some(text) = crate::learning::skills_review(
@@ -414,22 +419,22 @@ pub async fn skills(cfg: &Cfg, args: &str) -> String {
     ) {
         return visible(&text);
     }
+    if let Some(lines) = skills_listing(cfg, args, surface) {
+        return plain(&lines);
+    }
+    if let Some(text) = skills_switch(cfg, args) {
+        return text;
+    }
     let (word, rest) = split(args);
     match word {
-        "" | "list" => {
-            let skills = crate::live::skill_commands(cfg, None);
-            if skills.is_empty() {
-                return "No skills yet. /skills search <words> finds some.".into();
-            }
-            let mut out = format!("{} skill(s):\n", skills.len());
-            for (name, about) in skills {
-                out.push_str(&format!(
-                    "  /{name}  {}\n",
-                    crate::live::preview(&about, 90)
-                ));
-            }
-            out.push_str("/skills show <name> · /skills search <words> · /skills install <id>");
-            visible(&out)
+        "categories" => {
+            let on = match rest.split_whitespace().collect::<Vec<_>>()[..] {
+                [] => None,
+                ["--on", surface] => Some(surface),
+                _ => return "usage: /skills categories [--on <surface>]".into(),
+            };
+            crate::skills_cmd::categories_report(&crate::library(cfg), on, "/skills")
+                .map_or_else(|e| visible(&e.to_string()), |text| visible(&text))
         }
         "show" | "view" if !rest.is_empty() => show_skill(cfg, rest),
         "search" if !rest.is_empty() => search(cfg, rest).await,
@@ -437,11 +442,170 @@ pub async fn skills(cfg: &Cfg, args: &str) -> String {
         "install" if !rest.is_empty() && !rest.contains(char::is_whitespace) => {
             prepare(cfg, rest).await
         }
-        _ => "usage: /skills [list | search <words> | show <name> | install <hub-id> | install \
-              confirm | pending | approve <id…|all> | reject <id…|all> | diff <id> | approval \
-              [on|off] | notes [<name> [checked|clear]]]"
+        _ => "usage: /skills [list] [bundled | custom | plugin | installed | user | agent | \
+              project | extra] [off] | show <name> | disable|enable <names…> [--bundled] [--on \
+              <surface>] | categories | search <words> | install <hub-id> | install confirm | \
+              pending | approve <id…|all> | reject <id…|all> | diff <id> | approval [on|off] | \
+              notes [<name> [checked|clear]]"
             .into(),
     }
+}
+
+/// `/skills`, `/skills list` and the filters (`/skills custom`, `/skills
+/// list bundled off`): every skill with where it comes from and where it is
+/// turned off, the full-screen chat showing the parts in their colours.
+/// A skill turned off everywhere or on `surface` is listed without its
+/// slash: it is not a command there. `None`: `args` is another `/skills`
+/// command.
+pub fn skills_listing(
+    cfg: &Cfg,
+    args: &str,
+    surface: crate::toolsets::Surface,
+) -> Option<Vec<Vec<(Tone, String)>>> {
+    use crate::skills_cmd::{self, Source};
+    let mut words = args.split_whitespace().peekable();
+    if words.peek() == Some(&"list") {
+        words.next();
+    }
+    let (mut sources, mut off) = (Vec::new(), false);
+    for word in words {
+        match (word, Source::parse(word)) {
+            ("off", _) => off = true,
+            (_, Some(source)) => sources.push(source),
+            // `list` with a word it does not know: the usage, not a list.
+            _ if args.split_whitespace().next() == Some("list") => {
+                return Some(vec![vec![(
+                    Tone::Muted,
+                    "usage: /skills list [bundled | custom | plugin | installed | user | agent \
+                     | project | extra] [off]"
+                        .into(),
+                )]]);
+            }
+            _ => return None,
+        }
+    }
+    let lib = crate::library(cfg);
+    let skills = lib.list().unwrap_or_default();
+    if skills.is_empty() {
+        return Some(vec![vec![(
+            Tone::Muted,
+            "No skills yet. /skills search <words> finds some.".into(),
+        )]]);
+    }
+    let installed = skills_cmd::installed(&lib);
+    let all: Vec<_> = skills
+        .iter()
+        .map(|skill| {
+            (
+                skill,
+                skills_cmd::listed(&cfg.home, &lib, &installed, skill),
+            )
+        })
+        .collect();
+    let bundled = all
+        .iter()
+        .filter(|(_, l)| l.from == Source::Bundled)
+        .count();
+    let turned_off = all.iter().filter(|(_, l)| l.off.is_some()).count();
+    let picked: Vec<_> = all
+        .iter()
+        .filter(|(_, l)| skills_cmd::picked(&sources, off, l))
+        .collect();
+    let filtered = !sources.is_empty() || off;
+    let head = if filtered {
+        format!(
+            "{} of {} skills ({}):",
+            picked.len(),
+            all.len(),
+            skills_cmd::filter_words(&sources, off)
+        )
+    } else {
+        format!(
+            "{} skills: {bundled} bundled, {} custom{}:",
+            all.len(),
+            all.len() - bundled,
+            match turned_off {
+                0 => String::new(),
+                n => format!("; {n} off"),
+            }
+        )
+    };
+    let mut lines = vec![vec![(Tone::Muted, head)]];
+    for (skill, listed) in picked {
+        // Turned off here: not a command any more.
+        let name = if listed.off_everywhere || listed.off_on.iter().any(|s| s == surface.id()) {
+            skill.name.clone()
+        } else {
+            format!("/{}", skill.name)
+        };
+        let mut line = vec![
+            (Tone::Muted, "  ".to_string()),
+            (Tone::Strong, name),
+            (
+                Tone::Muted,
+                format!("  {}", crate::live::preview(&skill.description, 90)),
+            ),
+        ];
+        if !listed.origin.is_empty() {
+            let tone = if listed.from == Source::Bundled {
+                Tone::Muted
+            } else {
+                Tone::Accent
+            };
+            line.push((tone, listed.origin.clone()));
+        }
+        if let Some((notes, stale)) = &listed.notes {
+            line.push((if *stale { Tone::Warn } else { Tone::Muted }, notes.clone()));
+        }
+        if let Some(where_off) = &listed.off {
+            line.push((Tone::Bad, where_off.clone()));
+        }
+        lines.push(line);
+    }
+    lines.push(vec![(
+        Tone::Muted,
+        "/skills bundled|custom|off · /skills show <name> · /skills disable|enable <names> · \
+         /skills search <words>"
+            .into(),
+    )]);
+    Some(lines)
+}
+
+/// A styled notice as plain text (the line chat; what is shown on screen).
+pub fn plain(lines: &[Vec<(Tone, String)>]) -> String {
+    let text: Vec<String> = lines
+        .iter()
+        .map(|line| line.iter().map(|(_, part)| part.as_str()).collect())
+        .collect();
+    visible(&text.join("\n"))
+}
+
+/// `/skills disable | enable …`, as `oscar skills disable | enable`; `None`
+/// for another `/skills` command. The chats refresh their skill commands
+/// after it.
+pub fn skills_switch(cfg: &Cfg, args: &str) -> Option<String> {
+    let (word, rest) = split(args);
+    matches!(word, "disable" | "enable").then(|| switch(cfg, rest, word == "disable"))
+}
+
+/// `/skills disable | enable <names or categories…> [--bundled] [--on
+/// <surface>]`.
+fn switch(cfg: &Cfg, rest: &str, off: bool) -> String {
+    let (mut names, mut bundled, mut on) = (Vec::new(), false, None);
+    let mut words = rest.split_whitespace();
+    while let Some(word) = words.next() {
+        match word {
+            "--bundled" => bundled = true,
+            "--on" => match words.next() {
+                Some(surface) => on = Some(surface),
+                None => return "--on takes a surface: cli, tui, matrix, telegram, …".into(),
+            },
+            _ => names.push(word.to_string()),
+        }
+    }
+    let lib = crate::library(cfg);
+    crate::skills_cmd::switch(&cfg.home, &lib, &names, bundled, on, off, "/skills")
+        .map_or_else(|e| visible(&e.to_string()), |text| visible(&text))
 }
 
 fn show_skill(cfg: &Cfg, name: &str) -> String {

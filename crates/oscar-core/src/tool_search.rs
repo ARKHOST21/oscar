@@ -299,6 +299,13 @@ impl Toolbox for ToolSearch {
         specs
     }
 
+    /// The listed tools and those that wait to be found.
+    fn all_specs(&self) -> Vec<ToolSpec> {
+        let mut specs = self.inner.all_specs();
+        specs.push(self.spec());
+        specs
+    }
+
     fn needs_approval(&self, tool: &str) -> bool {
         tool != TOOL_SEARCH && self.inner.needs_approval(tool)
     }

@@ -25,8 +25,8 @@ pub use app::{
     Action, App, ApprovalView, BusyMode, ClarifyQuestion, ClarifyView, DOCK_LINGER_SECS, DiffLine,
     Drawn, EditorMode, Entry, HistorySearch, Masked, Monitor, PALETTE_PURPOSE, PASTE_CHARS,
     PASTE_LINES, PastedText, PickerItem, PickerView, PromptEntry, SecretFieldView, SecretView,
-    Status, Timestamps, ToolBody, ToolDetail, ToolState, TranscriptView, VoiceState, WorkItem,
-    WorkKind, WorkState, sanitize,
+    Status, Timestamps, Tone, ToolBody, ToolDetail, ToolState, TranscriptView, VoiceState,
+    WorkItem, WorkKind, WorkState, sanitize,
 };
 pub use complete::{
     ALIASES, COMMANDS, Completer, PathSource, ProposalSource, Suggestion, closest, normalize,

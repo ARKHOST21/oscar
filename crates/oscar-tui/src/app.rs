@@ -586,6 +586,21 @@ pub enum ToolState {
     Refused(String),
 }
 
+/// How a part of an [`Entry::Styled`] notice looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Stands out (a name).
+    Strong,
+    /// In the background (a description, a hint).
+    Muted,
+    /// Picked out in the theme's accent colour.
+    Accent,
+    /// Wants a look.
+    Warn,
+    /// Off, or wrong.
+    Bad,
+}
+
 /// One block in the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
@@ -606,6 +621,9 @@ pub enum Entry {
         learning: bool,
     },
     Notice(String),
+    /// A notice whose parts have their own look, one `Vec` per line (see
+    /// [`App::styled_notice`]).
+    Styled(Vec<Vec<(Tone, String)>>),
     /// What Oscar learned (see [`App::learned`]).
     Learned(String),
     Error(String),
@@ -1157,6 +1175,21 @@ impl App {
     pub fn notice(&mut self, text: &str) {
         self.close_reply();
         self.push_entry(Entry::Notice(sanitize(text)));
+    }
+
+    /// A notice whose parts have their own look (a list with tags): one
+    /// `Vec` of parts per line.
+    pub fn styled_notice(&mut self, lines: Vec<Vec<(Tone, String)>>) {
+        self.close_reply();
+        let lines = lines
+            .into_iter()
+            .map(|line| {
+                line.into_iter()
+                    .map(|(tone, text)| (tone, sanitize(&text).replace('\n', " ")))
+                    .collect()
+            })
+            .collect();
+        self.push_entry(Entry::Styled(lines));
     }
 
     /// A note about what Oscar learned (a memory or a skill saved,

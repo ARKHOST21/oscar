@@ -172,7 +172,9 @@ Backends, tried in this order with `browser = "auto"` (the default):
    `chromium-browser`, `google-chrome`, `chrome`, `microsoft-edge`,
    `brave-browser` on `PATH`, else Playwright's download cache
    (`~/.cache/ms-playwright` or `PLAYWRIGHT_BROWSERS_PATH`). It runs headless
-   with a fresh temporary profile that is deleted afterwards;
+   with a fresh temporary profile that is deleted afterwards (for a browser
+   installed as a snap, such as Ubuntu's Chromium, in the snap's own folder,
+   `~/snap/chromium/common`, since a snap cannot use the system's /tmp);
    `BROWSER_USER_DATA_DIR` (config `browser_user_data_dir`) keeps a persistent
    profile instead, for logins that should last. `BROWSER_HEADED=true` shows
    the window when there is a display. `BROWSER_CHROMIUM_ARGS` adds flags.

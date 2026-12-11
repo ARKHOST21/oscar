@@ -220,6 +220,49 @@ async fn a_helper_gets_only_the_tools_named_never_more() {
 }
 
 #[tokio::test]
+async fn a_helper_can_be_handed_a_tool_that_waits_behind_tool_search() {
+    // Only `read_note` is listed; the others are found through tool search.
+    let provider = Scripted::new("p", done());
+    let searched: Arc<dyn Toolbox> = Arc::new(oscar_core::ToolSearch::new(base(), ["read_note"]));
+    let tool = TaskTool::new(provider.clone(), searched, Arc::new(Yes), "m", "sys")
+        .with_tool_groups(Arc::new(|name: &str| {
+            if name.starts_with("web") {
+                "web"
+            } else {
+                "notes"
+            }
+            .to_string()
+        }));
+
+    // Named, or by its group: accepted, and listed for the helper.
+    tool.run(json!({"task": "a", "tools": ["web_get"]}), &ctx())
+        .await
+        .unwrap();
+    tool.run(json!({"task": "b", "tools": ["notes"]}), &ctx())
+        .await
+        .unwrap();
+    // Without a list the helper has the caller's tools as the caller has
+    // them: the others wait behind tool search.
+    tool.run(json!({"task": "c"}), &ctx()).await.unwrap();
+    let seen = provider.seen();
+    let offered = |i: usize| {
+        let mut t = seen[i].1.clone();
+        t.sort();
+        t
+    };
+    assert_eq!(offered(0), vec!["web_get"]);
+    assert_eq!(offered(1), vec!["read_note", "write_note"]);
+    assert_eq!(offered(2), vec!["read_note", oscar_core::TOOL_SEARCH]);
+
+    // A tool the caller does not have is still refused.
+    let err = tool
+        .run(json!({"task": "d", "tools": ["bash"]}), &ctx())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not one of your tools"), "{err}");
+}
+
+#[tokio::test]
 async fn a_narrowed_helper_cannot_give_its_own_helpers_more() {
     // The helper (asked "delegate") passes work on; the leaf reports the
     // tools it was offered.

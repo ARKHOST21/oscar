@@ -7,6 +7,33 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.59] - 2026-12-11
+
+### Added
+
+- `oscar skills list --source <…>` lists only the skills from one place:
+  `bundled`, `custom` (every skill not shipped with Oscar), `plugin`,
+  `installed`, `user`, `agent`, `project` or `extra`, several with commas.
+  `--off` lists only the skills turned off, everywhere or on a surface.
+- In the terminal chats, `/skills` shows where each skill comes from and
+  where it is turned off, in colour in the full-screen chat, and lists
+  turned-off skills too. It takes the same filters (`/skills custom`,
+  `/skills off`), turns skills off and on with `/skills disable` and
+  `/skills enable` as `oscar skills disable | enable` do, and shows the
+  categories with `/skills categories`.
+
+### Fixed
+
+- A helper could not be given a tool that waits behind tool search, such
+  as `browser_vault`: the `task` tool refused its name. Such a tool can now
+  be named in a helper's `tools` and is listed for the helper, so a helper
+  can sign in with saved logins, with the same approval as Oscar's own.
+- The browser did not start with a Chromium installed as a snap, such as
+  Ubuntu's: its temporary profile was in the system's /tmp, which a snap
+  cannot use, so Oscar never found the browser's DevTools port. A snap
+  browser's temporary profile is now in the snap's own folder in your home
+  directory (`~/snap/chromium/common`).
+
 ## [0.1.58] - 2026-12-10
 
 ### Added
@@ -2700,7 +2727,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.58...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.59...main
+[0.1.59]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.58...v0.1.59
 [0.1.58]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.57...v0.1.58
 [0.1.57]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.56...v0.1.57
 [0.1.56]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.55...v0.1.56

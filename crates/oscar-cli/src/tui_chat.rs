@@ -1391,6 +1391,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     // The pet moves a few times a second while it is animated.
     let mut pet_tick = tokio::time::interval(oscar_tui::pet::FRAME);
     pet_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // The status line's spinner turns while Oscar works.
+    let mut spin_tick = tokio::time::interval(oscar_tui::app::SPIN_FRAME);
+    spin_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // `oscar chat -q`: the first message, sent exactly as given (never read
     // as a command), with any `--image` attached.
@@ -1418,6 +1421,10 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     // A turn was running at the last look (a new one starts its footer's
     // count and its clock).
     let mut was_running = false;
+    // The last full frame while the spinner turns: a tick that only moves
+    // the spinner on draws the status line over it, not the whole screen.
+    let mut last_frame: Option<oscar_tui::ratatui::buffer::Buffer> = None;
+    let mut spin_only = false;
     let outcome: Result<()> = loop {
         if turn.is_none()
             && agent.is_some()
@@ -1450,8 +1457,25 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
             after,
         ));
         let theme = Theme::named(depth, chat.theme);
-        if let Err(e) = terminal.draw(|f| oscar_tui::render(f, &app, &theme)) {
-            break Err(e.into());
+        let tick = if std::mem::take(&mut spin_only) {
+            last_frame.as_ref()
+        } else {
+            None
+        };
+        let mut full = true;
+        match terminal.draw(|f| {
+            if tick.is_some_and(|last| oscar_tui::view::render_spinner_tick(f, &app, &theme, last))
+            {
+                full = false;
+            } else {
+                oscar_tui::render(f, &app, &theme);
+            }
+        }) {
+            Ok(drawn) if full => {
+                last_frame = app.spinner_animating().then(|| drawn.buffer.clone());
+            }
+            Ok(_) => {}
+            Err(e) => break Err(e.into()),
         }
         tokio::select! {
             event = input.next() => {
@@ -1823,6 +1847,8 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
             }
             // Only a redraw: the pet moved on (see `tick_pet` above).
             _ = pet_tick.tick(), if app.pet_animating() => {}
+            // Only the status line's spinner moved on.
+            _ = spin_tick.tick(), if app.spinner_animating() => spin_only = true,
             _ = work_tick.tick() => {
                 // An approval nobody answered in time was refused (the
                 // notice says so): its box closes, the next one opens.

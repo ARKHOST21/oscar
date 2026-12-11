@@ -7,6 +7,13 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.60] - 2026-12-11
+
+### Changed
+- The full-screen chat's status line shows a spinner while Oscar works, so
+  it is clear at a glance that something is happening. It stands still while
+  an approval or a question waits for you.
+
 ## [0.1.59] - 2026-12-11
 
 ### Added
@@ -2727,7 +2734,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.59...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.60...main
+[0.1.60]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.59...v0.1.60
 [0.1.59]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.58...v0.1.59
 [0.1.58]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.57...v0.1.58
 [0.1.57]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.56...v0.1.57

@@ -891,6 +891,12 @@ pub struct App {
     pub selection: std::cell::Cell<Option<Selection>>,
     /// The transcript as last drawn (the view sets it).
     pub drawn: std::cell::RefCell<Drawn>,
+    /// Where the last full draw put the status line: a spinner tick draws
+    /// only that line again ([`crate::view::render_spinner_tick`]).
+    pub drawn_status: std::cell::Cell<Option<Rect>>,
+    /// Where the last full draw put the input box's cursor (none while a
+    /// modal or the work monitor is open).
+    pub drawn_cursor: std::cell::Cell<Option<(u16, u16)>>,
     /// The last press: when, where, and how many in a row (double and
     /// triple clicks).
     last_press: Option<(std::time::Instant, u16, u16, u8)>,
@@ -912,6 +918,13 @@ pub const PALETTE_PURPOSE: &str = "command";
 
 /// How soon a second Esc must follow the first to rewind.
 const DOUBLE_ESC: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The status line's spinner while Oscar works: braille dots, one cell wide
+/// in practically every terminal font.
+pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// How long each spinner frame shows.
+pub const SPIN_FRAME: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// How soon a second Ctrl+C must follow the one that stopped a turn to
 /// leave.
 const DOUBLE_STOP: std::time::Duration = std::time::Duration::from_secs(2);
@@ -1253,6 +1266,23 @@ impl App {
     /// counts them as they come, not only when the turn ends.
     pub fn call_tokens(&mut self, tokens: u64) {
         self.status.turn_tokens += tokens;
+    }
+
+    /// Oscar is working and nothing waits for the user's answer: the status
+    /// line's dot turns. It stands still while an approval, a question or a
+    /// secret prompt is open: moving, Oscar is busy; still, it is your turn.
+    pub fn spinning(&self) -> bool {
+        self.status.busy
+            && self.approval.is_none()
+            && self.clarify.is_none()
+            && self.secret.is_none()
+    }
+
+    /// A spinner frame is due every [`SPIN_FRAME`]: while it turns, the
+    /// status line shows and the terminal has the focus. Without the focus
+    /// it still moves on with the chat's once-a-second redraw.
+    pub fn spinner_animating(&self) -> bool {
+        self.spinning() && !self.focus && !self.status_hidden && self.focused != Some(false)
     }
 
     /// A turn starts: what an earlier one that did not finish (stopped,

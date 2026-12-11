@@ -65,7 +65,7 @@ fn status_line(app: &App, width: u16) -> String {
     shown
         .lines()
         .rev()
-        .find(|l| l.contains('●'))
+        .find(|l| l.contains('●') || oscar_tui::app::SPINNER.iter().any(|f| l.contains(f)))
         .unwrap_or("")
         .to_string()
 }
@@ -351,6 +351,115 @@ fn the_status_line_shows_branch_speed_cache_and_drops_fields_to_fit() {
     a.status.busy = true;
     a.status.turn_started = Some(std::time::Instant::now());
     assert!(status_line(&a, 220).contains("working 0s"));
+}
+
+/// While Oscar works, the status line's dot is a spinner that moves on with
+/// the turn's time; it stands still while an approval waits for the user,
+/// and is the still dot again when Oscar is idle.
+#[test]
+fn the_status_dot_spins_while_oscar_works_and_stands_still_for_the_user() {
+    use oscar_tui::app::SPINNER;
+    use oscar_tui::view::spinner_frame;
+    use std::time::Duration;
+    assert_eq!(spinner_frame(Duration::ZERO), "⠋");
+    assert_eq!(spinner_frame(Duration::from_millis(250)), "⠹");
+    assert_eq!(spinner_frame(Duration::from_millis(1_050)), "⠋", "it wraps");
+
+    let mut a = app();
+    assert!(!a.spinning() && !a.spinner_animating());
+    a.status.busy = true;
+    a.status.turn_started = Some(std::time::Instant::now());
+    assert!(a.spinning() && a.spinner_animating());
+    let line = status_line(&a, 220);
+    assert!(
+        SPINNER
+            .iter()
+            .any(|f| line.contains(&format!("{f} working"))),
+        "{line}"
+    );
+    assert!(!line.contains('●'), "{line}");
+
+    // Without the terminal's focus no frame redraws are asked for; the
+    // once-a-second redraw still moves it on.
+    a.focused = Some(false);
+    assert!(a.spinning() && !a.spinner_animating());
+    a.focused = Some(true);
+
+    // An approval waits for the user: the dot stands still.
+    a.approval = Some(ask(false));
+    assert!(!a.spinning() && !a.spinner_animating());
+    let waiting = status_line(&a, 220);
+    assert!(waiting.contains("● working"), "{waiting}");
+    a.approval = None;
+
+    a.status.busy = false;
+    a.status.turn_started = None;
+    let idle = status_line(&a, 220);
+    assert!(idle.contains('●') && !idle.contains("working"), "{idle}");
+}
+
+/// A spinner tick draws only the status line again, over the last full
+/// frame: the rest of the screen stays exactly as it was (the transcript is
+/// not laid out again), the input cursor stays put, and a screen whose size
+/// changed is drawn in full instead.
+#[test]
+fn a_spinner_tick_draws_only_the_status_line_again() {
+    use oscar_tui::ratatui::backend::Backend;
+    use oscar_tui::ratatui::buffer::Buffer;
+    use std::time::{Duration, Instant};
+    let mut a = app();
+    for i in 0..30 {
+        a.user(&format!("question {i}"));
+        a.delta("an answer\n\nwith **markdown** and `code`");
+    }
+    a.status.busy = true;
+    a.status.turn_started = Some(Instant::now());
+    let theme = Theme::new(Depth::None);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let last = terminal
+        .draw(|f| oscar_tui::render(f, &a, &theme))
+        .unwrap()
+        .buffer
+        .clone();
+    let cursor = terminal.backend_mut().get_cursor_position().unwrap();
+    let status_y = a.drawn_status.get().expect("a status line").y;
+
+    // Later in the turn; an entry added since shows only with the next full
+    // frame.
+    a.status.turn_started = Some(Instant::now() - Duration::from_millis(2_350));
+    a.user("drawn by the next full frame");
+    let mut ticked = false;
+    terminal
+        .draw(|f| ticked = oscar_tui::view::render_spinner_tick(f, &a, &theme, &last))
+        .unwrap();
+    assert!(ticked);
+    let now = terminal.backend().buffer().clone();
+    let row =
+        |b: &Buffer, y: u16| -> String { (0..b.area.width).map(|x| b[(x, y)].symbol()).collect() };
+    for y in (0..now.area.height).filter(|y| *y != status_y) {
+        assert_eq!(row(&now, y), row(&last, y), "row {y}");
+    }
+    assert!(
+        row(&last, status_y).contains("working 0s"),
+        "{}",
+        row(&last, status_y)
+    );
+    assert!(
+        row(&now, status_y).contains("working 2s"),
+        "{}",
+        row(&now, status_y)
+    );
+    assert_eq!(
+        terminal.backend_mut().get_cursor_position().unwrap(),
+        cursor
+    );
+
+    terminal.backend_mut().resize(80, 24);
+    let mut ticked = true;
+    terminal
+        .draw(|f| ticked = oscar_tui::view::render_spinner_tick(f, &a, &theme, &last))
+        .unwrap();
+    assert!(!ticked, "another size: the whole screen is drawn");
 }
 
 #[test]

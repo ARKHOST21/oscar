@@ -35,6 +35,8 @@ const EXPANDED_LINES: usize = 400;
 const GAP_MIN_ROWS: u16 = 16;
 
 pub fn render(frame: &mut Frame, app: &App, theme: &Theme) {
+    app.drawn_status.set(None);
+    app.drawn_cursor.set(None);
     let full = frame.area();
     // The theme's background, edge to edge.
     frame.render_widget(Block::default().style(theme.base()), full);
@@ -1115,11 +1117,39 @@ fn render_input(
     };
     frame.render_widget(Paragraph::new(visible).block(block), area);
     if !modal {
-        frame.set_cursor_position((
+        let at = (
             inner.x + cursor.1 as u16,
             inner.y + (cursor.0 - first) as u16,
-        ));
+        );
+        frame.set_cursor_position(at);
+        app.drawn_cursor.set(Some(at));
     }
+}
+
+/// A spinner tick: the last full frame `last` again with only the status
+/// line drawn anew over it, so a long transcript is not laid out again
+/// several times a second. False, with nothing drawn, when the screen's
+/// size changed or the last frame had no status line: draw it all then.
+pub fn render_spinner_tick(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    last: &ratatui::buffer::Buffer,
+) -> bool {
+    let Some(status) = app.drawn_status.get() else {
+        return false;
+    };
+    if frame.area() != last.area {
+        return false;
+    }
+    frame.buffer_mut().clone_from(last);
+    frame.render_widget(Clear, status);
+    frame.render_widget(Block::default().style(theme.base()), status);
+    render_status(frame, app, theme, status);
+    if let Some(at) = app.drawn_cursor.get() {
+        frame.set_cursor_position(at);
+    }
+    true
 }
 
 /// The status line's fields, in their usual order: `status_fields` in
@@ -1278,6 +1308,13 @@ fn status_fields(app: &App, theme: &Theme) -> Vec<(&'static str, Vec<Span<'stati
     out
 }
 
+/// The spinner's frame for a turn that has run `elapsed`.
+pub fn spinner_frame(elapsed: std::time::Duration) -> &'static str {
+    use crate::app::{SPIN_FRAME, SPINNER};
+    let at = elapsed.as_millis() / SPIN_FRAME.as_millis();
+    SPINNER[(at % SPINNER.len() as u128) as usize]
+}
+
 /// `42s`, `3m`, `1h 02m`: a duration on the status line.
 fn short_elapsed(secs: u64) -> String {
     match secs {
@@ -1288,6 +1325,7 @@ fn short_elapsed(secs: u64) -> String {
 }
 
 fn render_status(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    app.drawn_status.set(Some(area));
     let s = &app.status;
     let mut spans = Vec::new();
     let turn_time = s
@@ -1296,7 +1334,14 @@ fn render_status(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         .map(|t| format!("{} ", short_elapsed(t.elapsed().as_secs())))
         .unwrap_or_default();
     if s.busy {
-        spans.push(Span::styled(format!(" ● working {turn_time}"), theme.ask()));
+        let mark = match s.turn_started {
+            Some(started) if app.spinning() => spinner_frame(started.elapsed()),
+            _ => "●",
+        };
+        spans.push(Span::styled(
+            format!(" {mark} working {turn_time}"),
+            theme.ask(),
+        ));
         spans.push(Span::styled(
             format!("· {} ", app.busy_mode.hint()),
             theme.muted(),

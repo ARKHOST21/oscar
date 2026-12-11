@@ -244,7 +244,9 @@ an empty prompt, and `/exit` or `/quit` always.
 
 ## The status line
 The line at the bottom of the full-screen chat shows, from the left: while
-Oscar works, `● working` with the turn's time so far and what Enter does;
+Oscar works, a spinner and `working` with the turn's time so far and what
+Enter does (the spinner stands still while an approval or a question waits
+for you);
 what is queued, running in the background, a standing goal, a loop or
 heartbeat, and stashed drafts; then the model (and the reasoning effort,
 `fast`), the workspace with its git branch, the sandbox, the approval mode,

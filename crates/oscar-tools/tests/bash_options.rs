@@ -188,6 +188,19 @@ async fn a_status_that_is_no_error_says_so_and_is_no_failed_call() {
             "ls /etc/passwd && test -d a.txt",
             "the condition is false, which is not an error",
         ),
+        // A `|` or `;` in quotes ends no command.
+        (
+            "cat a.txt | grep -iE 'zzz|yyy' ",
+            "no matches found, which is not an error",
+        ),
+        (
+            "ls; grep -c \"zzz; yyy\" a.txt",
+            "no matches found, which is not an error",
+        ),
+        (
+            "LC_ALL=C grep 'x||y' a.txt",
+            "no matches found, which is not an error",
+        ),
     ] {
         let out = tool.run(json!({"command": command}), &ctx).await.unwrap();
         assert!(!out.is_error, "{command}: {}", out.content);
@@ -203,6 +216,9 @@ async fn a_status_that_is_no_error_says_so_and_is_no_failed_call() {
         ("cat missing.txt 2>&1", "[exit status 1]"),
         ("grep zzz missing.txt", "[exit status 2]"),
         ("echo x | grep zzz; exit 3", "[exit status 3]"),
+        // Neither a quoted nor a commented-out grep is the last command.
+        ("cat missing.txt '| grep x' 2>&1", "[exit status 1]"),
+        ("cat missing.txt 2>&1 # | grep x", "[exit status 1]"),
     ] {
         let out = tool.run(json!({"command": command}), &ctx).await.unwrap();
         assert!(out.is_error, "{command}: {}", out.content);

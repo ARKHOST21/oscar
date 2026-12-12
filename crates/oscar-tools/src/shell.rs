@@ -286,13 +286,21 @@ fn exit_meaning(command: &str, code: i32) -> Option<(String, bool)> {
             false,
         ));
     }
-    let line = command.replace("&&", ";").replace("||", ";");
-    let last = line
-        .split(['|', ';', '\n'])
-        .map(str::trim)
-        .rfind(|segment| !segment.is_empty())?;
-    let program = last
-        .split_whitespace()
+    // Read as the shell reads it: a `|` or `;` in quotes (`grep -E
+    // 'a|b'`) or in a comment ends no command.
+    let parsed = oscar_approval::parse(command);
+    let words = parsed
+        .segments
+        .iter()
+        .rev()
+        .find_map(|segment| match segment {
+            oscar_approval::Segment::Program { program, args } => {
+                Some(std::iter::once(program).chain(args))
+            }
+            oscar_approval::Segment::Redirect { .. } => None,
+        })?;
+    let program = words
+        .map(String::as_str)
         .find(|word| !word.contains('=') || word.starts_with('-'))?;
     let program = program.rsplit('/').next().unwrap_or(program);
     let (meaning, no_error) = match (program, code) {

@@ -234,9 +234,8 @@ Some files are nothing but keys. A shell command that reads one is
 dangerous (confirm tier): a human answers, in every approval mode — auto
 and smart included — whatever your allow rules, and with nobody to ask it
 is refused. You can allow reading credentials [for the
-session](#answers), an hour unless you set it otherwise ("for this session
-(60 min): reading credentials"): every read of a secret store in that
-session then runs without asking. A key
+session](#answers) ("reading credentials for the rest of the session"):
+every read of a secret store in that session then runs without asking. A key
 read into the conversation is a key the model, the provider and the
 transcript have seen, and it takes one line (`echo ${KEY:0:4}`) to start
 leaking it. The prompt names the file and what it holds — `reads a
@@ -918,7 +917,7 @@ A command that runs somewhere else is judged by what it runs there:
 modules; `file` with `state=absent` too), `docker`, `podman` and `kubectl
 exec`, `nsenter`, `chroot`, `systemd-run`, `watch`, `flock`. A dangerous
 command on the other side is dangerous here and asks a person (allowed
-for the session, it is that exact command and nothing like it); one that
+for the session, it is that danger, wherever it runs); one that
 would be refused on this machine
 (writing under `/etc`, `rm -rf /`) is asked about rather than refused,
 since on a server you administer that is your decision. What is harmless
@@ -988,7 +987,7 @@ home folder is refused (above), and Oscar's own command line is held to the
 same line in two layers:
 - **The classifier** puts every `oscar` command that changes the security
   posture in the confirm tier — a human answers, in every mode (allowed
-  for the session, it is that exact command only), and with nobody to ask
+  for the session, it is that change), and with nobody to ask
   it is refused: `oscar config set|unset` of anything
   but display settings (`theme`, `personality`, `timestamps`, the
   `*_typing`/`*_progress` switches …) and the models Oscar works with
@@ -1185,82 +1184,41 @@ the allowed list can answer.
 
 **A dangerous call for this session.** A dangerous (confirm-tier) call
 goes to a person the first time, in every mode, and its prompt has three
-answers: allow once, **allow for this session**, deny. The session answer
-says what it covers and for how long, for example "🔁 allow for this
-session (60 min): reading another agent's keys". Calls it covers then run
-without asking until the time is up or the conversation ends, whichever
-comes first. With approvals on `auto` these are the only prompts you see,
-so one answer spares you the same question for the rest of a task.
+answers: allow once, **allow for this session**, deny. As upstream, the
+session answer allows that danger for the rest of the conversation, for
+example "🔁 allow recursive delete for the rest of the session". With
+approvals on `auto` these are the only prompts you see, so one answer
+spares you the same question for the rest of a task.
 
 What it covers:
 
 | The call | What "for this session" covers |
 |---|---|
-| a shell command | **each kind of danger in it**, as the policy names them ("recursive delete", "force push rewrites remote history", "reading credentials"): a later command whose every danger is of a kind you allowed runs without asking, wherever it works: another folder, outside the workspace, behind `sudo`, over `ssh`, in a container. A command with a danger you did not allow asks (`rm -rf build && git push --force` after you allowed only `rm -rf build`) |
-| `ssh [options] server command` whose dangers are all on the other side, alone or in a line whose other commands are not dangerous | **dangerous commands over ssh to that server** ("dangerous commands over ssh to root@203.0.113.7"), whatever they are; another server, login, port, jump host or configuration file asks |
-| `ansible hosts -m shell -a command` (or `command`, `raw`) the same way | **dangerous commands through ansible on those hosts**; other hosts, another login or inventory, and any option but `-i`, `-u`, `-l`, `-b`, `--become-user`, `-f`, `-T`, `-o` and `-v` ask |
+| a shell command, or input to a background process | **its danger**, as the policy names it ("recursive delete", "force push rewrites remote history", "reading credentials"): every later command with that danger runs without asking, wherever it works: another folder, outside the workspace, behind `sudo` or `xargs`, in a script, over `ssh`, in a container |
 | a tool of an untrusted MCP server | that tool, whatever the arguments |
-| a command not read to the end (too long, nested too deeply, more variables or folder changes than the policy follows, a quote or here-document that does not end), and any other dangerous call | **that exact command in that folder** (or that exact call), nothing like it |
+| any other call a person must approve | that tool, for the same reason |
+| a command not read to the end (too long, nested too deeply, a quote or here-document that does not end) | nothing: it asks every time |
 
-A kind is what the policy names, so it may reach further than the command
-you allowed: after `chmod -R 755 build`, `chmod -R 777 /etc` is the same
-kind, and after `kubectl delete pod web-1`, so is `kubectl delete namespace
-prod`. Where a command holds more than one danger, the prompt's reason
-names the first and the session choice lists them all ("find deletes
-files; recursive delete"), and all of them must have been allowed. What the
+The danger is the first one the policy names, without what runs it: `ssh
+web1 'rm -rf /srv/old'` and `sudo rm -rf build` are both "recursive
+delete". Reading a secret store is one danger, "reading credentials",
+whichever store it is; writing one is "writing credentials". What the
 policy refuses stays refused whatever you allowed (`rm -rf ~`, `rm -rf /`,
-`dd of=/dev/sda`, Oscar's own keys): it is never asked about. On another
-machine it is a danger like any other: `ssh host '… > /etc/x.conf'` asks,
-names it ("redirect > writes to protected path /etc"), and is allowed by
-that kind, whatever else the script does around it.
-
-Reading a secret store is one kind, "reading credentials", whichever
-store it is and however many a command reads: after you allow `cat
-~/.ssh/id_rsa`, a search through `~/.config` runs too. Writing one is
-"writing credentials".
-
-The grant for a server is for `ssh` where nothing on this machine changes
-the command: no `$` or backticks outside single quotes, no pipe or
-redirect but its own output merged or dropped (`2>&1`, `>/dev/null`), no
-`ProxyCommand`, `LocalCommand` or `KnownHostsCommand`, no log file written
-here (`-E`), and no options after the server unless `--` ends them. The
-same `ssh` with a harmless command must not be dangerous.
-
-It also covers a line that does more around that work, while every danger
-in it is on the server: a time limit in front (`timeout 60 ssh …`), a
-filter for what it prints (`| tail -20`), a script for the server as input
-(`ssh server 'bash -s' <<'EOF'`), a file sent there first (`scp app.conf
-server:/tmp/`), a file edited here first, `cd`, comments, and the server or
-the `ssh` command named first (`H=203.0.113.7; ssh root@$H …`, set once,
-not after `&&` or `||`, not in a pipe). The line with a harmless command for each `ssh`
-must not be dangerous, all of them must go to the same server, and nothing
-in it may change how `ssh` is found or how the line runs (`PATH=…`, a
-function or alias, `if`, a loop, a subshell, `$(…)`). Any other `ssh` line
-is judged by its kinds like any command.
+`dd of=/dev/sda`, Oscar's own keys): it is never asked about.
 
 If a task works somewhere you do not trust, answer "allow once".
 
-- **How long.** 60 minutes, or what `dangerous_session_minutes`
-  (`OSCAR_DANGEROUS_SESSION_MINUTES`) says; 0 is until the session ends.
-  The time counts from your answer by the clock on the wall, so it runs
-  on while the machine sleeps, and allowing again starts it again. If the
-  clock is set back to before your answer, the grant is over.
-  `oscar doctor` shows it. "Allow for this session" for a call that is not
-  dangerous lasts until the session ends, as before.
+- **How long.** Until the conversation ends. `dangerous_session_minutes`
+  (`OSCAR_DANGEROUS_SESSION_MINUTES`) can set a limit in minutes, counted
+  from your answer by the clock on the wall. `oscar doctor` shows it.
 - **You are told when it is used.** Each dangerous call that runs under
   your grant leaves a line in the chat or terminal: "🔁 bash: allowed by
-  your session approval, 42 min left". It is also written to the audit
-  log (`session_approved`, with the folder and `minutes_left`, like the
-  person's own `approved`) and told to the `approval_decided` hooks
-  (`"why": "session grant"`).
-- **Where it holds.** For the folder it was given in: the same danger in
-  a helper's worktree, in the checkout after a grant given in a worktree,
-  or in the workspace after `/worktree` (which also drops the grants) asks
-  again. Inside the folder, what the words reach is what the folder holds
-  when they run: a glob or a symlink is read then. In memory only, per
-  conversation: a new conversation (`/new`, `!new`), another chat or room,
-  a restart, a scheduled job or a helper of another session start without
-  it.
+  your session approval". It is also written to the audit log
+  (`session_approved`, with the folder, like the person's own `approved`)
+  and told to the `approval_decided` hooks (`"why": "session grant"`).
+- **Where it holds.** In memory only, per conversation: a new
+  conversation (`/new`, `!new`), another chat or room, a restart, a
+  scheduled job or a helper of another session start without it.
 - **What it never does.** It does not count while approvals are `never`
   (the mode comes first; the refusal is told to the hooks with `"why":
   "approval mode is 'never'"`). It never reaches a command the check

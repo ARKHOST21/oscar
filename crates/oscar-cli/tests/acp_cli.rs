@@ -500,7 +500,7 @@ fn a_sessions_grant_and_pickers_hold_for_that_session() {
     assert_eq!(options[1]["optionId"], "allow_session");
     assert_eq!(options[1]["kind"], "allow_once");
     let name = options[1]["name"].as_str().unwrap();
-    assert_eq!(name, "Allow for this session (60 min): recursive delete");
+    assert_eq!(name, "Allow recursive delete for the rest of the session");
     assert!(!project.join("auto-dir").exists(), "allowed: it ran");
     // Another delete in the folder is the same kind: no question.
     std::fs::create_dir(project.join("spare-dir")).unwrap();

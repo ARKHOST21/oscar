@@ -91,22 +91,19 @@ fn a_grant_for_the_session_still_covers_each_kind_of_danger() {
     let first = prompt(CHECK_A_BACKUP);
     assert_eq!(
         allows.offer(&first).unwrap().to_string(),
-        "for this session (60 min): recursive delete"
+        "recursive delete for the rest of the session"
     );
     assert!(allows.remember(&first));
-    for later in ["rm -rf /tmp/other", "cd /var/www && rm -rf old"] {
+    for later in [
+        "rm -rf /tmp/other",
+        "cd /var/www && rm -rf old",
+        // Over ssh it is the same danger.
+        "ssh web1 'rm -rf /var/www/old-site && mkdir -p /var/www/new'",
+    ] {
         assert!(allows.covers(&prompt(later)), "{later}");
     }
     assert!(!allows.covers(&prompt("git push --force origin main")));
-    // Over ssh, the server is granted as before.
-    let allows = SessionAllows::default();
-    let ssh = prompt("ssh web1 'rm -rf /var/www/old-site && mkdir -p /var/www/new'");
-    assert_eq!(
-        allows.offer(&ssh).unwrap().to_string(),
-        "for this session (60 min): dangerous commands over ssh to web1"
-    );
-    assert!(allows.remember(&ssh));
-    assert!(allows.covers(&prompt("ssh web1 'chown -R root:root /var/www/html'")));
+    assert!(!allows.covers(&prompt("ssh web1 'chown -R root:root /var/www/html'")));
 }
 
 /// A script that changes system files on other machines (`… > /etc/…`
@@ -141,7 +138,7 @@ fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
     let prompt_first = prompt(&first);
     assert_eq!(
         allows.offer(&prompt_first).unwrap().to_string(),
-        format!("for this session (60 min): {danger}")
+        format!("{danger} for the rest of the session")
     );
     assert!(allows.remember(&prompt_first));
     // The next step on other servers, with other work around the same
@@ -158,8 +155,8 @@ fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
     ] {
         assert!(allows.covers(&prompt(&later)), "{later}");
     }
-    // Another danger after the refused part is one more kind: told, and
-    // not covered by the grant.
+    // Another danger after the refused part is told too; the grant is
+    // for the first danger, as upstream, so it covers the line.
     let more = on_servers(
         "c.example.invalid",
         "printf x > /etc/x.conf; rm -rf /srv/old; mkdir /srv/new",
@@ -175,7 +172,7 @@ fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
         Policy::default().evaluate(&more).kinds,
         [danger, "recursive delete"]
     );
-    assert!(!allows.covers(&prompt(&more)));
+    assert!(allows.covers(&prompt(&more)));
     // Here it stays refused, for the reason it always had.
     let here = Policy::default().evaluate("printf x > /etc/x.conf; rm -rf /srv/old");
     assert_eq!(here.tier, Tier::Deny);

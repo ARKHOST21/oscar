@@ -373,8 +373,7 @@ fn the_gate_asks_a_human_and_nothing_spares_the_question() {
         prompt.phrase
     );
     // No allow rule covers it. For the session a person may allow reading
-    // that kind of store, in the folder the call runs in (the gate alone
-    // does not name one, and without it nothing is remembered).
+    // credentials, wherever the call runs.
     let (rules, _) = Rules::from_patterns(&["grep *".into(), "cat *".into()], &[]);
     let applied = rules::apply(
         Gate::Ask(prompt.clone()),
@@ -384,15 +383,14 @@ fn the_gate_asks_a_human_and_nothing_spares_the_question() {
     );
     assert!(matches!(applied, Gate::Ask(p) if p.dangerous));
     let session = SessionAllows::default();
-    assert!(!session.remember(&prompt));
     assert!(!session.covers(&prompt));
+    assert!(session.remember(&prompt));
+    assert!(session.covers(&prompt));
     let placed = oscar_approval::Prompt {
         workspace: Some("/ws".into()),
         ..prompt.clone()
     };
-    assert!(session.remember(&placed));
     assert!(session.covers(&placed));
-    assert!(!session.covers(&prompt));
     // Input sent to a background shell is judged the same way.
     let g = gate_with(
         "process_manage",

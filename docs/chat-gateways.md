@@ -377,16 +377,13 @@ at once, even while a turn runs:
   buttons stay. Dangerous commands ask a person also with `approve =
   "auto"` or `"smart"`, with the same three answers: ✅ allow once, 🔁
   allow for this session, ❌ deny (`!approve`, `!approve session`,
-  `!deny`). The 🔁 line says what it covers and for how long, for example
-  "🔁 allow for this session (60 min): recursive delete", "… reading
-  another agent's keys" or "… dangerous commands over ssh to
-  root@203.0.113.7": the kinds of danger in the command, which then cover
-  every command of those kinds wherever it works, or the server for `ssh`
-  ([what it covers](approvals-and-sandbox.md#answers)). Calls it covers
+  `!deny`). The 🔁 line says what it covers, for example "🔁 allow
+  recursive delete for the rest of the session" or "… reading credentials
+  …": the danger in the command, which then covers every command with that
+  danger wherever it works ([what it covers](approvals-and-sandbox.md#answers)). Calls it covers
   then run without a question, and each leaves a line in the chat: "🔁
-  bash: allowed by your session approval, 42 min left". Another kind of
-  danger asks again with all three answers, and so does the same kind once
-  the time is up (`dangerous_session_minutes`, default 60), after a new
+  bash: allowed by your session approval". Another danger asks again
+  with all three answers, and so does the same one after a new
   conversation or a restart. Nothing is allowed while approvals are
   `never`. A payment card and a local file for an untrusted MCP server
   get only ✅ and ❌ and say "I ask for this one every time" ([what covers

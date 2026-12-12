@@ -133,7 +133,7 @@ pub const THREE_BUTTONS: [&str; 3] = ["✅ Allow once", "🔁 Allow for this ses
 
 /// What a room is told when a dangerous call ran under a session grant
 /// given just before.
-pub const GRANT_NOTE: &str = "🔁 bash: allowed by your session approval, 60 min left";
+pub const GRANT_NOTE: &str = "🔁 bash: allowed by your session approval";
 
 /// Wait until `found`, or fail with `what` and the gateway's log.
 pub fn until(what: &str, gw: &Proc, found: impl Fn() -> bool) {

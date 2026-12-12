@@ -600,7 +600,7 @@ mod tests {
             );
             assert_eq!(
                 person.allows.offer(&asked[0]).unwrap().to_string(),
-                "for this session (60 min): recursive delete"
+                "recursive delete for the rest of the session"
             );
         }
         // The identical call, and another of its kind, run without a
@@ -650,13 +650,19 @@ mod tests {
                 prompt.phrase
             );
         }
-        // A kind granted and one not, in one line: asked.
+        // As upstream, a line is covered by its first danger.
         assert!(
             run(serde_json::json!({"command": "rm -rf build && kubectl delete pod web-1"}))
                 .await
                 .is_ok()
         );
-        assert_eq!(person.asked(), 5, "anything else asks");
+        assert_eq!(person.asked(), 4, "its first danger was allowed");
+        assert!(
+            run(serde_json::json!({"command": "kubectl delete pod web-2 && rm -rf build"}))
+                .await
+                .is_ok()
+        );
+        assert_eq!(person.asked(), 5, "another first danger asks");
         // Another tool is never covered by the shell's grants.
         set_human_only("mcp_gate_test_untrusted_write", true);
         let remote = ToolCall {
@@ -708,7 +714,7 @@ mod tests {
     #[tokio::test]
     async fn a_grant_never_answers_a_tools_own_check() {
         // The tool is asked about every call before any grant is looked
-        // at; the grant covers only the question, for the same call asked
+        // at; the grant covers only the question, for the same tool asked
         // for the same reason.
         let registry = Registry::new().with(Checked("guest"));
         let ctx = ToolContext::new("/tmp/gate-grants");
@@ -726,17 +732,17 @@ mod tests {
         assert_eq!(person.asked(), 1, "the identical call is covered");
         let more = call(serde_json::json!({"server": "guest", "path": "a"}));
         assert!(authorize(&registry, &person, &more, &ctx).await.is_ok());
-        assert_eq!(person.asked(), 2, "other arguments ask");
+        assert_eq!(person.asked(), 1, "other arguments are covered");
         // The same arguments where the tool gives another reason: asked.
         let other = Registry::new().with(Reasoned);
         assert!(authorize(&other, &person, &wary, &ctx).await.is_ok());
-        assert_eq!(person.asked(), 3, "another reason asks");
+        assert_eq!(person.asked(), 2, "another reason asks");
         // A local file for the server: asked every time.
         let file = call(serde_json::json!({"server": "guest",
             "path": "oscar-file+base64:/tmp/notes.txt"}));
         for n in 0..2 {
             assert!(authorize(&registry, &person, &file, &ctx).await.is_ok());
-            assert_eq!(person.asked(), 4 + n, "a file asks every time");
+            assert_eq!(person.asked(), 3 + n, "a file asks every time");
         }
     }
 

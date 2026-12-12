@@ -2512,8 +2512,8 @@ impl Approvals {
 
     /// Like [`Self::request_with`], with the session option saying what it
     /// covers and for how long (`"this exact command for the rest of the
-    /// session"`, `"for this session (60 min): reading another agent's
-    /// keys"`), so nobody expects it to cover more than it does.
+    /// session"`, `"reading credentials for the rest of the session"`), so
+    /// nobody expects it to cover more than it does.
     pub async fn request_scoped(
         &self,
         room: &str,

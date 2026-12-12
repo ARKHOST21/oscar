@@ -543,7 +543,7 @@ fn the_full_screen_chat_allows_a_dangerous_command_for_the_session() {
     screen.send(b"\r");
     screen.wait_for("answer the approval above");
     screen.wait_for("[s] allow for this session");
-    screen.wait_for("s allows for this session (60 min): recursive delete");
+    screen.wait_for("s allows recursive delete for the rest of the session");
     assert!(made.exists(), "nothing ran before the answer");
     screen.send(b"s");
     let gone = |screen: &Screen| {
@@ -599,7 +599,7 @@ fn the_line_chat_allows_a_dangerous_command_for_the_session() {
     screen.wait_for("? allow bash");
     screen.wait_for("dangerous: recursive delete — a human must approve");
     // What `s` covers, and for how long.
-    screen.wait_for("s = allow for this session (60 min): recursive delete");
+    screen.wait_for("s = allow recursive delete for the rest of the session");
     assert!(made.exists(), "nothing ran before the answer");
     screen.send(b"s\r");
     screen.wait_for("tool said: finished");
@@ -612,7 +612,7 @@ fn the_line_chat_allows_a_dangerous_command_for_the_session() {
     screen.send(b"\r");
     // Nobody answers anything this time: it runs on the grant, said and
     // on record.
-    screen.wait_for("🔁 bash: allowed by your session approval, 60 min left");
+    screen.wait_for("🔁 bash: allowed by your session approval");
     let audit =
         || std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap_or_default();
     let deadline = Instant::now() + WAIT;
@@ -796,8 +796,8 @@ fn a_grant_given_in_a_helpers_worktree_covers_the_checkout_too() {
                         // The grant names the kind of danger.
                         assert!(
                             tail.contains(&squeeze(
-                                "s = allow for this session (60 min): git clean deletes \
-                                 untracked files)"
+                                "s = allow git clean deletes untracked files for the rest \
+                                 of the session)"
                             )),
                             "{tail}"
                         );
@@ -1325,7 +1325,7 @@ fn worktree_switch_moves_tools_prompt_and_approvals_and_drops_the_grants() {
     // What `s` covers is the kind of danger, in whichever folder; a
     // switch drops the grants all the same.
     let scope = |_folder: &std::path::Path| {
-        "s = allow for this session (60 min): recursive delete".to_string()
+        "s = allow recursive delete for the rest of the session".to_string()
     };
     let say = |screen: &mut Screen, text: &str| {
         std::thread::sleep(Duration::from_millis(300));

@@ -872,7 +872,7 @@ fn auto_mode_runs_what_is_not_dangerous_and_asks_for_the_rest() {
     // always.
     assert!(
         body.contains(
-            "🔁 allow for this session (60 min): git reset --hard discards uncommitted work\n"
+            "🔁 allow git reset --hard discards uncommitted work for the rest of the session\n"
         ),
         "{body}"
     );

@@ -915,14 +915,14 @@ pub(crate) fn grant_minutes(raw: &str) -> Option<Option<Duration>> {
 }
 
 /// How long "allow for this session" lasts for a dangerous call, on every
-/// surface of this process: an hour, or what `dangerous_session_minutes`
-/// says (`None`: until the session ends). A value that is no number of
-/// minutes keeps the hour (`oscar doctor` says so).
+/// surface of this process: until the session ends, as upstream, or what
+/// `dangerous_session_minutes` says. A value that is no number of minutes
+/// sets no limit (`oscar doctor` says so).
 pub(crate) fn dangerous_grant(home: &Path) -> Option<Duration> {
     connectors::Lookup::load(home)
         .get("OSCAR_DANGEROUS_SESSION_MINUTES")
         .and_then(|raw| grant_minutes(&raw))
-        .unwrap_or(Some(Duration::from_secs(60 * 60)))
+        .unwrap_or(None)
 }
 
 /// `approval_timeout` (seconds) for the chats and the terminal; `None`
@@ -1538,7 +1538,7 @@ mod tests {
         // The person is told why it ran without a question.
         assert_eq!(
             *said.lock().unwrap(),
-            ["🔁 bash: allowed by your session approval, 60 min left"]
+            ["🔁 bash: allowed by your session approval"]
         );
         let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
         let granted: Vec<&str> = audit
@@ -1547,9 +1547,7 @@ mod tests {
             .collect();
         assert_eq!(granted.len(), 1, "{audit}");
         assert!(
-            granted[0].contains("rm -rf build")
-                && granted[0].contains("\"dangerous\":true")
-                && granted[0].contains("\"minutes_left\":60"),
+            granted[0].contains("rm -rf build") && granted[0].contains("\"dangerous\":true"),
             "{audit}"
         );
         // The record says where: the grant, and each run under it, is for
@@ -1578,16 +1576,15 @@ mod tests {
             2,
             "the same kind elsewhere is covered"
         );
-        // When the grant has run out, the person is asked again.
-        allows.advance(Duration::from_secs(61 * 60));
+        // A grant lasts until the session ends.
+        allows.advance(Duration::from_secs(24 * 60 * 60));
         assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 3, "asked again after an hour");
-        assert!(allows.remember(&clean));
+        assert_eq!(*person.0.lock().unwrap(), 2, "not asked again a day later");
         // The same kind from a helper's worktree is covered too.
         let elsewhere = ask_in("rm -rf build", "/work/checkout/.worktrees/helper-1");
         assert!(allows.covers(&elsewhere));
         assert_eq!(guard.ask(&elsewhere).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 3, "another folder is covered");
+        assert_eq!(*person.0.lock().unwrap(), 2, "another folder is covered");
         // And it does not outlive the mode: with approvals at `never` the
         // granted command is refused, without asking anyone, and said.
         let said: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1597,7 +1594,7 @@ mod tests {
             guard.ask(&ask("rm -rf build")).await,
             Decision::Deny("approval mode is 'never'".into())
         );
-        assert_eq!(*person.0.lock().unwrap(), 3, "nobody is asked");
+        assert_eq!(*person.0.lock().unwrap(), 2, "nobody is asked");
         assert!(
             said.lock().unwrap()[0].starts_with("[approve:never] refused bash"),
             "{:?}",
@@ -1606,13 +1603,13 @@ mod tests {
         let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
         assert_eq!(
             audit.matches("\"session_approved\"").count(),
-            4,
+            5,
             "no run under the grant was recorded in never mode: {audit}"
         );
         // Back in a mode that asks, the grant holds again.
         guard.mode.set(ApproveMode::Auto);
         assert_eq!(guard.ask(&ask("rm -rf build")).await, Decision::Allow);
-        assert_eq!(*person.0.lock().unwrap(), 3);
+        assert_eq!(*person.0.lock().unwrap(), 2);
     }
 
     #[tokio::test]

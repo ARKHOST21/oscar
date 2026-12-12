@@ -7,7 +7,14 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
-## [0.1.61] - 2026-12-11
+## [0.1.62] - 2026-12-12
+
+### Changed
+- "Allow for this session" works as upstream: it allows that danger, such
+  as "recursive delete" or "reading credentials", for the rest of the
+  conversation, wherever a command runs, including another folder, `sudo`
+  and `ssh`. It no longer runs out after an hour (`dangerous_session_minutes`
+  can still set a limit).
 
 ## [0.1.61] - 2026-12-12
 
@@ -2744,7 +2751,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.61...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.62...main
+[0.1.62]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.61...v0.1.62
 [0.1.61]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.60...v0.1.61
 [0.1.60]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.59...v0.1.60
 [0.1.59]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.58...v0.1.59

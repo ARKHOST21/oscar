@@ -14,7 +14,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # deny = ["git push", "mcp_github_delete_*"]            # always refused
 # approval_model = "glm-4.5-flash"  # the reviewer for approve = "smart" (provider:model works); default aux_model, then the provider's cheap model
 # approval_timeout = "300"          # seconds an approval waits for its answer (unset: 5 min in chats, 30 min in the terminal)
-# dangerous_session_minutes = "60"  # how long "allow for this session" lasts for a dangerous call (0: until the session ends)
+# dangerous_session_minutes = "0"   # how long "allow for this session" lasts for a dangerous call (unset or 0: until the session ends)
 # unattended_approve = "never"      # never | auto | smart: cron jobs, board worker, API server, webhooks
 # Helpers (`task`, see tools.md):
 # helper_model = "cheap-model"      # helpers' default model (helper_provider for another provider)
@@ -518,7 +518,7 @@ and writes it to `credentials.env`, mode 0600.
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` (in the environment, with the `claude-code` provider) | Claude Code's own ways of signing in: left in place for it, never read by Oscar; from the environment only, not `credentials.env` (see [Claude Code](providers-and-models.md#claude-code-your-claude-subscription)) |
 | `OSCAR_APPROVE` | approval mode: `auto` (default), `ask`, `smart` or `never` |
 | `OSCAR_APPROVAL_MODEL`, `OSCAR_APPROVAL_TIMEOUT`, `OSCAR_UNATTENDED_APPROVE` | the reviewer model for smart approvals, how long chats and the terminal wait for an answer (seconds), what runs with nobody to ask (config `approval_model`, `approval_timeout`, `unattended_approve`; see [approvals and sandbox](approvals-and-sandbox.md#smart-approvals)) |
-| `OSCAR_DANGEROUS_SESSION_MINUTES` | how long "allow for this session" lasts for a dangerous call, in minutes: 60 unless set, 0 is until the session ends, at most 10080 (config `dangerous_session_minutes`; see [approvals and sandbox](approvals-and-sandbox.md#answers)) |
+| `OSCAR_DANGEROUS_SESSION_MINUTES` | how long "allow for this session" lasts for a dangerous call, in minutes: until the session ends unless set (0 too), at most 10080 (config `dangerous_session_minutes`; see [approvals and sandbox](approvals-and-sandbox.md#answers)) |
 | `OSCAR_HELPER_PROVIDER`, `OSCAR_HELPER_MODEL`, `OSCAR_HELPER_MODEL_MAP`, `OSCAR_HELPER_MODELS` | where helpers (`task`) run: another provider, a default model, models by kind or main model, the models a call may name (config `helper_*`; see [tools](tools.md#working-on-bigger-tasks)) |
 | `OSCAR_HELPER_WORKTREE`, `OSCAR_HELPER_WORKTREE_DIR` | `auto`: helpers changing code work in a git worktree of their own; where worktrees go (config `helper_worktree`, `helper_worktree_dir`) |
 | `OSCAR_SANDBOX` | `host` (default), `workspace`, `docker` or `ssh` |

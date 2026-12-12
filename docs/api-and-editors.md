@@ -227,7 +227,7 @@ starts from the first event (or after the one named in `Last-Event-ID` or
 | `tool.completed` | `tool`, `ok` |
 | `tool.output` | `tool`, `ok`, `preview`: what it returned, cut to 500 characters |
 | `tool.refused` | `tool`, `code`: refused by policy or an approval |
-| `approval.request` | `request_id`, `tool`, `reason`, `detail` (the whole command, secrets masked; past 64,000 characters cut, and `detail_cut` is true), `detail_chars`, `detail_cut`, `dangerous`, `offer_session`, and with it `session_scope` (what "for the session" would cover: "this exact command", "recursive delete", "dangerous commands over ssh to root@203.0.113.7") and `session_minutes` (how long it would last; `null`: until the session ends) |
+| `approval.request` | `request_id`, `tool`, `reason`, `detail` (the whole command, secrets masked; past 64,000 characters cut, and `detail_cut` is true), `detail_chars`, `detail_cut`, `dangerous`, `offer_session`, and with it `session_scope` (what "for the session" would cover: "this exact command", "recursive delete", "reading credentials") and `session_minutes` (how long it would last; `null`: until the session ends) |
 | `approval.resolved` | `request_id`, `decision` (`allow`, `allow_session`, `deny`), `by` (`api`, `timeout`, `run`) |
 | `clarify.request` | `request_id`, `questions` (`question`, `choices`, `multi_select`) |
 | `clarify.resolved` | `request_id`, `by` |
@@ -262,8 +262,8 @@ everywhere, and your answer goes through the same gate: it is written to
   only one approval waits); `"scope": "session"` allows what the request's
   `session_scope` names, for `session_minutes` or until the session ends,
   when the request says `offer_session`. That is true for a dangerous
-  command too: its scope is the danger in its folder or that exact
-  command, and it lasts 60 minutes unless `dangerous_session_minutes` says otherwise
+  command too: its scope is its danger, and it lasts until the session
+  ends unless `dangerous_session_minutes` sets a limit
   (see [approvals](approvals-and-sandbox.md#answers)). Later runs in the
   same session that it covers do not wait.
 - `POST /v1/runs/{id}/deny`, optionally with `"reason"`: the model is told.
@@ -353,8 +353,8 @@ command `oscar`, argument `acp`.
   policy appear as failed items.
 - **Approvals** follow the approve mode, and what the mode leaves to a human
   is asked in the editor: *Allow once*, *Allow for this session* or *Deny*.
-  For a dangerous command the session option says what it covers and for
-  how long ("Allow for this session (60 min): recursive delete") and goes out as an option of the kind `allow_once`, never
+  For a dangerous command the session option says what it covers ("Allow
+  recursive delete for the rest of the session") and goes out as an option of the kind `allow_once`, never
   `allow_always`: the protocol has no kind for "this session", and an
   editor may keep an "always" on its side. In `auto` mode only dangerous commands
   are asked; in `smart` mode the reviewer model decides routine ones first;

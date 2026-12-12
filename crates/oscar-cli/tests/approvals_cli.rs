@@ -397,8 +397,8 @@ fn doctor_shows_the_unattended_policy_the_timeout_the_judge_and_the_rules() {
     // How long a dangerous call allowed for the session stays allowed.
     assert!(
         out.contains(
-            "grants      a dangerous call allowed for the session stays allowed for 1 h \
-             (dangerous_session_minutes)"
+            "grants      a dangerous call allowed for the session stays allowed until the \
+             session ends (dangerous_session_minutes)"
         ),
         "{out}"
     );
@@ -413,8 +413,8 @@ fn doctor_shows_the_unattended_policy_the_timeout_the_judge_and_the_rules() {
         ),
         (
             "a while",
-            "stays allowed for 1 h (dangerous_session_minutes); `a while` is not a number of \
-             minutes from 0 to 10080, so the default holds",
+            "stays allowed until the session ends (dangerous_session_minutes); `a while` is \
+             not a number of minutes from 0 to 10080, so the default holds",
         ),
     ] {
         let (ok, out, err) = oscar(

@@ -207,7 +207,7 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
     );
     assert!(
         prompt.contains(
-            "\n✅ allow once\n🔁 allow for this session (60 min): recursive delete\n❌ \
+            "\n✅ allow once\n🔁 allow recursive delete for the rest of the session\n❌ \
              deny\nOr type !approve, !approve session or !deny."
         ),
         "{prompt}"
@@ -237,7 +237,7 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
     wait_for("the note", &gw, &hs, || grant_notes(&hs).len() == 1);
     assert_eq!(
         grant_notes(&hs),
-        ["🔁 bash: allowed by your session approval, 60 min left"]
+        ["🔁 bash: allowed by your session approval"]
     );
     let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap();
     assert!(
@@ -265,7 +265,7 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
     let prompt = prompts(&hs).remove(1);
     assert!(
         prompt.contains(
-            "🔁 allow for this session (60 min): recursive permission or ownership change\n"
+            "🔁 allow recursive permission or ownership change for the rest of the session\n"
         ),
         "{prompt}"
     );
@@ -285,7 +285,7 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
         "{prompt}"
     );
     assert!(
-        prompt.contains("🔁 allow for this session (60 min): dd overwrites data in place\n"),
+        prompt.contains("🔁 allow dd overwrites data in place for the rest of the session\n"),
         "{prompt}"
     );
     says(&hs, "!approve session");
@@ -341,7 +341,7 @@ fn a_system_file_written_over_ssh_is_allowed_for_the_session_as_its_danger() {
         "{prompt}"
     );
     assert!(
-        prompt.contains(&format!("🔁 allow for this session (60 min): {danger}\n")),
+        prompt.contains(&format!("🔁 allow {danger} for the rest of the session\n")),
         "{prompt}"
     );
     for noise in ["mkdir can modify state", "unrecognised program", "not read"] {
@@ -482,7 +482,7 @@ fn the_default_time_limit_is_five_minutes_and_is_in_the_prompt() {
 /// With approvals at `auto` (the default), a dangerous command sent to
 /// another machine or into a container is asked about like one run here:
 /// over ssh, through Ansible's shell module, with docker exec. What may be
-/// allowed for the session is that exact command, nothing like it.
+/// allowed for the session is its danger, wherever it works.
 #[test]
 fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
     let hs = FakeHomeserver::start();
@@ -490,19 +490,14 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
     let dir = fresh_dir("approval-remote");
     let gw = gateway(&hs, &dir, &[]);
     for (n, (ask, command, covers)) in [
-        // Work on a server is many commands: the grant is for the server.
+        // The danger, wherever it works: on a server, through ansible, in
+        // a container.
         (
             "clean the server",
             "sudo rm -rf /srv/data",
-            "dangerous commands over ssh to root@server.invalid",
+            "recursive delete",
         ),
-        // Through ansible: the hosts it names.
-        (
-            "clean the fleet",
-            "rm -rf /var/lib/app",
-            "dangerous commands through ansible on all",
-        ),
-        // Elsewhere: the kind of danger, wherever it works.
+        ("clean the fleet", "rm -rf /var/lib/app", "recursive delete"),
         ("clean the container", "rm -rf /data", "recursive delete"),
     ]
     .into_iter()
@@ -515,7 +510,7 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
         assert!(prompt.contains("⚠️ dangerous:"), "{prompt}");
         assert!(!prompt.contains("every time"), "{prompt}");
         assert!(
-            prompt.contains(&format!("🔁 allow for this session (60 min): {covers}\n")),
+            prompt.contains(&format!("🔁 allow {covers} for the rest of the session\n")),
             "{prompt}"
         );
         assert!(!prompt.contains("📌"), "{prompt}");

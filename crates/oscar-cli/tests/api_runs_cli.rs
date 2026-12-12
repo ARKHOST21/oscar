@@ -304,7 +304,7 @@ async fn a_dangerous_command_is_allowed_for_the_session_over_the_api() {
     );
     assert_eq!(pending["offer_session"], true, "{pending}");
     assert_eq!(pending["session_scope"], "recursive delete", "{pending}");
-    assert_eq!(pending["session_minutes"], 60, "{pending}");
+    assert_eq!(pending["session_minutes"], json!(null), "{pending}");
     let (status, _) = post(
         &server,
         &format!("/runs/{run}/approve"),

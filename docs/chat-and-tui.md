@@ -493,14 +493,13 @@ Home/End or the mouse wheel. A line under it says how many lines are still
 below, and the choices always stay on screen. On a short screen, the lines
 that only explain the choices give way first. The line chat answers `y` (or `o`) / `s`
 / `a` / `n` (anything else denies) the same way, and asks once more before
-saving the rule. For a dangerous command `s` says what it covers and for
-how long ("s allows for this session (60 min): recursive delete."): the
-kinds of danger in the command, wherever they work, the server for `ssh`,
-that exact command for what is not read to the end ([a dangerous call for
-this session](approvals-and-sandbox.md#answers)). A call that then runs on the
-grant leaves a notice ("🔁 bash: allowed by your session approval, 42 min
-left"). The few calls with no session answer (a payment card) say "asks
-every time". An unanswered question counts as
+saving the rule. For a dangerous command `s` says what it covers ("s
+allows recursive delete for the rest of the session."): the danger in the
+command, wherever it works; a command not read to the end has no `s` ([a
+dangerous call for this session](approvals-and-sandbox.md#answers)). A call that then runs on the
+grant leaves a notice ("🔁 bash: allowed by your session approval"). The
+few calls with no session answer (a payment card, a command not read to
+the end) say "asks every time". An unanswered question counts as
 denied after half an hour (`approval_timeout` changes it): the box and the
 line chat's prompt say so ("⏳ 30 min to answer, then it counts as
 denied"), and when the time is up the box closes and a notice says "⌛ No

@@ -581,7 +581,7 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     ("approval_model", "OSCAR_APPROVAL_MODEL"),
     ("approval_timeout", "OSCAR_APPROVAL_TIMEOUT"),
     // How long a dangerous call allowed "for this session" stays allowed,
-    // in minutes (60 unless set; 0: until the session ends).
+    // in minutes (unset or 0: until the session ends).
     (
         "dangerous_session_minutes",
         "OSCAR_DANGEROUS_SESSION_MINUTES",

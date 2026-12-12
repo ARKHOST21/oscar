@@ -417,6 +417,80 @@ fn the_screen_shows_the_wordmark_labels_tools_and_status() {
 }
 
 #[test]
+fn after_a_reply_that_asks_tab_fills_in_yes() {
+    let mut a = app();
+    a.user("clean up the logs");
+    a.delta("I found 3 old log files. Should I delete them?");
+    a.finish_turn(100, "[100 tokens]");
+    let shown = screen(&a, 90, 30);
+    assert!(
+        shown.contains("yes · → or Tab fills it in, or type your own answer"),
+        "{shown}"
+    );
+    assert_eq!(key(&mut a, KeyCode::Tab), Action::None);
+    assert_eq!(a.editor.text(), "yes");
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::Submit("yes".into()));
+}
+
+#[test]
+fn the_right_arrow_fills_in_the_suggested_answer_too() {
+    let mut a = app();
+    a.user("clean up the logs");
+    a.delta("Should I delete them?");
+    a.finish_turn(100, "[100 tokens]");
+    assert_eq!(key(&mut a, KeyCode::Right), Action::None);
+    assert_eq!(a.editor.text(), "yes");
+    typed(&mut a, ", and the cache");
+    key(&mut a, KeyCode::Left);
+    key(&mut a, KeyCode::Right);
+    assert_eq!(a.editor.text(), "yes, and the cache", "→ moves as usual");
+}
+
+#[test]
+fn a_question_ends_past_closing_markdown_brackets_and_quotes() {
+    for reply in [
+        "**Should I deploy it?**",
+        "Shall I go on (or skip the tests?)\n\n",
+        "Want me to send it as `draft?`",
+        "要我删除吗？",
+    ] {
+        let mut a = app();
+        a.user("go");
+        a.delta(reply);
+        a.finish_turn(10, "[10 tokens]");
+        assert_eq!(a.suggested_answer(), Some("yes"), "{reply}");
+    }
+}
+
+#[test]
+fn no_answer_is_suggested_unless_the_last_reply_asks() {
+    let mut a = app();
+    assert_eq!(a.suggested_answer(), None, "nothing was said yet");
+    a.user("clean up the logs");
+    a.delta("Done. Is that all? No: the cache is gone too.");
+    a.finish_turn(100, "[100 tokens]");
+    assert_eq!(a.suggested_answer(), None, "the reply ends in a statement");
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.editor.text(), "", "Tab fills in nothing");
+    let shown = screen(&a, 90, 30);
+    assert!(shown.contains("Ask Oscar anything"), "{shown}");
+
+    a.user("and the old backups?");
+    assert_eq!(a.suggested_answer(), None, "the user's own question");
+    a.status.busy = true;
+    a.delta("There are two. Should I delete them?");
+    assert_eq!(a.suggested_answer(), None, "the turn still runs");
+    a.finish_turn(100, "[100 tokens]");
+    assert_eq!(a.suggested_answer(), Some("yes"));
+    typed(&mut a, "n");
+    assert_eq!(
+        a.suggested_answer(),
+        None,
+        "the user types their own answer"
+    );
+}
+
+#[test]
 fn the_idle_input_box_shows_a_hint_instead_of_a_label() {
     let a = app();
     let shown = screen(&a, 90, 30);

@@ -47,6 +47,7 @@ lines; the rest on request).
 | Tab / Shift+Tab, ↑/↓ | complete commands, arguments, skills and `@` paths; move in the palette |
 | Ctrl+P (or `/commands`) | the command palette: every command, skill and quick command with its help; type to narrow it (letters in order are enough: `cmprs` finds `/compress`), Enter puts the choice in the input box, and runs it when it needs nothing more |
 | Tab (on a `[pasted … lines]` chip) | open the paste up in place |
+| → or Tab (on an empty prompt, after a reply that ends in a question) | fill in the suggested answer, "yes", which the empty prompt shows; Enter sends it, or type more first |
 | Ctrl+J, Alt+Enter, Shift+Enter | new line (Shift+Enter where the terminal tells it apart); a `\` right before Enter continues on a new line too |
 | ↑/↓ (no palette) | move between the lines of a multi-line message; on its first (last) line, older (newer) input history |
 | Ctrl+R | search the input history backwards (see [input history](#input-history-and-search)) |

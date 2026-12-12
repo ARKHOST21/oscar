@@ -1086,9 +1086,14 @@ fn render_input(
     } else {
         app.editor.is_empty()
     };
+    let suggested = app
+        .suggested_answer()
+        .map(|answer| format!("{answer} · → or Tab fills it in, or type your own answer"));
     let visible: Vec<Line> = if nothing_shown && !modal {
         vec![Line::from(Span::styled(
-            if app.search.is_some() {
+            if let Some(hint) = &suggested {
+                hint.as_str()
+            } else if app.search.is_some() {
                 "No earlier line matches: keep typing, Backspace, or Esc"
             } else if app.status.busy {
                 match app.busy_mode {

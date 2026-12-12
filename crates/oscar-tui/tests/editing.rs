@@ -220,6 +220,20 @@ fn ctrl_d_deletes_under_the_cursor_and_leaves_only_on_an_empty_prompt() {
 }
 
 #[test]
+fn in_vim_normal_mode_the_right_arrow_fills_in_the_suggested_answer() {
+    let mut a = app();
+    a.editor_mode = EditorMode::Vim;
+    a.user("clean up the logs");
+    a.delta("Should I delete them?");
+    a.finish_turn(100, "[100 tokens]");
+    key(&mut a, KeyCode::Esc);
+    assert!(a.vim_normal);
+    key(&mut a, KeyCode::Right);
+    assert_eq!(a.editor.text(), "yes");
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::Submit("yes".into()));
+}
+
+#[test]
 fn vim_mode_has_normal_and_insert_modes_with_the_common_motions() {
     let mut a = app();
     a.editor_mode = EditorMode::Vim;

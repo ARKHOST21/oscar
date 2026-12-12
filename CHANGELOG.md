@@ -7,6 +7,13 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.63] - 2026-12-12
+
+### Added
+- In the full-screen chat, when Oscar's reply ends in a question, the empty
+  prompt suggests "yes": → or Tab fills it in, and Enter sends it. Type
+  anything else to answer in your own words.
+
 ## [0.1.62] - 2026-12-12
 
 ### Changed
@@ -2751,7 +2758,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.62...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.63...main
+[0.1.63]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.62...v0.1.63
 [0.1.62]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.61...v0.1.62
 [0.1.61]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.60...v0.1.61
 [0.1.60]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.59...v0.1.60

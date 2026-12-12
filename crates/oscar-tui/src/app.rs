@@ -1601,6 +1601,31 @@ impl App {
         self.completer.suggest(&self.editor.text())
     }
 
+    /// The answer → or Tab fills in on the empty prompt: "yes" when Oscar's
+    /// last reply ends in a question and nothing came after it (no turn
+    /// running, no question box open). The empty prompt shows it.
+    pub fn suggested_answer(&self) -> Option<&'static str> {
+        if self.status.busy
+            || !self.editor.is_empty()
+            || self.search.is_some()
+            || self.editing_from.is_some()
+            || self.modal_open()
+            || self.picker.is_some()
+            || self.monitor.is_some()
+            || self.transcript.is_some()
+        {
+            return None;
+        }
+        for entry in self.entries.iter().rev() {
+            match entry {
+                Entry::Assistant(reply) => return asks(reply).then_some("yes"),
+                Entry::User(_) | Entry::Aside { .. } | Entry::Error(_) => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn apply_suggestion(&mut self) -> bool {
         let suggestions = self.suggestions();
         if suggestions.is_empty() {
@@ -2559,6 +2584,12 @@ impl App {
                 self.submit()
             }
             KeyCode::Tab => {
+                // After a reply that asks something, Tab on the empty
+                // prompt fills in the suggested answer.
+                if let Some(answer) = self.suggested_answer() {
+                    self.editor.set(answer);
+                    return Action::None;
+                }
                 // A collapsed paste at the cursor opens up in place.
                 if self.expand_paste_at_cursor() {
                     return Action::None;
@@ -2664,7 +2695,12 @@ impl App {
                 Action::None
             }
             KeyCode::Right => {
-                self.editor.right();
+                // After a reply that asks something, → on the empty prompt
+                // fills in the suggested answer (as Tab does).
+                match self.suggested_answer() {
+                    Some(answer) => self.editor.set(answer),
+                    None => self.editor.right(),
+                }
                 Action::None
             }
             KeyCode::Home => {
@@ -2697,6 +2733,10 @@ impl App {
     /// Keys in vim's normal mode; `None` for a key it leaves to the usual
     /// handling (Enter, Esc, Tab, the page keys).
     fn on_vim_key(&mut self, key: KeyEvent) -> Option<Action> {
+        // → fills in a suggested answer here too.
+        if key.code == KeyCode::Right && self.suggested_answer().is_some() {
+            return None;
+        }
         let pending = self.vim_pending.take();
         let e = &mut self.editor;
         match key.code {
@@ -3119,4 +3159,12 @@ fn is_undo_key(c: char, shift: bool) -> bool {
 /// Alt+_ redoes (Ctrl+Shift+Z too, where the terminal tells it apart).
 fn is_redo_key(c: char, shift: bool) -> bool {
     c == '_' || (c == '-' && shift)
+}
+
+/// Whether a reply asks the user something: it ends in a question mark,
+/// past closing Markdown, brackets and quotes.
+fn asks(reply: &str) -> bool {
+    reply
+        .trim_end_matches(|c: char| c.is_whitespace() || "*_`)]\"'”’»".contains(c))
+        .ends_with(['?', '？'])
 }

@@ -158,7 +158,14 @@ impl Line<'_> {
 
     /// A line typed while a turn runs.
     fn typed(&mut self, line: &str) -> Typed {
-        let normalized = oscar_tui::normalize(line.trim());
+        // A pasted image path starts with `/` too: it is a message, kept
+        // as it was written.
+        let picture = media::starts_with_image(line);
+        let normalized = if picture {
+            line.trim().to_string()
+        } else {
+            oscar_tui::normalize(line.trim())
+        };
         let text = normalized.as_str();
         if text.is_empty() {
             return Typed::Done;
@@ -168,6 +175,7 @@ impl Line<'_> {
             .map(|(w, r)| (w, r.trim()))
             .unwrap_or((text, ""));
         let mode = match word {
+            _ if picture => self.busy,
             "/stop" => return Typed::Stop,
             "/queue" => match crate::slash_cmds::parse_queue(rest) {
                 Err(why) => {
@@ -681,6 +689,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
         if line.is_empty() {
             continue;
         }
+        // A pasted image path starts with `/` too: it is a message with
+        // that picture, never read as a command.
+        let literal_now = literal_now || media::starts_with_image(&line);
         // Any case; aliases stand for their command (`/q` is `/queue`).
         if !literal_now && line.starts_with('/') {
             line = oscar_tui::normalize(&line);

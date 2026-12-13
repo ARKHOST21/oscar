@@ -6005,7 +6005,15 @@ fn is_code(word: &str) -> bool {
 fn code_tokens(code: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut skip = false;
-    for raw in code.split(|c: char| c.is_whitespace() || "'\"(),;+=<>|&`".contains(c)) {
+    let mut rest = code;
+    while !rest.is_empty() {
+        let end = rest
+            .find(|c: char| c.is_whitespace() || "'\"(),;+=<>|&`".contains(c))
+            .unwrap_or(rest.len());
+        let raw = &rest[..end];
+        let called = rest[end..].starts_with('(');
+        rest = &rest[end..];
+        rest = &rest[rest.chars().next().map_or(0, char::len_utf8)..];
         if raw.is_empty() {
             continue;
         }
@@ -6015,6 +6023,20 @@ fn code_tokens(code: &str) -> Vec<String> {
         }
         if raw == "-i" || raw.to_ascii_lowercase().ends_with("identityfile") {
             skip = true;
+            continue;
+        }
+        // Right before `(`, a pattern and its group: a relative piece whose
+        // last part has no letter and no digit (`s/.*` of
+        // `s/.*(error|already)/\1/`) names no file. A path stays one there
+        // (`~/.netrc(N)`, `/srv/app/.env*(x)`, `.env(N)`: globs with a
+        // qualifier).
+        if called
+            && !raw.starts_with(['/', '~', '$', '.'])
+            && !raw
+                .rsplit('/')
+                .next()
+                .is_some_and(|last| last.chars().any(char::is_alphanumeric))
+        {
             continue;
         }
         // `{home}/.x`, `]}/.x`: what follows the closing brace.

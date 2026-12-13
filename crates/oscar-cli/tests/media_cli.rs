@@ -358,3 +358,95 @@ fn a_pasted_image_path_goes_with_the_message() {
             .starts_with("data:image/png;base64,")
     );
 }
+
+/// Line chat: an image path alone is a message with that picture, not a
+/// command, whether its blanks are escaped or not; a path to nothing is
+/// still a command nobody knows.
+#[test]
+fn a_pasted_image_path_alone_is_a_message() {
+    use std::process::Stdio;
+    let dir = setup("paste-alone");
+    let (url, log) = services();
+    let png = oscar_tools::image_prep::test_png(30, 20);
+    let shots = dir.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    for name in [
+        "one.png",
+        "Screenshot 2026-12-12 at 10.00.02.png",
+        "Screenshot 2026-12-12 at 10.00.03.png",
+    ] {
+        std::fs::write(shots.join(name), &png).unwrap();
+    }
+    let at = |name: &str| shots.join(name).display().to_string();
+    let lines = [
+        at("one.png"),
+        at("Screenshot 2026-12-12 at 10.00.02.png").replace(' ', "\\ "),
+        at("Screenshot 2026-12-12 at 10.00.03.png"),
+        at("gone.png"),
+    ];
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oscar"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &dir)
+        .env("OSCAR_HOME", dir.join("home"))
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", &url)
+        .env("OSCAR_MODEL", "fake")
+        .env("OSCAR_REVIEW", "0")
+        .env("OSCAR_WEB_KEYLESS", "off")
+        .args([
+            "--workspace",
+            dir.join("ws").to_str().unwrap(),
+            "--line",
+            "chat",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for line in &lines {
+            writeln!(stdin, "{line}").unwrap();
+        }
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+
+    // Each of the three went to the model with its text as typed and its
+    // picture.
+    let users: Vec<Value> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, body)| serde_json::from_slice::<Value>(body).ok())
+        .flat_map(|request| request["messages"].as_array().cloned().unwrap_or_default())
+        .filter(|m| m["role"] == "user")
+        .collect();
+    for line in &lines[..3] {
+        let sent = users
+            .iter()
+            .find(|m| m["content"][0]["text"] == line.as_str())
+            .unwrap_or_else(|| panic!("{line} was not sent with a picture: {stderr}"));
+        assert!(
+            sent["content"][1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+    }
+    assert!(
+        !users.iter().any(|m| m.to_string().contains("gone.png")),
+        "a path to nothing is not a message"
+    );
+    // A command is read in any case: the path comes back in lower case.
+    assert!(
+        stderr
+            .to_lowercase()
+            .contains(&format!("unknown command {}", at("gone.png")).to_lowercase()),
+        "{stderr}"
+    );
+}

@@ -108,6 +108,17 @@ impl Verdict {
         self
     }
 
+    /// [`carrying`](Verdict::carrying) the line `inner` another program is
+    /// given, unless that line was not read to the end: then the whole
+    /// reason is told, and it is asked every time.
+    fn carrying_read(self, inner: &Verdict) -> Self {
+        if kind_of(&inner.reason) == UNREADABLE {
+            self
+        } else {
+            self.carrying(inner)
+        }
+    }
+
     /// Of the kind of `why`, the danger this one says may run (`ansible
     /// may run a dangerous command: recursive delete`).
     fn of_kind(mut self, why: &str) -> Self {
@@ -2888,14 +2899,15 @@ impl Policy {
             && verdict.tier == Tier::Ask
             && !self.allow.contains(base)
             && !self.ask.contains(base)
-            && let Some(why) =
+            && let Some(inner) =
                 self.hidden_danger(&without_code(base, without_posted_text(base, words)))
         {
             return Verdict::new(
                 Tier::Confirm,
-                format!("{base} may run a dangerous command: {why}"),
+                format!("{base} may run a dangerous command: {}", inner.reason),
             )
-            .of_kind(&why);
+            .of_kind(&inner.reason)
+            .carrying_read(&inner);
         }
         verdict
     }
@@ -3004,15 +3016,17 @@ impl Policy {
     /// a dangerous command: some word starts one (`mytool rm -rf x`,
     /// `$SUDO rm -rf x`, an option value taken for the program), or one
     /// word is a whole command (`tmux new 'rm -rf x'`, `su root -c '…'`).
-    /// Such a line asks a human every time.
-    fn hidden_danger(&self, words: &[String]) -> Option<String> {
+    /// Such a line asks a human every time. The verdict is that danger,
+    /// or the whole command's: its dangers alone are what a person is
+    /// told and what a grant covers (see [`Verdict::carrying`]).
+    fn hidden_danger(&self, words: &[String]) -> Option<Verdict> {
         // The words without the `)` that close a subshell behind them,
         // made once, when a word first opens one.
         let mut closed: Option<Vec<String>> = None;
         for (i, word) in words.iter().enumerate() {
             let base = word.rsplit('/').next().unwrap_or(word);
             if let Some(why) = dangerous(base, &words[i + 1..]) {
-                return Some(why.to_string());
+                return Some(Verdict::new(Tier::Confirm, why));
             }
             // A subshell where a command starts (`f () { (rm -rf x); }`,
             // `function f { (rm -rf x); }`, an arm of a `case`): the
@@ -3029,7 +3043,7 @@ impl Policy {
             });
             let base = inside.rsplit('/').next().unwrap_or(inside);
             if let Some(why) = dangerous(base, &closed[i + 1..]) {
-                return Some(why.to_string());
+                return Some(Verdict::new(Tier::Confirm, why));
             }
         }
         for word in words {
@@ -3042,7 +3056,7 @@ impl Policy {
             let text = word.strip_prefix('!').unwrap_or(word);
             let inner = self.judge(text, None, Reading::KNOWN);
             if inner.tier >= Tier::Confirm {
-                return Some(inner.reason);
+                return Some(inner);
             }
         }
         None
@@ -3302,9 +3316,10 @@ impl Policy {
             }
         }
         if !carried.sure
-            && let Some(why) = self.hidden_danger(carried.scan)
+            && let Some(inner) = self.hidden_danger(carried.scan)
         {
-            return found("may run a dangerous command", &why).map(|v| v.of_kind(&why));
+            return found("may run a dangerous command", &inner.reason)
+                .map(|v| v.of_kind(&inner.reason).carrying_read(&inner));
         }
         None
     }
@@ -3613,12 +3628,16 @@ impl Policy {
                 }
                 _ => {}
             }
-            if scans && let Some(why) = self.hidden_danger(args) {
+            if scans && let Some(inner) = self.hidden_danger(args) {
                 return Verdict::new(
                     Tier::Confirm,
-                    format!("privilege escalation wrapping a dangerous command: {why}"),
+                    format!(
+                        "privilege escalation wrapping a dangerous command: {}",
+                        inner.reason
+                    ),
                 )
-                .of_kind(&why);
+                .of_kind(&inner.reason)
+                .carrying_read(&inner);
             }
             return Verdict::new(Tier::Ask, "privilege escalation");
         }

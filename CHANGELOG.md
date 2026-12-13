@@ -7,6 +7,22 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.64] - 2026-12-12
+
+### Fixed
+- A pasted or dropped image path sent on its own, such as a screenshot's,
+  goes to the model as a picture instead of being read as an unknown
+  command, in the full-screen and the line chat. A path with spaces is
+  recognised whether it is quoted, escaped or as it is.
+- A dangerous command handed to another program, such as a script that runs
+  the command line it is given, is judged by its dangers alone. The prompt
+  lists just those dangers, and "allow for this session" covers it when
+  they are already allowed. A `cd`, a redirect or a `mkdir` in it no longer
+  counts as a danger of its own.
+- A regular expression with a group, such as `sed -E "s/.*(a|b)/x/"`, is no
+  longer taken for a file name and reported as reading credentials, also
+  inside `sh -c` and `docker exec`.
+
 ## [0.1.63] - 2026-12-12
 
 ### Added
@@ -2758,7 +2774,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.63...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.64...main
+[0.1.64]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.63...v0.1.64
 [0.1.63]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.62...v0.1.63
 [0.1.62]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.61...v0.1.62
 [0.1.61]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.60...v0.1.61

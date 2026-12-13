@@ -1699,7 +1699,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                     }
                     Action::Submit(text) => {
                         let text = text.trim().to_string();
-                        if text.starts_with('/') {
+                        // A pasted image path starts with `/` too: it is a
+                        // message with that picture, not a command.
+                        if text.starts_with('/') && !crate::media::starts_with_image(&text) {
                             match command(&mut chat, &mut app, &mut agent, &text, turn.is_some()) {
                                 Ok(Next::Quit) => break Ok(()),
                                 Ok(Next::Ask(retry)) => {
@@ -1812,9 +1814,15 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                                 Err(e) => app.error(&e.to_string()),
                             }
                         } else {
-                            chat.talked = true;
-                            chat.spoken_turn = app.last_submit_voice;
-                            turn = begin(&mut chat, &mut app, &mut agent, &text, true, &events_tx);
+                            // While a turn runs only a pasted image path
+                            // comes here (the screen sends what starts with
+                            // `/` as it is): it waits like any message.
+                            let mode = chat.busy;
+                            if let Some(text) = typed_while_busy(&mut chat, &mut app, turn.is_some(), text, mode) {
+                                chat.talked = true;
+                                chat.spoken_turn = app.last_submit_voice;
+                                turn = begin(&mut chat, &mut app, &mut agent, &text, true, &events_tx);
+                            }
                         }
                     }
                 }

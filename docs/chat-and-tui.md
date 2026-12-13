@@ -135,6 +135,10 @@ The line chat uses its line editor's vi mode for the same setting.
   and a terminal passes no images, so Oscar says so: copy the picture to
   the server (`scp shot.png server:`) and attach it with `/image ~/shot.png`,
   or paste the path of an image file that is on the server.
+- **Pasted image paths.** The path of an image file pasted or dropped into
+  a message (absolute, `~/…` or `file://…`) attaches that picture, also
+  when the path is the whole message. The path may be in quotes, have its
+  blanks escaped, or be as it is. Only existing image files count.
 - **The stash.** Ctrl+S puts the draft aside and empties the box, so you
   can send something else first; Ctrl+S on an empty prompt brings the last
   draft back. Several drafts stack (the status line says `2 stashed`), none

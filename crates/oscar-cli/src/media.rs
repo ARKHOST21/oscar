@@ -280,51 +280,126 @@ pub fn load_image(raw: &str, cfg: &Cfg) -> Result<(ImagePart, String), String> {
 }
 
 /// Split a line like a shell would for paths: whitespace separates, quotes
-/// group, a backslash escapes the next character.
-fn path_tokens(text: &str) -> Vec<String> {
+/// group, a backslash escapes the next character. An apostrophe between two
+/// letters is a letter ("what's"). Each word comes with where it is in
+/// `text`.
+fn path_tokens(text: &str) -> Vec<(String, std::ops::Range<usize>)> {
     let mut tokens = Vec::new();
     let mut current = String::new();
+    // Where the word being read starts.
+    let mut word: Option<usize> = None;
     let mut quote: Option<char> = None;
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if quote.is_none() && c.is_whitespace() {
+            if let Some(start) = word.take()
+                && !current.is_empty()
+            {
+                tokens.push((std::mem::take(&mut current), start..at));
+            }
+            continue;
+        }
+        word.get_or_insert(at);
+        let apostrophe = c == '\''
+            && text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+            && text[at + 1..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric);
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some(_), c) => current.push(c),
-            (None, '\'' | '"') => quote = Some(c),
+            (None, '\'' | '"') if !apostrophe => quote = Some(c),
             (None, '\\') => {
-                if let Some(next) = chars.next() {
+                if let Some((_, next)) = chars.next() {
                     current.push(next);
-                }
-            }
-            (None, c) if c.is_whitespace() => {
-                if !current.is_empty() {
-                    tokens.push(std::mem::take(&mut current));
                 }
             }
             (None, c) => current.push(c),
         }
     }
-    if !current.is_empty() {
-        tokens.push(current);
+    if let Some(start) = word
+        && !current.is_empty()
+    {
+        tokens.push((current, start..text.len()));
     }
     tokens
 }
 
-/// Images whose paths were pasted (or dropped) into a message: every token
-/// that is an absolute (or `~/`, `file://`) path to an existing image file,
-/// which is what a paste or a drag-and-drop produces. A file named in prose
+/// The longest path tried when a path's blanks came unescaped, and the
+/// most words joined into one.
+const LONGEST_PATH: usize = 4096;
+const JOINED_WORDS: usize = 16;
+
+/// The image files a line names by path, each with where its path starts:
+/// absolute (or `~/`, `file://`) paths to existing files with an image
+/// extension. A terminal writes a pasted or dropped path in quotes, with
+/// its blanks escaped, or as it is. So a word is read as a shell would
+/// read it, and when that names no image, as it was written: on its own,
+/// then through each later word that ends like an image.
+fn image_paths(line: &str) -> Vec<(usize, String)> {
+    let is_image = |raw: &str| {
+        image_prep::has_image_extension(Path::new(raw)) && {
+            let path = unquote_path(raw);
+            path.is_absolute() && path.is_file()
+        }
+    };
+    let starts_path = |word: &str| ["/", "~/", "file://"].iter().any(|p| word.starts_with(p));
+    let words = path_tokens(line);
+    let mut found = Vec::new();
+    let mut next = 0;
+    for (i, (word, at)) in words.iter().enumerate() {
+        if i < next {
+            continue;
+        }
+        let hit = if is_image(word) {
+            Some((i, word.clone()))
+        } else if starts_path(word) {
+            // Through the words after it, up to the next path.
+            words[i..]
+                .iter()
+                .take(JOINED_WORDS)
+                .enumerate()
+                .take_while(|(n, (later, _))| *n == 0 || !starts_path(later))
+                .map(|(n, (_, to))| (i + n, &line[at.start..to.end]))
+                .take_while(|(_, raw)| raw.len() <= LONGEST_PATH)
+                .find(|(_, raw)| is_image(raw))
+                .map(|(last, raw)| (last, raw.to_string()))
+        } else {
+            None
+        };
+        if let Some((last, path)) = hit {
+            found.push((at.start, path));
+            next = last + 1;
+        }
+    }
+    found
+}
+
+/// Images whose paths were pasted (or dropped) into a message: every
+/// absolute (or `~/`, `file://`) path to an existing image file, which is
+/// what a paste or a drag-and-drop produces. A file named in prose
 /// ("optimise logo.png") is left to the model's own tools. The text itself
 /// is left as typed.
 pub fn pasted_images(text: &str, cfg: &Cfg) -> Vec<(ImagePart, String)> {
-    path_tokens(text)
-        .into_iter()
-        .filter(|t| image_prep::has_image_extension(Path::new(t)))
-        .filter(|t| {
-            let path = unquote_path(t);
-            path.is_absolute() && path.is_file()
-        })
-        .filter_map(|t| load_image(&t, cfg).ok())
+    text.lines()
+        .flat_map(image_paths)
+        .filter_map(|(_, path)| load_image(&path, cfg).ok())
         .collect()
+}
+
+/// True when a message starts with the path of an existing image file: a
+/// pasted or dropped picture. It is a message with that picture, although
+/// it starts with `/` like a command.
+pub fn starts_with_image(text: &str) -> bool {
+    text.trim_start().lines().next().is_some_and(|line| {
+        image_paths(line)
+            .first()
+            .is_some_and(|(start, _)| *start == 0)
+    })
 }
 
 /// The images of [`pasted_images`], for line chat.
@@ -1193,8 +1268,14 @@ mod tests {
 
     #[test]
     fn pasted_paths_are_split_like_a_shell() {
+        let words = |text: &str| -> Vec<String> {
+            path_tokens(text)
+                .into_iter()
+                .map(|(word, _)| word)
+                .collect()
+        };
         assert_eq!(
-            path_tokens(r#"look at /tmp/my\ shot.png and '/tmp/a b.jpg' "c d.gif""#),
+            words(r#"look at /tmp/my\ shot.png and '/tmp/a b.jpg' "c d.gif""#),
             vec![
                 "look",
                 "at",
@@ -1204,9 +1285,88 @@ mod tests {
                 "c d.gif"
             ]
         );
+        // An apostrophe between two letters is a letter; any other quote
+        // groups, inside a word too.
+        assert_eq!(
+            words(r#"what's in /tmp/x.png 'it'\''s here.png'"#),
+            vec!["what's", "in", "/tmp/x.png", "it's here.png"]
+        );
+        assert_eq!(
+            words(r#"/dir/"My Pics"/a\ b.jpg /dir/My' 'Pics/c.jpg"#),
+            vec!["/dir/My Pics/a b.jpg", "/dir/My Pics/c.jpg"]
+        );
+        // Each word comes with where it is.
+        let line = r"see  /tmp/my\ shot.png";
+        let (word, at) = path_tokens(line).pop().unwrap();
+        assert_eq!(
+            (word.as_str(), &line[at]),
+            ("/tmp/my shot.png", r"/tmp/my\ shot.png")
+        );
         assert_eq!(
             unquote_path("'file:///tmp/x.png'"),
             PathBuf::from("/tmp/x.png")
+        );
+    }
+
+    /// An image path is found however a terminal writes it (in quotes, its
+    /// blanks escaped, or as it is), alone or among words; only a message
+    /// that starts with one is a picture rather than a command.
+    #[test]
+    fn image_paths_are_found_however_a_terminal_writes_them() {
+        let dir = oscar_testkit::TempDir::new("media-image-paths");
+        // A narrow no-break space before "AM", as some screenshots have.
+        let shot = dir.join("Screenshot 2026-12-12 at 10.00.00\u{202f}AM.png");
+        let plain = dir.join("plain.png");
+        let notes = dir.join("notes.txt");
+        for file in [&shot, &plain, &notes] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        let (shot, plain) = (shot.display().to_string(), plain.display().to_string());
+        let found = |line: &str| -> Vec<String> {
+            image_paths(line)
+                .into_iter()
+                .map(|(_, path)| unquote_path(&path).display().to_string())
+                .collect()
+        };
+        for written in [
+            shot.clone(),
+            shot.replace(' ', "\\ "),
+            format!("'{shot}'"),
+            format!("\"{shot}\""),
+            format!("file://{shot}"),
+        ] {
+            assert_eq!(found(&written), std::slice::from_ref(&shot), "{written}");
+            assert_eq!(
+                found(&format!("what's in {written} and why")),
+                std::slice::from_ref(&shot),
+                "{written}"
+            );
+            assert_eq!(
+                found(&format!("{plain} {written}")),
+                [plain.clone(), shot.clone()],
+                "{written}"
+            );
+        }
+        assert!(starts_with_image(&plain));
+        assert!(starts_with_image(&shot));
+        assert!(starts_with_image(&format!(
+            "  {} what is this",
+            shot.replace(' ', "\\ ")
+        )));
+        // Commands, words first, a path to nothing, a file that is no image.
+        assert!(!starts_with_image("/model"));
+        assert!(!starts_with_image(&format!("/image {plain}")));
+        assert!(!starts_with_image(&format!("look at {plain}")));
+        assert!(!starts_with_image(&format!("/tmp\n{plain}")));
+        assert!(!starts_with_image(
+            &dir.join("gone.png").display().to_string()
+        ));
+        assert!(!starts_with_image(&notes.display().to_string()));
+        assert!(found(&format!("{} is full, see gone.png", dir.display())).is_empty());
+        // A path to nothing is not joined into the path after it.
+        assert_eq!(
+            found(&format!("{} {shot}", dir.join("gone").display())),
+            std::slice::from_ref(&shot)
         );
     }
 

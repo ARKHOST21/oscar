@@ -234,6 +234,51 @@ fn nested_wrapped_globbed_and_moved_reads_ask() {
 }
 
 #[test]
+fn a_pattern_and_its_group_name_no_file() {
+    // `s/.*(error|already)/` is a regular expression: its `.*` is no
+    // folder's hidden files, in a script or in what a container runs.
+    for command in [
+        "cd /srv/app; grep -i x /tmp/a.log | sed -E \"s/.*(error|already)/\\1/I\" | sort",
+        "cd /srv/app; sh -c \"sed -E \\\"s/.*(error|already)/x/\\\" /tmp/a.log\"",
+        "cd /srv/app; docker compose exec -T app sh -c \"sed -E \\\"s/.*(e|a)/x/\\\" /tmp/l\"",
+        "cd /srv/app; docker compose exec -T app sed -E \"s/.*(e|a)/x/\" /tmp/l",
+        "/tmp/remote.sh 'cd /srv/app; grep -c x /tmp/l | sed -E \\\"s/.*(e|a)/x/\\\"'",
+    ] {
+        let v = verdict(command);
+        assert!(v.tier < Tier::Confirm, "{command}: {}", v.reason);
+    }
+    // What does read a store still asks.
+    for command in [
+        "cd /srv/app; cat .env",
+        "cat /srv/app/.*",
+        "cd /srv/app; sh -c \"cat /srv/app/.* | head\"",
+        "python3 -c \"print(open('/srv/app/.env').read())\"",
+        "docker compose exec -T app sh -c \"cat /srv/app/.env\"",
+        // A path right before `(` is a glob with a qualifier, still read.
+        "bash -O extglob -c 'cat /srv/app/.env*(x)'",
+        "zsh -c 'cat /srv/app/.env(N)'",
+        "zsh -c 'cat /srv/app/.*(.)'",
+        "ssh host 'cat ~/.netrc(N)'",
+        "/tmp/remote.sh 'cat /srv/app/.env(N)'",
+        "cd /srv/app; zsh -c 'cat .env(N)'",
+    ] {
+        asks_a_human(command);
+    }
+    // Oscar's own keys stay out of reach that way too.
+    for command in [
+        "bash -O extglob -c 'cat /srv/oscar-fake/credentials.env*(x)'",
+        "zsh -c 'cat /srv/oscar-fake/credentials.env(N)'",
+    ] {
+        assert_eq!(
+            tier(command),
+            Tier::Deny,
+            "{command}: {}",
+            verdict(command).reason
+        );
+    }
+}
+
+#[test]
 fn listing_names_and_ordinary_files_stay_as_they_were() {
     // Read-only commands that name a store without reading it, or read
     // ordinary files: the same tier as before.

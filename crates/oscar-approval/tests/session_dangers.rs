@@ -186,6 +186,42 @@ fn a_danger_is_granted_wherever_it_works() {
     assert!(allows.covers(&in_folder(&bash("rm -rf x"), None)));
 }
 
+#[test]
+fn a_command_given_to_another_program_is_granted_by_its_dangers_alone() {
+    // What else the line does (a `cd`, a redirect, a `mkdir`) is no
+    // danger: it is not what a person is told, nor what a grant is for.
+    let given = "/tmp/remote.sh 'cd /srv/app; mkdir -p /srv/out; sed 1d /tmp/a > /srv/out/1.txt; rm -rf /tmp/z'";
+    let prompt = bash(given);
+    assert_eq!(
+        prompt.phrase,
+        format!("dangerous: remote.sh may run a dangerous command: recursive delete{MUST_APPROVE}")
+    );
+    assert_eq!(covers(&prompt), "recursive delete");
+    grant(
+        "rm -rf build",
+        &[given, "/tmp/remote.sh 'rm -rf /tmp/z'"],
+        &["/tmp/remote.sh 'chmod -R 777 /srv/app'"],
+    );
+    // A line it is given that is not read to the end is asked every time,
+    // as it says.
+    for unread in [
+        "/tmp/remote.sh 'rm -rf x; echo \"abc'",
+        "sudo /tmp/remote.sh 'rm -rf x; echo \"abc'",
+    ] {
+        let prompt = bash(unread);
+        assert!(
+            prompt.phrase.contains("not read for sure"),
+            "{}",
+            prompt.phrase
+        );
+        assert!(
+            SessionAllows::default().offer(&prompt).is_none(),
+            "{unread}: {}",
+            prompt.phrase
+        );
+    }
+}
+
 /// As upstream, a command is covered by its first danger: what else it
 /// does is not asked about again.
 #[test]

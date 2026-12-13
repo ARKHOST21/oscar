@@ -596,6 +596,230 @@ fn dragging_over_a_reply_copies_it_through_the_terminal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Answers with how many pictures came with the last message and how its
+/// text ends; a message with "slow" waits 4 s first.
+fn eyes() -> String {
+    scripted(|body| {
+        let content = body["messages"]
+            .as_array()
+            .and_then(|m| m.iter().rev().find(|x| x["role"] == "user"))
+            .map(|m| m["content"].clone())
+            .unwrap_or_default();
+        let (text, pictures) = match content.as_array() {
+            Some(parts) => (
+                parts[0]["text"].as_str().unwrap_or("").to_string(),
+                parts.iter().filter(|p| p["type"] == "image_url").count(),
+            ),
+            None => (content.as_str().unwrap_or("").to_string(), 0),
+        };
+        let text = text.split("\n\n[").next().unwrap_or("").to_string();
+        if text.contains("slow") {
+            std::thread::sleep(Duration::from_secs(4));
+        }
+        let tail: String = {
+            let chars: Vec<char> = text.chars().collect();
+            chars[chars.len().saturating_sub(8)..].iter().collect()
+        };
+        json!({"content": format!("{pictures} picture(s) with {}", tail.trim())})
+    })
+}
+
+/// A paste as a terminal sends it (bracketed), then Enter.
+fn paste_and_send(screen: &mut Screen, text: &str) {
+    screen.send(format!("\u{1b}[200~{text}\u{1b}[201~").as_bytes());
+    screen.send(b"\r");
+}
+
+/// Wait until a row of the screen as it is drawn holds `what` (a line
+/// drawn over another is written cell by cell, so the stream alone does
+/// not have it in one piece).
+fn wait_drawn(screen: &Screen, what: &str, within: Duration) {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if find_in(&grid(&screen.raw(), 40, 140), what).is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("`{what}` never drawn; the screen:\n{}", screen.text());
+}
+
+/// Like [`wait_drawn`], for a line that may be long enough to wrap (a
+/// path in the temp folder): found without blanks and case.
+fn wait_drawn_wrapped(screen: &Screen, what: &str, within: Duration) {
+    let squeeze = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let want = squeeze(what);
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        let shown: String = grid(&screen.raw(), 40, 140)
+            .iter()
+            .map(|row| row.iter().collect::<String>())
+            .collect();
+        if squeeze(&shown).contains(&want) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("`{what}` never drawn; the screen:\n{}", screen.text());
+}
+
+/// A pasted (or dropped) image path alone is a message with that picture,
+/// however the terminal wrote the path, although it starts with `/` like a
+/// command; commands and paths to nothing stay what they were.
+#[test]
+fn a_pasted_image_path_alone_is_sent_as_a_picture() {
+    let dir = fresh_dir("tui-paste-image");
+    let model = eyes();
+    let shots = dir.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let png = oscar_tools::image_prep::test_png(30, 20);
+    for name in [
+        "one.png",
+        "Screenshot 2026-12-12 at 10.00.02.png",
+        "Screenshot 2026-12-12 at 10.00.03.png",
+        "Screenshot 2026-12-12 at 10.00.04.png",
+        "five.png",
+        "six.png",
+    ] {
+        std::fs::write(shots.join(name), &png).unwrap();
+    }
+    std::fs::write(shots.join("notes.txt"), "not a picture").unwrap();
+    let at = |name: &str| shots.join(name).display().to_string();
+    let (mut screen, mut child) = start(&dir, &model, &["chat"]);
+    screen.wait_for("Ask Oscar anything", Duration::from_secs(20));
+
+    // The path alone.
+    paste_and_send(&mut screen, &at("one.png"));
+    wait_drawn(
+        &screen,
+        "1 picture(s) with /one.png",
+        Duration::from_secs(20),
+    );
+    // Blanks escaped, as a shell would write them.
+    paste_and_send(
+        &mut screen,
+        &at("Screenshot 2026-12-12 at 10.00.02.png").replace(' ', "\\ "),
+    );
+    wait_drawn(
+        &screen,
+        "1 picture(s) with 0.02.png",
+        Duration::from_secs(20),
+    );
+    // Blanks as they are.
+    paste_and_send(&mut screen, &at("Screenshot 2026-12-12 at 10.00.03.png"));
+    wait_drawn(
+        &screen,
+        "1 picture(s) with 0.03.png",
+        Duration::from_secs(20),
+    );
+    // In quotes.
+    paste_and_send(
+        &mut screen,
+        &format!("'{}'", at("Screenshot 2026-12-12 at 10.00.04.png")),
+    );
+    wait_drawn(
+        &screen,
+        "1 picture(s) with .04.png'",
+        Duration::from_secs(20),
+    );
+    // With words after it.
+    paste_and_send(&mut screen, &format!("{} what is this", at("five.png")));
+    wait_drawn(
+        &screen,
+        "1 picture(s) with is this",
+        Duration::from_secs(20),
+    );
+
+    // A path to nothing, and to a file that is no picture: commands nobody
+    // knows, as before.
+    screen.send(at("gone.png").as_bytes());
+    screen.send(b"\r");
+    wait_drawn_wrapped(
+        &screen,
+        &format!(
+            "unknown command {}; Tab or /help lists them",
+            at("gone.png")
+        ),
+        Duration::from_secs(10),
+    );
+    screen.send(at("notes.txt").as_bytes());
+    screen.send(b"\r");
+    wait_drawn_wrapped(
+        &screen,
+        &format!(
+            "unknown command {}; Tab or /help lists them",
+            at("notes.txt")
+        ),
+        Duration::from_secs(10),
+    );
+    // `/image <path>` still attaches for the next message.
+    screen.send(format!("/image {}", at("six.png")).as_bytes());
+    screen.send(b"\r");
+    wait_drawn(&screen, "six.png (", Duration::from_secs(10));
+    screen.send(b"and this one");
+    screen.send(b"\r");
+    wait_drawn(
+        &screen,
+        "1 picture(s) with this one",
+        Duration::from_secs(20),
+    );
+
+    // While a turn runs, the pasted path waits for the next turn with its
+    // picture.
+    screen.send(b"go slow");
+    screen.send(b"\r");
+    wait_drawn(&screen, "you › go slow", Duration::from_secs(10));
+    paste_and_send(&mut screen, &at("six.png"));
+    wait_drawn(
+        &screen,
+        "pictures wait for the next turn",
+        Duration::from_secs(10),
+    );
+    wait_drawn(
+        &screen,
+        "1 picture(s) with /six.png",
+        Duration::from_secs(20),
+    );
+
+    screen.send(b"\x04");
+    assert!(wait_exit(&mut child, &screen).success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The line chat: an image path pasted while a turn runs waits for the
+/// next turn as a message with its picture, not as a command.
+#[test]
+fn the_line_chat_takes_a_pasted_image_path_while_a_turn_runs() {
+    let dir = fresh_dir("line-paste-image");
+    let model = eyes();
+    let shot = dir.join("Shots").join("six.png");
+    std::fs::create_dir_all(shot.parent().unwrap()).unwrap();
+    std::fs::write(&shot, oscar_tools::image_prep::test_png(30, 20)).unwrap();
+    let (mut screen, mut child) = start(&dir, &model, &["--line", "chat"]);
+    screen.wait_for("you ›", Duration::from_secs(20));
+    screen.send(b"go slow");
+    screen.send(b"\r");
+    std::thread::sleep(Duration::from_secs(1));
+    screen.send(shot.display().to_string().as_bytes());
+    screen.send(b"\r");
+    screen.wait_for("queued for after this turn", Duration::from_secs(10));
+    screen.wait_for("0 picture(s) with go slow", Duration::from_secs(20));
+    screen.wait_for("1 picture(s) with /six.png", Duration::from_secs(20));
+    screen.send(b"/quit\r");
+    assert!(wait_exit(&mut child, &screen).success());
+    assert!(
+        !screen.text().contains("unknown command"),
+        "{}",
+        screen.text()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 trait AltScreen {
     fn ends_with_alt_screen_left(&self) -> bool;
 }

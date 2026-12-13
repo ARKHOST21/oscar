@@ -226,7 +226,7 @@ starts from the first event (or after the one named in `Last-Event-ID` or
 | `tool.started` | `tool`, `preview`: the call's arguments, cut to 300 characters |
 | `tool.completed` | `tool`, `ok` |
 | `tool.output` | `tool`, `ok`, `preview`: what it returned, cut to 500 characters |
-| `tool.refused` | `tool`, `code`: refused by policy or an approval |
+| `tool.refused` | `tool`, `code`: the call did not run; `code` says why (`denied`: by policy or an approval; `invalid_args`: the model wrote the call wrong) |
 | `approval.request` | `request_id`, `tool`, `reason`, `detail` (the whole command, secrets masked; past 64,000 characters cut, and `detail_cut` is true), `detail_chars`, `detail_cut`, `dangerous`, `offer_session`, and with it `session_scope` (what "for the session" would cover: "this exact command", "recursive delete", "reading credentials") and `session_minutes` (how long it would last; `null`: until the session ends) |
 | `approval.resolved` | `request_id`, `decision` (`allow`, `allow_session`, `deny`), `by` (`api`, `timeout`, `run`) |
 | `clarify.request` | `request_id`, `questions` (`question`, `choices`, `multi_select`) |

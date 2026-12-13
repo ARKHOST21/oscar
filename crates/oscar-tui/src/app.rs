@@ -583,7 +583,8 @@ pub enum ToolState {
     Running,
     Ok,
     Failed,
-    Refused(String),
+    /// Never ran, and why in words: "refused", "invalid arguments" …
+    NotRun(String),
 }
 
 /// How a part of an [`Entry::Styled`] notice looks.
@@ -1163,19 +1164,21 @@ impl App {
         }
     }
 
-    pub fn tool_refused(&mut self, name: &str, code: &str) {
+    /// A call that never ran; `why` says it in words ("refused",
+    /// "invalid arguments").
+    pub fn tool_not_run(&mut self, name: &str, why: &str) {
         let name = sanitize(name);
         let running = self.entries.iter_mut().rev().find(
             |e| matches!(e, Entry::Tool { name: n, state: ToolState::Running, .. } if *n == name),
         );
         match running {
-            Some(Entry::Tool { state, .. }) => *state = ToolState::Refused(sanitize(code)),
+            Some(Entry::Tool { state, .. }) => *state = ToolState::NotRun(sanitize(why)),
             _ => {
                 self.close_reply();
                 self.push_entry(Entry::Tool {
                     name,
                     summary: String::new(),
-                    state: ToolState::Refused(sanitize(code)),
+                    state: ToolState::NotRun(sanitize(why)),
                     took: None,
                     started: std::time::Instant::now(),
                     body: None,

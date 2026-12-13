@@ -544,8 +544,9 @@ reason, and `!accept <id> --description "…"` accepts it with yours.
 ### Tool activity
 While a turn runs, Oscar keeps an activity message (a notice on Matrix, a
 silent message on Telegram and Discord, a message on Slack) up to date with the tools it calls,
-each with its status: `…` while it runs, then `✓ 0.3s`, `✗ failed 1.2s` or
-`× refused`. `progress` (per platform `<platform>_progress`, per chat
+each with its status: `…` while it runs, then `✓ 0.3s`, `✗ failed 1.2s`,
+`× refused` (by policy or an approval) or `× invalid arguments` (the model
+wrote the call wrong, and it did not run). `progress` (per platform `<platform>_progress`, per chat
 `verbose`) decides how much it shows:
 
 | Mode | Shows |

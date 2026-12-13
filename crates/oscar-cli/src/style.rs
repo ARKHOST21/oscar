@@ -272,12 +272,14 @@ impl<O: Write, E: Write> ChatPrinter<O, E> {
         let _ = writeln!(self.err, "{}", self.style.dim(&text));
     }
 
+    /// A call that never ran, with why in words ("refused", "invalid
+    /// arguments"; see `oscar_core::not_run`).
     pub fn tool_rejected(&mut self, name: &str, code: &str) {
         self.close_line();
         let text = format!(
-            "  × {} refused ({})",
+            "  × {} {}",
             crate::visible_inline(name),
-            crate::visible_inline(code)
+            oscar_core::not_run(code)
         );
         let _ = writeln!(self.err, "{}", self.style.bad(&text));
     }
@@ -363,7 +365,9 @@ mod tests {
         p.delta("\n\nLet me ");
         p.delta("check.");
         p.tool_call("bash", "ls -la");
-        p.tool_rejected("bash", "policy");
+        p.tool_rejected("bash", "denied");
+        p.tool_call("process_manage", "wait");
+        p.tool_rejected("process_manage", "invalid_args");
         p.delta("Two files.\nDone.");
         p.finish("[12 tokens]");
         screen.text()
@@ -375,7 +379,9 @@ mod tests {
             turn(Style::new(false)),
             "\noscar › Let me check.\n\
              \x20 · bash  ls -la\n\
-             \x20 × bash refused (policy)\n\
+             \x20 × bash refused\n\
+             \x20 · process_manage  wait\n\
+             \x20 × process_manage invalid arguments\n\
              \noscar › Two files.\nDone.\n\
              [12 tokens]\n"
         );
@@ -388,7 +394,8 @@ mod tests {
         assert!(s.oscar().starts_with("\x1b[1;38;5;189m"), "{:?}", s.oscar());
         assert!(shown.contains(&format!("{} Let me check.", s.oscar())));
         assert!(shown.contains(&s.dim("  · bash  ls -la")));
-        assert!(shown.contains(&s.bad("  × bash refused (policy)")));
+        assert!(shown.contains(&s.bad("  × bash refused")));
+        assert!(shown.contains(&s.bad("  × process_manage invalid arguments")));
         assert!(shown.contains(&s.dim("[12 tokens]")));
         assert!(
             shown.contains(&format!("{} Two files.\nDone.\n", s.oscar())),

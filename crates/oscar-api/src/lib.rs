@@ -1250,9 +1250,11 @@ fn progress(event: &AgentEvent) -> Option<String> {
             clean(name),
             if *ok { "done" } else { "failed" }
         )),
-        AgentEvent::ToolRejected { name, code } => {
-            Some(format!("tool {} refused ({})", clean(name), clean(code)))
-        }
+        AgentEvent::ToolRejected { name, code } => Some(format!(
+            "tool {} {}",
+            clean(name),
+            oscar_core::not_run(code)
+        )),
         AgentEvent::Attachment { tool, mime, .. } => {
             Some(format!("{} produced a file ({})", clean(tool), clean(mime)))
         }

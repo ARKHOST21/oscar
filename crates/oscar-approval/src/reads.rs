@@ -6006,12 +6006,39 @@ fn code_tokens(code: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut skip = false;
     let mut rest = code;
+    // What came right before the piece (a space, a quote …; none at the
+    // start), and how many quotes of each kind came before it, to tell a
+    // quote that opens a text from one that closes it.
+    let mut before: Option<char> = None;
+    let (mut singles, mut doubles) = (0usize, 0usize);
     while !rest.is_empty() {
         let end = rest
             .find(|c: char| c.is_whitespace() || "'\"(),;+=<>|&`".contains(c))
             .unwrap_or(rest.len());
         let raw = &rest[..end];
-        let called = rest[end..].starts_with('(');
+        let after = &rest[end..];
+        // A substitution that starts the code or a quoted text in it
+        // (`s/.*` of `"s/.*\| (a|b)/x/"`, read with or without its
+        // backslash), its `|` before a group.
+        let opens = match before {
+            None => true,
+            Some('"') => doubles % 2 == 1,
+            Some('\'') => singles % 2 == 1,
+            Some(_) => false,
+        };
+        let alternative = opens
+            && raw.starts_with("s/")
+            && after
+                .strip_prefix('|')
+                .is_some_and(|rest| rest.trim_start().starts_with('('));
+        // Followed by a group: `(` right after it, or that `|` and then `(`.
+        let called = after.starts_with('(') || alternative;
+        before = after.chars().next();
+        match before {
+            Some('"') => doubles += 1,
+            Some('\'') => singles += 1,
+            _ => {}
+        }
         rest = &rest[end..];
         rest = &rest[rest.chars().next().map_or(0, char::len_utf8)..];
         if raw.is_empty() {
@@ -6025,11 +6052,13 @@ fn code_tokens(code: &str) -> Vec<String> {
             skip = true;
             continue;
         }
-        // Right before `(`, a pattern and its group: a relative piece whose
-        // last part has no letter and no digit (`s/.*` of
-        // `s/.*(error|already)/\1/`) names no file. A path stays one there
-        // (`~/.netrc(N)`, `/srv/app/.env*(x)`, `.env(N)`: globs with a
-        // qualifier).
+        // Right before a group, a pattern and its group: a relative piece
+        // whose last part has no letter and no digit (`s/.*` of
+        // `s/.*(error|already)/\1/`, and of `"s/.*\| (a|b)/"`) names no
+        // file. A path stays one there (`~/.netrc(N)`, `/srv/app/.env*(x)`,
+        // `.env(N)`: globs with a qualifier), and so does a word of a shell
+        // line before a pipe (`cat sub/.*|(head)`, also in `os.system('…')`
+        // or after `""`).
         if called
             && !raw.starts_with(['/', '~', '$', '.'])
             && !raw

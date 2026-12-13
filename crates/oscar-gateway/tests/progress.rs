@@ -51,7 +51,10 @@ impl Handler for Tools {
             )
             .await;
         progress.step_finished("bash", false).await;
-        progress.step_refused("write_file").await;
+        progress.step_not_run("write_file", "denied").await;
+        progress
+            .step_not_run("process_manage", "invalid_args")
+            .await;
         Ok("the answer".into())
     }
 }
@@ -109,6 +112,12 @@ fn one_status_message_is_kept_current_and_comes_before_the_reply() {
     assert!(last_edit.contains("💻 bash\n`curl"), "{last_edit}");
     assert!(last_edit.contains("` ✗ failed"), "{last_edit}");
     assert!(last_edit.contains("✏️ write_file × refused"), "{last_edit}");
+    // A call the model wrote wrong never ran either, but nothing refused
+    // it: the line says what was wrong.
+    assert!(
+        last_edit.contains("process_manage × invalid arguments"),
+        "{last_edit}"
+    );
     let reply = log
         .iter()
         .position(|l| l == "send the answer")

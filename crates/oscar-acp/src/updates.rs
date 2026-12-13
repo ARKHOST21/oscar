@@ -188,7 +188,7 @@ impl Tracker {
             }
             AgentEvent::ToolRejected { name, code } => {
                 let note = json!([{"type": "content", "content": {"type": "text",
-                    "text": format!("not run ({code})")}}]);
+                    "text": format!("not run: {}", oscar_core::not_run(&code))}}]);
                 match self.asked.take() {
                     Some((tool, id)) if tool == name => self.update(json!({
                         "sessionUpdate": "tool_call_update",
@@ -201,7 +201,7 @@ impl Tracker {
                         self.update(json!({
                             "sessionUpdate": "tool_call",
                             "toolCallId": id,
-                            "title": format!("{name} (refused)"),
+                            "title": format!("{name} ({})", oscar_core::not_run(&code)),
                             "kind": kind(&name),
                             "status": "failed",
                             "content": note,

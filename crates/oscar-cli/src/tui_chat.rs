@@ -1000,7 +1000,9 @@ fn apply(app: &mut App, event: AgentEvent, show_reasoning: bool) {
             }
         }
         AgentEvent::ToolResult { name, ok } => app.tool_result(&name, ok),
-        AgentEvent::ToolRejected { name, code } => app.tool_refused(&name, &code),
+        AgentEvent::ToolRejected { name, code } => {
+            app.tool_not_run(&name, oscar_core::not_run(&code))
+        }
         event @ (AgentEvent::ContextCompressed { .. }
         | AgentEvent::OutputTruncated { .. }
         | AgentEvent::TurnBudget { .. }) => {

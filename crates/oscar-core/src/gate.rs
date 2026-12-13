@@ -133,8 +133,28 @@ const MAX_TOOL_NAME: usize = 64;
 /// (`terminal`, `delegate_task`, `mcp__github__create_issue` …) becomes
 /// Oscar's, with the arguments that differ renamed; a tool actually
 /// registered under the other name keeps its call, and an alias whose tool
-/// is not offered here stays unknown.
+/// is not offered here stays unknown. A number or `true`/`false` the model
+/// wrote as text where the tool's schema asks for one is turned into one
+/// (`"timeout": "900"`), see [`crate::schema::coerce`].
 pub fn resolve<'a, B>(toolbox: &B, call: &'a ToolCall) -> std::borrow::Cow<'a, ToolCall>
+where
+    B: Toolbox + ?Sized,
+{
+    let named = renamed(toolbox, call);
+    let typed = toolbox
+        .spec_for(&named.name)
+        .and_then(|spec| crate::schema::coerce(&named.arguments, &spec.parameters));
+    match typed {
+        Some(arguments) => std::borrow::Cow::Owned(ToolCall {
+            arguments,
+            ..named.into_owned()
+        }),
+        None => named,
+    }
+}
+
+/// The call under Oscar's name for its tool (see [`resolve`]).
+fn renamed<'a, B>(toolbox: &B, call: &'a ToolCall) -> std::borrow::Cow<'a, ToolCall>
 where
     B: Toolbox + ?Sized,
 {
@@ -764,5 +784,70 @@ mod tests {
         ) -> Result<ToolOutput, crate::tool::ToolError> {
             Ok(ToolOutput::ok("ran"))
         }
+    }
+
+    /// Says back the arguments it was run with.
+    struct Echo;
+
+    #[async_trait]
+    impl Tool for Echo {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "wait_for".into(),
+                description: "x".into(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "timeout": {"type": "integer"},
+                        "all": {"type": "boolean"}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }),
+                needs_approval: false,
+            }
+        }
+        async fn run(
+            &self,
+            args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> Result<ToolOutput, crate::tool::ToolError> {
+            Ok(ToolOutput::ok(args.to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_number_written_as_text_runs_as_the_number() {
+        let registry = Registry::new().with(Echo);
+        let ctx = ToolContext::new("/tmp");
+        let call = |arguments: serde_json::Value| ToolCall {
+            id: "1".into(),
+            name: "wait_for".into(),
+            arguments,
+        };
+        let given = call(serde_json::json!({"id": "7", "timeout": "900", "all": "true"}));
+        let Gated::Ran { content, ok, .. } =
+            run_gated(&registry, &crate::AlwaysAllow, &given, &ctx, || {}).await
+        else {
+            panic!("not run");
+        };
+        assert!(ok, "{content}");
+        assert_eq!(content, r#"{"all":true,"id":"7","timeout":900}"#);
+        // What is no number stays a wrong argument, named to the model.
+        let wrong = call(serde_json::json!({"id": "7", "timeout": "soon"}));
+        let Gated::Rejected(rejection) =
+            run_gated(&registry, &crate::AlwaysAllow, &wrong, &ctx, || {}).await
+        else {
+            panic!("ran");
+        };
+        assert_eq!(rejection.code, "invalid_args");
+        assert!(
+            rejection
+                .message
+                .contains("timeout: expected integer, got string"),
+            "{}",
+            rejection.message
+        );
     }
 }

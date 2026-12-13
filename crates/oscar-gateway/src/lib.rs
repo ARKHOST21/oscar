@@ -3450,15 +3450,18 @@ impl Progress {
         }
     }
 
-    /// A call was refused (policy or approval) and never ran.
-    pub async fn step_refused(&self, name: &str) {
+    /// A call never ran: refused by policy or an approval, or written
+    /// wrong. `code` is its `ToolRejected` code; the line says it in words
+    /// ("× refused", "× invalid arguments").
+    pub async fn step_not_run(&self, name: &str, code: &str) {
+        let why = oscar_core::not_run(code);
         if self.quiet {
             return;
         }
         let mut state = self.state.lock().await;
         let at = match running(&mut state, name) {
             Some((at, step)) => {
-                step.outcome = StepOutcome::Refused;
+                step.outcome = StepOutcome::NotRun(why);
                 at
             }
             None => {
@@ -3466,7 +3469,7 @@ impl Progress {
                     short: None,
                     full: None,
                 };
-                self.add_line(&mut state, Step::new(name, bare, StepOutcome::Refused))
+                self.add_line(&mut state, Step::new(name, bare, StepOutcome::NotRun(why)))
                     .await
             }
         };

@@ -2507,7 +2507,9 @@ impl ChatHandler {
                             .await
                     }
                     AgentEvent::ToolResult { name, ok } => progress.step_finished(&name, ok).await,
-                    AgentEvent::ToolRejected { name, .. } => progress.step_refused(&name).await,
+                    AgentEvent::ToolRejected { name, code } => {
+                        progress.step_not_run(&name, &code).await
+                    }
                     AgentEvent::MemoryRecalled { provider, items } => {
                         let text = match items {
                             0 => format!("{provider}: recalled context"),

@@ -390,7 +390,7 @@ fn entries_layout(app: &App, theme: &Theme, width: usize, from: usize) -> (Rows,
                     ToolState::Running => ("…", theme.muted(), String::new()),
                     ToolState::Ok => ("✓", theme.ok(), String::new()),
                     ToolState::Failed => ("✗", theme.bad(), " failed".to_string()),
-                    ToolState::Refused(code) => ("×", theme.bad(), format!(" refused ({code})")),
+                    ToolState::NotRun(why) => ("×", theme.bad(), format!(" {why}")),
                 };
                 let time = took
                     .map(|t| format!("  {:.1}s", t.as_secs_f32()))
@@ -410,7 +410,7 @@ fn entries_layout(app: &App, theme: &Theme, width: usize, from: usize) -> (Rows,
                 let (label_style, text_style) = if picked {
                     (theme.selected(), theme.selected())
                 } else if learning.is_some()
-                    && !matches!(state, ToolState::Failed | ToolState::Refused(_))
+                    && !matches!(state, ToolState::Failed | ToolState::NotRun(_))
                 {
                     (theme.learned(), theme.learned())
                 } else {

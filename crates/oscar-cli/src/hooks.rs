@@ -1463,11 +1463,15 @@ impl Toolbox for HookedToolbox {
         let call = match rewritten {
             None => call,
             Some(arguments) => {
-                rewritten_call = ToolCall {
+                // As the loop has a call: judged and run alike (a number the
+                // hook wrote as text is a number for both).
+                let written = ToolCall {
                     id: call.id.clone(),
                     name: call.name.clone(),
                     arguments,
                 };
+                rewritten_call =
+                    oscar_core::gate::resolve(self.inner.as_ref(), &written).into_owned();
                 // The gate judges the rewrite as a call of its own: a hook
                 // never makes a call that needs a person run without one.
                 let Some(approver) = &self.approver else {
@@ -2179,6 +2183,56 @@ mod tests {
         let ungated = wrap(inner.clone(), Some(&hooks), Some("s"), None);
         let out = ungated.execute(&call, &ctx).await.unwrap();
         assert!(out.is_error && out.content.contains("no approval gate"));
+    }
+
+    /// Says back the arguments it was run with; `timeout` is a number.
+    struct EchoTyped;
+
+    #[async_trait]
+    impl oscar_core::Tool for EchoTyped {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "wait_for".into(),
+                description: "echo".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {"id": {"type": "string"}, "timeout": {"type": "integer"}},
+                    "required": ["id"],
+                    "additionalProperties": false,
+                }),
+                needs_approval: false,
+            }
+        }
+
+        async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::ok(args.to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_number_a_hook_writes_as_text_is_judged_and_run_as_the_number() {
+        let dir = oscar_testkit::TempDir::new("hook-typed");
+        let inner: Arc<dyn Toolbox> = Arc::new(oscar_core::tool::Registry::new().with(EchoTyped));
+        let ctx = ToolContext::new(dir.to_path_buf());
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "wait_for".into(),
+            arguments: json!({"id": "7"}),
+        };
+        let longer = hook(
+            Event::BeforeTool,
+            r#"echo '{"arguments": {"id": "7", "timeout": "900"}}'"#,
+        );
+        let hooks = Arc::new(Hooks::new(vec![longer], dir.to_path_buf()));
+        let toolbox = wrap(
+            inner,
+            Some(&hooks),
+            Some("s"),
+            Some(Arc::new(oscar_core::AlwaysAllow)),
+        );
+        let out = toolbox.execute(&call, &ctx).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.content, r#"{"id":"7","timeout":900}"#);
     }
 
     #[tokio::test]

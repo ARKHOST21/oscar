@@ -243,6 +243,10 @@ fn a_pattern_and_its_group_name_no_file() {
         "cd /srv/app; docker compose exec -T app sh -c \"sed -E \\\"s/.*(e|a)/x/\\\" /tmp/l\"",
         "cd /srv/app; docker compose exec -T app sed -E \"s/.*(e|a)/x/\" /tmp/l",
         "/tmp/remote.sh 'cd /srv/app; grep -c x /tmp/l | sed -E \\\"s/.*(e|a)/x/\\\"'",
+        // A bar before the group (`s/.*\| (x)/`), over `ssh` and a script too.
+        "cd /srv/app; sed -E \"s/.*\\| ([0-9-]+ [0-9]{2}).*(on|off).*/\\1 \\2/\" /tmp/l",
+        "/tmp/remote.sh 'cd /srv/app && echo \"$L\" | sed -E \"s/.*\\| ([0-9]+).*/\\1/\" | sort'",
+        "ssh host 'cd /srv/app && L=$(docker compose logs x); echo \"$L\" | sed -E \"s/.*\\| (a|b).*/\\1/\"'",
     ] {
         let v = verdict(command);
         assert!(v.tier < Tier::Confirm, "{command}: {}", v.reason);
@@ -261,6 +265,25 @@ fn a_pattern_and_its_group_name_no_file() {
         "ssh host 'cat ~/.netrc(N)'",
         "/tmp/remote.sh 'cat /srv/app/.env(N)'",
         "cd /srv/app; zsh -c 'cat .env(N)'",
+        // An escaped dot is a dot: `sub/\.*` is `sub/.*`.
+        "cd /srv/app; sh -c 'cat sub/\\.*'",
+        "cd /srv/app; cat sub/\\.*",
+        // A shell line piping such a glob into a group still reads it.
+        "cd /srv/app; cat sub/.*|(head)",
+        "cd /srv/app; sh -c 'cat sub/.*|(head)'",
+        "ssh host 'cd /srv/app; cat sub/.*| (head)'",
+        "/tmp/remote.sh 'cd /srv/app; cat sub/.*|(head)'",
+        "cd /srv/app; python3 -c \"import os; os.system('cat sub/.*|(head)')\"",
+        "cd /srv/app; python3 -c \"import os; os.system('cat \\\"\\\"sub/.*|(head)')\"",
+        "cd /srv/app; python3 -c \"import os; os.system('cat ' + 'sub/.*|(head)')\"",
+        "cd /srv/app; python3 -c \"import os; os.system('cat<sub/.*|(head)')\"",
+        "cd /srv/app; echo 'sub/.*|(head)' | xargs -I% sh -c 'cat %'",
+        "cd /srv/app; /tmp/remote.sh cat 'sub/.*|(head)'",
+        "cd /srv/app; tmux new -d cat 'sub/.*|(head)'",
+        "cd /srv/app; docker compose exec -T app sh -c 'cat \"\"sub/.*|(head)'",
+        // A folder that is called `s`, after a quote that closes a text.
+        "cd /srv/app; python3 -c \"import os; os.system('cat \\\"\\\"s/.*|(head)')\"",
+        "cd /srv/app; python3 -c \"import os; os.system('cat s/.*|(head)')\"",
     ] {
         asks_a_human(command);
     }

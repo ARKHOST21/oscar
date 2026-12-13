@@ -38,7 +38,8 @@ pub use agent::{
     Agent, AgentError, AgentEvent, AlwaysAllow, AlwaysDeny, Approver, CallSettings,
     CompressPreview, CompressReport, ContextParts, DEFAULT_HELPER_MAX_TURNS, DEFAULT_MAX_TURNS,
     DEFAULT_PARALLEL_TOOLS, Decision, INTERRUPTED_RESULT, LoopPolicy, MAX_CONTINUATIONS,
-    MAX_RECOVERY_WAIT, NO_TURN_LIMIT, Recorder, RunOutcome, STOPPED_RESULT, recovery_waits,
+    MAX_RECOVERY_WAIT, NO_TURN_LIMIT, Recorder, RunOutcome, STOPPED_RESULT, not_run,
+    recovery_waits,
 };
 pub use background::{
     HelperBoard, HelperEvent, HelperEventKind, HelperInfo, HelperState, HelpersTool,

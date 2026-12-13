@@ -282,6 +282,13 @@ the same approval, rules and hooks; a rule `allow = ["terminal"]` is treated
 like `allow = ["bash"]` (and left out the same way). The model is only
 offered Oscar's names.
 
+**Numbers written as text.** Where a tool asks for a number and the model
+writes one as text (`"timeout": "900"`), the call runs with the number; the
+same for `"true"` and `"false"` where it asks for yes or no. This holds for
+MCP tools too. A number with a leading zero (`"0644"`) stays text, since it
+may be a mode or a code. Anything else that does not fit is not run, and the
+model is told which argument was wrong.
+
 ## Web
 | Tool | Asks | What it does |
 |---|---|---|

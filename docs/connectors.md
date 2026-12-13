@@ -826,7 +826,8 @@ and every one of its tools that does not declare itself read-only
 (`readOnlyHint: true`) **always asks a person**, even in `auto` mode, is never
 covered by an allow rule, and is refused where nobody can answer (scheduled
 jobs, the board worker). The person may allow that one tool [for the
-session](approvals-and-sandbox.md#answers) (an hour unless set otherwise),
+session](approvals-and-sandbox.md#answers) (until the session ends, unless
+`dangerous_session_minutes` sets a limit),
 never a call that sends a local file. Any value other than `trusted`
 counts as untrusted. Its resource and prompt tools only read and ask as
 usual. Two more things always ask a person for an untrusted server: any

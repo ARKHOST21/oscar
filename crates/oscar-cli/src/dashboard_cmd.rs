@@ -624,10 +624,19 @@ fn page_event(event: AgentEvent) -> Option<ChatEvent> {
                 ToolState::Failed
             },
         },
-        AgentEvent::ToolRejected { name, code } => ChatEvent::Tool {
-            name,
-            summary: code,
-            state: ToolState::Refused,
+        // "refused" only for what policy or an approval turned down; a call
+        // written wrong never ran either, and its line says what was wrong.
+        AgentEvent::ToolRejected { name, code } => match oscar_core::not_run(&code) {
+            "refused" => ChatEvent::Tool {
+                name,
+                summary: String::new(),
+                state: ToolState::Refused,
+            },
+            why => ChatEvent::Tool {
+                name,
+                summary: why.to_string(),
+                state: ToolState::Failed,
+            },
         },
         AgentEvent::ProviderNotice { message } => ChatEvent::Notice {
             text: mask_text(&message),
@@ -1669,6 +1678,32 @@ mod tests {
         assert!(
             !call_summary(&json!({"command": "curl -H 'Authorization: Bearer abcdefgh12345678'"}))
                 .contains("abcdefgh12345678")
+        );
+    }
+
+    #[test]
+    fn a_call_that_did_not_run_is_refused_only_when_it_was_refused() {
+        let line = |code: &str| {
+            page_event(AgentEvent::ToolRejected {
+                name: "bash".into(),
+                code: code.into(),
+            })
+        };
+        assert_eq!(
+            line("denied"),
+            Some(ChatEvent::Tool {
+                name: "bash".into(),
+                summary: String::new(),
+                state: ToolState::Refused,
+            })
+        );
+        assert_eq!(
+            line("invalid_args"),
+            Some(ChatEvent::Tool {
+                name: "bash".into(),
+                summary: "invalid arguments".into(),
+                state: ToolState::Failed,
+            })
         );
     }
 }

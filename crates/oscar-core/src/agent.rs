@@ -73,6 +73,21 @@ pub const MAX_RECOVERY_WAIT: std::time::Duration = std::time::Duration::from_sec
 /// the pieces are given back as they are.
 pub const MAX_CONTINUATIONS: usize = 3;
 
+/// What a person is shown for a call that never ran, from the code of its
+/// [`AgentEvent::ToolRejected`]: "refused" only when policy or an approval
+/// turned it down; a call the model wrote wrong, or one cut off or
+/// stopped, says so.
+pub fn not_run(code: &str) -> &'static str {
+    match code {
+        "invalid_args" | "invalid_json" => "invalid arguments",
+        "unknown_tool" => "unknown tool",
+        "truncated" => "cut off",
+        "stopped" => "stopped",
+        "interrupted" => "interrupted",
+        _ => "refused",
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AgentEvent {
     Delta {

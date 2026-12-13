@@ -7,6 +7,23 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.65] - 2026-12-13
+
+### Fixed
+- A number, or `true` or `false`, that the model writes as text where a tool
+  asks for one, such as `"timeout": "900"`, is taken as what the tool asks
+  for, and the call runs, for MCP tools too. Before, the call did not run.
+- A call that did not run says why, wherever Oscar shows its work:
+  `× refused` only when policy or an approval turned it down, and
+  `× invalid arguments` when the model wrote the call wrong.
+- A `sed` or `perl` substitution with a `|` before a group, such as
+  `sed -E "s/.*\| (a|b)/x/"`, is no longer taken for a file name and
+  reported as reading credentials, also over `ssh` and in a script that runs
+  the command line it is given.
+- The docs give the right length for "allow for this session" on a dangerous
+  call and on a tool of an untrusted MCP server: until the session ends,
+  unless `dangerous_session_minutes` sets a limit.
+
 ## [0.1.64] - 2026-12-12
 
 ### Fixed
@@ -2774,7 +2791,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.64...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.65...main
+[0.1.65]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.64...v0.1.65
 [0.1.64]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.63...v0.1.64
 [0.1.63]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.62...v0.1.63
 [0.1.62]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.61...v0.1.62

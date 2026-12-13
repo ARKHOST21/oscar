@@ -57,7 +57,8 @@ pub(crate) enum StepOutcome {
         ok: bool,
         took: Duration,
     },
-    Refused,
+    /// Never ran: refused, or written wrong (see `oscar_core::not_run`).
+    NotRun(&'static str),
     /// Not a tool call: a line of its own, e.g. a memory recall.
     Note(String),
 }
@@ -351,7 +352,7 @@ fn status_of(outcome: &StepOutcome) -> String {
         StepOutcome::Finished { ok: false, took } => {
             format!("✗ failed {:.1}s", took.as_secs_f32())
         }
-        StepOutcome::Refused => "× refused".to_string(),
+        StepOutcome::NotRun(why) => format!("× {why}"),
         StepOutcome::Note(_) => String::new(),
     }
 }

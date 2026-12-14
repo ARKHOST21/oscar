@@ -35,6 +35,20 @@ pub enum AgentError {
     Stopped,
 }
 
+impl AgentError {
+    /// The error in one word, for records of how turns end.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            AgentError::Provider(_) => "provider_error",
+            AgentError::Tool(_) => "tool_error",
+            AgentError::TurnLimit(_) => TurnRecord::AT_LIMIT,
+            AgentError::LoopGuard { .. } => "loop_guard",
+            AgentError::Stalled { .. } => "stalled",
+            AgentError::Stopped => "stopped",
+        }
+    }
+}
+
 /// The result a call gets when the user redirected the turn before it ran.
 pub const INTERRUPTED_RESULT: &str =
     "Not run: the user interrupted with a new message before this call started.";
@@ -365,6 +379,57 @@ pub struct ContextParts {
 /// the loop never touches a database directly.
 pub trait Recorder: Send + Sync {
     fn record(&self, msg: &Message);
+    /// A turn ended, whichever way: for whoever keeps a record of how
+    /// turns go. Nothing by default.
+    fn turn_ended(&self, _turn: &TurnRecord) {}
+}
+
+/// How one turn went, told to the [`Recorder`] when it ends: with an
+/// answer or without one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnRecord {
+    /// How it ended: [`TurnRecord::ANSWERED`], [`TurnRecord::AT_LIMIT`], or
+    /// why there was no answer (see [`AgentError::kind`]).
+    pub end: &'static str,
+    /// The error as it reads, when the turn ended in one.
+    pub error: Option<String>,
+    pub model: String,
+    pub seconds: f64,
+    /// Replies the model gave: one for each step of the turn and for the
+    /// summary at its limit. A request tried again counts once; the
+    /// summaries of a compaction are apart.
+    pub model_calls: usize,
+    /// Tool calls that got a result.
+    pub tool_calls: usize,
+    /// Times the conversation was compacted during the turn.
+    pub compactions: usize,
+    /// New messages from the user that the turn took in while it ran:
+    /// redirects, and steers (those that came together count once).
+    pub redirects: usize,
+    /// What the turn spent. A turn that ended in an error returns no
+    /// outcome to count it from: this is the only place it is told.
+    pub usage: Usage,
+}
+
+impl TurnRecord {
+    /// The model answered.
+    pub const ANSWERED: &'static str = "answered";
+    /// The turn used its budget of model calls and ended with a summary.
+    pub const AT_LIMIT: &'static str = "at_limit";
+
+    /// Whether the turn ended in an error (no [`RunOutcome`] was returned).
+    pub fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+}
+
+/// What a turn counts as it runs (see [`TurnRecord`]).
+#[derive(Debug, Default)]
+struct Tally {
+    model_calls: usize,
+    tool_calls: std::sync::atomic::AtomicUsize,
+    compactions: usize,
+    redirects: usize,
 }
 
 /// What every request of an agent carries, shared with its helpers.
@@ -520,6 +585,8 @@ pub struct Agent<P, B, A> {
     /// Tokens spent outside the turn's own requests (summaries), not yet
     /// counted in a run's usage.
     side_usage: Usage,
+    /// What the turn in progress has counted, for its [`TurnRecord`].
+    tally: Tally,
     /// The summariser failed during this turn: until the next one, the
     /// elision fallback is used straight away instead of asking again.
     summary_failed: bool,
@@ -601,6 +668,7 @@ where
             last_prompt: None,
             token_ratio: 1.0,
             side_usage: Usage::default(),
+            tally: Tally::default(),
             summary_failed: false,
             manual_keep: None,
             control: crate::control::TurnControl::new(),
@@ -847,6 +915,11 @@ where
     }
 
     fn record(&self, msg: &Message) {
+        if msg.role == Role::Tool {
+            self.tally
+                .tool_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(rec) = &self.recorder {
             rec.record(msg);
         }
@@ -961,17 +1034,48 @@ where
         images: Vec<ImagePart>,
         events: Option<tokio::sync::mpsc::UnboundedSender<AgentEvent>>,
     ) -> Result<RunOutcome, AgentError> {
-        let Some(observer) = self.observer.clone() else {
-            return self.turn(input, context, images, events).await;
-        };
+        let observer = self.observer.clone();
         let session = self.conversation.clone();
-        // No history: this is the conversation's first turn (every turn
-        // leaves at least the user's message behind).
-        if self.history.is_empty() {
-            observer.session_start(session.as_deref()).await;
+        if let Some(observer) = &observer {
+            // No history: this is the conversation's first turn (every turn
+            // leaves at least the user's message behind).
+            if self.history.is_empty() {
+                observer.session_start(session.as_deref()).await;
+            }
+            observer.turn_start(session.as_deref(), input).await;
         }
-        observer.turn_start(session.as_deref(), input).await;
-        let result = self.turn(input, context, images, events).await;
+        let started = std::time::Instant::now();
+        self.tally = Tally::default();
+        // Counted here, not in the turn: what a turn that ends in an error
+        // spent is known too.
+        let mut usage = Usage::default();
+        let result = self.turn(input, context, images, events, &mut usage).await;
+        if result.is_err() {
+            usage.add(std::mem::take(&mut self.side_usage));
+        }
+        if let Some(recorder) = &self.recorder {
+            recorder.turn_ended(&TurnRecord {
+                end: match &result {
+                    Ok(outcome) if outcome.stopped_at_limit => TurnRecord::AT_LIMIT,
+                    Ok(_) => TurnRecord::ANSWERED,
+                    Err(e) => e.kind(),
+                },
+                error: result.as_ref().err().map(|e| e.to_string()),
+                model: self.model.clone(),
+                seconds: started.elapsed().as_secs_f64(),
+                model_calls: self.tally.model_calls,
+                tool_calls: self
+                    .tally
+                    .tool_calls
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                compactions: self.tally.compactions,
+                redirects: self.tally.redirects,
+                usage,
+            });
+        }
+        let Some(observer) = observer else {
+            return result;
+        };
         let end = match &result {
             Ok(outcome) => crate::observe::TurnEnd {
                 ok: true,
@@ -1000,6 +1104,7 @@ where
         context: Option<&str>,
         images: Vec<ImagePart>,
         events: Option<tokio::sync::mpsc::UnboundedSender<AgentEvent>>,
+        usage: &mut Usage,
     ) -> Result<RunOutcome, AgentError> {
         // Every run of the main agent is a new turn: tools that act once per
         // turn (automatic checkpoints) key on this. A helper works inside
@@ -1087,7 +1192,6 @@ where
         self.history
             .push(Message::user(sent).with_images(images.clone()));
         self.record(&Message::user(input).with_images(images));
-        let mut usage = Usage::default();
         let mut attachments: Vec<Attachment> = Vec::new();
         let mut guard = Guard::default();
         let mut turns = 0usize;
@@ -1130,6 +1234,7 @@ where
                 if let Some(text) = control.settled_redirect().await {
                     self.drop_nudge(&mut pending_nudge);
                     self.apply_redirect(&text, false, &events);
+                    self.tally.redirects += 1;
                     (turns, warned) = (0, false);
                     guard = Guard::default();
                 } else if control.stop_requested() {
@@ -1138,7 +1243,7 @@ where
                 }
             }
             if limited && turns >= self.max_turns {
-                let text = self.wrap_up(&turn, &events, &mut usage).await;
+                let text = self.wrap_up(&turn, &events, usage).await;
                 send(
                     &events,
                     AgentEvent::TurnBudget {
@@ -1151,7 +1256,7 @@ where
                 return Ok(RunOutcome {
                     text,
                     messages: self.history.clone(),
-                    usage,
+                    usage: *usage,
                     turns,
                     attachments,
                     stopped_at_limit: true,
@@ -1201,7 +1306,7 @@ where
                         return Ok(RunOutcome {
                             text,
                             messages: self.history.clone(),
-                            usage,
+                            usage: *usage,
                             turns,
                             attachments,
                             stopped_at_limit: false,
@@ -1217,6 +1322,7 @@ where
                     let cut = turn.streamed.load(std::sync::atomic::Ordering::Relaxed) > 0;
                     if let Some(text) = control.settled_redirect().await {
                         self.apply_redirect(&text, cut, &events);
+                        self.tally.redirects += 1;
                         (turns, warned) = (0, false);
                         guard = Guard::default();
                     }
@@ -1229,6 +1335,7 @@ where
                 text
             });
             usage.add(completion.usage);
+            self.tally.model_calls += 1;
             send(&events, AgentEvent::Usage(completion.usage));
             // The history as the request that answered saw it (a recovery
             // may have compressed it on the way).
@@ -1323,7 +1430,7 @@ where
                 return Ok(RunOutcome {
                     text,
                     messages: self.history.clone(),
-                    usage,
+                    usage: *usage,
                     turns,
                     attachments,
                     stopped_at_limit: false,
@@ -1822,6 +1929,7 @@ where
             return;
         }
         let text = steers.join("\n\n");
+        self.tally.redirects += 1;
         self.history
             .push(Message::user(crate::control::steer_message(&text)));
         self.record(&Message::user(&text));
@@ -1950,6 +2058,7 @@ where
             }
         };
         usage.add(completion.usage);
+        self.tally.model_calls += 1;
         send(events, AgentEvent::Usage(completion.usage));
         let mut message = completion.message;
         let calls = std::mem::take(&mut message.tool_calls);
@@ -2575,6 +2684,7 @@ where
             }
         }
         self.last_prompt = None;
+        self.tally.compactions += 1;
         report.compressed = true;
         report.tokens_after = self.estimate_prompt_tokens();
         send(

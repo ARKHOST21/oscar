@@ -212,7 +212,9 @@ marked `[project]` or `[extra]`, and `oscar skills list` shows each one's
 origin and folder, the folders not trusted yet and how to trust them. A
 skill that cannot be read, or whose `SKILL.md` leads out of its folder
 through a link, is left out and reported instead of breaking the rest.
-`skill_view` reads a skill's other files only from inside its folder.
+`skill_view` reads a skill's other files only from inside its folder. It
+returns up to 32,000 characters at a time; for a longer text it says where
+it stopped, and the model reads on from there (`offset`).
 
 ## What a skill needs, and its settings
 A skill can say what it needs in its frontmatter:

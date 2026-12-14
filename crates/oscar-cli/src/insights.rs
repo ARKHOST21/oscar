@@ -133,6 +133,42 @@ fn tokens(n: u64) -> String {
     }
 }
 
+/// How many of these turns ended as `outcome`.
+fn ended(turns: &oscar_state::TurnsEnded, outcome: &str) -> u64 {
+    turns
+        .outcomes
+        .iter()
+        .find(|(o, _)| o == outcome)
+        .map_or(0, |(_, n)| *n)
+}
+
+/// "96% answered (3 stopped, 1 provider_error)": the share that got an
+/// answer, and how the others ended.
+fn outcomes(turns: &oscar_state::TurnsEnded) -> String {
+    let answered = ended(turns, oscar_core::TurnRecord::ANSWERED);
+    let others: Vec<String> = turns
+        .outcomes
+        .iter()
+        .filter(|(o, _)| o != oscar_core::TurnRecord::ANSWERED)
+        .map(|(o, n)| format!("{n} {}", crate::visible_inline(o)))
+        .collect();
+    let share = answered as f64 * 100.0 / turns.turns.max(1) as f64;
+    if others.is_empty() {
+        format!("{share:.0}% answered")
+    } else {
+        format!("{share:.0}% answered ({})", others.join(", "))
+    }
+}
+
+/// A time a turn took, as a person reads it: "8 s", "3.5 min".
+fn seconds(s: f64) -> String {
+    if s < 90.0 {
+        format!("{s:.0} s")
+    } else {
+        format!("{:.1} min", s / 60.0)
+    }
+}
+
 impl Report {
     fn total_tokens(&self) -> (u64, u64) {
         self.models
@@ -216,6 +252,21 @@ impl Report {
                 );
             }
         }
+        if !d.turns.is_empty() {
+            let _ = writeln!(out, "\nhow turns ended (by model and Oscar version)");
+            for t in &d.turns {
+                let _ = writeln!(
+                    out,
+                    "  {:<34} {:<8} {:>5} turns  {}  half within {}, nine in ten within {}",
+                    crate::visible_inline(&t.model),
+                    crate::visible_inline(&t.version),
+                    t.turns,
+                    outcomes(t),
+                    seconds(t.median_seconds),
+                    seconds(t.p90_seconds),
+                );
+            }
+        }
         if !d.tools.is_empty() {
             let _ = writeln!(out, "\ntop tools");
             for (name, n) in d.tools.iter().take(10) {
@@ -273,6 +324,18 @@ impl Report {
                     .join(", ")
             ));
         }
+        let (turns, answered) = d.turns.iter().fold((0, 0), |(turns, answered), t| {
+            (
+                turns + t.turns,
+                answered + ended(t, oscar_core::TurnRecord::ANSWERED),
+            )
+        });
+        if turns > 0 {
+            lines.push(format!(
+                "Turns: {turns}, {answered} answered, {} ended another way",
+                turns - answered
+            ));
+        }
         let a = &self.approvals;
         lines.push(format!(
             "Approvals: {}{} automatic, {} refused",
@@ -315,6 +378,17 @@ impl Report {
                 "completion_tokens": c,
                 "cached_tokens": cached,
                 "usd_at_current_prices": cost,
+            })).collect::<Vec<_>>(),
+            "turns": d.turns.iter().map(|t| serde_json::json!({
+                "model": t.model,
+                "version": t.version,
+                "turns": t.turns,
+                "outcomes": t.outcomes.iter().map(|(o, n)| (o.clone(), serde_json::json!(n))).collect::<serde_json::Map<_, _>>(),
+                "median_seconds": t.median_seconds,
+                "p90_seconds": t.p90_seconds,
+                "model_calls": t.model_calls,
+                "redirected": t.redirected,
+                "compactions": t.compactions,
             })).collect::<Vec<_>>(),
             "tools": d.tools.iter().map(|(name, n)| serde_json::json!({"tool": name, "calls": n})).collect::<Vec<_>>(),
             "approvals": {
@@ -407,6 +481,24 @@ mod tests {
             .record_model_usage("s-1", Some("local-thing"), usage, None)
             .unwrap();
 
+        // How three turns ended: two answered, one stopped by the repeat guard.
+        let turn = |end: &'static str, seconds: f64| oscar_core::TurnRecord {
+            end,
+            error: (end != oscar_core::TurnRecord::ANSWERED).then(|| "the same call".to_string()),
+            model: "gpt-4.1".into(),
+            seconds,
+            model_calls: 2,
+            tool_calls: 1,
+            compactions: 0,
+            redirects: 0,
+            usage: Usage::default(),
+        };
+        for (end, seconds) in [("answered", 4.0), ("answered", 8.0), ("loop_guard", 200.0)] {
+            store
+                .record_turn_end("s-1", &turn(end, seconds), "9.9.9")
+                .unwrap();
+        }
+
         let report = compute(&dir, &store, 7).unwrap();
         assert!(
             (report.cost_now - 2.0).abs() < 1e-9,
@@ -427,10 +519,24 @@ mod tests {
         assert!(text.contains("2 granted automatically"), "{text}");
         assert!(text.contains("read_file"));
         assert!(text.contains("local-thing"));
+        assert!(
+            text.contains("9.9.9") && text.contains("3 turns  67% answered (1 loop_guard)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("half within 8 s, nine in ten within 3.3 min"),
+            "{text}"
+        );
         let short = report.short();
         assert!(short.contains("1 sessions"), "{short}");
-        assert!(short.lines().count() <= 7);
+        assert!(
+            short.contains("Turns: 3, 2 answered, 1 ended another way"),
+            "{short}"
+        );
+        assert!(short.lines().count() <= 8);
         let json = report.json();
+        assert_eq!(json["turns"][0]["outcomes"]["loop_guard"], 1);
+        assert_eq!(json["turns"][0]["version"], "9.9.9");
         assert_eq!(json["approvals"]["auto"], 2);
         assert_eq!(json["tools"][0]["tool"], "read_file");
         let _ = std::fs::remove_dir_all(&dir);

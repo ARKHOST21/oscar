@@ -26,7 +26,8 @@ pub use jobs::{
 };
 pub use kanban::{Board, BoardEvent, Card, CardFilter, Comment, KanbanTool, NewCard, Watch};
 pub use sessions::{
-    Insights, PromptAt, Resolved, SessionInfo, SessionQuery, StoreStats, UsageByModel, origin,
+    Insights, PromptAt, Resolved, SessionInfo, SessionQuery, StoreStats, TurnsEnded, UsageByModel,
+    origin,
 };
 pub use tools::{SessionSearchTool, TodoItem, TodoTool};
 
@@ -111,8 +112,9 @@ CREATE TABLE IF NOT EXISTS usage (
 /// settings (`session_settings`: a session's personality); 10 added standing
 /// work (`standing`: goals, loops and heartbeats kept across restarts); 11
 /// added a job's own switch for priority processing (`jobs.fast`); 12
-/// added the inbox (`job_runs.inbox`, `read_at`).
-pub const SCHEMA_VERSION: i64 = 12;
+/// added the inbox (`job_runs.inbox`, `read_at`); 13 added how each turn
+/// ended (`turns`).
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// Version 7: nullable (or defaulted) columns only, so an older binary keeps
 /// reading and writing the database; `(table, column, definition)`.
@@ -158,6 +160,33 @@ const V12_COLUMNS: [(&str, &str, &str); 2] = [
     ("job_runs", "inbox", "INTEGER NOT NULL DEFAULT 0"),
     ("job_runs", "read_at", "INTEGER"),
 ];
+
+/// Version 13: how each turn ended, how long it took and what it spent,
+/// with the model and the Oscar version that ran it, so what share of
+/// turns fails can be told by model and by release. A new table only, so
+/// an older binary reads and writes the database as before. Idempotent.
+const V13_TURNS: &str = r#"
+CREATE TABLE IF NOT EXISTS turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    ended_at TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    outcome TEXT NOT NULL,
+    error TEXT,
+    model TEXT NOT NULL,
+    version TEXT NOT NULL,
+    model_calls INTEGER NOT NULL,
+    tool_calls INTEGER NOT NULL,
+    compactions INTEGER NOT NULL,
+    redirects INTEGER NOT NULL,
+    prompt_tokens INTEGER NOT NULL,
+    completion_tokens INTEGER NOT NULL,
+    cached_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS turns_ended ON turns(ended_at);
+CREATE INDEX IF NOT EXISTS turns_session ON turns(session_id);
+"#;
 
 /// Version 12's index, made once its columns are there. Idempotent.
 const V12_INDEX: &str = "CREATE INDEX IF NOT EXISTS job_runs_inbox ON job_runs(inbox, read_at);";
@@ -322,7 +351,7 @@ CREATE TABLE IF NOT EXISTS kanban_links (
 
 /// Tables and triggers a current database has; a database missing any of
 /// them is migrated.
-const EXPECTED_OBJECTS: [&str; 22] = [
+const EXPECTED_OBJECTS: [&str; 25] = [
     "messages_fts",
     "messages_fts_insert",
     "messages_fts_delete",
@@ -345,6 +374,9 @@ const EXPECTED_OBJECTS: [&str; 22] = [
     "session_settings",
     "standing",
     "job_runs_inbox",
+    "turns",
+    "turns_ended",
+    "turns_session",
 ];
 
 /// The version that introduced the search index: a database older than this
@@ -490,6 +522,8 @@ fn migrate(conn: &Connection) -> Result<(), StateError> {
         add_columns(conn)?;
         // Version 12: the inbox's index, on columns `add_columns` made.
         conn.execute_batch(V12_INDEX)?;
+        // Version 13.
+        conn.execute_batch(V13_TURNS)?;
         if !had_index || version.unwrap_or(0) < SEARCH_VERSION {
             conn.execute("DELETE FROM messages_fts", [])?;
             conn.execute(
@@ -1394,6 +1428,59 @@ impl Store {
         self.record_model_usage(session, None, usage, cost)
     }
 
+    /// How a turn of `session` ended (see [`oscar_core::TurnRecord`]), with
+    /// the version of Oscar that ran it. The error is kept redacted and
+    /// short: it is there to tell kinds of failure apart.
+    pub fn record_turn_end(
+        &self,
+        session: &str,
+        turn: &oscar_core::TurnRecord,
+        version: &str,
+    ) -> Result<(), StateError> {
+        let error = turn.error.as_deref().map(|e| {
+            let e = oscar_core::redact(e);
+            match e.char_indices().nth(TURN_ERROR_CHARS) {
+                Some((cut, _)) => format!("{}…", &e[..cut]),
+                None => e,
+            }
+        });
+        self.conn.execute(
+            "INSERT INTO turns (session_id, ended_at, seconds, outcome, error, model, version,
+                                model_calls, tool_calls, compactions, redirects,
+                                prompt_tokens, completion_tokens, cached_tokens,
+                                cache_write_tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                session,
+                Utc::now().to_rfc3339(),
+                turn.seconds,
+                turn.end,
+                error,
+                turn.model,
+                version,
+                turn.model_calls as i64,
+                turn.tool_calls as i64,
+                turn.compactions as i64,
+                turn.redirects as i64,
+                turn.usage.prompt_tokens as i64,
+                turn.usage.completion_tokens as i64,
+                turn.usage.cached_tokens as i64,
+                turn.usage.cache_write_tokens as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// How the turns of `session` ended, oldest first: the outcome and,
+    /// for one that failed, the error kept with it.
+    pub fn turn_ends(&self, session: &str) -> Result<Vec<(String, Option<String>)>, StateError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT outcome, error FROM turns WHERE session_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![session], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// [`Store::record_usage`], with the model that spent the tokens, so
     /// reports can price them again with current prices and say which
     /// models were used.
@@ -1581,6 +1668,9 @@ fn snippet(text: &str, terms: &[String]) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The most of a turn's error that is kept, in characters.
+const TURN_ERROR_CHARS: usize = 300;
+
 /// Handle used by the agent loop to persist messages as they are produced.
 pub struct SessionWriter {
     store: Arc<Mutex<Store>>,
@@ -1602,6 +1692,30 @@ impl Recorder for SessionWriter {
             && let Err(e) = store.append(&self.session, msg)
         {
             tracing::error!("failed to persist message: {e}");
+        }
+    }
+
+    /// Keeps how the turn ended. A turn that ended in an error returns
+    /// nothing its caller could count, so what it spent is recorded here:
+    /// a failed turn costs what its requests cost.
+    fn turn_ended(&self, turn: &oscar_core::TurnRecord) {
+        let Ok(store) = self.store.lock() else {
+            return;
+        };
+        if let Err(e) = store.record_turn_end(&self.session, turn, env!("CARGO_PKG_VERSION")) {
+            tracing::warn!("failed to record how the turn ended: {e}");
+        }
+        let spent = turn.usage.prompt_tokens + turn.usage.completion_tokens > 0;
+        if turn.failed()
+            && spent
+            && let Err(e) = store.record_model_usage(
+                &self.session,
+                Some(&turn.model),
+                turn.usage,
+                oscar_core::cost_usd(&turn.model, turn.usage),
+            )
+        {
+            tracing::warn!("failed to record usage: {e}");
         }
     }
 }

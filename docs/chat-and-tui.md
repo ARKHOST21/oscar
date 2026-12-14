@@ -1170,7 +1170,8 @@ the [CLI reference](cli-reference.md#sessions-and-insights)).
 
 **Insights.** `/insights [days]` reports the last 30 days (or `days`):
 sessions, messages, tokens and their cost at today's prices, the models and
-tools used, approvals, and the busiest days — the same as `oscar insights`.
+tools used, how turns ended, approvals, and the busiest days — the same as
+`oscar insights`.
 
 ## Referencing files with `@`
 Write `@path` in a message to give Oscar a file with it: `explain

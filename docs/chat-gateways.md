@@ -166,7 +166,7 @@ shows them in its `/` menu):
 | `branch [title]` | copy this conversation so far into a new one and continue there |
 | `rewind [n]` | take back the last n exchanges (default 1) |
 | `save [md\|json\|html]` | this conversation as a file, sent into the chat (Markdown by default) |
-| `insights [days]` | sessions, messages, tokens, cost, models, tools and approvals over the last 30 days (or 1-365), short |
+| `insights [days]` | sessions, messages, tokens, cost, models, tools, how many turns got an answer and approvals over the last 30 days (or 1-365), short |
 | `skills`, `skills search <words>`, `skills show <name>` | the skills this chat may use, read only (installing and removing stay on the command line) |
 | `skills pending`, `skills diff <id>`, `skills approve <id>` / `all`, `skills reject <id>` / `all`, `skills approval [on\|off]` | the skill proposals, as `proposals`, `accept` and `reject` do; changing `approval` is for admins |
 | `skills notes [<name> [checked\|clear]]` | the local notes kept beside bundled skills (see [skills](skills-and-learning.md#notes-on-bundled-skills)): all, one skill's, marked checked or cleared; checking and clearing are for admins |

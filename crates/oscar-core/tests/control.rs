@@ -142,11 +142,19 @@ impl Tool for Steps {
 }
 
 #[derive(Clone, Default)]
-struct Kept(Arc<Mutex<Vec<Message>>>);
+struct Kept(
+    Arc<Mutex<Vec<Message>>>,
+    /// How each turn ended.
+    Arc<Mutex<Vec<oscar_core::TurnRecord>>>,
+);
 
 impl Recorder for Kept {
     fn record(&self, msg: &Message) {
         self.0.lock().unwrap().push(msg.clone());
+    }
+
+    fn turn_ended(&self, turn: &oscar_core::TurnRecord) {
+        self.1.lock().unwrap().push(turn.clone());
     }
 }
 
@@ -230,6 +238,10 @@ async fn a_redirect_cuts_the_reply_off_and_asks_again_with_the_new_message() {
     assert!(events.iter().any(
         |e| matches!(e, AgentEvent::Redirected { text, cut: true } if text == "just the short version")
     ));
+    // The turn's record says it took a new message in, and still answered.
+    let ends = kept.1.lock().unwrap().clone();
+    assert_eq!(ends.len(), 1);
+    assert_eq!((ends[0].end, ends[0].redirects), ("answered", 1));
     // The second request carried the redirect, framed; the cut-off reply
     // is not in the history.
     let seen = script.seen.lock().unwrap();
@@ -408,6 +420,10 @@ async fn a_steer_during_a_batch_lands_after_its_results() {
     let (result, events) = run(&mut agent, "find the file").await;
     assert_eq!(steer.await.unwrap(), Taken::Yes);
     assert_eq!(result.unwrap().text, "Used the hint.");
+    // A steer counts as a message the turn took in, like a redirect.
+    let ends = kept.1.lock().unwrap().clone();
+    assert_eq!((ends.len(), ends[0].redirects), (1, 1));
+    assert_eq!((ends[0].model_calls, ends[0].tool_calls), (3, 2));
     assert!(
         events
             .iter()

@@ -7,6 +7,23 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.67] - 2026-12-14
+
+### Added
+- `oscar insights` shows how turns ended, by model and Oscar version: the
+  share that got an answer, the others by how they ended (`stopped`,
+  `at_limit`, `provider_error`, `tool_error`, `loop_guard`, `stalled`), and
+  how long a turn took. Oscar keeps this from this version on. `/insights`
+  in the terminal chats shows it too, and `insights` in the chat gateways
+  says it in one line.
+
+### Fixed
+- A long skill is read in full: `skill_view` returns up to 32,000
+  characters at a time and says how to read on (`offset`). Before, a skill
+  was cut at 20,000 characters and the rest could not be read.
+- What a turn that ended in an error spent is counted in the usage and the
+  cost. Before, only turns that got an answer were counted.
+
 ## [0.1.66] - 2026-12-14
 
 ### Fixed
@@ -2802,7 +2819,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.66...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.67...main
+[0.1.67]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.66...v0.1.67
 [0.1.66]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.65...v0.1.66
 [0.1.65]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.64...v0.1.65
 [0.1.64]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.63...v0.1.64

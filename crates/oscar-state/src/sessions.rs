@@ -194,6 +194,30 @@ pub struct Insights {
     pub days: Vec<(String, u64, u64)>,
     /// Active sessions per origin, most first.
     pub by_origin: Vec<(String, u64)>,
+    /// How turns ended, by model and Oscar version, most turns first.
+    /// Empty for a time before turns were recorded.
+    pub turns: Vec<TurnsEnded>,
+}
+
+/// The turns of one model under one version of Oscar, and how they ended.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnsEnded {
+    pub model: String,
+    pub version: String,
+    pub turns: u64,
+    /// `(outcome, turns)`, most first: `answered`, `at_limit`, `stopped`,
+    /// `provider_error`, `tool_error`, `loop_guard`, `stalled`.
+    pub outcomes: Vec<(String, u64)>,
+    /// Seconds a turn took: the middle one, and the one nine in ten stay
+    /// under.
+    pub median_seconds: f64,
+    pub p90_seconds: f64,
+    /// Replies from the model, over all these turns.
+    pub model_calls: u64,
+    /// Turns that took in a new message from the user while they ran (a
+    /// redirect or a steer).
+    pub redirected: u64,
+    pub compactions: u64,
 }
 
 const INFO_COLUMNS: &str = "s.id, s.created_at, s.updated_at, s.model, s.workspace, s.title,
@@ -480,6 +504,7 @@ impl Store {
         // key setting of this connection.
         tx.execute("DELETE FROM messages WHERE session_id = ?1", params![id])?;
         tx.execute("DELETE FROM usage WHERE session_id = ?1", params![id])?;
+        tx.execute("DELETE FROM turns WHERE session_id = ?1", params![id])?;
         tx.execute("DELETE FROM todos WHERE session_id = ?1", params![id])?;
         tx.execute(
             "DELETE FROM session_settings WHERE session_id = ?1",
@@ -995,6 +1020,76 @@ impl Store {
         }
         by_origin.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         out.by_origin = by_origin;
+        drop(stmt);
+
+        // How turns ended, by model and version.
+        let mut stmt = self.conn.prepare(
+            "SELECT model, version, outcome, seconds, model_calls, redirects, compactions
+             FROM turns WHERE ended_at >= ?1 ORDER BY seconds",
+        )?;
+        let rows = stmt.query_map(params![since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, i64>(4)? as u64,
+                r.get::<_, i64>(5)? as u64,
+                r.get::<_, i64>(6)? as u64,
+            ))
+        })?;
+        // Rows come by time taken, so each group's times are in order.
+        let mut groups: Vec<(TurnsEnded, Vec<f64>)> = Vec::new();
+        for row in rows {
+            let (model, version, outcome, seconds, calls, redirects, compactions) = row?;
+            let at = match groups
+                .iter()
+                .position(|(g, _)| g.model == model && g.version == version)
+            {
+                Some(at) => at,
+                None => {
+                    groups.push((
+                        TurnsEnded {
+                            model,
+                            version,
+                            ..Default::default()
+                        },
+                        Vec::new(),
+                    ));
+                    groups.len() - 1
+                }
+            };
+            let (group, times) = &mut groups[at];
+            group.turns += 1;
+            group.model_calls += calls;
+            group.redirected += u64::from(redirects > 0);
+            group.compactions += compactions;
+            match group.outcomes.iter_mut().find(|(o, _)| *o == outcome) {
+                Some((_, n)) => *n += 1,
+                None => group.outcomes.push((outcome, 1)),
+            }
+            times.push(seconds);
+        }
+        out.turns = groups
+            .into_iter()
+            .map(|(mut group, times)| {
+                let at = |share: f64| {
+                    times[((times.len() as f64 * share) as usize).min(times.len() - 1)]
+                };
+                group.median_seconds = at(0.5);
+                group.p90_seconds = at(0.9);
+                group
+                    .outcomes
+                    .sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                group
+            })
+            .collect();
+        out.turns.sort_by(|a, b| {
+            b.turns
+                .cmp(&a.turns)
+                .then(a.model.cmp(&b.model))
+                .then(b.version.cmp(&a.version))
+        });
         Ok(out)
     }
 

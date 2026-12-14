@@ -156,3 +156,133 @@ async fn skill_create_refuses_what_no_one_could_accept() {
     let proposals = oscar_learn::ProposalStore::new(skills.join(".proposals"));
     assert!(proposals.list().unwrap().is_empty(), "nothing offered");
 }
+
+#[tokio::test]
+async fn a_long_skill_is_read_in_parts_and_nothing_of_it_is_out_of_reach() {
+    use oscar_core::Tool;
+    use oscar_tools::skills_tool::VIEW_CHARS;
+    let root = oscar_testkit::TempDir::new("skilllong");
+    let skill = root.join("skills/long");
+    std::fs::create_dir_all(skill.join("references")).unwrap();
+    // Lines of text with letters of more than one byte, and a rule at the
+    // very end, where the reviews add what they learn.
+    let mut body = String::from("# Long\n");
+    let mut line = 0;
+    while body.chars().count() < VIEW_CHARS * 2 + 5_000 {
+        line += 1;
+        body.push_str(&format!("{line}: a step with an ü and an é in it\n"));
+    }
+    body.push_str("LAST RULE: check the result\n");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("---\nname: long\ndescription: A skill longer than one part.\nversion: 1.0.0\nauthor: Oscar\n---\n{body}"),
+    )
+    .unwrap();
+    std::fs::write(skill.join("references/guide.md"), &body).unwrap();
+    let tool = oscar_tools::SkillView::new(std::sync::Arc::new(oscar_skills::Library::new(
+        root.join("skills"),
+    )));
+    let ctx = oscar_core::ToolContext::new(&root);
+
+    for file in [None, Some("references/guide.md")] {
+        let mut read = String::new();
+        let mut offset = 0;
+        let mut parts = 0;
+        loop {
+            let mut args = serde_json::json!({"name": "long", "offset": offset});
+            if let Some(file) = file {
+                args["file"] = serde_json::json!(file);
+            }
+            let out = tool.run(args, &ctx).await.unwrap();
+            assert!(!out.is_error, "{}", out.content);
+            parts += 1;
+            let Some((text, note)) = out.content.rsplit_once("\n… [characters ") else {
+                read.push_str(&out.content);
+                break;
+            };
+            // The first part of the main page lists the files after the note.
+            let note = note.split("]").next().unwrap();
+            assert!(text.chars().count() <= VIEW_CHARS, "{file:?}");
+            assert!(text.ends_with('\n'), "a part ends on a whole line");
+            read.push_str(text);
+            let next: usize = note.rsplit_once("offset=").unwrap().1.parse().unwrap();
+            assert_eq!(next, read.chars().count(), "{note}");
+            assert!(
+                note.starts_with(&format!("{offset} to {next} of ")),
+                "{note}"
+            );
+            offset = next;
+        }
+        assert_eq!(parts, 3, "{file:?}");
+        // Every character came, once, the last rule with it.
+        assert!(read.contains(body.trim()), "{file:?}");
+        assert_eq!(read.matches("LAST RULE").count(), 1, "{file:?}");
+        assert_eq!(read.matches("\n7: a step").count(), 1, "{file:?}");
+    }
+    // The list of the skill's files comes with the first part only.
+    let first = tool
+        .run(serde_json::json!({"name": "long"}), &ctx)
+        .await
+        .unwrap();
+    assert!(
+        first.content.contains("references/guide.md"),
+        "{}",
+        first.content
+    );
+    let second = tool
+        .run(
+            serde_json::json!({"name": "long", "offset": VIEW_CHARS}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(!second.content.contains("Other files in this skill"));
+    // An offset written with a decimal point reads on all the same.
+    let decimal = tool
+        .run(
+            serde_json::json!({"name": "long", "offset": VIEW_CHARS as f64}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(decimal.content, second.content);
+    // Past the end is an error that says how long the text is.
+    let past = tool
+        .run(
+            serde_json::json!({"name": "long", "offset": 10_000_000}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(
+        past.is_error && past.content.contains("characters"),
+        "{}",
+        past.content
+    );
+}
+
+#[test]
+fn every_skill_that_ships_is_read_in_one_part() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.file_name().is_some_and(|n| n == "SKILL.md") {
+                out.push(path);
+            }
+        }
+    }
+    let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let mut pages = Vec::new();
+    walk(&skills, &mut pages);
+    assert!(pages.len() > 10, "the skills that ship: {}", pages.len());
+    for page in pages {
+        let chars = std::fs::read_to_string(&page).unwrap().chars().count();
+        assert!(
+            chars <= oscar_tools::skills_tool::VIEW_CHARS,
+            "{} has {chars} characters: more than one skill_view returns",
+            page.display()
+        );
+    }
+}

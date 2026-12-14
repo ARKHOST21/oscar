@@ -8,7 +8,7 @@ use oscar_core::agent::announces_action;
 use oscar_core::{
     Agent, AgentError, AgentEvent, AlwaysAllow, Approver, CacheTtl, Completion, CompletionRequest,
     Decision, DeltaSink, LoopPolicy, Message, Provider, ProviderError, Recorder, Role, StopReason,
-    Tool, ToolCall, ToolContext, ToolError, ToolOutput, ToolSpec, Usage,
+    Tool, ToolCall, ToolContext, ToolError, ToolOutput, ToolSpec, TurnRecord, Usage,
 };
 use serde_json::{Value, json};
 use std::future::Future;
@@ -873,4 +873,138 @@ async fn a_subdirectory_s_context_file_comes_with_the_first_result_there() {
     assert!(got[0].1.contains("app/AGENTS.md"));
     assert!(!got[1].1.contains("make app-test"), "once per folder");
     let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// Keeps how each turn ended.
+#[derive(Clone, Default)]
+struct Ends(Arc<Mutex<Vec<TurnRecord>>>);
+
+impl Recorder for Ends {
+    fn record(&self, _msg: &Message) {}
+
+    fn turn_ended(&self, turn: &TurnRecord) {
+        self.0.lock().unwrap().push(turn.clone());
+    }
+}
+
+impl Ends {
+    fn last(&self) -> TurnRecord {
+        let ends = self.0.lock().unwrap();
+        ends.last().cloned().expect("a turn ended")
+    }
+}
+
+#[tokio::test]
+async fn every_turn_tells_its_recorder_how_it_ended_and_what_it_spent() {
+    let same = || {
+        oscar_core::tool::Registry::new().with(Same {
+            name: "same",
+            count: Arc::default(),
+            fresh: true,
+        })
+    };
+    let spent = |calls: u64| Usage {
+        prompt_tokens: 10 * calls,
+        completion_tokens: calls,
+        ..Usage::default()
+    };
+
+    // An answer after two calls of a tool: three requests, two results.
+    let ends = Ends::default();
+    let (provider, _) = script(vec![
+        call("a", "same", json!({"q": 1})),
+        call("b", "same", json!({"q": 2})),
+        say("done"),
+        say("again"),
+    ]);
+    let mut agent = build(provider, same(), AlwaysAllow).with_recorder(Box::new(ends.clone()));
+    let out = agent.run("go", None).await.unwrap();
+    let end = ends.last();
+    assert_eq!(end.end, TurnRecord::ANSWERED);
+    assert!(!end.failed() && end.error.is_none());
+    assert_eq!(end.model, "m");
+    assert_eq!((end.model_calls, end.tool_calls), (3, 2));
+    assert_eq!((end.compactions, end.redirects), (0, 0));
+    assert_eq!(end.usage, spent(3));
+    assert_eq!(end.usage, out.usage, "the same the outcome says");
+
+    // The next turn of that agent counts from nothing.
+    agent.run("one", None).await.unwrap();
+    assert_eq!((ends.last().model_calls, ends.last().tool_calls), (1, 0));
+    assert_eq!(ends.last().usage, spent(1));
+    assert_eq!(ends.0.lock().unwrap().len(), 2);
+
+    // A provider error after work was done: no outcome comes back, and the
+    // record alone says what the turn spent.
+    let ends = Ends::default();
+    let (provider, _) = script(vec![
+        call("a", "same", json!({"q": 1})),
+        fail(|| ProviderError::http("p", 401, "bad key")),
+    ]);
+    let mut agent = build(provider, same(), AlwaysAllow).with_recorder(Box::new(ends.clone()));
+    assert!(agent.run("go", None).await.is_err());
+    let end = ends.last();
+    assert_eq!(end.end, "provider_error");
+    assert!(end.failed());
+    assert!(end.error.as_deref().unwrap().contains("401"), "{end:?}");
+    assert_eq!((end.model_calls, end.tool_calls), (1, 1));
+    assert_eq!(end.usage, spent(1));
+
+    // The repeat guard.
+    let ends = Ends::default();
+    let again = || call("x", "same", json!({"q": 1}));
+    let (provider, _) = script(vec![again(), again(), again(), again(), say("never")]);
+    let tools = oscar_core::tool::Registry::new().with(Same {
+        name: "same",
+        count: Arc::default(),
+        fresh: false,
+    });
+    let mut agent = build(provider, tools, AlwaysAllow).with_recorder(Box::new(ends.clone()));
+    assert!(agent.run("go", None).await.is_err());
+    let end = ends.last();
+    assert_eq!(end.end, "loop_guard");
+    assert_eq!(end.usage, spent(4));
+
+    // A stop by the user.
+    let ends = Ends::default();
+    let down = || fail(|| ProviderError::http("p", 503, "down"));
+    let (provider, _) = script(vec![down(), down()]);
+    let mut agent = build(provider, oscar_core::tool::Registry::new(), AlwaysAllow)
+        .with_loop_policy(LoopPolicy {
+            recovery: vec![Duration::from_secs(60)],
+            ..LoopPolicy::default()
+        })
+        .with_recorder(Box::new(ends.clone()));
+    let control = agent.control();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        control.stop();
+    });
+    assert!(matches!(
+        agent.run("hi", None).await,
+        Err(AgentError::Stopped)
+    ));
+    let end = ends.last();
+    assert_eq!(end.end, "stopped");
+    assert!(end.seconds >= 0.2 && end.seconds < 10.0, "{end:?}");
+
+    // A budget of model calls used up: a summary, told apart from an answer.
+    let ends = Ends::default();
+    let (provider, _) = script(vec![
+        call("a", "same", json!({"q": 1})),
+        call("b", "same", json!({"q": 2})),
+        say("where it stopped"),
+    ]);
+    let mut agent = build(provider, same(), AlwaysAllow)
+        .with_max_turns(2)
+        .with_recorder(Box::new(ends.clone()));
+    let out = agent.run("go", None).await.unwrap();
+    assert!(out.stopped_at_limit);
+    let end = ends.last();
+    assert_eq!(end.end, TurnRecord::AT_LIMIT);
+    assert!(!end.failed());
+    assert_eq!(end.usage, out.usage);
+    // Two steps and the summary: every reply that was paid for.
+    assert_eq!(end.model_calls, 3);
+    assert_eq!(end.usage, spent(3));
 }

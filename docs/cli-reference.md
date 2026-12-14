@@ -308,7 +308,10 @@ several match, the command lists them.
   one step.
 - `oscar insights [--days N] [--json]` — the last N days (default 30):
   sessions (by origin), messages, tokens, cost at today's prices (and as
-  recorded at the time), each model's share, the most used tools, approvals
+  recorded at the time), each model's share, how turns ended (by model and
+  Oscar version: the share that got an answer, the others by how they ended
+  — `stopped`, `at_limit`, `provider_error`, `tool_error`, `loop_guard`,
+  `stalled` — and how long a turn took), the most used tools, approvals
   (granted automatically, refused by an approver — you or approval mode
   `never` — or by policy, and the decisions you made when the audit log
   records them) and the busiest days (UTC). Automatic approvals and recorded

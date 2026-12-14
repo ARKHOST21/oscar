@@ -27,13 +27,15 @@ impl Tool for SkillView {
             name: "skill_view".into(),
             description: "Read a skill's instructions by name (the name in the skill index). \
                           Pass `file` to read one of the skill's other files, e.g. \
-                          `references/configuration.md`; the main page lists them."
+                          `references/configuration.md`; the main page lists them. A long \
+                          text comes in parts: read on with `offset` as the reply says."
                 .into(),
             parameters: json!({
                 "type":"object",
                 "properties":{
                     "name":{"type":"string"},
-                    "file":{"type":"string","description":"a file inside the skill, relative to its folder"}
+                    "file":{"type":"string","description":"a file inside the skill, relative to its folder"},
+                    "offset":{"type":"integer","description":"character to read on from, as a cut reply names it"}
                 },
                 "required":["name"],
                 "additionalProperties":false
@@ -76,21 +78,22 @@ impl Tool for SkillView {
         let Some(dir) = skill.path.parent().map(|p| p.to_path_buf()) else {
             return Ok(ToolOutput::error("skill has no folder".to_string()));
         };
-        let cap = |text: String| {
-            if text.chars().count() > 20_000 {
-                text.chars().take(20_000).collect::<String>() + "\n… [truncated]"
-            } else {
-                text
-            }
-        };
+        // A whole number however the model wrote it (`32000` or `32000.0`).
+        let offset = args
+            .get("offset")
+            .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
+            .unwrap_or(0) as usize;
         match args
             .get("file")
             .and_then(|v| v.as_str())
             .filter(|f| !f.trim().is_empty())
         {
+            // A later part of a long skill: its text alone (the notes and
+            // the list of files came with the first part).
+            None if offset > 0 => Ok(part(&skill.body, offset)),
             None => {
                 self.library.record_use(name, skill.agent_managed);
-                let mut body = cap(skill.body);
+                let mut body = part(&skill.body, 0).content;
                 if let Some(notes) = notes {
                     let notes: String = notes.chars().take(8_000).collect();
                     body = format!("{}\n\n{}", body.trim_end(), notes.trim_end());
@@ -115,11 +118,42 @@ impl Tool for SkillView {
                 Ok(ToolOutput::ok(body))
             }
             Some(file) => match read_skill_file(&dir, file) {
-                Ok(text) => Ok(ToolOutput::ok(cap(text))),
+                Ok(text) => Ok(part(&text, offset)),
                 Err(e) => Ok(ToolOutput::error(e)),
             },
         }
     }
+}
+
+/// How much of a skill's text one call returns, in characters. Room for
+/// every skill that ships with Oscar in one part (a test holds that).
+pub const VIEW_CHARS: usize = 32_000;
+
+/// The part of `text` from character `offset`: at most [`VIEW_CHARS`], cut
+/// at a line end where one is near, and saying how to read on when more
+/// follows, so no part of a long skill is out of reach.
+fn part(text: &str, offset: usize) -> ToolOutput {
+    let total = text.chars().count();
+    if offset >= total && offset > 0 {
+        return ToolOutput::error(format!(
+            "nothing from character {offset} on: the text has {total} characters"
+        ));
+    }
+    let rest: String = text.chars().skip(offset).collect();
+    if total - offset <= VIEW_CHARS {
+        return ToolOutput::ok(rest);
+    }
+    let mut page: String = rest.chars().take(VIEW_CHARS).collect();
+    // End on a whole line when that gives up less than half of the part.
+    if let Some(line_end) = page.rfind('\n')
+        && page[..line_end].chars().count() >= VIEW_CHARS / 2
+    {
+        page.truncate(line_end + 1);
+    }
+    let end = offset + page.chars().count();
+    ToolOutput::ok(format!(
+        "{page}\n… [characters {offset} to {end} of {total}; read on with offset={end}]"
+    ))
 }
 
 pub struct SkillCreate {

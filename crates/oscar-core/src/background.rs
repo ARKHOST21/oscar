@@ -1034,10 +1034,10 @@ impl Tool for HelpersTool {
                           task(background=true). list: every helper, running or finished. \
                           status: one helper's state and recent activity. wait: until it \
                           finishes or `timeout` seconds pass (default 60, at most 600), then its \
-                          report. steer: add `text` to its instructions; it takes it after its \
-                          next tool result. stop: end it now. result: its report, once it \
-                          finished. `id` is the helper's id (h3). A finished helper's report \
-                          also reaches you by itself."
+                          report; a message from the user ends it early. steer: add `text` to \
+                          its instructions; it takes it after its next tool result. stop: end \
+                          it now. result: its report, once it finished. `id` is the helper's id \
+                          (h3). A finished helper's report also reaches you by itself."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -1108,20 +1108,29 @@ impl Tool for HelpersTool {
                     .unwrap_or(60)
                     .clamp(1, MAX_WAIT_SECS);
                 let limit = Duration::from_secs(secs);
-                // A redirect from the user ends the wait: they want the
-                // turn back.
-                let interrupted = async {
+                // A message from the user (a redirect or a steer) ends the
+                // wait: it is read now, not after the wait, and the helper
+                // works on.
+                let message = async {
                     match &ctx.control {
-                        Some(control) => control.detach_requested().await,
+                        Some(control) => control.message_arrived().await,
                         None => std::future::pending::<()>().await,
                     }
                 };
-                let ended = tokio::select! {
-                    ended = helper.wait(limit) => ended,
-                    () = interrupted => false,
+                let (ended, cut_short) = tokio::select! {
+                    biased;
+                    ended = helper.wait(limit) => (ended, false),
+                    () = message => (false, true),
                 };
                 Ok(if ended {
                     ToolOutput::ok(finished(&helper))
+                } else if cut_short {
+                    ToolOutput::ok(format!(
+                        "{} is still running: a message from the user arrived, so the wait \
+                         ended early. Wait again afterwards if you still need its report.\n{}",
+                        helper.id,
+                        helper.info().line()
+                    ))
                 } else {
                     ToolOutput::ok(format!(
                         "{} is still running after the wait.\n{}",

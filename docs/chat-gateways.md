@@ -239,7 +239,9 @@ at once, even while a turn runs:
   interrupted; finished tool work stays; a long shell command moves to the
   background instead of holding your message up. With `"queue"` the message
   waits and runs as the next turn; with `"steer"` it joins the running turn
-  after its next tool result (or waits, when no tool has started yet).
+  after its next tool result (or waits, when no tool has started yet). When
+  Oscar is only waiting on a background process or a helper, a redirect or
+  a steer ends the wait at once, and the process or helper keeps running.
   Pictures, voice notes and skill commands always wait for a turn of their
   own; a turn at work is told that one arrived and comes next, so it does
   not go looking for it (a text and its picture arrive as two messages).

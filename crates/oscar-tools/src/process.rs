@@ -1276,7 +1276,8 @@ impl Tool for ProcessManage {
             description: "Manage processes started with bash(background=true). list: this \
                           conversation's processes. poll: status and output since the last \
                           poll. log: output from line `offset` (default: the last 200 lines). \
-                          wait: until it exits or `timeout` seconds (default 60, max 600). \
+                          wait: until it exits or `timeout` seconds (default 60, max 600); \
+                          a message from the user ends it early. \
                           write: send `data` to its input as is; submit: send `data` plus Enter \
                           (to answer a prompt); close: end its input. kill: stop it and \
                           everything it started. `process_id` takes a unique prefix. Sending \
@@ -1300,7 +1301,7 @@ impl Tool for ProcessManage {
         }
     }
 
-    async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let action = arg(&args, "action").unwrap_or("");
         if action == "list" {
             let procs = self.registry.list(&self.owner);
@@ -1373,10 +1374,24 @@ impl Tool for ProcessManage {
                     .and_then(Value::as_u64)
                     .unwrap_or(60)
                     .clamp(1, 600);
+                let started = Instant::now();
                 let mut rx = proc.exit.clone();
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(secs), rx.wait_for(|c| c.is_some()))
-                        .await;
+                // A message from the user ends the wait: it is read now,
+                // not after the wait, and the process runs on.
+                let message = async {
+                    match &ctx.control {
+                        Some(control) => control.message_arrived().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                let cut_short = tokio::select! {
+                    biased;
+                    _ = tokio::time::timeout(
+                        Duration::from_secs(secs),
+                        rx.wait_for(|c| c.is_some()),
+                    ) => false,
+                    () = message => true,
+                };
                 saw(&proc);
                 let tail = {
                     let out = proc
@@ -1385,7 +1400,15 @@ impl Tool for ProcessManage {
                         .map_err(|_| ToolError::Failed("output lock".into()))?;
                     out.from(out.end().saturating_sub(100)).1
                 };
-                reply(json!({"waited_seconds": secs, "output_tail": tail}))
+                let waited = started.elapsed().as_secs_f64().round() as u64;
+                let mut body = json!({"waited_seconds": waited, "output_tail": tail});
+                if cut_short {
+                    body["note"] = json!(
+                        "A message from the user arrived, so the wait ended early; the process \
+                         is still running. Wait again afterwards if you still need it to finish."
+                    );
+                }
+                reply(body)
             }
             "write" | "submit" => {
                 let mut data = arg(&args, "data").unwrap_or("").to_string();

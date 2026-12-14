@@ -471,6 +471,11 @@ The input stays open while a turn runs. What Enter does is
   result, without a restart. If no tool has run yet, or pictures are
   attached, it waits in the queue instead.
 
+When Oscar is only waiting, on a background process or a helper
+(`process_manage` or `helpers` `wait`), a redirect or a steer ends the wait
+at once: your message is read now, not when the wait is over, and the
+process or helper keeps running.
+
 Whatever the mode, Tab queues the draft for after the turn, `/queue <text>`
 and `/steer <text>` do what they say, and Ctrl-C or `/stop` stops the turn.
 Several messages typed in quick succession are folded into one redirect or

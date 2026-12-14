@@ -7,6 +7,17 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.66] - 2026-12-14
+
+### Fixed
+- A message sent while Oscar waits on a background process
+  (`process_manage` `wait`, up to ten minutes) is read at once, not after
+  the wait, whether it redirects or steers the turn; the process keeps
+  running. A steer now also ends a wait for a helper, as a redirect already
+  did.
+- `process_manage` `wait` says how long it really waited, not the timeout
+  it was given.
+
 ## [0.1.65] - 2026-12-13
 
 ### Fixed
@@ -2791,7 +2802,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.65...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.66...main
+[0.1.66]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.65...v0.1.66
 [0.1.65]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.64...v0.1.65
 [0.1.64]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.63...v0.1.64
 [0.1.63]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.62...v0.1.63

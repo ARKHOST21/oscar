@@ -125,6 +125,78 @@ async fn wait_returns_the_exit_and_the_tail() {
     .await;
     assert_eq!(waited["status"], "exited with 3");
     assert_eq!(waited["output_tail"], "one\ntwo\n");
+    // How long it really waited, not the timeout asked for.
+    assert_eq!(waited["waited_seconds"], 0, "{waited}");
+    assert!(waited.get("note").is_none(), "{waited}");
+}
+
+#[tokio::test]
+async fn a_message_from_the_user_ends_a_wait_early_and_the_process_runs_on() {
+    let (_root, ws, home) = setup("wait-message");
+    let reg = Arc::new(ProcessRegistry::default());
+    let (bash, pm) = tools(&ws, &home, &reg, "s1");
+    let mut ctx = ToolContext::new(&ws);
+    let started = call(
+        &bash,
+        json!({"command": "echo working; sleep 30", "background": true}),
+        &ctx,
+    )
+    .await;
+    let id = started["process_id"].clone();
+    // A steer (`!steer`, or Enter in steer mode) and a redirect (Enter, the
+    // default) each end a wait of a minute at once.
+    for message in ["steer", "redirect"] {
+        let control = oscar_core::TurnControl::new();
+        let _turn = control.begin();
+        ctx.control = Some(control.clone());
+        let clock = std::time::Instant::now();
+        let wait = call(
+            &pm,
+            json!({"action": "wait", "process_id": id, "timeout": 60}),
+            &ctx,
+        );
+        let write = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            match message {
+                "steer" => control.steer_soon("is it close?"),
+                _ => control.redirect("is it close?"),
+            }
+        };
+        let (waited, _) = tokio::join!(wait, write);
+        assert!(clock.elapsed() < Duration::from_secs(5), "{message}");
+        assert!(
+            waited["status"].as_str().unwrap().starts_with("running"),
+            "{message}: {waited}"
+        );
+        assert_eq!(waited["waited_seconds"], 0, "{message}: {waited}");
+        assert!(
+            waited["note"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("A message from the user arrived")),
+            "{message}: {waited}"
+        );
+        assert!(
+            waited["output_tail"].as_str().unwrap().contains("working"),
+            "{waited}"
+        );
+    }
+    // A turn nobody wrote to waits its time out, and says how long.
+    let control = oscar_core::TurnControl::new();
+    let _turn = control.begin();
+    ctx.control = Some(control.clone());
+    let waited = call(
+        &pm,
+        json!({"action": "wait", "process_id": id, "timeout": 1}),
+        &ctx,
+    )
+    .await;
+    assert_eq!(waited["waited_seconds"], 1, "{waited}");
+    assert!(waited.get("note").is_none(), "{waited}");
+    let killed = call(&pm, json!({"action": "kill", "process_id": id}), &ctx).await;
+    assert!(
+        killed["status"].as_str().unwrap().starts_with("exited"),
+        "{killed}"
+    );
 }
 
 #[tokio::test]

@@ -413,6 +413,57 @@ async fn the_helpers_tool_lists_waits_for_and_returns_a_report() {
 }
 
 #[tokio::test]
+async fn a_message_from_the_user_ends_a_wait_for_a_helper_early() {
+    let board = HelperBoard::new();
+    board.open("conv");
+    let tool = task_tool(&board, yes());
+    let helpers = HelpersTool::new(board.clone(), "conv");
+    tool.run(
+        json!({"task": "slow 3000 the answer", "background": true}),
+        &ctx(),
+    )
+    .await
+    .unwrap();
+    // The waiting turn: the user steers it (`!steer`, before or after a
+    // tool ran) or redirects it while it waits.
+    for message in ["steer", "redirect"] {
+        let control = oscar_core::TurnControl::new();
+        let _turn = control.begin();
+        let mut waiting_ctx = ctx();
+        waiting_ctx.control = Some(control.clone());
+        let started = Instant::now();
+        let wait = helpers.run(
+            json!({"action": "wait", "id": "h1", "timeout": 60}),
+            &waiting_ctx,
+        );
+        let write = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            match message {
+                "steer" => control.steer_soon("is it close?"),
+                _ => control.redirect("is it close?"),
+            }
+        };
+        let (out, _) = tokio::join!(wait, write);
+        let out = out.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "{message}");
+        assert!(
+            out.content
+                .contains("h1 is still running: a message from the user arrived"),
+            "{message}: {}",
+            out.content
+        );
+    }
+    // Without a message the wait runs to the end, and the report comes.
+    let helper = board.find("conv", "h1").unwrap();
+    assert!(helper.is_running(), "the helper works on");
+    let waited = helpers
+        .run(json!({"action": "wait", "id": "h1", "timeout": 10}), &ctx())
+        .await
+        .unwrap();
+    assert!(waited.content.contains("the answer"), "{}", waited.content);
+}
+
+#[tokio::test]
 async fn a_steer_joins_after_the_next_tool_result() {
     let board = HelperBoard::new();
     board.open("conv");

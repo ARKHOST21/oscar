@@ -145,8 +145,10 @@ checkpoint, so a rollback can be undone the same way.
 must keep running (a dev server, a watcher, a long build) and returns a
 `process_id` at once; the command passes the same approval and guards as any
 other. `process_manage` then polls new output, reads the log (recent lines
-are kept), waits for the exit, sends input (`write`, or `submit` to press
-Enter) or kills the process and everything it started. Sending input asks
+are kept), waits for the exit (at most `timeout` seconds, up to 600; a
+message from the user ends the wait early, and the result says how long it
+waited), sends input (`write`, or `submit` to press Enter) or kills the
+process and everything it started. Sending input asks
 like a command does: input the policy would refuse is refused, dangerous input
 always needs a human, and "allow for this session" covers exactly that input.
 Processes belong to the conversation that started them. They stop when the

@@ -16,6 +16,11 @@
 //!   run tools; otherwise the caller queues it instead.
 //! - [`TurnControl::stop`]: the turn ends now; a running tool is cut off.
 //!
+//! A tool that only waits (on a background process, on a helper) ends its
+//! wait when a redirect or a steer arrives (see
+//! [`TurnControl::message_arrived`]): the message is read at once, and the
+//! work waited on goes on.
+//!
 //! What the turn did not take (a steer that never found a tool result, a
 //! redirect that arrived as the final answer was written) is handed back by
 //! [`TurnControl::take_leftover`], for the surface to run as the next turn,
@@ -100,8 +105,10 @@ struct Inner {
     state: Mutex<State>,
     /// Woken when a redirect or a stop arrives.
     wake: tokio::sync::Notify,
-    /// Bumped on every redirect: a foreground command listening steps aside.
-    detach: tokio::sync::watch::Sender<u64>,
+    /// Bumped on every redirect and steer: a foreground command listening
+    /// steps aside on a redirect; a tool that only waits ends its wait on
+    /// either.
+    arrived: tokio::sync::watch::Sender<u64>,
     burst: Mutex<Duration>,
 }
 
@@ -110,7 +117,7 @@ impl Default for Inner {
         Self {
             state: Mutex::default(),
             wake: tokio::sync::Notify::new(),
-            detach: tokio::sync::watch::channel(0).0,
+            arrived: tokio::sync::watch::channel(0).0,
             burst: Mutex::new(DEFAULT_BURST_WINDOW),
         }
     }
@@ -196,7 +203,7 @@ impl TurnControl {
                 None => (text, now),
             });
         }
-        self.inner.detach.send_modify(|n| *n += 1);
+        self.inner.arrived.send_modify(|n| *n += 1);
         self.inner.wake.notify_waiters();
         Taken::Yes
     }
@@ -205,11 +212,14 @@ impl TurnControl {
     /// tool results. [`Taken::No`] when no turn runs or it has not run a
     /// tool yet: the caller queues the message instead.
     pub fn steer(&self, text: impl Into<String>) -> Taken {
-        let mut state = self.state();
-        if !state.running || !state.tool_loop || state.stop {
-            return Taken::No;
+        {
+            let mut state = self.state();
+            if !state.running || !state.tool_loop || state.stop {
+                return Taken::No;
+            }
+            state.steers.push(text.into());
         }
-        state.steers.push(text.into());
+        self.inner.arrived.send_modify(|n| *n += 1);
         Taken::Yes
     }
 
@@ -218,11 +228,14 @@ impl TurnControl {
     /// comes back from [`TurnControl::take_leftover`]. For helpers, steered
     /// by the user from outside their turn. [`Taken::No`] when no turn runs.
     pub fn steer_soon(&self, text: impl Into<String>) -> Taken {
-        let mut state = self.state();
-        if !state.running || state.stop {
-            return Taken::No;
+        {
+            let mut state = self.state();
+            if !state.running || state.stop {
+                return Taken::No;
+            }
+            state.steers.push(text.into());
         }
-        state.steers.push(text.into());
+        self.inner.arrived.send_modify(|n| *n += 1);
         Taken::Yes
     }
 
@@ -268,7 +281,7 @@ impl TurnControl {
     /// of holding the redirect up. Never resolves on a stop (the tool is
     /// cut off then).
     pub fn detach_requested(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let mut rx = self.inner.detach.subscribe();
+        let mut rx = self.inner.arrived.subscribe();
         let control = self.clone();
         async move {
             loop {
@@ -280,6 +293,32 @@ impl TurnControl {
                 }
             }
         }
+    }
+
+    /// For tools that only wait (on a background process, on a helper):
+    /// resolves when a message from the user waits for the turn, a
+    /// redirect or a steer (at once if one does), so the wait ends and the
+    /// model reads it now instead of after the wait. What was waited on
+    /// goes on; nothing is lost. Never resolves on a stop (the tool is cut
+    /// off then).
+    pub fn message_arrived(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut rx = self.inner.arrived.subscribe();
+        let control = self.clone();
+        async move {
+            loop {
+                if control.message_waiting() {
+                    return;
+                }
+                if rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        }
+    }
+
+    fn message_waiting(&self) -> bool {
+        let state = self.state();
+        state.redirect.is_some() || !state.steers.is_empty()
     }
 
     // ---- the loop's side ----
@@ -504,5 +543,55 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_steer_or_a_redirect_ends_a_wait_and_a_steer_moves_no_command_aside() {
+        async fn quiet(f: impl std::future::Future<Output = ()>) -> bool {
+            tokio::time::timeout(Duration::from_millis(50), f)
+                .await
+                .is_err()
+        }
+        // A steer: a wait ends, a foreground command stays.
+        let control = TurnControl::new();
+        let _running = control.begin();
+        control.set_tool_loop();
+        let waiting = tokio::spawn(control.message_arrived());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!waiting.is_finished(), "nothing typed yet");
+        assert_eq!(control.steer("look here"), Taken::Yes);
+        tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(quiet(control.detach_requested()).await);
+        // One already waiting ends the next wait at once; taken, it does not.
+        assert!(!quiet(control.message_arrived()).await);
+        assert_eq!(control.take_steers(), vec!["look here".to_string()]);
+        assert!(quiet(control.message_arrived()).await);
+        // A steer before any tool ran (`!steer`) and a redirect end it too.
+        let control = TurnControl::new();
+        let _running = control.begin();
+        let waiting = tokio::spawn(control.message_arrived());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(control.steer_soon("early"), Taken::Yes);
+        tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        let control = TurnControl::new();
+        let _running = control.begin();
+        let waiting = tokio::spawn(control.message_arrived());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        control.redirect("now");
+        tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        // A stop does not: the tool is cut off instead.
+        let control = TurnControl::new();
+        let _running = control.begin();
+        control.stop();
+        assert!(quiet(control.message_arrived()).await);
     }
 }

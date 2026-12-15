@@ -225,6 +225,46 @@ mod tests {
     }
 
     #[test]
+    fn usage_recorded_before_the_hour_count_reads_and_writes_as_before() {
+        let old = r#"{"prompt_tokens":100,"completion_tokens":7,"cached_tokens":40,"cache_write_tokens":50}"#;
+        let usage: Usage = serde_json::from_str(old).unwrap();
+        assert_eq!(usage.cache_write_tokens, 50);
+        assert_eq!(usage.cache_write_1h_tokens, 0);
+        assert_eq!(serde_json::to_string(&usage).unwrap(), old);
+        // Older still: before cache writes were counted at all.
+        let older = r#"{"prompt_tokens":100,"completion_tokens":7,"cached_tokens":40}"#;
+        let usage: Usage = serde_json::from_str(older).unwrap();
+        assert_eq!(
+            (usage.cache_write_tokens, usage.cache_write_1h_tokens),
+            (0, 0)
+        );
+        assert_eq!(serde_json::to_string(&usage).unwrap(), older);
+    }
+
+    #[test]
+    fn the_hour_count_round_trips_and_adds_inside_the_writes() {
+        let call = Usage {
+            prompt_tokens: 100,
+            completion_tokens: 7,
+            cached_tokens: 40,
+            cache_write_tokens: 50,
+            cache_write_1h_tokens: 50,
+        };
+        let text = serde_json::to_string(&call).unwrap();
+        assert_eq!(serde_json::from_str::<Usage>(&text).unwrap(), call);
+        // A turn of an hour's call and a five-minute one: the writes are
+        // still every write, the hour's are the part of them.
+        let mut turn = call;
+        turn.add(Usage {
+            cache_write_1h_tokens: 0,
+            ..call
+        });
+        assert_eq!(turn.prompt_tokens, 200);
+        assert_eq!(turn.cache_write_tokens, 100);
+        assert_eq!(turn.cache_write_1h_tokens, 50);
+    }
+
+    #[test]
     fn provider_items_round_trip() {
         let msg = Message::assistant("ok", Vec::new()).with_provider_items(Some(ProviderItems {
             api: "responses".into(),
@@ -267,6 +307,12 @@ pub struct Usage {
     /// Anthropic and Bedrock). Absent in usage recorded before it existed.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cache_write_tokens: u64,
+    /// The part of `cache_write_tokens` written to the one-hour cache, which
+    /// Anthropic bills above the five-minute one. Counted inside
+    /// `cache_write_tokens`, never on top of it. Absent in usage recorded
+    /// before it existed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_1h_tokens: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -279,6 +325,7 @@ impl Usage {
         self.completion_tokens += other.completion_tokens;
         self.cached_tokens += other.cached_tokens;
         self.cache_write_tokens += other.cache_write_tokens;
+        self.cache_write_1h_tokens += other.cache_write_1h_tokens;
     }
 }
 
@@ -289,5 +336,9 @@ pub enum StopReason {
     ToolUse,
     MaxTokens,
     StopSequence,
+    /// The model declined to go on (Anthropic's `refusal`). The reply may
+    /// be empty or stop part-way; the same request sent again is declined
+    /// the same way.
+    Refusal,
     Unknown,
 }

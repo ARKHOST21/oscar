@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 const MODEL_CHOICES: usize = 40;
 
 /// The approval modes as the editor's mode picker shows them.
-const MODES: [(&str, &str, &str); 4] = [
+const MODES: [(&str, &str, &str); 5] = [
     (
         "ask",
         "Ask",
@@ -56,6 +56,11 @@ const MODES: [(&str, &str, &str); 4] = [
         "Run what needs approval with an audit line; dangerous commands still ask",
     ),
     ("never", "Read only", "Refuse anything that needs approval"),
+    (
+        "yolo",
+        "Yolo",
+        "Run what needs approval with an audit line, dangerous commands too, without asking",
+    ),
 ];
 
 pub async fn run(cfg: &Cfg) -> Result<()> {
@@ -263,6 +268,13 @@ impl Controls for AcpControls {
                     MODES.map(|(m, _, _)| m).join(", ")
                 )
             })?;
+        // Not in an Oscar one of Oscar's tools started: whatever feeds
+        // it is no person at an editor's mode picker.
+        if mode == ApproveMode::Yolo
+            && let Some(no) = crate::tool_shell_guard::no_yolo_here()
+        {
+            return Err(no);
+        }
         self.mode.set(mode);
         Ok(())
     }
@@ -417,8 +429,9 @@ impl Approver for AcpApprover {
         }
         match self.mode.get() {
             ApproveMode::Never => return Decision::Deny("approval mode is 'never'".into()),
-            // A human is in the editor, so dangerous commands still go there.
-            ApproveMode::Auto if !prompt.dangerous => {
+            // A human is in the editor, so dangerous commands still go there
+            // (in yolo: the ones the guard in front left to a person).
+            ApproveMode::Auto | ApproveMode::Yolo if !prompt.dangerous => {
                 return match audit_auto(&self.audit, &self.session, prompt) {
                     Ok(()) => Decision::Allow,
                     Err(e) => Decision::Deny(format!("audit log unavailable: {e}")),
@@ -552,9 +565,14 @@ impl Session for AcpSession {
         match agent.run_with(&input, images, Some(events)).await {
             Ok(outcome) => {
                 record_turn(&self.store, &self.id, &model, outcome.usage);
-                Ended::Done
+                // At its budget of model calls the loop ends the turn with a
+                // summary, not an error: the editor is told it stopped there.
+                if outcome.stopped_at_limit {
+                    Ended::TurnLimit
+                } else {
+                    Ended::Done
+                }
             }
-            Err(oscar_core::AgentError::TurnLimit(_)) => Ended::TurnLimit,
             Err(e) => Ended::Failed(e.to_string()),
         }
     }

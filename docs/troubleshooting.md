@@ -9,6 +9,7 @@
 | `oscar doctor` says `oscar.db DAMAGED` | `oscar sessions repair --dry-run`, then `oscar sessions repair` (backs up first, keeps the damaged file) |
 | a command was "not run: this command needs the sudo password" | it runs where nobody is present (a gateway, a job); run it yourself or from the terminal chat (only `SUDO_PASSWORD` with `sudo_unattended = on` changes that — see approvals-and-sandbox.md#sudo) |
 | "… failed (model not found (HTTP 404)); answering with fallback …" | the model is retired or misspelt; `oscar model set` another, or keep the fallback |
+| "The model declined to answer this request" or "The model declined to continue" | the model declined: nothing failed in Oscar or at the provider, and the same request sent again is declined the same way, so Oscar ends the turn there and keeps what was written |
 | a connector (web search, browser, Hindsight, an MCP server) is off | `oscar doctor` says why and what to set; see connectors.md |
 | "unknown model" on `/model` or `!model` | the id is not in the provider's list; use Tab or `oscar model list` |
 | "refusing to use … as the workspace" | in the workspace sandbox the workspace may not be or contain `$HOME`; pick a project folder, pass `--allow-home-workspace <dir>`, or use host mode (the default), which starts anywhere |
@@ -52,7 +53,7 @@
 | API: `401 invalid_api_key` | send `Authorization: Bearer <OSCAR_API_SERVER_KEY>` |
 | API: "refusing to listen on …" | another address than loopback needs `OSCAR_API_SERVER_KEY` (16+ characters) and `--public` |
 | API: `409 session_busy` / `429` | one turn per session at a time / too many turns at once (`--max-concurrent`) |
-| API or editor: "no one to ask" | the API cannot ask for approval: use `approve = "auto"` for ask-tier calls; dangerous commands are always refused there |
+| API or editor: "no one to ask" | the API cannot ask for approval: use `approve = "auto"` for ask-tier calls; dangerous commands are refused there (unless `unattended_approve = "yolo"`) |
 | editor (ACP): "refusing to use … as the workspace" | the project folder failed the workspace checks (see the workspace rows above) |
 | a tool call "blocked by a before_tool hook" | one of your `[[hooks]]` refused it; `oscar doctor` lists them |
 

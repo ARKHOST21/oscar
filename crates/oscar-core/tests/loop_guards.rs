@@ -1,14 +1,16 @@
 //! The loop looking after itself: no turn limit, calls run at the same time,
 //! the repeat and stall guards, the empty-reply retry and the intent nudge,
-//! the watchdog and automatic recovery, the cache lifetime, the session
-//! line, and context files of subdirectories.
+//! a reply the model declined to give, the watchdog and automatic recovery,
+//! the cache lifetime, the session line, and context files of
+//! subdirectories.
 
 use async_trait::async_trait;
 use oscar_core::agent::announces_action;
 use oscar_core::{
     Agent, AgentError, AgentEvent, AlwaysAllow, Approver, CacheTtl, Completion, CompletionRequest,
-    Decision, DeltaSink, LoopPolicy, Message, Provider, ProviderError, Recorder, Role, StopReason,
-    Tool, ToolCall, ToolContext, ToolError, ToolOutput, ToolSpec, TurnRecord, Usage,
+    Decision, DeltaSink, LoopPolicy, MemoryProvider, Message, Provider, ProviderError, Recall,
+    Recorder, Role, StopReason, Tool, ToolCall, ToolContext, ToolError, ToolOutput, ToolSpec,
+    TurnRecord, Usage,
 };
 use serde_json::{Value, json};
 use std::future::Future;
@@ -563,6 +565,290 @@ async fn an_empty_reply_is_asked_for_once_more() {
     let out = agent.run("hello", None).await.unwrap();
     assert_eq!(out.text, "");
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+/// A reply the model declined to give, or to finish (a refusal).
+fn declined(text: &'static str, calls: Vec<ToolCall>) -> Step {
+    Box::new(move |_| {
+        let message = Message::assistant(text, calls.clone());
+        Box::pin(async move {
+            Ok(Completion {
+                stop: StopReason::Refusal,
+                ..done(message)
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_refusal_ends_the_turn_with_a_plain_note_and_is_not_asked_again() {
+    // Nothing said: the note stands where the answer would be, and the
+    // request is not sent again.
+    let (provider, seen) = script(vec![declined("", Vec::new()), say("fine")]);
+    let tape = Tape::default();
+    let mut agent = build(provider, oscar_core::tool::Registry::new(), AlwaysAllow)
+        .with_recorder(Box::new(tape.clone()));
+    let (tx, mut rx) = events();
+    let out = agent.run("hello", tx).await.expect("a refusal is no error");
+    assert!(
+        out.text.starts_with("The model declined to answer"),
+        "{:?}",
+        out.text
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "not asked again");
+    // Shown where the answer would be, and recorded as the reply.
+    let shown: String = drain(&mut rx)
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Delta { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, out.text);
+    assert_eq!(agent.history().len(), 2);
+    assert_eq!(agent.history()[1].content, out.text);
+    let recorded = tape.0.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[1].content, out.text);
+    // The history stays valid for the next request: it carries the note,
+    // and no message without content.
+    let next = agent.run("something else", None).await.unwrap();
+    assert_eq!(next.text, "fine");
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let sent = &requests[1].messages;
+    assert!(
+        sent.iter()
+            .any(|m| m.role == Role::Assistant && m.content == out.text)
+    );
+    assert!(sent.iter().all(|m| !m.content.trim().is_empty()));
+
+    // Part of a reply: it is kept, and the note says where it ended, one
+    // blank line below it however the part ended. No nudge follows,
+    // whatever the part said.
+    let (provider, seen) = script(vec![
+        declined("Let me check the logs.\n", Vec::new()),
+        say("unused"),
+    ]);
+    let tools = oscar_core::tool::Registry::new().with(Same {
+        name: "same",
+        count: Arc::default(),
+        fresh: true,
+    });
+    let mut agent = build(provider, tools, AlwaysAllow);
+    let (tx, mut rx) = events();
+    let out = agent.run("why did the upload fail?", tx).await.unwrap();
+    let (part, note) = out
+        .text
+        .split_once("\n\n")
+        .expect("the part, then the note");
+    assert_eq!(part, "Let me check the logs.");
+    assert!(note.starts_with("The model declined to continue"), "{note}");
+    assert_eq!(seen.lock().unwrap().len(), 1, "no nudge");
+    // The part was streamed as it came: only the note is added to it.
+    assert!(drain(&mut rx).iter().any(
+        |e| matches!(e, AgentEvent::Delta { text } if text.trim_start() == note && text != note)
+    ));
+    assert_eq!(agent.history().last().unwrap().content, out.text);
+
+    // Code was edited and nothing checked it, with verify-on-stop on: it is
+    // not asked to verify either.
+    let (provider, seen) = script(vec![
+        call("c1", "write_file", json!({"path": "src/lib.rs"})),
+        declined("I changed src/lib.rs.", Vec::new()),
+        say("unused"),
+    ]);
+    let tools = oscar_core::tool::Registry::new().with(Same {
+        name: "write_file",
+        count: Arc::default(),
+        fresh: true,
+    });
+    let mut agent = build(provider, tools, AlwaysAllow).with_loop_policy(LoopPolicy {
+        verify_on_stop: true,
+        ..LoopPolicy::default()
+    });
+    let out = agent.run("fix it", None).await.unwrap();
+    assert!(
+        out.text
+            .starts_with("I changed src/lib.rs.\n\nThe model declined")
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2, "not asked to verify");
+}
+
+#[tokio::test]
+async fn a_call_in_a_refused_reply_does_not_run_and_the_history_stays_whole() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let tools = oscar_core::tool::Registry::new().with(Same {
+        name: "same",
+        count: count.clone(),
+        fresh: true,
+    });
+    let refused_call = ToolCall {
+        id: "b".into(),
+        name: "same".into(),
+        arguments: json!({"q": 2}),
+    };
+    let (provider, seen) = script(vec![
+        call("a", "same", json!({"q": 1})),
+        declined("", vec![refused_call]),
+        say("fine"),
+    ]);
+    let ends = Ends::default();
+    let mut agent = build(provider, tools, AlwaysAllow).with_recorder(Box::new(ends.clone()));
+    let out = agent.run("go", None).await.expect("a refusal is no error");
+    assert!(
+        out.text.starts_with("The model declined to answer"),
+        "{:?}",
+        out.text
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 1, "only the first call ran");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    // Every call that is kept has its result, and the turn ends on the note.
+    let roles: Vec<Role> = agent.history().iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        [Role::User, Role::Assistant, Role::Tool, Role::Assistant]
+    );
+    assert!(agent.history()[3].tool_calls.is_empty());
+    assert_eq!(results(agent.history()).len(), 1);
+    assert_eq!(results(agent.history())[0].0, "a");
+    // Not an error of Oscar or of the provider.
+    assert!(!ends.last().failed());
+    assert_eq!((ends.last().model_calls, ends.last().tool_calls), (2, 1));
+    // The next turn goes on from there.
+    let next = agent.run("and now?", None).await.unwrap();
+    assert_eq!(next.text, "fine");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// Keeps what the loop saves to a memory provider.
+#[derive(Default)]
+struct Saved(Mutex<Vec<String>>);
+
+#[async_trait]
+impl MemoryProvider for Saved {
+    fn name(&self) -> &str {
+        "saved"
+    }
+
+    async fn prefetch(&self, _query: &str, _session: Option<&str>) -> Result<Recall, String> {
+        Ok(Recall::default())
+    }
+
+    async fn sync_turn(
+        &self,
+        _user: &str,
+        assistant: &str,
+        _session: Option<&str>,
+    ) -> Result<(), String> {
+        self.0.lock().unwrap().push(assistant.to_string());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_that_answers_a_nudge_ends_the_answer_given_before_it() {
+    // Code was edited, the answer came, and the request to verify it was
+    // declined: the answer stands, and the note does not say there is none.
+    let (provider, seen) = script(vec![
+        call("c1", "write_file", json!({"path": "src/lib.rs"})),
+        say("I changed src/lib.rs."),
+        declined("", Vec::new()),
+    ]);
+    let tools = oscar_core::tool::Registry::new().with(Same {
+        name: "write_file",
+        count: Arc::default(),
+        fresh: true,
+    });
+    let memory = Arc::new(Saved::default());
+    let tape = Tape::default();
+    let mut agent = build(provider, tools, AlwaysAllow)
+        .with_loop_policy(LoopPolicy {
+            verify_on_stop: true,
+            ..LoopPolicy::default()
+        })
+        .with_memory(memory.clone())
+        .with_recorder(Box::new(tape.clone()));
+    let (tx, mut rx) = events();
+    let out = agent
+        .run("fix it", tx)
+        .await
+        .expect("a refusal is no error");
+    assert_eq!(seen.lock().unwrap().len(), 3, "asked to verify once");
+    let (answer, note) = out
+        .text
+        .split_once("\n\n")
+        .expect("the answer, then the note");
+    assert_eq!(answer, "I changed src/lib.rs.");
+    assert!(note.starts_with("The model declined to continue"), "{note}");
+    // Shown below the answer, which was streamed before it.
+    assert!(drain(&mut rx).iter().any(
+        |e| matches!(e, AgentEvent::Delta { text } if text.trim_start() == note && text != note)
+    ));
+    // The nudge and the note are in the history and the record, in order.
+    let roles: Vec<Role> = agent.history().iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        [
+            Role::User,
+            Role::Assistant,
+            Role::Tool,
+            Role::Assistant,
+            Role::User,
+            Role::Assistant
+        ]
+    );
+    assert_eq!(agent.history()[5].content, note);
+    let recorded: Vec<Role> = tape.0.lock().unwrap().iter().map(|m| m.role).collect();
+    assert_eq!(recorded, roles);
+    // The answer is remembered, without the note.
+    agent.settle_memory(Duration::from_secs(5)).await;
+    assert_eq!(*memory.0.lock().unwrap(), ["I changed src/lib.rs."]);
+
+    // The same after the nudge to act on what was announced.
+    let (provider, seen) = script(vec![
+        say("Let me check the logs."),
+        declined("", Vec::new()),
+    ]);
+    let tools = oscar_core::tool::Registry::new().with(Same {
+        name: "same",
+        count: Arc::default(),
+        fresh: true,
+    });
+    let mut agent = build(provider, tools, AlwaysAllow);
+    let out = agent.run("why did the upload fail?", None).await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 2, "nudged once");
+    let (said, note) = out
+        .text
+        .split_once("\n\n")
+        .expect("the text, then the note");
+    assert_eq!(said, "Let me check the logs.");
+    assert!(note.starts_with("The model declined to continue"), "{note}");
+}
+
+#[tokio::test]
+async fn the_note_of_a_refusal_is_not_saved_to_memory() {
+    async fn saved(steps: Vec<Step>) -> Vec<String> {
+        let (provider, _) = script(steps);
+        let memory = Arc::new(Saved::default());
+        let mut agent = build(provider, oscar_core::tool::Registry::new(), AlwaysAllow)
+            .with_memory(memory.clone());
+        agent.run("how?", None).await.unwrap();
+        agent.settle_memory(Duration::from_secs(5)).await;
+        memory.0.lock().unwrap().clone()
+    }
+    // What the model wrote before it declined is saved, and only that.
+    assert_eq!(
+        saved(vec![declined("The first step is", Vec::new())]).await,
+        ["The first step is"]
+    );
+    // Nothing written, nothing saved.
+    assert_eq!(
+        saved(vec![declined("", Vec::new())]).await,
+        Vec::<String>::new()
+    );
+    // An answer is saved whole.
+    assert_eq!(saved(vec![say("like this")]).await, ["like this"]);
 }
 
 #[tokio::test]

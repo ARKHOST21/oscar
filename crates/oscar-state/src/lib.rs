@@ -48,6 +48,17 @@ pub enum StateError {
     Other(String),
 }
 
+/// `text` cut to `limit` characters and marked when cut: what the tools
+/// here store or hand to the model ([`sessions::clip`] is the one for a
+/// line shown to a person).
+fn clip(text: &str, limit: usize) -> String {
+    if text.chars().count() > limit {
+        text.chars().take(limit).collect::<String>() + "… [truncated]"
+    } else {
+        text.to_string()
+    }
+}
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;

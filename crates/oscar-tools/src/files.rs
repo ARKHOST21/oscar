@@ -49,10 +49,6 @@ impl Fs {
         }
     }
 
-    pub fn is_remote(&self) -> bool {
-        matches!(self, Fs::Remote(_))
-    }
-
     /// What is at `path` (links followed); `None` when nothing is.
     pub fn kind(&self, path: &Path) -> io::Result<Option<Kind>> {
         match self {

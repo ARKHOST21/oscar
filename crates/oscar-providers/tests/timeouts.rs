@@ -314,3 +314,249 @@ async fn anthropic_caches_for_an_hour_when_asked() {
         "{second}"
     );
 }
+
+/// What a call wrote to the cache is counted as written for an hour when
+/// its breakpoints asked for an hour, and only then: the two cost
+/// differently. The other counts are the same either way.
+#[tokio::test]
+async fn anthropic_counts_the_writes_of_an_hour_cache_apart() {
+    short_limits();
+    let (url, _log) = common::serve(|_| {
+        common::Reply::sse(&[
+            serde_json::json!({"type":"message_start","message":{"usage":{"input_tokens":10,
+                "cache_read_input_tokens":900,"cache_creation_input_tokens":90}}}),
+            serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}),
+            serde_json::json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}),
+        ])
+    });
+    let provider = Anthropic::new(url, "k");
+    let request = |ttl: CacheTtl, cache: bool| {
+        let mut request = CompletionRequest::new(
+            "claude-sonnet-5",
+            vec![Message::system("You are Oscar."), Message::user("hi")],
+        );
+        request.cache_ttl = ttl;
+        request.cache = cache;
+        request
+    };
+    let hour = provider
+        .complete(request(CacheTtl::Long, true), sink())
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(hour.cache_write_tokens, 90);
+    assert_eq!(hour.cache_write_1h_tokens, 90);
+    let five = provider
+        .complete(request(CacheTtl::Short, true), sink())
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(five.cache_write_tokens, 90);
+    assert_eq!(five.cache_write_1h_tokens, 0);
+    // No breakpoints sent: nothing was asked to live an hour.
+    let unmarked = provider
+        .complete(request(CacheTtl::Long, false), sink())
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(unmarked.cache_write_1h_tokens, 0);
+    for usage in [hour, five, unmarked] {
+        assert_eq!(usage.prompt_tokens, 1_000, "every input token");
+        assert_eq!(usage.cached_tokens, 900);
+        assert_eq!(usage.cache_write_tokens, 90);
+        assert_eq!(usage.completion_tokens, 4);
+    }
+    // A turn of both calls costs each call's writes at their own price:
+    // Sonnet 5 at $2 input, $0.20 read, $10 output; five minutes' writes
+    // $2.50, an hour's $4.
+    let mut turn = hour;
+    turn.add(five);
+    let cost = oscar_core::cost_usd("claude-sonnet-5", turn).unwrap();
+    let each = (10.0 * 2.0 + 900.0 * 0.2 + 4.0 * 10.0) / 1e6;
+    let expected = 2.0 * each + (90.0 * 2.5 + 90.0 * 4.0) / 1e6;
+    assert!((cost - expected).abs() < 1e-12, "{cost} {expected}");
+}
+
+/// A reply that says itself how much it wrote for each lifetime is taken at
+/// its word, whatever the request asked for: Anthropic's does, in
+/// `usage.cache_creation`.
+#[tokio::test]
+async fn anthropic_reads_the_lifetimes_a_reply_reports() {
+    short_limits();
+    // The system prompt picks the usage the server reports.
+    let (url, _log) = common::serve(|seen| {
+        let body = seen.json().to_string();
+        let (start, end) = if body.contains("searched") {
+            // The provider's own search wrote 30 more, for five minutes,
+            // after the split was sent: only the count of writes grows.
+            (
+                serde_json::json!({"cache_creation_input_tokens":90,"cache_creation":
+                    {"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":90}}),
+                serde_json::json!({"output_tokens":4,"input_tokens":10,
+                    "cache_read_input_tokens":900,"cache_creation_input_tokens":120}),
+            )
+        } else if body.contains("recounted") {
+            // The same, with the final counts split again.
+            (
+                serde_json::json!({"cache_creation_input_tokens":90,"cache_creation":
+                    {"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":90}}),
+                serde_json::json!({"output_tokens":4,"cache_creation_input_tokens":120,
+                    "cache_creation":
+                    {"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":90}}),
+            )
+        } else if body.contains("ignored") {
+            // An endpoint that wrote for five minutes whatever was asked.
+            (
+                serde_json::json!({"cache_creation_input_tokens":90,"cache_creation":
+                    {"ephemeral_5m_input_tokens":90,"ephemeral_1h_input_tokens":0}}),
+                serde_json::json!({"output_tokens":4}),
+            )
+        } else if body.contains("mixed") {
+            (
+                serde_json::json!({"cache_creation_input_tokens":90,"cache_creation":
+                    {"ephemeral_5m_input_tokens":20,"ephemeral_1h_input_tokens":70}}),
+                serde_json::json!({"output_tokens":4}),
+            )
+        } else {
+            // A split that does not add up to the writes says nothing.
+            (
+                serde_json::json!({"cache_creation_input_tokens":90,"cache_creation":
+                    {"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}),
+                serde_json::json!({"output_tokens":4}),
+            )
+        };
+        let mut usage = serde_json::json!({"input_tokens":10,"cache_read_input_tokens":900});
+        for (key, value) in start.as_object().unwrap() {
+            usage[key] = value.clone();
+        }
+        common::Reply::sse(&[
+            serde_json::json!({"type":"message_start","message":{"usage":usage}}),
+            serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}),
+            serde_json::json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":end}),
+        ])
+    });
+    let provider = Anthropic::new(url, "k");
+    let request = |system: &str, ttl: CacheTtl| {
+        let mut request = CompletionRequest::new(
+            "claude-sonnet-5",
+            vec![Message::system(system), Message::user("hi")],
+        );
+        request.cache_ttl = ttl;
+        request
+    };
+    // (every write, the hour's part of them)
+    let mut writes = Vec::new();
+    for (system, ttl) in [
+        ("searched", CacheTtl::Long),
+        ("recounted", CacheTtl::Long),
+        ("ignored", CacheTtl::Long),
+        ("mixed", CacheTtl::Long),
+        ("mixed", CacheTtl::Short),
+        ("odd", CacheTtl::Long),
+        ("odd", CacheTtl::Short),
+    ] {
+        let usage = provider
+            .complete(request(system, ttl), sink())
+            .await
+            .unwrap()
+            .usage;
+        writes.push((usage.cache_write_tokens, usage.cache_write_1h_tokens));
+    }
+    assert_eq!(writes[0], (120, 90), "a search's writes are not an hour's");
+    assert_eq!(writes[1], (120, 90), "the same, said twice");
+    assert_eq!(writes[2], (90, 0), "the reply says five minutes");
+    assert_eq!(writes[3], (90, 70), "the reply's own split");
+    assert_eq!(writes[4], (90, 70), "the reply's own split");
+    // Nothing usable said: the lifetime the request asked for decides.
+    assert_eq!(writes[5], (90, 90));
+    assert_eq!(writes[6], (90, 0));
+}
+
+/// The same for an Anthropic model behind a router that passes the
+/// markers on; an endpoint that gets no markers has no hour's writes.
+#[tokio::test]
+async fn a_router_counts_the_writes_of_an_hour_cache_apart() {
+    short_limits();
+    let (url, _log) = common::serve(|_| common::Reply {
+        status: 200,
+        content_type: "text/event-stream",
+        body: format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            serde_json::json!({"choices":[{"delta":{"content":"hi"}}]}),
+            serde_json::json!({"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":4,
+                "prompt_tokens_details":{"cached_tokens":900,"cache_write_tokens":90}}}),
+        ),
+    });
+    let request = |ttl: CacheTtl| {
+        let mut request = CompletionRequest::new(
+            "anthropic/claude-sonnet-4.5",
+            vec![Message::system("You are Oscar."), Message::user("hi")],
+        );
+        request.cache_ttl = ttl;
+        request
+    };
+    let router = OpenAiCompat::new(url.clone(), "k").with_cache_markers(true);
+    let hour = router
+        .complete(request(CacheTtl::Long), sink())
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(hour.cache_write_tokens, 90);
+    assert_eq!(hour.cache_write_1h_tokens, 90);
+    let five = router
+        .complete(request(CacheTtl::Short), sink())
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(five.cache_write_tokens, 90);
+    assert_eq!(five.cache_write_1h_tokens, 0);
+    let plain = OpenAiCompat::new(url, "k")
+        .complete(request(CacheTtl::Long), sink())
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(plain.cache_write_1h_tokens, 0);
+    // Caching switched off: the router gets no markers either.
+    let mut off = request(CacheTtl::Long);
+    off.cache = false;
+    let off = router.complete(off, sink()).await.unwrap().usage;
+    assert_eq!(off.cache_write_1h_tokens, 0);
+    for usage in [hour, five, plain, off] {
+        assert_eq!(usage.prompt_tokens, 1_000);
+        assert_eq!(usage.cached_tokens, 900);
+        assert_eq!(usage.cache_write_tokens, 90);
+        assert_eq!(usage.completion_tokens, 4);
+    }
+
+    // A reply that comes whole, not as a stream, is counted the same way.
+    let (url, _log) = common::serve(|_| {
+        common::Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"hi"},
+                "finish_reason":"stop"}],
+                "usage":{"prompt_tokens":1000,"completion_tokens":4,
+                "prompt_tokens_details":{"cached_tokens":900,"cache_write_tokens":90}}}),
+        )
+    });
+    let whole = OpenAiCompat::new(url, "k")
+        .with_cache_markers(true)
+        .with_streaming(false);
+    let hour = whole
+        .complete(request(CacheTtl::Long), sink())
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(
+        (hour.cache_write_tokens, hour.cache_write_1h_tokens),
+        (90, 90)
+    );
+    let five = whole
+        .complete(request(CacheTtl::Short), sink())
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(
+        (five.cache_write_tokens, five.cache_write_1h_tokens),
+        (90, 0)
+    );
+}

@@ -9,8 +9,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::fmt::Write as _;
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SystemPrompt {
     pub stable: String,
@@ -67,17 +65,6 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Convenience for building the stable tier without accidental volatility.
-/// Anything derived from the clock or the environment belongs in `volatile`.
-pub fn stable_identity(name: &str, guidance: &str) -> String {
-    let mut s = String::new();
-    let _ = write!(s, "You are {name}, a terminal agent.");
-    if !guidance.trim().is_empty() {
-        let _ = write!(s, "\n{}", guidance.trim());
-    }
-    s
-}
-
 /// Assemble the three tiers from real inputs. Kept here (not in the CLI) so the
 /// cache-stability invariant is testable without a binary.
 pub fn assemble(
@@ -130,7 +117,7 @@ pub fn assemble_at(
             "Commands and file tools run on this machine as the user running Oscar, starting in \
              the workspace, with network access: you can reach other paths, ssh and the internet \
              when the work calls for it. Commands that change things pass the approval gate, \
-             dangerous ones always need the human's yes, and Oscar's own data folder is out of \
+             dangerous ones need the human's yes, and Oscar's own data folder is out of \
              reach. Prefer the workspace; explain before touching anything outside it."
         }
         crate::tool::Reach::Remote(remote) => {
@@ -139,7 +126,7 @@ pub fn assemble_at(
                  user, starting in the workspace above (a path on that host), with that host's \
                  network. Every path is a path on that host; nothing on the machine running \
                  Oscar is reachable. Commands that change things pass the approval gate, \
-                 dangerous ones always need the human's yes.",
+                 dangerous ones need the human's yes.",
                 remote.0.label()
             );
             &remote_text
@@ -147,7 +134,9 @@ pub fn assemble_at(
     };
     let mut context = format!(
         "Workspace: {}\nCalls that need approval pass the approval gate first; dangerous \
-         commands always need the human's yes.\nNever print secrets or any part of them \
+         commands need the human's yes, except in the yolo approval mode, which the human may \
+         have chosen: there they run without a question, so never count on being \
+         stopped.\nNever print secrets or any part of them \
          (prefixes, lengths); keys are set by the user or `oscar setup`, not read from other \
          programs' key files. Prefer the `task` tool (a helper can use another model) and \
          `vision_analyze` for images over starting another oscar from the shell.\nNothing of \

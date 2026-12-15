@@ -3,12 +3,14 @@
 use crate::dedupe;
 use crate::proposal::{Kind, Proposal, ProposalFile, Scores, diff, new_id, valid_file_path};
 use chrono::Utc;
-use oscar_core::{CompletionRequest, Message, Provider};
+use oscar_core::{CompletionRequest, Message, Provider, ToolCall};
 use oscar_skills::{Library, Origin};
 use serde::Deserialize;
 
-/// Below any of these, no proposal is written at all. Mirrors the rubric in
-/// The rejection log is the point, not just the acceptances.
+/// Below any of these, no proposal is written at all. The reviewer is told
+/// the same numbers ([`prompt_with`]), and a review that stays below them is
+/// kept with its scores in the rejection log: the rejection log is the
+/// point, not just the acceptances.
 pub const THRESHOLDS: Scores = Scores {
     reusability: 4,
     generality: 3,
@@ -71,8 +73,19 @@ pub const TRANSCRIPT_CHARS: usize = 12_000;
 /// [`render_transcript`] keeping at most `limit` characters: the most
 /// recent part when the conversation is longer (what a review is about).
 pub fn render_transcript_within(messages: &[Message], limit: usize) -> String {
+    most_recent(render_all(messages, false), limit)
+}
+
+/// [`render_transcript_within`] with the tool calls each assistant message
+/// made, one line each: what the skill review reads, so it judges what was
+/// run (the shell command itself) and not only what came back. The calls
+/// share the `limit` with the rest.
+pub fn render_with_calls_within(messages: &[Message], limit: usize) -> String {
+    most_recent(render_all(messages, true), limit)
+}
+
+fn most_recent(full: String, limit: usize) -> String {
     let limit = limit.max(1_000);
-    let full = render_all(messages);
     let count = full.chars().count();
     if count <= limit {
         return full;
@@ -81,22 +94,94 @@ pub fn render_transcript_within(messages: &[Message], limit: usize) -> String {
     format!("[… earlier part of the transcript left out]\n{tail}")
 }
 
-fn render_all(messages: &[Message]) -> String {
+fn render_all(messages: &[Message], calls: bool) -> String {
     let mut out = String::new();
     for message in messages {
-        let body = message.content.trim();
-        if body.is_empty() {
-            continue;
-        }
         let role = match message.role {
             oscar_core::Role::System => continue,
             oscar_core::Role::User => "user",
             oscar_core::Role::Assistant => "assistant",
             oscar_core::Role::Tool => "tool",
         };
+        // What was said, then what was called: a step that only calls a
+        // tool says nothing.
+        let mut body = message.content.trim().to_string();
+        if calls {
+            for call in &message.tool_calls {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(&call_line(call));
+            }
+        }
+        if body.is_empty() {
+            continue;
+        }
         out.push_str(&format!("{role}: {body}\n\n"));
     }
     out
+}
+
+/// Characters of one tool call a review is shown at most.
+const CALL_CHARS: usize = 300;
+
+/// One tool call as a review reads it: `called name(arguments)` on one
+/// line. Secrets are redacted as they are in the tool results beside it
+/// ([`oscar_core::redact`]): in each string of the arguments as it stands
+/// ([`redacted`]), then in the line as a whole (a code passed as a number
+/// is in no string). All of it before the cut, so no part of a secret is
+/// left at its edge. A long call keeps its start and its end.
+fn call_line(call: &ToolCall) -> String {
+    let arguments = redacted(&call.arguments);
+    let text = oscar_core::redact(&format!("{}({arguments})", call.name));
+    let count = text.chars().count();
+    if count <= CALL_CHARS {
+        return format!("called {text}");
+    }
+    let head: String = text.chars().take(CALL_CHARS * 2 / 3).collect();
+    let tail: String = text.chars().skip(count - CALL_CHARS / 3).collect();
+    format!(
+        "called {head} [… {} characters left out …] {tail}",
+        count - CALL_CHARS
+    )
+}
+
+/// `value` with every string in it redacted, the names of its fields too:
+/// each as it stands, not as JSON writes it. There a line break is `\n`
+/// and a quote `\"`, so a key that starts a line follows a letter, and a
+/// password inside quoted text is escaped twice: neither would be found
+/// in the line alone.
+fn redacted(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => Value::String(oscar_core::redact(text)),
+        Value::Array(items) => Value::Array(items.iter().map(redacted).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(name, value)| (oscar_core::redact(name), redacted(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// A skill's text (or its notes) as the review is shown it: whole, or the
+/// first `limit` characters and a line saying how much that is, so the
+/// reviewer knows there is more it has not read ([`prompt_with`] tells it
+/// a long skill is cut). The blank end of the text (a skill's last line
+/// break) is not shown and does not count.
+pub fn shown_within(text: &str, limit: usize) -> String {
+    let text = text.trim_end();
+    let total = text.chars().count();
+    if total <= limit {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(limit).collect();
+    format!(
+        "{}\n[… cut here: the first {limit} of {total} characters shown]",
+        head.trim_end()
+    )
 }
 
 pub fn prompt(transcript: &str, existing_index: &str) -> Vec<Message> {
@@ -119,7 +204,8 @@ pub fn prompt_with(transcript: &str, existing_index: &str, in_play: &str) -> Vec
          chit-chat and task state are not skills.\n\
          Where the lesson goes, the first that fits:\n\
          1. A skill under \"Skills you may extend\" (it was in play): set \"extends\" to its \
-         name. You see its current text; \"body\" is only the section it lacks, never a copy.\n\
+         name. You see its current text (a long one only up to the line that says where it is \
+         cut); \"body\" is only the section it lacks, never a copy.\n\
          2. Depth needed only sometimes (a decision table, a recipe, quirks): \"file\" = \
          {{\"path\":\"references/<topic>.md\",\"content\":\"...\"}} under that skill, named by \
          topic, with a one-line pointer to it in \"body\".\n\

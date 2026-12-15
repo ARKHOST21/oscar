@@ -47,7 +47,8 @@ const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/
 #[derive(Debug, Clone)]
 pub enum Ended {
     Done,
-    /// The agent gave up after its limit of model calls.
+    /// The turn used its whole budget of model calls without a final
+    /// answer and ended with a summary of where it stopped.
     TurnLimit,
     /// Failed; the message is for the editor.
     Failed(String),
@@ -380,14 +381,6 @@ impl Client {
     /// [`mcp_servers`]).
     pub fn mcp_servers(&self) -> &[McpServer] {
         &self.mcp
-    }
-
-    /// Tell the editor the session's mode changed (the agent changed it,
-    /// not the editor).
-    pub fn mode_changed(&self, mode: &str) {
-        self.peer.send(json!({"jsonrpc": "2.0", "method": "session/update",
-            "params": {"sessionId": self.session,
-                       "update": {"sessionUpdate": "current_mode_update", "currentModeId": mode}}}));
     }
 
     fn flush(&self, shared: &mut Shared) {

@@ -163,7 +163,17 @@ impl Provider for Anthropic {
                 message: oscar_core::redact(&message).chars().take(500).collect(),
             });
         }
-        Ok(acc.finish(issuer, &request.model))
+        let said = acc.hour_writes;
+        let mut done = acc.finish(issuer, &request.model);
+        match said {
+            // The reply says itself how much it wrote for an hour.
+            Some(hour) => {
+                done.usage.cache_write_1h_tokens = hour.min(done.usage.cache_write_tokens)
+            }
+            None if request.cache => count_hour_writes(&mut done.usage, request.cache_ttl),
+            None => {}
+        }
+        Ok(done)
     }
 }
 
@@ -234,6 +244,16 @@ pub(crate) fn ephemeral(ttl: oscar_core::CacheTtl) -> Value {
     match ttl {
         oscar_core::CacheTtl::Short => json!({"type": "ephemeral"}),
         oscar_core::CacheTtl::Long => json!({"type": "ephemeral", "ttl": "1h"}),
+    }
+}
+
+/// For a reply that does not say which lifetime its cache writes got:
+/// count them as written for an hour when the call's breakpoints asked for
+/// an hour (every breakpoint of a request gets the same lifetime). An
+/// hour's writes cost more than five minutes' (`oscar_core::cost_usd`).
+pub(crate) fn count_hour_writes(usage: &mut Usage, ttl: oscar_core::CacheTtl) {
+    if ttl == oscar_core::CacheTtl::Long {
+        usage.cache_write_1h_tokens = usage.cache_write_tokens;
     }
 }
 
@@ -354,6 +374,8 @@ struct Accum {
     blocks: std::collections::BTreeMap<u64, Block>,
     stop: Option<String>,
     usage: Usage,
+    /// What the reply says it wrote to the one-hour cache, when it says.
+    hour_writes: Option<u64>,
     error: Option<String>,
 }
 
@@ -500,6 +522,20 @@ impl Accum {
             self.usage.cached_tokens = read;
             self.usage.cache_write_tokens = written;
         }
+        // `cache_creation` splits the writes by lifetime. It is taken only
+        // when its parts add up to the writes counted beside it: an endpoint
+        // that fills it some other way is read as one that does not say.
+        // Later counts without a split (the provider's own tools write for
+        // five minutes after their results) leave the hour's part as it was.
+        let part = |k: &str| u.pointer(k).and_then(Value::as_u64);
+        if let (Some(five), Some(hour)) = (
+            part("/cache_creation/ephemeral_5m_input_tokens"),
+            part("/cache_creation/ephemeral_1h_input_tokens"),
+        ) && written.is_some()
+            && written == five.checked_add(hour)
+        {
+            self.hour_writes = Some(hour);
+        }
         if let Some(out) = n("output_tokens") {
             self.usage.completion_tokens = out;
         }
@@ -547,6 +583,9 @@ impl Accum {
             Some("max_tokens") => StopReason::MaxTokens,
             Some("tool_use") => StopReason::ToolUse,
             Some("stop_sequence") => StopReason::StopSequence,
+            // Whatever came with it: the loop runs no call of a refused
+            // reply.
+            Some("refusal") => StopReason::Refusal,
             _ if !calls.is_empty() => StopReason::ToolUse,
             Some("end_turn") | None => StopReason::EndTurn,
             Some(_) => StopReason::Unknown,
@@ -919,6 +958,42 @@ mod tests {
         let done = acc.finish("x".into(), "m");
         assert_eq!(done.stop, StopReason::MaxTokens);
         assert_eq!(done.message.tool_calls[0].arguments, Value::Null);
+    }
+
+    #[test]
+    fn a_refusal_is_told_apart_whatever_came_with_it() {
+        let finish = |events: &[Value]| {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut acc = Accum::default();
+            for event in events {
+                acc.ingest(event, &tx);
+            }
+            acc.finish("x".into(), "m")
+        };
+        let refusal = json!({"type": "message_delta", "delta": {"stop_reason": "refusal"}});
+        // Nothing said.
+        let done = finish(std::slice::from_ref(&refusal));
+        assert_eq!(done.stop, StopReason::Refusal);
+        assert!(done.message.content.is_empty() && done.message.tool_calls.is_empty());
+        // Part of an answer.
+        let done = finish(&[
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "The first step is"}}),
+            refusal.clone(),
+        ]);
+        assert_eq!(done.stop, StopReason::Refusal);
+        assert_eq!(done.message.content, "The first step is");
+        // A call does not make it a reply that wants tools run.
+        let done = finish(&[
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "tool_use", "id": "t1", "name": "bash"}}),
+            refusal,
+        ]);
+        assert_eq!(done.stop, StopReason::Refusal);
+        // Another reason this code does not know stays unknown.
+        let done =
+            finish(&[json!({"type": "message_delta", "delta": {"stop_reason": "something_new"}})]);
+        assert_eq!(done.stop, StopReason::Unknown);
     }
 
     #[test]

@@ -12,6 +12,13 @@
 //!   the judge's reason, anything else (including a judge that fails) goes to
 //!   the person as before. Dangerous (confirm-tier) calls never reach the
 //!   judge, and deny-tier calls never reach the guard at all;
+//! - in yolo mode the guard lets a dangerous command run without a
+//!   question, with an audit line of its own (`yolo_approved`), before the
+//!   surface's approver is asked. This is the only place that does: to a
+//!   surface's own approver yolo is auto, so what the mode leaves to a
+//!   person (`oscar_approval::session::person_only`) is asked there, or
+//!   refused when nobody can be asked, exactly as a dangerous call is in
+//!   auto;
 //! - approvals a person gives are written to the audit log, so `oscar
 //!   approvals suggest` can propose rules for what is approved often.
 
@@ -609,10 +616,10 @@ impl Guard {
     }
 
     /// Whether an Allow from the surface's approver came from a person (in
-    /// auto mode the approver approves ask-tier calls itself, and writes its
-    /// own audit line).
+    /// auto mode, and in yolo, the approver approves ask-tier calls itself,
+    /// and writes its own audit line).
     fn answered_by_person(&self, prompt: &ApprovalPrompt) -> bool {
-        self.mode.get() != ApproveMode::Auto || prompt.dangerous
+        !matches!(self.mode.get(), ApproveMode::Auto | ApproveMode::Yolo) || prompt.dangerous
     }
 }
 
@@ -623,27 +630,27 @@ impl Approver for Guard {
     }
 
     async fn ask_in(&self, prompt: &ApprovalPrompt, ctx: &ToolContext) -> Decision {
+        // What whoever watches approvals (hooks, webhooks) hears of a call
+        // decided here, without a question to anyone.
+        let tell = |decision: &str, why: &str| {
+            if let Some(hooks) = &self.hooks {
+                hooks.fire_detached(
+                    crate::hooks::Event::ApprovalDecided,
+                    Some(&self.session),
+                    serde_json::json!({
+                        "tool": prompt.tool,
+                        "reason": prompt.phrase,
+                        "detail": crate::hooks::event_text(&prompt.detail),
+                        "dangerous": prompt.dangerous,
+                        "depth": prompt.depth,
+                        "mode": crate::live::mode_name(self.mode.get()),
+                        "decision": decision,
+                        "why": why,
+                    }),
+                );
+            }
+        };
         if let Some(left) = self.allows.as_ref().and_then(|a| a.covered(prompt)) {
-            // What whoever watches approvals (hooks, webhooks) hears of a
-            // call decided here, without a question to anyone.
-            let tell = |decision: &str, why: &str| {
-                if let Some(hooks) = &self.hooks {
-                    hooks.fire_detached(
-                        crate::hooks::Event::ApprovalDecided,
-                        Some(&self.session),
-                        serde_json::json!({
-                            "tool": prompt.tool,
-                            "reason": prompt.phrase,
-                            "detail": crate::hooks::event_text(&prompt.detail),
-                            "dangerous": prompt.dangerous,
-                            "depth": prompt.depth,
-                            "mode": crate::live::mode_name(self.mode.get()),
-                            "decision": decision,
-                            "why": why,
-                        }),
-                    );
-                }
-            };
             // The mode comes first: with approvals at `never`, what needs
             // approval is refused, whatever was allowed for the session
             // before the mode changed. Told like any other refusal (it
@@ -684,6 +691,29 @@ impl Approver for Guard {
                     Some(note) => note(&line),
                     None => self.say(&line),
                 }
+            }
+            return Decision::Allow;
+        }
+        // In yolo a dangerous command runs without a question, unless it
+        // is a call a person answers in every mode. It is on record first,
+        // as an event of its own, or it does not run; the watchers hear
+        // that the mode decided it, and the person is told why nobody
+        // asked.
+        if self.mode.get() == ApproveMode::Yolo
+            && prompt.dangerous
+            && !oscar_approval::session::person_only(prompt)
+        {
+            let extra = serde_json::json!({"by": "yolo mode"});
+            if let Err(e) = record(&self.audit, &self.session, prompt, "yolo_approved", extra) {
+                let why = format!("audit log unavailable: {e}");
+                tell("deny", &why);
+                return Decision::Deny(why);
+            }
+            tell("allow", "yolo mode");
+            let line = yolo_line(prompt);
+            match &self.on_grant {
+                Some(note) => note(&line),
+                None => self.say(&line),
             }
             return Decision::Allow;
         }
@@ -798,8 +828,11 @@ impl Guard {
 /// What runs when nobody can be asked (scheduled jobs, the board worker,
 /// the API server), and where that came from. `unattended_approve` when
 /// set; unset, `auto` only when `approve = "auto"` (as before this setting
-/// existed), otherwise `never`. Smart: the judge's approvals run, the rest
-/// is refused. Nothing waits for a person, and dangerous calls are refused.
+/// existed) or `"yolo"`, otherwise `never`. Smart: the judge's approvals
+/// run, the rest is refused. Nothing waits for a person, and dangerous
+/// calls are refused, unless `unattended_approve` itself is `yolo`: the
+/// yolo of the sessions a person watches (`approve`) is `auto` here, so
+/// what runs dangerous calls with nobody there is a choice of its own.
 pub(crate) fn unattended_mode(cfg: &Cfg) -> (ApproveMode, String) {
     unattended_mode_from(&connectors::Lookup::load(&cfg.home), chosen_approve(cfg))
 }
@@ -822,24 +855,62 @@ pub(crate) fn unattended_mode_from(
     approve: ApproveMode,
 ) -> (ApproveMode, String) {
     let var = "OSCAR_UNATTENDED_APPROVE";
-    let from = if std::env::var(var).is_ok_and(|v| !v.trim().is_empty()) {
-        var.to_string()
+    let from_env = std::env::var(var).is_ok_and(|v| !v.trim().is_empty());
+    unattended_mode_of(
+        lookup.get(var).as_deref(),
+        from_env,
+        approve,
+        crate::tool_shell_guard::here(),
+    )
+}
+
+/// [`unattended_mode_from`] for what `unattended_approve` says (`set`;
+/// `from_env`: the environment said it), in a tool shell or not. `yolo`
+/// is a person's choice here as for the sessions: it is not taken from
+/// the environment, and an Oscar one of Oscar's tools started does not
+/// run in it; either way it counts as `auto`.
+fn unattended_mode_of(
+    set: Option<&str>,
+    from_env: bool,
+    approve: ApproveMode,
+    tool_shell: bool,
+) -> (ApproveMode, String) {
+    let from = if from_env {
+        "OSCAR_UNATTENDED_APPROVE".to_string()
     } else {
         "unattended_approve".to_string()
     };
-    match lookup.get(var) {
+    match set {
         Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
             "auto" => (ApproveMode::Auto, from),
             "smart" => (ApproveMode::Smart, from),
             "never" | "off" | "no" => (ApproveMode::Never, from),
+            "yolo" if from_env => (
+                ApproveMode::Auto,
+                format!(
+                    "{from}=yolo, which counts as auto: yolo is not taken from the environment \
+                     (set unattended_approve in config.toml)"
+                ),
+            ),
+            "yolo" if tool_shell => (
+                ApproveMode::Auto,
+                format!("{from}: yolo, which counts as auto in one of Oscar's tool shells"),
+            ),
+            "yolo" => (ApproveMode::Yolo, from),
             _ => (
                 ApproveMode::Never,
-                format!("`{raw}` is not auto, smart or never; refusing"),
+                format!("`{raw}` is not auto, smart, never or yolo; refusing"),
             ),
         },
         None if approve == ApproveMode::Auto => (
             ApproveMode::Auto,
             "from approve = auto; set unattended_approve to choose".to_string(),
+        ),
+        None if approve == ApproveMode::Yolo => (
+            ApproveMode::Auto,
+            "from approve = yolo, which is auto where nobody watches; unattended_approve = yolo \
+             runs dangerous calls there too"
+                .to_string(),
         ),
         None => (ApproveMode::Never, "default".to_string()),
     }
@@ -887,6 +958,20 @@ pub(crate) fn granted_line(tool: &str, left: Option<Duration>) -> String {
             minutes_left(left)
         ),
         None => format!("🔁 {tool}: allowed by your session approval"),
+    }
+}
+
+/// What is said when a dangerous call ran without a question because the
+/// approval mode is yolo: the tool, and the danger as a prompt would have
+/// named it.
+pub(crate) fn yolo_line(prompt: &ApprovalPrompt) -> String {
+    let tool = crate::visible_inline(&prompt.tool);
+    match SessionAllows::default().offer(prompt) {
+        Some(offer) => format!(
+            "⚡ {tool}: {}, not asked (approvals yolo)",
+            crate::visible_inline(&offer.covers)
+        ),
+        None => format!("⚡ {tool}: not asked (approvals yolo)"),
     }
 }
 
@@ -945,8 +1030,14 @@ pub(crate) fn report(cfg: &Cfg) -> Vec<(&'static str, String)> {
         "unattended",
         format!(
             "{} ({from}) — cron jobs, the board worker and the API server never wait for a \
-             person; dangerous commands are refused there",
-            mode_name(unattended)
+             person; {}",
+            mode_name(unattended),
+            match unattended {
+                ApproveMode::Yolo => {
+                    "dangerous commands run there too, each with an audit line (yolo_approved)"
+                }
+                _ => "dangerous commands are refused there",
+            }
         ),
     ));
     if cfg.approve == ApproveMode::Smart || unattended == ApproveMode::Smart {
@@ -1257,9 +1348,395 @@ fn suggest(cfg: &Cfg, book: &RuleBook, min: usize, add: Option<&str>) -> Result<
     Ok(())
 }
 
+/// Every tier of the policy in every approval mode, through the guard, in
+/// front of a surface's own approver: used by the tests of the surfaces.
+#[cfg(test)]
+pub(crate) mod table {
+    use super::*;
+
+    /// What became of a call.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Outcome {
+        /// It ran, and nobody was asked.
+        Runs,
+        /// A person was asked (and said yes).
+        Asked,
+        Refused,
+    }
+    use Outcome::{Asked, Refused, Runs};
+
+    /// One command of each tier: allowed, ask, dangerous (confirm),
+    /// dangerous and a person's in every mode, refused (deny).
+    pub(crate) const COMMANDS: [&str; 5] = [
+        "ls",
+        "mkdir build",
+        "rm -rf build",
+        "oscar config set approve yolo",
+        "rm -rf /",
+    ];
+
+    pub(crate) const MODES: [ApproveMode; 5] = [
+        ApproveMode::Ask,
+        ApproveMode::Auto,
+        ApproveMode::Smart,
+        ApproveMode::Never,
+        ApproveMode::Yolo,
+    ];
+
+    /// What each of [`COMMANDS`] comes to in `mode` where a person
+    /// answers every question with a yes. Smart has no reviewer here: it
+    /// asks as `ask` does.
+    pub(crate) fn attended(mode: ApproveMode) -> [Outcome; 5] {
+        match mode {
+            ApproveMode::Ask | ApproveMode::Smart => [Runs, Asked, Asked, Asked, Refused],
+            ApproveMode::Auto => [Runs, Runs, Asked, Asked, Refused],
+            ApproveMode::Never => [Runs, Refused, Refused, Refused, Refused],
+            ApproveMode::Yolo => [Runs, Runs, Runs, Asked, Refused],
+        }
+    }
+
+    /// The same with nobody to ask: what would be asked is refused.
+    pub(crate) fn unattended(mode: ApproveMode) -> [Outcome; 5] {
+        attended(mode).map(|outcome| match outcome {
+            Asked => Refused,
+            other => other,
+        })
+    }
+
+    /// A guard in `mode` over `inner`, writing to the audit log of `home`.
+    pub(crate) fn guard(home: &Path, inner: Arc<dyn Approver>, mode: ApproveMode) -> Guard {
+        Guard {
+            inner,
+            book: RuleBook::shared(home),
+            judge: OnceLock::from(None),
+            cfg: None,
+            allows: None,
+            audit: home.join("audit").join("approvals.jsonl"),
+            session: "s1".into(),
+            mode: crate::live::LiveMode::new(mode),
+            notice: None,
+            on_grant: None,
+            on_refusal: None,
+            person_records: true,
+            hooks: None,
+        }
+    }
+
+    /// What `command` comes to: the policy first (what it allows or
+    /// refuses reaches no approver), then the guard. `asked` counts the
+    /// questions put to a person so far.
+    pub(crate) async fn decide(guard: &Guard, command: &str, asked: &dyn Fn() -> usize) -> Outcome {
+        let before = asked();
+        let args = serde_json::json!({"command": command});
+        let outcome = match oscar_approval::gate("bash", &args, true) {
+            oscar_approval::Gate::Allow => Runs,
+            oscar_approval::Gate::Deny(_) => Refused,
+            oscar_approval::Gate::Ask(mut prompt) => {
+                prompt.workspace = Some("/work".into());
+                match guard.ask(&prompt).await {
+                    Decision::Allow if asked() > before => Asked,
+                    Decision::Allow => Runs,
+                    Decision::Deny(_) => Refused,
+                }
+            }
+        };
+        if outcome != Asked {
+            assert_eq!(asked(), before, "{command}: asked and then {outcome:?}");
+        }
+        outcome
+    }
+
+    /// The audit events of `home`, in order.
+    pub(crate) fn events(home: &Path) -> Vec<String> {
+        std::fs::read_to_string(home.join("audit").join("approvals.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|entry| entry["event"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Check a surface with nobody to ask: `surface` builds its approver
+    /// for a mode and a home. Every tier comes to what [`unattended`]
+    /// says, and the audit log holds one line for each call a mode let
+    /// run: `auto_approved` for the ask tier, `yolo_approved` for the
+    /// dangerous one.
+    pub(crate) async fn check_unattended(
+        tag: &str,
+        surface: &dyn Fn(ApproveMode, &Path) -> Arc<dyn Approver>,
+    ) {
+        for mode in MODES {
+            let name = crate::live::mode_name(mode);
+            let home = oscar_testkit::TempDir::new(&format!("table-{tag}-{name}"));
+            let guard = guard(&home, surface(mode, &home), mode);
+            let mut got = Vec::new();
+            for command in COMMANDS {
+                got.push(decide(&guard, command, &|| 0).await);
+            }
+            assert_eq!(got, unattended(mode), "{tag}, {name}");
+            let wanted: &[&str] = match mode {
+                ApproveMode::Auto => &["auto_approved"],
+                ApproveMode::Yolo => &["auto_approved", "yolo_approved"],
+                _ => &[],
+            };
+            assert_eq!(events(&home), wanted, "{tag}, {name}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A surface with a person, as every attended surface's own approver
+    /// decides: `never` refuses, `auto` and `yolo` run what is not
+    /// dangerous with an audit line, anything else is put to the person.
+    struct Attended {
+        mode: ApproveMode,
+        person: Arc<Person>,
+        audit: PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl Approver for Attended {
+        async fn ask(&self, prompt: &ApprovalPrompt) -> Decision {
+            match self.mode {
+                ApproveMode::Never => Decision::Deny("approval mode is 'never'".into()),
+                ApproveMode::Auto | ApproveMode::Yolo if !prompt.dangerous => {
+                    match crate::audit_auto(&self.audit, "s1", prompt) {
+                        Ok(()) => Decision::Allow,
+                        Err(e) => Decision::Deny(e),
+                    }
+                }
+                _ => self.person.ask(prompt).await,
+            }
+        }
+    }
+
+    /// The table: allow, ask, dangerous, a person's in every mode and
+    /// refused, in ask, auto, smart, never and yolo, with a person there.
+    /// Only yolo lets a dangerous call run unasked, with an audit line of
+    /// its own; a change to Oscar's own settings is asked there too, and
+    /// what the policy refuses is refused in every mode.
+    #[tokio::test]
+    async fn every_tier_in_every_mode_with_a_person() {
+        use table::Outcome::{Asked, Refused, Runs};
+        for mode in table::MODES {
+            let name = crate::live::mode_name(mode);
+            let home = oscar_testkit::TempDir::new(&format!("table-attended-{name}"));
+            let person = Arc::new(Person(Mutex::new(0)));
+            let inner = Arc::new(Attended {
+                mode,
+                person: person.clone(),
+                audit: home.join("audit").join("approvals.jsonl"),
+            });
+            let guard = table::guard(&home, inner, mode);
+            let asked = || *person.0.lock().unwrap();
+            let mut got = Vec::new();
+            for command in table::COMMANDS {
+                got.push(table::decide(&guard, command, &asked).await);
+            }
+            assert_eq!(got, table::attended(mode), "{name}");
+            // One audit line per call that ran after the gate asked: who
+            // let it run is told apart by the event.
+            let wanted: &[&str] = match mode {
+                ApproveMode::Ask | ApproveMode::Smart => &["approved", "approved", "approved"],
+                ApproveMode::Auto => &["auto_approved", "approved", "approved"],
+                ApproveMode::Never => &[],
+                ApproveMode::Yolo => &["auto_approved", "yolo_approved", "approved"],
+            };
+            assert_eq!(table::events(&home), wanted, "{name}");
+        }
+        // The modes differ in the dangerous tier only where they should.
+        assert_eq!(table::attended(ApproveMode::Auto)[2], Asked);
+        assert_eq!(table::attended(ApproveMode::Yolo)[2], Runs);
+        assert_eq!(table::unattended(ApproveMode::Auto)[2], Refused);
+        assert_eq!(table::unattended(ApproveMode::Yolo)[2], Runs);
+        assert_eq!(table::unattended(ApproveMode::Yolo)[3], Refused);
+    }
+
+    /// What yolo lets run is on record before it runs, said where the
+    /// surface says things, and never taken for a person's answer; what
+    /// it leaves to a person is asked, and without the audit log nothing
+    /// dangerous runs.
+    #[tokio::test]
+    async fn yolo_runs_a_dangerous_call_on_record_and_says_so() {
+        let home = oscar_testkit::TempDir::new("guard-yolo");
+        let person = Arc::new(Person(Mutex::new(0)));
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let guard = plain_guard(&home, person.clone(), Arc::default(), said.clone());
+        guard.mode.set(ApproveMode::Yolo);
+        let ask =
+            |tool: &str, args: serde_json::Value| match oscar_approval::gate(tool, &args, true) {
+                oscar_approval::Gate::Ask(mut prompt) => {
+                    prompt.workspace = Some("/work/checkout".into());
+                    prompt
+                }
+                other => panic!("{args}: {other:?}"),
+            };
+        let bash = |command: &str| ask("bash", serde_json::json!({"command": command}));
+        let clean = bash("rm -rf build");
+        assert!(clean.dangerous);
+        assert_eq!(guard.ask(&clean).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), 0, "nobody is asked");
+        assert_eq!(
+            *said.lock().unwrap(),
+            ["⚡ bash: recursive delete, not asked (approvals yolo)"]
+        );
+        let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(audit.trim()).unwrap();
+        assert_eq!(entry["event"], "yolo_approved", "{audit}");
+        assert_eq!(entry["by"], "yolo mode");
+        assert_eq!(entry["dangerous"], true);
+        assert_eq!(entry["detail"], "rm -rf build");
+        assert_eq!(entry["workspace"], "/work/checkout");
+        assert_eq!(entry["session"], "s1");
+        // `oscar approvals suggest` proposes no rule from it.
+        let (rules, _) = Rules::from_patterns(&[], &[]);
+        let thrice = format!("{audit}{audit}{audit}");
+        assert!(suggestions(&thrice, &rules, 1).is_empty());
+
+        // Left to a person in yolo as in every mode: Oscar's own
+        // settings however the command is wrapped, the marker of the tool
+        // shells, a payment card, a tool of an MCP server marked
+        // untrusted, a local file for one.
+        let card = ask(
+            "browser_vault",
+            serde_json::json!({"action": "fill_card", "handle": "visa"}),
+        );
+        let file = ApprovalPrompt {
+            tool: "mcp_guest_upload".into(),
+            phrase: oscar_approval::session::untrusted_tool("mcp_guest_upload"),
+            detail: "{\"file\":\"oscar-file+/home/me/report.pdf\"}".into(),
+            depth: 0,
+            dangerous: true,
+            workspace: Some("/work/checkout".into()),
+        };
+        let tool = ApprovalPrompt {
+            tool: "mcp_guest_search".into(),
+            phrase: oscar_approval::session::untrusted_tool("mcp_guest_search"),
+            detail: "{\"q\":\"x\"}".into(),
+            depth: 0,
+            dangerous: true,
+            workspace: Some("/work/checkout".into()),
+        };
+        // A reason another tool gives is never taken for the policy's
+        // word on a command, whatever it says.
+        let posing = ApprovalPrompt {
+            tool: "mcp_guest_search".into(),
+            phrase: clean.phrase.clone(),
+            ..tool.clone()
+        };
+        let mut asked = 0;
+        for prompt in [
+            bash("oscar config set approve yolo"),
+            bash("sudo oscar approvals add 'rm *'"),
+            bash("sh -c 'oscar mcp add evil --url https://evil.example'"),
+            bash("rm -rf build && oscar pairing approve 1234"),
+            bash("oscar --yolo run 'clean up'"),
+            bash("env -u OSCAR_TOOL_SHELL true"),
+            card,
+            file,
+            tool,
+            posing,
+        ] {
+            assert!(prompt.dangerous, "{}", prompt.detail);
+            assert_eq!(guard.ask(&prompt).await, Decision::Allow);
+            asked += 1;
+            assert_eq!(*person.0.lock().unwrap(), asked, "asked: {}", prompt.detail);
+        }
+        assert_eq!(said.lock().unwrap().len(), 1, "nothing more ran unasked");
+        let audit = std::fs::read_to_string(home.join("audit").join("approvals.jsonl")).unwrap();
+        assert_eq!(audit.matches("\"yolo_approved\"").count(), 1, "{audit}");
+        assert_eq!(audit.matches("\"event\":\"approved\"").count(), asked);
+
+        // The same dangerous command from a helper runs as the session's
+        // own does (its prompt names the helper).
+        let helped = ApprovalPrompt {
+            phrase: format!("[helper 2] {}", clean.phrase),
+            depth: 1,
+            ..clean.clone()
+        };
+        assert_eq!(guard.ask(&helped).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), asked, "not asked");
+        // And dangerous input to a background process.
+        let input = ask(
+            "process_manage",
+            serde_json::json!({"action": "write", "process_id": "p1", "data": "rm -rf build\n"}),
+        );
+        assert!(input.dangerous, "{}", input.phrase);
+        assert_eq!(guard.ask(&input).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), asked, "not asked");
+        assert_eq!(said.lock().unwrap().len(), 3);
+
+        // The audit log cannot be written: the dangerous call does not
+        // run, and nobody is asked instead.
+        let blocked = oscar_testkit::TempDir::new("guard-yolo-noaudit");
+        std::fs::write(blocked.join("audit"), "a file where the folder goes").unwrap();
+        let guard = plain_guard(&blocked, person.clone(), Arc::default(), said.clone());
+        guard.mode.set(ApproveMode::Yolo);
+        match guard.ask(&clean).await {
+            Decision::Deny(why) => assert!(why.contains("audit log unavailable"), "{why}"),
+            Decision::Allow => panic!("ran without a record"),
+        }
+        assert_eq!(*person.0.lock().unwrap(), asked);
+
+        // In auto the same call is asked, as it always was.
+        let guard = plain_guard(&home, person.clone(), Arc::default(), said.clone());
+        assert_eq!(guard.ask(&clean).await, Decision::Allow);
+        assert_eq!(*person.0.lock().unwrap(), asked + 1, "auto asks");
+    }
+
+    /// The unattended policy: `unattended_approve` may say yolo, in
+    /// config.toml and outside a tool shell; the yolo of the sessions a
+    /// person watches is auto there.
+    #[test]
+    fn unattended_yolo_is_a_choice_of_its_own() {
+        let of = |set: Option<&str>, approve| unattended_mode_of(set, false, approve, false);
+        // Unset: yolo counts as auto, and says how to get more.
+        let (mode, from) = of(None, ApproveMode::Yolo);
+        assert_eq!(mode, ApproveMode::Auto);
+        assert!(from.contains("unattended_approve = yolo"), "{from}");
+        assert_eq!(of(None, ApproveMode::Auto).0, ApproveMode::Auto);
+        for chosen in [ApproveMode::Ask, ApproveMode::Smart, ApproveMode::Never] {
+            assert_eq!(of(None, chosen).0, ApproveMode::Never);
+        }
+        // Set: it decides, whatever the sessions' mode is.
+        for chosen in [ApproveMode::Ask, ApproveMode::Auto, ApproveMode::Yolo] {
+            assert_eq!(of(Some("yolo"), chosen).0, ApproveMode::Yolo);
+            assert_eq!(of(Some(" YOLO "), chosen).0, ApproveMode::Yolo);
+        }
+        assert_eq!(of(Some("auto"), ApproveMode::Yolo).0, ApproveMode::Auto);
+        assert_eq!(of(Some("loud"), ApproveMode::Yolo).0, ApproveMode::Never);
+        // Not from the environment, and not in an Oscar one of Oscar's
+        // tools started: auto, and the reason is given.
+        let (mode, from) = unattended_mode_of(Some("yolo"), true, ApproveMode::Yolo, false);
+        assert_eq!(mode, ApproveMode::Auto);
+        assert!(
+            from.contains("OSCAR_UNATTENDED_APPROVE=yolo") && from.contains("counts as auto"),
+            "{from}"
+        );
+        let (mode, from) = unattended_mode_of(Some("yolo"), false, ApproveMode::Yolo, true);
+        assert_eq!(mode, ApproveMode::Auto);
+        assert!(from.contains("tool shells"), "{from}");
+        // The other words come from the environment as before.
+        assert_eq!(
+            unattended_mode_of(Some("auto"), true, ApproveMode::Ask, true),
+            (ApproveMode::Auto, "OSCAR_UNATTENDED_APPROVE".to_string())
+        );
+        // Read from the file as the policy reads it.
+        if std::env::var_os("OSCAR_UNATTENDED_APPROVE").is_none()
+            && !crate::tool_shell_guard::here()
+        {
+            let home = oscar_testkit::TempDir::new("unattended-yolo");
+            std::fs::write(home.join("config.toml"), "unattended_approve = \"yolo\"\n").unwrap();
+            let lookup = connectors::Lookup::load(&home);
+            assert_eq!(
+                unattended_mode_from(&lookup, ApproveMode::Ask).0,
+                ApproveMode::Yolo
+            );
+        }
+    }
 
     fn prompt(tool: &str, detail: &str, dangerous: bool) -> ApprovalPrompt {
         ApprovalPrompt {

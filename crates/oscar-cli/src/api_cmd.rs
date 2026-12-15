@@ -228,7 +228,10 @@ pub fn report(lookup: &Lookup) -> (String, String) {
     )
 }
 
-/// Approvals with nobody to ask: the approve mode decides.
+/// Approvals with nobody to ask: the approve mode decides. Under `yolo`
+/// the guard in front has let run the dangerous calls that mode covers:
+/// one that comes here is a person's in every mode, and the rest is as
+/// under `auto`.
 struct ApiApprover {
     mode: ApproveMode,
     audit: std::path::PathBuf,
@@ -246,10 +249,12 @@ impl Approver for ApiApprover {
             );
         }
         match self.mode {
-            ApproveMode::Auto => match audit_auto(&self.audit, &self.session, prompt) {
-                Ok(()) => Decision::Allow,
-                Err(e) => Decision::Deny(format!("audit log unavailable: {e}")),
-            },
+            ApproveMode::Auto | ApproveMode::Yolo => {
+                match audit_auto(&self.audit, &self.session, prompt) {
+                    Ok(()) => Decision::Allow,
+                    Err(e) => Decision::Deny(format!("audit log unavailable: {e}")),
+                }
+            }
             ApproveMode::Ask => Decision::Deny(
                 "this needs approval and the API server has no one to ask (approve = ask); \
                  approve = \"auto\" would run it with an audit line"
@@ -274,7 +279,9 @@ impl Approver for ApiApprover {
 /// Approvals in a run whose caller can answer them (a keyed server): the
 /// approve mode first, then the API caller, like an editor's person.
 /// Dangerous commands always go to the caller: on a keyed server the
-/// caller proved to be the owner, so the answer is a person's.
+/// caller proved to be the owner, so the answer is a person's. (Under
+/// `yolo` the guard in front lets them run; what comes here then is a
+/// person's in every mode.)
 struct RunApprover {
     mode: ApproveMode,
     audit: std::path::PathBuf,
@@ -291,7 +298,7 @@ impl Approver for RunApprover {
         }
         match self.mode {
             ApproveMode::Never => return Decision::Deny("approval mode is 'never'".into()),
-            ApproveMode::Auto if !prompt.dangerous => {
+            ApproveMode::Auto | ApproveMode::Yolo if !prompt.dangerous => {
                 return match audit_auto(&self.audit, &self.session, prompt) {
                     Ok(()) => Decision::Allow,
                     Err(e) => Decision::Deny(format!("audit log unavailable: {e}")),
@@ -692,6 +699,21 @@ mod tests {
             Decision::Deny(_)
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every tier in every mode in front of the approver of a run nobody
+    /// can answer: only an unattended policy of yolo lets a dangerous
+    /// command run, on record.
+    #[tokio::test]
+    async fn every_tier_in_every_mode_with_nobody_to_ask() {
+        crate::approvals::table::check_unattended("api", &|mode, home| {
+            Arc::new(ApiApprover {
+                mode,
+                audit: home.join("audit").join("approvals.jsonl"),
+                session: "api-1".into(),
+            })
+        })
+        .await;
     }
 
     #[test]

@@ -676,6 +676,8 @@ fn parse_converse(value: &Value, sink: &DeltaSink, issuer: String, model: &str) 
         completion_tokens: number("/usage/outputTokens"),
         cached_tokens: read,
         cache_write_tokens: written,
+        // A cache point carries no lifetime here: none is written for an hour.
+        cache_write_1h_tokens: 0,
     };
     let stop = match value.get("stopReason").and_then(Value::as_str) {
         Some("tool_use") => StopReason::ToolUse,

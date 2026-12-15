@@ -298,6 +298,19 @@ impl Line<'_> {
     /// one of them.
     fn command_anytime(&mut self, word: &str, rest: &str) -> bool {
         match word {
+            // Yolo is switched on by a person: read from a pipe or a
+            // file, with nobody at a terminal, the switch is refused (such
+            // a run starts with `--yolo`). Every other mode, and the way
+            // out of yolo, is as it was.
+            "/approvals" | "/yolo"
+                if !crate::session_is_interactive()
+                    && live::asks_for_yolo(&match word {
+                        "/yolo" => live::yolo_args(rest),
+                        _ => rest.to_string(),
+                    }) =>
+            {
+                self.note(live::YOLO_NEEDS_A_TERMINAL)
+            }
             "/approvals" => self.note(&live::approvals_command(self.cfg, &self.approve, rest)),
             "/yolo" => self.note(&live::yolo_command(self.cfg, &self.approve, rest)),
             // Helpers and background processes: printed in full weight, the

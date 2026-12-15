@@ -282,7 +282,9 @@ fn choose_approve(existing: Option<&FileConfig>, interactive: bool) -> Result<St
          ask    ask you before each one.\n  \
          smart  a cheap model approves routine ones and refuses clearly harmful ones; the\n         \
          rest ask you.\n  \
-         never  refuse them all."
+         never  refuse them all.\n  \
+         yolo   as auto, and dangerous commands run too, without asking (each in the audit\n         \
+         log). Refused ones stay refused."
     );
     loop {
         let answer = ask(&format!("Approvals [{current}]: "))?;
@@ -292,8 +294,8 @@ fn choose_approve(existing: Option<&FileConfig>, interactive: bool) -> Result<St
             answer.to_ascii_lowercase()
         };
         match answer.as_str() {
-            "auto" | "ask" | "smart" | "never" => return Ok(answer),
-            other => eprintln!("{other}: choose auto, ask, smart or never."),
+            "auto" | "ask" | "smart" | "never" | "yolo" => return Ok(answer),
+            other => eprintln!("{other}: choose auto, ask, smart, never or yolo."),
         }
     }
 }

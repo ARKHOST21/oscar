@@ -7,7 +7,7 @@ provider  = "opencode-go"
 model     = "deepseek-v4.1-flash"
 base_url  = ""                      # optional override
 workspace = "/path/to/project"      # empty: the directory you start oscar in
-approve   = "auto"                  # auto | ask | smart | never; manual = ask, off = auto (dangerous commands ask a person in every mode)
+approve   = "auto"                  # auto | ask | smart | never | yolo; manual = ask, off = auto (dangerous commands ask a person in every mode but yolo, which runs them)
 sandbox   = "host"                  # host | workspace | docker | ssh
 # Approvals (see approvals-and-sandbox.md):
 # allow = ["git status", "cargo test *", "web_fetch"]   # run without asking (never dangerous ones)
@@ -15,7 +15,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 # approval_model = "glm-4.5-flash"  # the reviewer for approve = "smart" (provider:model works); default aux_model, then the provider's cheap model
 # approval_timeout = "300"          # seconds an approval waits for its answer (unset: 5 min in chats, 30 min in the terminal)
 # dangerous_session_minutes = "0"   # how long "allow for this session" lasts for a dangerous call (unset or 0: until the session ends)
-# unattended_approve = "never"      # never | auto | smart: cron jobs, board worker, API server, webhooks
+# unattended_approve = "never"      # never | auto | smart | yolo: cron jobs, board worker, API server, webhooks (yolo: dangerous commands run there too, except in webhooks; not taken from the environment)
 # Helpers (`task`, see tools.md):
 # helper_model = "cheap-model"      # helpers' default model (helper_provider for another provider)
 # helper_provider = "openrouter"
@@ -516,8 +516,8 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_CLAUDE_CODE` | the Claude Code program for the `claude-code` provider, when it is not `claude` on `PATH` |
 | `OSCAR_CLAUDE_CODE_ENV` | names of further variables to hand to Claude Code (commas or blanks between them), for a sign-in helper of yours that needs them (`VAULT_ADDR`); from the environment only (see [Claude Code](providers-and-models.md#claude-code-your-claude-subscription)) |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` (in the environment, with the `claude-code` provider) | Claude Code's own ways of signing in: left in place for it, never read by Oscar; from the environment only, not `credentials.env` (see [Claude Code](providers-and-models.md#claude-code-your-claude-subscription)) |
-| `OSCAR_APPROVE` | approval mode: `auto` (default), `ask`, `smart` or `never` |
-| `OSCAR_APPROVAL_MODEL`, `OSCAR_APPROVAL_TIMEOUT`, `OSCAR_UNATTENDED_APPROVE` | the reviewer model for smart approvals, how long chats and the terminal wait for an answer (seconds), what runs with nobody to ask (config `approval_model`, `approval_timeout`, `unattended_approve`; see [approvals and sandbox](approvals-and-sandbox.md#smart-approvals)) |
+| `OSCAR_APPROVE` | approval mode: `auto` (default), `ask`, `smart` or `never`. `yolo` is not taken from the environment (it counts as `auto` here): use `--yolo` or `approve = "yolo"` in `config.toml` (see [yolo](approvals-and-sandbox.md#yolo)) |
+| `OSCAR_APPROVAL_MODEL`, `OSCAR_APPROVAL_TIMEOUT`, `OSCAR_UNATTENDED_APPROVE` | the reviewer model for smart approvals, how long chats and the terminal wait for an answer (seconds), what runs with nobody to ask (config `approval_model`, `approval_timeout`, `unattended_approve`; `yolo` is not taken from the environment, where it counts as `auto`: set it in `config.toml`; see [approvals and sandbox](approvals-and-sandbox.md#smart-approvals)) |
 | `OSCAR_DANGEROUS_SESSION_MINUTES` | how long "allow for this session" lasts for a dangerous call, in minutes: until the session ends unless set (0 too), at most 10080 (config `dangerous_session_minutes`; see [approvals and sandbox](approvals-and-sandbox.md#answers)) |
 | `OSCAR_HELPER_PROVIDER`, `OSCAR_HELPER_MODEL`, `OSCAR_HELPER_MODEL_MAP`, `OSCAR_HELPER_MODELS` | where helpers (`task`) run: another provider, a default model, models by kind or main model, the models a call may name (config `helper_*`; see [tools](tools.md#working-on-bigger-tasks)) |
 | `OSCAR_HELPER_WORKTREE`, `OSCAR_HELPER_WORKTREE_DIR` | `auto`: helpers changing code work in a git worktree of their own; where worktrees go (config `helper_worktree`, `helper_worktree_dir`) |
@@ -797,6 +797,12 @@ process, and the default is used.
     nudge; a model that says it is about to act ("Let me check the logs.")
     but makes no call is nudged once to make the call or give its answer —
     never when it asked you a question.
+  - *Refusals.* When a model reached through the Anthropic messages API
+    (`anthropic`) declines to answer (the `refusal` stop reason), the turn
+    ends with a note that says so, where the answer would be or after the
+    part of the reply that was written. It is not an error, the model is
+    not asked again (the same request is declined the same way), and a
+    tool call in such a reply does not run.
   - *The watchdog* (`turn_watchdog`, default 600 s, `0` off): a model request
     that shows no progress (no text, reasoning or notice) for that long is
     given up like a dropped connection, and recovery tries again.

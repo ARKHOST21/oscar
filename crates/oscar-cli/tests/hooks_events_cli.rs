@@ -346,6 +346,32 @@ fn approval_hooks_watch_what_the_gate_asks_and_decides() {
     assert_eq!(decided["decision"], "allow", "{decided}");
 }
 
+/// A dangerous command the yolo mode let run: nobody was asked, so there
+/// is no `approval_requested`, and `approval_decided` says the mode
+/// decided it.
+#[test]
+fn approval_hooks_hear_what_the_yolo_mode_let_run() {
+    // It says something when it is done, so the model has an answer.
+    let (url, _) = provider(Some("rm -rf build && echo gone"));
+    let d = Dirs::new(
+        "approval-yolo",
+        "[[hooks]]\nevent = \"approval_requested\"\ncommand = \"cat > ROOT/requested.json\"\n\
+         [[hooks]]\nevent = \"approval_decided\"\ncommand = \"cat > ROOT/decided.json\"\n",
+    );
+    std::fs::create_dir_all(d.root.join("ws/build")).unwrap();
+    let out = d.oscar(&url, &["--yolo", "run", "clean up"]);
+    assert!(out.status.success(), "{}", all(&out));
+    assert!(!d.root.join("ws/build").exists(), "{}", all(&out));
+    let decided: Value = serde_json::from_str(&d.read("decided.json"))
+        .unwrap_or_else(|e| panic!("{e}: {}", d.read("decided.json")));
+    assert_eq!(decided["event"], "approval_decided");
+    assert_eq!(decided["decision"], "allow", "{decided}");
+    assert_eq!(decided["why"], "yolo mode", "{decided}");
+    assert_eq!(decided["mode"], "yolo", "{decided}");
+    assert_eq!(decided["dangerous"], true, "{decided}");
+    assert_eq!(d.read("requested.json"), "", "nobody was asked");
+}
+
 /// HMAC-SHA256 as hex (RFC 2104), to check signatures independently.
 fn hmac_hex(key: &[u8], message: &[u8]) -> String {
     use sha2::{Digest, Sha256};

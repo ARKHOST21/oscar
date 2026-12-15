@@ -173,12 +173,13 @@ URLs are refused: the server does not fetch what a client names.
 
 **Approvals with nobody to ask** (chat completions, responses, and runs on a
 server without a key). `unattended_approve` decides (unset: `never`,
-or `auto` when `approve = "auto"`; see
+or `auto` when `approve = "auto"` or `"yolo"`; see
 [approvals and sandbox](approvals-and-sandbox.md#unattended-runs)):
 
 | unattended_approve | ask-tier calls (writes, most commands) | dangerous (confirm-tier) | refused tier |
 |---|---|---|---|
 | `auto` | run, with an audit line | refused | refused |
+| `yolo` | run, with an audit line | run, with a `yolo_approved` audit line; the few calls that [still ask in yolo](approvals-and-sandbox.md#yolo) are refused | refused |
 | `smart` | run when the reviewer model approves them, else refused | refused | refused |
 | `never` (default) | refused ("no one to ask") | refused | refused |
 
@@ -368,8 +369,10 @@ command `oscar`, argument `acp`.
   permission question still open is dropped. The next prompt continues from
   the stored transcript.
 - **The mode picker** is the session's approval mode: *Ask* (the default, or
-  your configured `approve`), *Smart*, *Auto* (dangerous commands still ask)
-  and *Read only* (`never`: everything that needs approval is refused). A
+  your configured `approve`), *Smart*, *Auto* (dangerous commands still ask),
+  *Read only* (`never`: everything that needs approval is refused) and
+  *Yolo* (dangerous commands run too, without asking; see
+  [yolo](approvals-and-sandbox.md#yolo)). A
   change holds from the next approval on, also during a running prompt. It
   lasts for the session only.
 - **The model picker** lists the current model, your aliases, the provider's
@@ -386,6 +389,9 @@ command `oscar`, argument `acp`.
   `reasoning_effort`, `prompt_caching`, `fast_mode`, `text_verbosity` and
   `max_turns` as configured (see
   [configuration](configuration.md#limits-caching-compression-and-reasoning)).
+  A turn that reaches its `max_turns` without a final answer ends with
+  Oscar's summary of where it stopped, and the editor is told it ended at
+  the limit (the stop reason `max_turn_requests`, not `end_turn`).
 - **The editor's MCP servers** (`mcpServers` in `session/new` and
   `session/load`: local commands, or remote servers over HTTP; SSE servers
   are not supported) join the session as `editor-<name>`, **untrusted**:

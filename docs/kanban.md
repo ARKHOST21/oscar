@@ -102,7 +102,8 @@ With `kanban_worker = "on"` in `config.toml` (or `OSCAR_KANBAN_WORKER=on`),
 2. It runs a turn on it, in a conversation of its own linked from the card,
    under the same rules as a [scheduled job](scheduling.md#what-a-run-can-do):
    nobody to ask, approvals decided by `unattended_approve` (refused unless it
-   is `auto` or `smart`), dangerous commands always refused, the
+   is `auto`, `smart` or `yolo`), dangerous commands refused (unless it is
+   `yolo`), the
    `cron_timeout` time limit.
 3. The turn comments and finishes or blocks the card itself; its final answer
    is added as a comment, and a card it left in `doing` goes to `review`. A

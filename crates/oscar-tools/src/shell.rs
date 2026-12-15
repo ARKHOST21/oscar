@@ -1,3 +1,4 @@
+use crate::host::Ran;
 use crate::jail::Jail;
 use crate::{schema, spec, string_arg, u64_arg};
 use async_trait::async_trait;
@@ -435,33 +436,28 @@ impl Bash {
             ));
         }
 
-        let result = match &self.executor {
+        let ran = match &self.executor {
             Executor::Jail(jail) => {
                 if !jail.available() {
                     return Err(ToolError::Unavailable(
                         jail.unavailable_reason().to_string(),
                     ));
                 }
-                jail.exec(&command, timeout).await
+                jail.exec(&command, timeout)
+                    .await
+                    .map(|(text, code)| Ran::Exited(text, code))
             }
             Executor::Host(host) => {
-                match host
-                    .run_script(&command, &prepared.script, timeout, prepared.input.as_ref())
+                host.run_script(&command, &prepared.script, timeout, prepared.input.as_ref())
                     .await
-                {
-                    Ok(crate::host::Ran::Exited(text, code)) => Ok((text, code)),
-                    Ok(crate::host::Ran::TimedOut(text)) => {
-                        return Ok(self.stopped(prepared.finish(text), timeout));
-                    }
-                    Err(e) => Err(e),
-                }
             }
-            Executor::Docker(d) => d.exec(&command, timeout).await,
-            Executor::Ssh(s) => s.exec(&command, timeout).await,
+            Executor::Docker(d) => d.exec_keeping_output(&command, timeout).await,
+            Executor::Ssh(s) => s.exec_keeping_output(&command, timeout).await,
             Executor::Unavailable(why) => return Err(ToolError::Unavailable(why.clone())),
         };
-        match result {
-            Ok((text, code)) => Ok(self.finished(&command, prepared.finish(text), code)),
+        match ran {
+            Ok(Ran::Exited(text, code)) => Ok(self.finished(&command, prepared.finish(text), code)),
+            Ok(Ran::TimedOut(text)) => Ok(self.stopped(prepared.finish(text), timeout)),
             Err(e) => Err(ToolError::Failed(e)),
         }
     }

@@ -298,6 +298,14 @@ fn assembled_prompt_is_stable_for_unchanged_state() {
             "{text}"
         );
         assert!(text.contains("never `git add -A` or `git add .`"), "{text}");
+        // Nothing says a dangerous command always waits for a yes: in the
+        // yolo approval mode it runs at once, and the model is told so.
+        assert!(!text.contains("always need the human's yes"), "{text}");
+        assert!(
+            text.contains("except in the yolo approval mode")
+                && text.contains("never count on being stopped"),
+            "{text}"
+        );
     }
 
     let _ = ContextFile {

@@ -169,6 +169,27 @@ pub(crate) fn admin_only(command: &RoomCommand) -> Option<&'static str> {
     }
 }
 
+/// Why someone who may not answer approvals may not switch a conversation
+/// to the yolo approval mode with `command`; `None` for every other
+/// command, and for an approver. Yolo answers each dangerous command with
+/// a yes, so it is chosen by someone whose own yes would count: an admin
+/// who is no approver sets every other mode, as before.
+pub(crate) fn yolo_refusal(
+    prefix: &str,
+    command: &RoomCommand,
+    may_approve: bool,
+) -> Option<String> {
+    match command {
+        RoomCommand::Approvals(args) if !may_approve && crate::live::asks_for_yolo(args) => {
+            Some(format!(
+                "{prefix}yolo runs dangerous commands without asking, so it is for those who \
+                 may answer approvals here; ask one of them."
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// Whether `!loop` / `!heartbeat` arguments set a prompt (rather than look
 /// at, pause, resume or stop the one there is).
 fn sets_repeat(args: &str) -> bool {
@@ -259,6 +280,41 @@ mod tests {
         // An admin must still be allowed to talk at all.
         let roles = Roles::with(Some(&["dave"]), None);
         assert!(!roles.is_admin(&access, "dave"));
+    }
+
+    /// Yolo is chosen by someone who may answer approvals; the other
+    /// modes, and leaving yolo, stay with the admins.
+    #[test]
+    fn only_an_approver_switches_a_chat_to_yolo() {
+        let yolo = |args: &str| RoomCommand::Approvals(args.into());
+        for args in [
+            "yolo",
+            "yolo save",
+            "save yolo",
+            "YOLO",
+            // However `save` is written: what the command would switch to
+            // yolo is what is refused.
+            "--SAVE yolo",
+            "--Save YOLO",
+            "yolo --SAVE",
+            "SAVE yolo",
+        ] {
+            assert_eq!(admin_only(&yolo(args)), Some("approvals"), "{args}");
+            let no = yolo_refusal("!", &yolo(args), false).unwrap_or_default();
+            assert!(no.contains("!yolo") && no.contains("approvals"), "{no}");
+            assert_eq!(yolo_refusal("!", &yolo(args), true), None, "{args}");
+        }
+        for args in [
+            "",
+            "auto",
+            "ask save",
+            "never",
+            "yolo off",
+            "yolo off --SAVE",
+        ] {
+            assert_eq!(yolo_refusal("!", &yolo(args), false), None, "{args}");
+        }
+        assert_eq!(yolo_refusal("!", &RoomCommand::New(None), false), None);
     }
 
     #[test]

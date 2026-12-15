@@ -174,6 +174,7 @@ impl Welcome<'_> {
         };
         let approve_note = match self.approve {
             "auto" => "runs without asking, each logged; dangerous ones still ask",
+            "yolo" => "runs without asking, each logged; dangerous ones too",
             "never" => "refuses anything that needs approval",
             _ => "asks before commands that change things",
         };

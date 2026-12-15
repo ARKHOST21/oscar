@@ -171,6 +171,68 @@ async fn a_timeout_stops_the_command_inside_the_container() {
 }
 
 #[tokio::test]
+async fn a_timeout_returns_what_the_command_printed_with_a_note() {
+    let s = setup("timeout-output");
+    let b = boxed(&s, |_| {});
+    let bash = Bash::with_executor(Executor::Docker(b.clone())).with_output_cap(1024);
+    let ctx = ToolContext::new(&s.ws);
+    let started = std::time::Instant::now();
+    let out = bash
+        .run(
+            json!({"command": "echo first-result; echo a-warning >&2; sleep 3; touch late.txt", "timeout": 1}),
+            &ctx,
+        )
+        .await
+        .expect("a result with what it printed, not a bare error");
+    assert!(out.is_error, "{}", out.content);
+    assert!(
+        out.content.starts_with("first-result\na-warning\n[timed out after 1s and stopped; above is what it printed until then."),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content
+            .ends_with("give `timeout` more seconds or run it with `background: true`]"),
+        "{}",
+        out.content
+    );
+    // Stopped in the container, not waited for; the log says how it ended.
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        calls(&s)
+            .iter()
+            .any(|c| c.starts_with("exec ") && c.contains("kill -KILL"))
+    );
+    let audit = std::fs::read_to_string(s.bin.join("audit.jsonl")).unwrap();
+    assert!(audit.contains("timed out after 1s"), "{audit}");
+    // Past the moment it would have made the file, had it gone on.
+    tokio::time::sleep(Duration::from_secs(5).saturating_sub(started.elapsed())).await;
+    assert!(!s.ws.join("late.txt").exists(), "the command was stopped");
+
+    // What it printed is cut to the cap, like any output.
+    let out = bash
+        .run(
+            json!({"command": "head -c 3000 /dev/zero | tr '\\0' x; sleep 20", "timeout": 1}),
+            &ctx,
+        )
+        .await
+        .expect("a result with what it printed, not a bare error");
+    assert!(out.is_error, "{}", out.content);
+    assert!(
+        out.content.starts_with(&"x".repeat(1024)),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content
+            .contains("x\n… [output truncated at 1 KiB]\n[timed out after 1s and stopped;"),
+        "{}",
+        out.content
+    );
+    assert!(!out.content.contains(&"x".repeat(1025)), "{}", out.content);
+}
+
+#[tokio::test]
 async fn background_processes_run_in_the_container_and_stop_there() {
     let s = setup("bg");
     let b = boxed(&s, |_| {});

@@ -14,6 +14,15 @@
 //! batch that was stopped carries on where it was. `<dir>/summary.json` says
 //! how it went.
 //!
+//! A line may carry two shell commands of its author: `setup`, run in the
+//! prompt's workspace before the turn (it makes the task's files), and
+//! `check`, run there after it: exit status 0 means the task was solved
+//! (`passed` in the result). They are the user's own commands, run like `!`
+//! commands in the chats (`shell_mode`): on this machine, outside the
+//! approval gate and the sandbox, never seen or written by the model. Each
+//! is over when its shell exits; what it left running is stopped then, as
+//! it is at its time limit and when the batch is stopped.
+//!
 //! Unattended, so: approvals are `never` (every call that needs approval is
 //! refused) unless `--approve auto` is given (then what is not dangerous
 //! runs, written to the audit log); dangerous commands are always refused,
@@ -32,12 +41,33 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The most prompts that run at the same time.
 pub const MAX_WORKERS: usize = 16;
 
 /// The model calls one prompt may make when nothing else is set.
 const DEFAULT_MAX_TURNS: usize = 50;
+
+/// A line's `setup` or `check` is stopped after this long when the line
+/// gives no limit of its own (`setup_timeout`, `check_timeout`).
+const STEP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The longest limit a line may give, in seconds (a day).
+const MAX_STEP_SECS: u64 = 86_400;
+
+/// How much of what a `setup` or `check` printed a result keeps: its last
+/// this many characters.
+const STEP_OUTPUT_CHARS: usize = 4_000;
+
+/// How much of it is held while the command runs: the last this many bytes
+/// of its output and of its errors (up to twice that in between), so a
+/// command that prints without end does not use up the memory.
+const STEP_KEPT_BYTES: usize = 256 * 1024;
+
+/// How long the rest of a command's output is waited for once the command
+/// is over and what it started has been stopped.
+const STEP_OUTPUT_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct BatchArgs {
@@ -79,6 +109,60 @@ pub(crate) struct Item {
     pub prompt: String,
     /// The line it came from (1-based).
     pub line: usize,
+    /// Run in the workspace before the turn.
+    pub setup: Option<Step>,
+    /// Run in the workspace after the turn: exit status 0 is a pass.
+    pub check: Option<Step>,
+}
+
+/// A shell command of the prompts file's author, run in a prompt's
+/// workspace: its `setup` or its `check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Step {
+    pub command: String,
+    /// It is stopped after this long.
+    pub timeout: Duration,
+}
+
+/// The `name` command (`setup`, `check`) of a prompt line, with its time
+/// limit (`<name>_timeout`, in seconds).
+fn read_step(
+    map: &serde_json::Map<String, Value>,
+    name: &str,
+    line: usize,
+) -> Result<Option<Step>, String> {
+    let key = format!("{name}_timeout");
+    let command = match map.get(name) {
+        // A limit for a command that is not there is a mistake in the line
+        // (a misspelt `check` would leave the prompt unchecked without a
+        // word).
+        None | Some(Value::Null) => {
+            return match map.get(&key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(_) => Err(format!("line {line}: \"{key}\" without \"{name}\"")),
+            };
+        }
+        // The shell exits 0 on an empty command: a check that always
+        // passes.
+        Some(Value::String(s)) if s.trim().is_empty() => {
+            return Err(format!("line {line}: \"{name}\" is empty"));
+        }
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => return Err(format!("line {line}: \"{name}\" must be a shell command")),
+    };
+    let timeout = match map.get(&key) {
+        None | Some(Value::Null) => STEP_TIMEOUT,
+        Some(value) => match value.as_u64() {
+            Some(secs) if (1..=MAX_STEP_SECS).contains(&secs) => Duration::from_secs(secs),
+            _ => {
+                return Err(format!(
+                    "line {line}: \"{key}\" must be a whole number of seconds, 1 to \
+                     {MAX_STEP_SECS}"
+                ));
+            }
+        },
+    };
+    Ok(Some(Step { command, timeout }))
 }
 
 /// Read the prompts: one per non-empty line; ids must be unique.
@@ -93,6 +177,7 @@ pub(crate) fn read_items(text: &str) -> Result<Vec<Item>, String> {
         }
         let value: Value = serde_json::from_str(raw)
             .map_err(|e| format!("line {line}: not JSON ({e}); write {{\"prompt\": \"…\"}}"))?;
+        let (mut setup, mut check) = (None, None);
         let (id, prompt) = match &value {
             Value::String(prompt) => (None, prompt.clone()),
             Value::Object(map) => {
@@ -107,6 +192,8 @@ pub(crate) fn read_items(text: &str) -> Result<Vec<Item>, String> {
                     Some(Value::Number(n)) => Some(n.to_string()),
                     Some(_) => return Err(format!("line {line}: \"id\" must be text or a number")),
                 };
+                setup = read_step(map, "setup", line)?;
+                check = read_step(map, "check", line)?;
                 (id, prompt)
             }
             _ => return Err(format!("line {line}: a prompt is an object or a string")),
@@ -125,7 +212,13 @@ pub(crate) fn read_items(text: &str) -> Result<Vec<Item>, String> {
         if !seen.insert(id.clone()) {
             return Err(format!("line {line}: the id `{id}` is used twice"));
         }
-        items.push(Item { id, prompt, line });
+        items.push(Item {
+            id,
+            prompt,
+            line,
+            setup,
+            check,
+        });
     }
     if items.is_empty() {
         return Err("no prompts in the file".into());
@@ -134,7 +227,8 @@ pub(crate) fn read_items(text: &str) -> Result<Vec<Item>, String> {
 }
 
 /// The ids that already have a result to keep: everything recorded, except
-/// errors when they are to run again.
+/// errors when they are to run again. A check that failed is a result like
+/// any other (its outcome is the turn's), not an error.
 pub(crate) fn finished_ids(results: &str, retry_failed: bool) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for line in results.lines() {
@@ -173,16 +267,17 @@ fn folder_name(id: &str) -> String {
     }
 }
 
-/// The approval mode a batch runs with: `never`, unless `--approve auto` was
-/// given on the command line (the configured `approve` does not count).
+/// The approval mode a batch runs with: `never`, unless `--approve auto` or
+/// `--approve yolo` (`--yolo`) was given on the command line (the
+/// configured `approve` does not count).
 pub(crate) fn batch_mode(mode: ApproveMode, given: bool) -> Result<ApproveMode, String> {
     if !given {
         return Ok(ApproveMode::Never);
     }
     match mode {
-        ApproveMode::Never | ApproveMode::Auto => Ok(mode),
+        ApproveMode::Never | ApproveMode::Auto | ApproveMode::Yolo => Ok(mode),
         other => Err(format!(
-            "a batch runs unattended: --approve never (the default) or auto, not {}",
+            "a batch runs unattended: --approve never (the default), auto or yolo, not {}",
             crate::live::mode_name(other)
         )),
     }
@@ -219,16 +314,284 @@ impl Approver for Unattended {
             return self.refuse(prompt, "dangerous command refused");
         }
         match self.mode {
-            ApproveMode::Auto => match crate::audit_auto(&self.audit, &self.session, prompt) {
-                Ok(()) => Decision::Allow,
-                Err(e) => self.refuse(prompt, &format!("the audit log is unavailable ({e})")),
-            },
+            // Yolo is auto here: the guard in front decides what it adds.
+            ApproveMode::Auto | ApproveMode::Yolo => {
+                match crate::audit_auto(&self.audit, &self.session, prompt) {
+                    Ok(()) => Decision::Allow,
+                    Err(e) => self.refuse(prompt, &format!("the audit log is unavailable ({e})")),
+                }
+            }
             _ => self.refuse(prompt, "needs approval (approvals: never)"),
         }
     }
 }
 
-/// What one prompt came to, as its results line.
+/// How a `setup` or `check` went.
+#[derive(Debug)]
+struct StepRun {
+    /// Its exit status; none when it was stopped at its limit or could not
+    /// be started.
+    status: Option<i32>,
+    timed_out: bool,
+    took: Duration,
+    /// What it printed: its output, then its errors (the end of each when
+    /// there was more than is held).
+    output: String,
+    /// The characters that came before `output` and were not held.
+    left_out: usize,
+    /// Why it could not be started.
+    error: Option<String>,
+}
+
+impl StepRun {
+    fn ok(&self) -> bool {
+        self.status == Some(0)
+    }
+
+    /// How it ended, in a few words.
+    fn said(&self, step: &Step) -> String {
+        match (&self.error, self.status) {
+            (Some(why), _) => why.clone(),
+            (None, Some(code)) => format!("exit status {code}"),
+            (None, None) => format!("timed out after {}s", step.timeout.as_secs()),
+        }
+    }
+
+    /// As a result line records it: redacted, the output's end.
+    fn json(&self) -> Value {
+        let mut out = json!({
+            "exit_status": self.status,
+            "timed_out": self.timed_out,
+            "duration_ms": self.took.as_millis() as u64,
+            "output": tail(
+                &oscar_core::redact(self.output.trim_end()),
+                STEP_OUTPUT_CHARS,
+                self.left_out,
+            ),
+        });
+        if let Some(why) = &self.error {
+            out["error"] = json!(oscar_core::redact(why));
+        }
+        out
+    }
+}
+
+/// The end of `text`: at most `max` characters, with a note of what is left
+/// out (`before` characters were left out already).
+fn tail(text: &str, max: usize, before: usize) -> String {
+    let count = text.chars().count();
+    if before == 0 && count <= max {
+        return text.to_string();
+    }
+    let over = count.saturating_sub(max);
+    let kept: String = text.chars().skip(over).collect();
+    format!(
+        "[… the first {} characters are not shown …]\n{kept}",
+        before + over
+    )
+}
+
+/// What a pipe of a `setup` or `check` delivered: its end, and how many
+/// characters came before it.
+#[derive(Debug, Default)]
+struct Printed {
+    bytes: Vec<u8>,
+    /// Characters dropped from the start.
+    dropped: usize,
+}
+
+impl Printed {
+    fn push(&mut self, chunk: &[u8]) {
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() <= 2 * STEP_KEPT_BYTES {
+            return;
+        }
+        let mut cut = self.bytes.len() - STEP_KEPT_BYTES;
+        // Not inside a character.
+        while self.bytes.get(cut).is_some_and(|b| b & 0xC0 == 0x80) {
+            cut += 1;
+        }
+        self.dropped += self.bytes[..cut]
+            .iter()
+            .filter(|b| *b & 0xC0 != 0x80)
+            .count();
+        self.bytes.drain(..cut);
+    }
+
+    /// As text, and the characters left out before it. After a cut the
+    /// text starts with the next line: the rest of a line could be the
+    /// rest of a key, which redaction would not know.
+    fn text(&self) -> (String, usize) {
+        let text = String::from_utf8_lossy(&self.bytes);
+        if self.dropped == 0 {
+            return (text.into_owned(), 0);
+        }
+        match text.split_once('\n') {
+            Some((rest, text)) => (text.to_string(), self.dropped + rest.chars().count() + 1),
+            None => (String::new(), self.dropped + text.chars().count()),
+        }
+    }
+}
+
+/// Read a pipe of a `setup` or `check` as it comes, until it closes.
+fn keep<R>(pipe: Option<R>) -> (Arc<Mutex<Printed>>, tokio::task::JoinHandle<()>)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    use tokio::io::AsyncReadExt;
+    let printed = Arc::new(Mutex::new(Printed::default()));
+    let into = printed.clone();
+    let reading = tokio::spawn(async move {
+        let Some(mut pipe) = pipe else {
+            return;
+        };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut all) = into.lock() {
+                        all.push(&chunk[..n]);
+                    }
+                }
+            }
+        }
+    });
+    (printed, reading)
+}
+
+/// Stop a process group: a `setup` or `check` and everything it started.
+fn stop_group(group: u32) {
+    if let Ok(raw) = i32::try_from(group)
+        && raw > 0
+        && let Some(pid) = rustix::process::Pid::from_raw(raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+/// The `setup` and `check` commands running now. Each has a process group
+/// of its own, which a Ctrl-C in the terminal does not reach: stopping the
+/// batch stops them here, so that none runs on, with no limit, after the
+/// batch has gone.
+struct Steps {
+    /// The batch is being stopped.
+    stopped: Arc<AtomicBool>,
+    groups: Mutex<Vec<u32>>,
+}
+
+impl Steps {
+    fn new(stopped: Arc<AtomicBool>) -> Self {
+        Self {
+            stopped,
+            groups: Mutex::default(),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    /// A command started. One that starts while the batch is being stopped
+    /// is stopped at once: listed first, so either this or [`Self::stop`]
+    /// finds it.
+    fn started(&self, group: u32) {
+        if let Ok(mut groups) = self.groups.lock() {
+            groups.push(group);
+        }
+        if self.stopped() {
+            stop_group(group);
+        }
+    }
+
+    fn ended(&self, group: u32) {
+        if let Ok(mut groups) = self.groups.lock() {
+            groups.retain(|g| *g != group);
+        }
+    }
+
+    /// Stop every running one (after `stopped` was set).
+    fn stop(&self) {
+        if let Ok(groups) = self.groups.lock() {
+            for group in groups.iter() {
+                stop_group(*group);
+            }
+        }
+    }
+}
+
+/// Run a `setup` or `check` in `shell` (the prompt's workspace). It is over
+/// when its shell exits, and that exit status is what counts; whatever it
+/// started and left running is stopped then, as at its time limit and when
+/// the batch is stopped. So a command that leaves a server running is not
+/// waited for until its limit, and nothing of it outlives the prompt.
+async fn run_step(shell: &oscar_tools::host::HostShell, step: &Step, steps: &Steps) -> StepRun {
+    let clock = std::time::Instant::now();
+    let mut run = StepRun {
+        status: None,
+        timed_out: false,
+        took: Duration::ZERO,
+        output: String::new(),
+        left_out: 0,
+        error: None,
+    };
+    let mut child = match shell.spawn_attached_script(&step.command, &step.command) {
+        Ok(child) => child,
+        Err(why) => {
+            run.took = clock.elapsed();
+            run.error = Some(why);
+            return run;
+        }
+    };
+    // Nothing is typed to it: its input ends at once.
+    drop(child.stdin.take());
+    let group = child.id();
+    let (stdout, mut stdout_read) = keep(child.stdout.take());
+    let (stderr, mut stderr_read) = keep(child.stderr.take());
+    if let Some(group) = group {
+        steps.started(group);
+    }
+    let waited = tokio::time::timeout(step.timeout, child.wait()).await;
+    run.took = clock.elapsed();
+    if let Some(group) = group {
+        stop_group(group);
+        steps.ended(group);
+    }
+    // The rest of what it wrote. A pipe still open after that is held by
+    // something that left the group: it is not waited for.
+    let _ = tokio::time::timeout(STEP_OUTPUT_WAIT, async {
+        let _ = (&mut stdout_read).await;
+        let _ = (&mut stderr_read).await;
+    })
+    .await;
+    stdout_read.abort();
+    stderr_read.abort();
+    match waited {
+        Ok(Ok(status)) => run.status = Some(oscar_tools::process::shell_status(&status)),
+        Ok(Err(e)) => run.error = Some(format!("wait: {e}")),
+        Err(_) => run.timed_out = true,
+    }
+    let printed = |pipe: &Mutex<Printed>| pipe.lock().map(|p| p.text()).unwrap_or_default();
+    let (errors, more) = printed(&stderr);
+    (run.output, run.left_out) = printed(&stdout);
+    if !errors.is_empty() {
+        if !run.output.is_empty() && !run.output.ends_with('\n') {
+            run.output.push('\n');
+        }
+        run.output.push_str(&errors);
+    }
+    run.left_out += more;
+    let recorded = match run.status {
+        _ if steps.stopped() => Err("stopped by the user".to_string()),
+        Some(code) => Ok(code),
+        None => Err(run.said(step)),
+    };
+    shell.audit(&step.command, recorded, run.took);
+    run
+}
+
+/// What one prompt came to, as its results line: its `setup`, the turn,
+/// then its `check`.
 async fn run_one(
     cfg: &Cfg,
     mode: ApproveMode,
@@ -236,16 +599,67 @@ async fn run_one(
     session: &str,
     store: &Arc<Mutex<Store>>,
     stop: &oscar_core::TurnControl,
+    steps: &Steps,
 ) -> Value {
     let mut base = json!({
         "id": item.id,
         "line": item.line,
         "prompt": oscar_core::redact(&item.prompt),
     });
+    // The author's own commands, run as `!` commands are in the chats: on
+    // this machine in the workspace, outside approvals and the sandbox.
+    let shell =
+        (item.setup.is_some() || item.check.is_some()).then(|| crate::shell_mode::shell(cfg));
+    // A prompt that ends here never had its turn.
+    let unrun = |mut base: Value, error: String| {
+        base["workspace"] = json!(cfg.workspace.display().to_string());
+        base["outcome"] = json!("error");
+        base["error"] = json!(oscar_core::redact(&error));
+        base
+    };
+    // A check that would be refused is found before anything is spent.
+    if let (Some(shell), Some(check)) = (&shell, &item.check)
+        && let Some(path) = shell.names_protected(&check.command)
+    {
+        return unrun(
+            base,
+            format!(
+                "check not run: it names {}, Oscar's own data (keys, audit log), which no \
+                 command may touch",
+                path.display()
+            ),
+        );
+    }
+    if let (Some(shell), Some(setup)) = (&shell, &item.setup) {
+        let ran = run_step(shell, setup, steps).await;
+        // Stopped meanwhile: no result, so the prompt runs again next time.
+        if steps.stopped() {
+            base["outcome"] = json!("interrupted");
+            return base;
+        }
+        if !ran.ok() {
+            base["setup"] = ran.json();
+            return unrun(base, format!("setup failed: {}", ran.said(setup)));
+        }
+    }
     let title = format!("batch {}", item.id);
     let out = unattended_turn(cfg, mode, &item.prompt, session, store, stop, Some(&title)).await;
     if let (Value::Object(base), Value::Object(out)) = (&mut base, out) {
         base.extend(out);
+    }
+    // Whatever the turn came to (done, refused, error): a task the agent
+    // did not finish is a failed one. A stopped prompt has no result.
+    if let (Some(shell), Some(check)) = (&shell, &item.check)
+        && base["outcome"] != "interrupted"
+    {
+        let ran = run_step(shell, check, steps).await;
+        // Stopped meanwhile: there is no verdict, so no result either.
+        if steps.stopped() {
+            base["outcome"] = json!("interrupted");
+            return base;
+        }
+        base["passed"] = json!(ran.ok());
+        base["check"] = ran.json();
     }
     base
 }
@@ -480,6 +894,37 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
     let text = std::fs::read_to_string(&args.prompts)
         .map_err(|e| anyhow!("{}: {e}", args.prompts.display()))?;
     let items = read_items(&text).map_err(|e| anyhow!("{}: {e}", args.prompts.display()))?;
+    // `setup` and `check` run on this machine, in the workspace folder. In
+    // the host, workspace and docker modes that is the folder the agent
+    // works in; over SSH the agent works in the other machine's folder.
+    let stepped = items
+        .iter()
+        .filter(|i| i.setup.is_some() || i.check.is_some())
+        .count();
+    if stepped > 0 && cfg.sandbox == crate::SandboxMode::Ssh {
+        bail!(
+            "{}: \"setup\" and \"check\" run on this machine, in the prompt's workspace folder, \
+             but with the ssh sandbox the work is done on the other machine. Use --sandbox host, \
+             workspace or docker for this batch, or take them out of the prompts",
+            args.prompts.display()
+        );
+    }
+    // Found now, not by every check after its turn has been paid for.
+    if stepped > 0
+        && let Err(e) = std::process::Command::new("bash")
+            .args(["-c", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    {
+        bail!(
+            "{}: \"setup\" and \"check\" run with bash on this machine, and bash could not be \
+             started ({e}). Install bash, or take them out of the prompts",
+            args.prompts.display()
+        );
+    }
+    let checked = items.iter().any(|i| i.check.is_some());
     std::fs::create_dir_all(&args.out).map_err(|e| anyhow!("{}: {e}", args.out.display()))?;
     let results_path = args.out.join("results.jsonl");
     let earlier = std::fs::read_to_string(&results_path).unwrap_or_default();
@@ -501,16 +946,22 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
         items.len() - todo.len(),
         todo.len(),
         crate::live::mode_name(mode),
-        if mode == ApproveMode::Never {
-            " (--approve auto lets calls that are not dangerous run)"
-        } else {
-            ", dangerous commands refused"
+        match mode {
+            ApproveMode::Never => " (--approve auto lets calls that are not dangerous run)",
+            ApproveMode::Yolo => ", dangerous commands run too",
+            _ => ", dangerous commands refused",
         },
         match &shared_workspace {
             Some(w) => w.display().to_string(),
             None => "a fresh temporary folder per prompt".into(),
         }
     );
+    if stepped > 0 {
+        eprintln!(
+            "[batch] {stepped} prompt(s) have a setup or a check: commands from the prompts file, \
+             run on this machine in the prompt's workspace, outside approvals and the sandbox"
+        );
+    }
     // Memory stays out unless `--toolsets` names what to offer.
     let no_tools = match (&args.tools, &args.no_tools) {
         (Some(_), given) => given.clone(),
@@ -523,8 +974,10 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
     let run_id = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
     let interrupted = Arc::new(AtomicBool::new(false));
     let controls: Arc<Mutex<Vec<oscar_core::TurnControl>>> = Arc::default();
+    let steps = Arc::new(Steps::new(interrupted.clone()));
     let _watcher = {
         let (interrupted, controls) = (interrupted.clone(), controls.clone());
+        let steps = steps.clone();
         tokio::spawn(async move {
             if tokio::signal::ctrl_c().await.is_ok() {
                 interrupted.store(true, Ordering::Relaxed);
@@ -534,6 +987,7 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
                         control.stop();
                     }
                 }
+                steps.stop();
                 if tokio::signal::ctrl_c().await.is_ok() {
                     crate::exit(130);
                 }
@@ -543,11 +997,14 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
     let scratch = std::env::temp_dir().join(format!("oscar-batch-{}-{run_id}", std::process::id()));
     let counts: Arc<Mutex<std::collections::BTreeMap<String, usize>>> = Arc::default();
     let totals: Arc<Mutex<(oscar_core::Usage, f64)>> = Arc::default();
+    // The results of this run: passed, failed, without a verdict.
+    let checks: Arc<Mutex<(usize, usize, usize)>> = Arc::default();
     futures_util::stream::iter(todo)
         .for_each_concurrent(args.workers, |item| {
             let (cfg, store, results) = (cfg.clone(), store.clone(), results.clone());
             let (interrupted, controls) = (interrupted.clone(), controls.clone());
-            let (counts, totals) = (counts.clone(), totals.clone());
+            let (counts, totals, checks) = (counts.clone(), totals.clone(), checks.clone());
+            let steps = steps.clone();
             let shared_workspace = shared_workspace.clone();
             let scratch = scratch.clone();
             let run_id = run_id.clone();
@@ -570,7 +1027,8 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
                         if let Ok(mut list) = controls.lock() {
                             list.push(control.clone());
                         }
-                        let line = run_one(&cfg, mode, &item, &session, &store, &control).await;
+                        let line =
+                            run_one(&cfg, mode, &item, &session, &store, &control, &steps).await;
                         if shared_workspace.is_none() && !keep {
                             let _ = std::fs::remove_dir_all(&dir);
                         }
@@ -582,9 +1040,17 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
                     }),
                 };
                 let outcome = line["outcome"].as_str().unwrap_or("error").to_string();
+                let passed = line["passed"].as_bool();
                 // A prompt stopped half-way is run again next time.
                 if outcome != "interrupted" {
                     results.write(&line);
+                    if let Ok(mut c) = checks.lock() {
+                        match passed {
+                            Some(true) => c.0 += 1,
+                            Some(false) => c.1 += 1,
+                            None => c.2 += 1,
+                        }
+                    }
                 }
                 if let Ok(mut t) = totals.lock() {
                     t.0.prompt_tokens += line["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
@@ -592,7 +1058,15 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
                         line["usage"]["completion_tokens"].as_u64().unwrap_or(0);
                     t.1 += line["cost_usd"].as_f64().unwrap_or(0.0);
                 }
-                eprintln!("[batch] {}: {outcome}", crate::visible_inline(&item.id));
+                eprintln!(
+                    "[batch] {}: {outcome}{}",
+                    crate::visible_inline(&item.id),
+                    match passed {
+                        Some(true) => ", passed",
+                        Some(false) => ", failed",
+                        None => "",
+                    }
+                );
                 if let Ok(mut c) = counts.lock() {
                     *c.entry(outcome).or_default() += 1;
                 }
@@ -603,7 +1077,8 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
     crate::backends::shutdown().await;
     let counts = counts.lock().map(|c| c.clone()).unwrap_or_default();
     let (usage, cost) = totals.lock().map(|t| *t).unwrap_or_default();
-    let summary = json!({
+    let (passed, failed, unchecked) = checks.lock().map(|c| *c).unwrap_or_default();
+    let mut summary = json!({
         "prompts": items.len(),
         "skipped": items.len() - counts.values().sum::<usize>(),
         "outcomes": counts,
@@ -616,6 +1091,14 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
         "finished_at": chrono::Utc::now().to_rfc3339(),
         "interrupted": interrupted.load(Ordering::Relaxed),
     });
+    // Only a file with a check has verdicts to count.
+    if checked {
+        summary["checks"] = json!({
+            "passed": passed,
+            "failed": failed,
+            "unchecked": unchecked,
+        });
+    }
     let summary_path = args.out.join("summary.json");
     std::fs::write(
         &summary_path,
@@ -623,13 +1106,18 @@ pub(crate) async fn run(cfg: &Cfg, args: BatchArgs) -> Result<()> {
     )
     .map_err(|e| anyhow!("{}: {e}", summary_path.display()))?;
     eprintln!(
-        "[batch] results in {} ({})",
+        "[batch] results in {} ({}){}",
         results_path.display(),
         counts
             .iter()
             .map(|(k, v)| format!("{v} {k}"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        if checked {
+            format!("; checks: {passed} passed, {failed} failed, {unchecked} unchecked")
+        } else {
+            String::new()
+        }
     );
     if interrupted.load(Ordering::Relaxed) {
         eprintln!("[batch] interrupted: run the same command again to carry on");
@@ -664,17 +1152,23 @@ mod tests {
                 Item {
                     id: "a".into(),
                     prompt: "one".into(),
-                    line: 1
+                    line: 1,
+                    setup: None,
+                    check: None,
                 },
                 Item {
                     id: "3".into(),
                     prompt: "two".into(),
-                    line: 3
+                    line: 3,
+                    setup: None,
+                    check: None,
                 },
                 Item {
                     id: "7".into(),
                     prompt: "three".into(),
-                    line: 4
+                    line: 4,
+                    setup: None,
+                    check: None,
                 },
             ]
         );
@@ -695,6 +1189,283 @@ mod tests {
     }
 
     #[test]
+    fn setup_and_check_are_read_with_their_time_limits() {
+        let items = read_items(
+            "{\"prompt\": \"a\", \"setup\": \"make fixture\", \"check\": \"make test\"}\n\
+             {\"prompt\": \"b\", \"check\": \"./verify\", \"check_timeout\": 5, \"setup_timeout\": null}\n\
+             {\"prompt\": \"c\", \"setup\": \"true\", \"setup_timeout\": 86400, \"check\": null}\n\
+             \"d\"\n",
+        )
+        .unwrap();
+        let step = |command: &str, secs: u64| {
+            Some(Step {
+                command: command.into(),
+                timeout: Duration::from_secs(secs),
+            })
+        };
+        assert_eq!(items[0].setup, step("make fixture", 120));
+        assert_eq!(items[0].check, step("make test", 120));
+        assert_eq!(items[1].setup, None);
+        assert_eq!(items[1].check, step("./verify", 5));
+        assert_eq!(items[2].setup, step("true", 86_400));
+        assert_eq!(items[2].check, None);
+        assert_eq!((&items[3].setup, &items[3].check), (&None, &None));
+        for (text, want) in [
+            // It would pass whatever the agent did.
+            (
+                "{\"prompt\": \"x\", \"check\": \" \"}",
+                "\"check\" is empty",
+            ),
+            ("{\"prompt\": \"x\", \"setup\": \"\"}", "\"setup\" is empty"),
+            (
+                "{\"prompt\": \"x\", \"check\": [\"make\", \"test\"]}",
+                "\"check\" must be a shell command",
+            ),
+            (
+                "{\"prompt\": \"x\", \"setup\": true}",
+                "\"setup\" must be a shell command",
+            ),
+            (
+                "{\"prompt\": \"x\", \"check\": \"true\", \"check_timeout\": 0}",
+                "\"check_timeout\" must be a whole number of seconds",
+            ),
+            (
+                "{\"prompt\": \"x\", \"check\": \"true\", \"check_timeout\": \"5\"}",
+                "\"check_timeout\" must be",
+            ),
+            (
+                "{\"prompt\": \"x\", \"check\": \"true\", \"check_timeout\": 1.5}",
+                "\"check_timeout\" must be",
+            ),
+            (
+                "{\"prompt\": \"x\", \"setup\": \"true\", \"setup_timeout\": 86401}",
+                "\"setup_timeout\" must be",
+            ),
+            // A limit for a command that is not there (a misspelt one, say).
+            (
+                "{\"prompt\": \"x\", \"chek\": \"true\", \"check_timeout\": 5}",
+                "\"check_timeout\" without \"check\"",
+            ),
+            (
+                "{\"prompt\": \"x\", \"check\": \"true\", \"setup_timeout\": \"9\"}",
+                "\"setup_timeout\" without \"setup\"",
+            ),
+        ] {
+            let err = read_items(text).unwrap_err();
+            assert!(
+                err.starts_with("line 1: ") && err.contains(want),
+                "{text}: {err}"
+            );
+        }
+    }
+
+    fn step(command: &str, secs: u64) -> Step {
+        Step {
+            command: command.into(),
+            timeout: Duration::from_secs(secs),
+        }
+    }
+
+    fn no_stop() -> Steps {
+        Steps::new(Arc::default())
+    }
+
+    #[tokio::test]
+    async fn a_step_reports_its_status_its_limit_and_the_end_of_its_output() {
+        let dir = oscar_testkit::TempDir::new("batch-step");
+        let shell = oscar_tools::host::HostShell::new(&dir, Vec::new(), None);
+        let steps = no_stop();
+        let fine = step("touch here.txt; echo made", 20);
+        let ran = run_step(&shell, &fine, &steps).await;
+        assert!(ran.ok(), "{ran:?}");
+        assert!(dir.join("here.txt").exists(), "it ran in the workspace");
+        let line = ran.json();
+        assert_eq!(line["exit_status"], 0);
+        assert_eq!(line["timed_out"], false);
+        assert_eq!(line["output"], "made");
+        assert!(line["duration_ms"].is_u64() && line.get("error").is_none());
+
+        let wrong = step("echo no >&2; exit 7", 20);
+        let ran = run_step(&shell, &wrong, &steps).await;
+        assert!(!ran.ok());
+        assert_eq!(ran.said(&wrong), "exit status 7");
+        assert_eq!(ran.json()["exit_status"], 7);
+        assert_eq!(ran.json()["output"], "no");
+
+        let slow = step("echo begun; sleep 60", 2);
+        let ran = run_step(&shell, &slow, &steps).await;
+        assert!(!ran.ok());
+        assert!(ran.took < Duration::from_secs(30), "{ran:?}");
+        assert_eq!(ran.said(&slow), "timed out after 2s");
+        let line = ran.json();
+        assert!(line["exit_status"].is_null());
+        assert_eq!(line["timed_out"], true);
+        assert_eq!(line["output"], "begun");
+
+        // What it printed is redacted, and only its end is kept.
+        let noisy = step(
+            &format!(
+                "printf 'x%.0s' $(seq 1 5000); echo; echo key sk-{}",
+                "k9".repeat(12)
+            ),
+            20,
+        );
+        let line = run_step(&shell, &noisy, &steps).await.json();
+        let output = line["output"].as_str().unwrap();
+        assert!(output.starts_with("[… the first "), "{output}");
+        assert!(output.contains("key sk-<redacted:"), "{output}");
+        assert!(!output.contains("k9k9"), "{output}");
+        assert!(steps.groups.lock().unwrap().is_empty(), "none still listed");
+    }
+
+    #[tokio::test]
+    async fn a_step_is_over_when_its_shell_exits_and_what_it_left_is_stopped() {
+        let dir = oscar_testkit::TempDir::new("batch-step-left");
+        let shell = oscar_tools::host::HostShell::new(&dir, Vec::new(), None);
+        // One helper holds the command's output, the other has let go of
+        // it: neither is waited for, neither lives on.
+        let leaves = step(
+            "sleep 300 & (sleep 3; touch late.txt) >/dev/null 2>&1 & echo asked; exit 4",
+            60,
+        );
+        let ran = run_step(&shell, &leaves, &no_stop()).await;
+        assert_eq!(ran.status, Some(4), "{ran:?}");
+        assert!(
+            !ran.timed_out && ran.took < Duration::from_secs(30),
+            "{ran:?}"
+        );
+        assert_eq!(ran.output, "asked\n");
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!dir.join("late.txt").exists(), "what it started lived on");
+    }
+
+    #[tokio::test]
+    async fn a_step_that_cannot_start_says_why_and_does_not_pass() {
+        let dir = oscar_testkit::TempDir::new("batch-step-gone");
+        // The folder is not there (the agent removed it, say).
+        let shell = oscar_tools::host::HostShell::new(&dir.join("gone"), Vec::new(), None);
+        let check = step("true", 20);
+        let ran = run_step(&shell, &check, &no_stop()).await;
+        assert!(!ran.ok() && !ran.timed_out, "{ran:?}");
+        assert!(ran.said(&check).starts_with("spawn bash: "), "{ran:?}");
+        let line = ran.json();
+        assert!(line["exit_status"].is_null(), "{line}");
+        assert!(
+            line["error"].as_str().unwrap().starts_with("spawn bash: "),
+            "{line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_the_batch_stops_a_running_step() {
+        let dir = oscar_testkit::TempDir::new("batch-step-stop");
+        let shell = oscar_tools::host::HostShell::new(&dir, Vec::new(), None);
+        let steps = Arc::new(Steps::new(Arc::default()));
+        let stopper = steps.clone();
+        let begun = dir.join("begun.txt");
+        tokio::spawn(async move {
+            while !begun.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stopper.stopped.store(true, Ordering::Relaxed);
+            stopper.stop();
+        });
+        let long = step("touch begun.txt; sleep 300", 120);
+        let ran = run_step(&shell, &long, &steps).await;
+        assert!(!ran.ok() && !ran.timed_out, "{ran:?}");
+        assert!(ran.took < Duration::from_secs(60), "{ran:?}");
+        // One that starts after the stop does not get anywhere.
+        let ran = run_step(&shell, &step("sleep 300; touch after.txt", 120), &steps).await;
+        assert!(!ran.ok() && ran.took < Duration::from_secs(60), "{ran:?}");
+        assert!(!dir.join("after.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_step_that_prints_without_end_is_held_only_in_part() {
+        let dir = oscar_testkit::TempDir::new("batch-step-loud");
+        let shell = oscar_tools::host::HostShell::new(&dir, Vec::new(), None);
+        // 60,000 numbered lines of 26 bytes, then a last line.
+        let loud = step(
+            "for i in $(seq 1 60000); do printf 'line %06d of the output\n' $i; done; echo the end",
+            60,
+        );
+        let ran = run_step(&shell, &loud, &no_stop()).await;
+        assert!(ran.ok(), "{}", ran.said(&loud));
+        assert!(
+            ran.output.len() <= 2 * STEP_KEPT_BYTES,
+            "{}",
+            ran.output.len()
+        );
+        // From the start of a line, and nothing uncounted.
+        assert!(ran.output.starts_with("line 0"), "{:.40}", ran.output);
+        assert!(ran.output.ends_with("line 060000 of the output\nthe end\n"));
+        assert_eq!(
+            ran.left_out + ran.output.chars().count(),
+            60_000 * 26 + "the end\n".len()
+        );
+        let line = ran.json();
+        let shown = line["output"].as_str().unwrap();
+        let hidden = 60_000 * 26 + "the end".len() - STEP_OUTPUT_CHARS;
+        assert!(
+            shown.starts_with(&format!(
+                "[… the first {hidden} characters are not shown …]\n"
+            )),
+            "{shown:.80}"
+        );
+        assert!(shown.ends_with("the end"), "{shown}");
+    }
+
+    #[test]
+    fn what_is_held_of_long_output_is_its_end_from_a_line_start() {
+        let mut printed = Printed::default();
+        printed.push("é".repeat(10).as_bytes());
+        assert_eq!(printed.text(), ("é".repeat(10), 0), "short: all of it");
+        // A long line, then short ones, until the start of it is dropped.
+        let mut printed = Printed::default();
+        let mut sent = 0;
+        let line = format!("{}\n", "é".repeat(STEP_KEPT_BYTES - 8));
+        printed.push(line.as_bytes());
+        sent += line.chars().count();
+        while printed.dropped == 0 {
+            printed.push("ab é\n".as_bytes());
+            sent += 5;
+        }
+        assert!(printed.bytes.len() <= 2 * STEP_KEPT_BYTES);
+        let (text, left_out) = printed.text();
+        // The rest of the long line is not kept in part.
+        assert!(
+            text.starts_with("ab é\n") && !text.contains("éé"),
+            "{text:.20}"
+        );
+        assert_eq!(left_out + text.chars().count(), sent);
+        // A single line longer than all that is held is left out whole.
+        let mut printed = Printed::default();
+        for _ in 0..3 {
+            printed.push("x".repeat(STEP_KEPT_BYTES).as_bytes());
+        }
+        assert_eq!(printed.text(), (String::new(), 3 * STEP_KEPT_BYTES));
+    }
+
+    #[test]
+    fn long_output_keeps_its_end() {
+        assert_eq!(tail("short", 10, 0), "short");
+        assert_eq!(tail("", 10, 0), "");
+        assert_eq!(
+            tail("abcdéfgh", 3, 0),
+            "[… the first 5 characters are not shown …]\nfgh"
+        );
+        // What was not held is counted with what is not shown.
+        assert_eq!(
+            tail("abcdéfgh", 3, 100),
+            "[… the first 105 characters are not shown …]\nfgh"
+        );
+        assert_eq!(
+            tail("fgh", 3, 100),
+            "[… the first 100 characters are not shown …]\nfgh"
+        );
+    }
+
+    #[test]
     fn a_resumed_batch_skips_what_has_a_result() {
         let results = "{\"id\": \"a\", \"outcome\": \"done\"}\n{\"id\": \"b\", \"outcome\": \"error\"}\n{\"id\": \"c\", \"outcome\": \"refused\"}\ngarbage\n";
         let kept = finished_ids(results, false);
@@ -704,6 +1475,10 @@ mod tests {
         // A later success of a retried prompt counts.
         let again = format!("{results}{{\"id\": \"b\", \"outcome\": \"done\"}}\n");
         assert!(finished_ids(&again, true).contains("b"));
+        // A failed check is a result: only errors run again.
+        let scored = "{\"id\": \"f\", \"outcome\": \"done\", \"passed\": false}\n{\"id\": \"e\", \"outcome\": \"error\", \"passed\": false}\n";
+        let kept = finished_ids(scored, true);
+        assert!(kept.contains("f") && !kept.contains("e"));
     }
 
     #[test]
@@ -720,6 +1495,15 @@ mod tests {
         assert_eq!(
             batch_mode(ApproveMode::Never, true).unwrap(),
             ApproveMode::Never
+        );
+        assert_eq!(
+            batch_mode(ApproveMode::Yolo, true).unwrap(),
+            ApproveMode::Yolo
+        );
+        assert_eq!(
+            batch_mode(ApproveMode::Yolo, false).unwrap(),
+            ApproveMode::Never,
+            "a configured yolo does not count either"
         );
         assert!(batch_mode(ApproveMode::Ask, true).is_err());
         assert!(batch_mode(ApproveMode::Smart, true).is_err());

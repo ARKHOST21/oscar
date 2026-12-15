@@ -86,7 +86,9 @@ Then the full-screen chat opens. Type a request; Tab completes `/` commands;
   Good for untrusted tasks.
 
 In both modes, commands that change things ask before running, dangerous ones
-always ask a human, and Oscar's own folder (`~/.oscar`) is out of reach.
+ask a human (unless you choose the
+[yolo mode](approvals-and-sandbox.md#yolo) yourself), and Oscar's own folder
+(`~/.oscar`) is out of reach.
 Change it later in `~/.oscar/config.toml` (`sandbox = "workspace"`) or per
 run with `--sandbox workspace`. Details: [approvals-and-sandbox.md](approvals-and-sandbox.md).
 

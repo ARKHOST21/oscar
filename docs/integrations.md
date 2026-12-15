@@ -38,7 +38,7 @@ Tools:
   [approvals](approvals-and-sandbox.md#unattended-runs)), never the
   approval mode of the chats: unset, what needs approval is refused unless
   `approve = "auto"` was chosen, and dangerous commands are always
-  refused.
+  refused (unless `unattended_approve = "yolo"`).
 
 Everything returned is redacted like any reply. A prompt runs as a turn
 nobody watches, in the session's own workspace: through the approval gate
@@ -46,7 +46,7 @@ with the configured mode (`--approve` sets it for the server), never asking
 anyone — stdin is the protocol. Under `auto` what is not dangerous runs and
 is written to the audit log; under `smart` the reviewer decides; under
 `never` every call that needs approval is refused; dangerous commands are
-always refused. With approvals `ask`, which needs a person at a terminal,
+always refused (unless `unattended_approve = "yolo"`). With approvals `ask`, which needs a person at a terminal,
 prompts are refused before they run (the list, search and read tools still
 work). Calls that were refused are named after the reply. Logs go to
 stderr; only the protocol is on stdout.

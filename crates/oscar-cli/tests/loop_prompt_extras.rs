@@ -169,7 +169,7 @@ fn a_configured_personality_is_layered_after_soul() {
 }
 
 #[test]
-fn yolo_is_approve_auto_and_says_so() {
+fn yolo_is_approve_yolo_and_says_so() {
     let dir = fresh_dir("yolo");
     let model = [("OPENAI_BASE_URL", "http://127.0.0.1:9".to_string())];
     let (_, stdout, stderr) = run(&dir, &model, &["--yolo", "doctor"]);
@@ -177,16 +177,52 @@ fn yolo_is_approve_auto_and_says_so() {
         .lines()
         .find(|l| l.starts_with("approve"))
         .unwrap_or_else(|| panic!("{stdout}\n{stderr}"));
-    assert!(line.contains("auto") && line.contains("--yolo"), "{line}");
-    let (ok, _, stderr) = run(&dir, &model, &["--yolo", "--approve", "ask", "doctor"]);
-    assert!(!ok);
-    assert!(stderr.contains("--yolo is --approve auto"), "{stderr}");
-    // `--approve auto` with it is fine.
-    let (_, stdout, _) = run(&dir, &model, &["--yolo", "--approve", "auto", "doctor"]);
-    assert!(
+    assert!(line.contains("yolo") && line.contains("--yolo"), "{line}");
+    // Another mode with it is an error, `auto` too: it is not the same.
+    for other in ["ask", "auto"] {
+        let (ok, _, stderr) = run(&dir, &model, &["--yolo", "--approve", other, "doctor"]);
+        assert!(!ok, "{other}");
+        assert!(stderr.contains("--yolo is --approve yolo"), "{stderr}");
+    }
+    // `--approve yolo` with it is fine, and is the same alone.
+    for args in [
+        &["--yolo", "--approve", "yolo", "doctor"][..],
+        &["--approve", "yolo", "doctor"],
+    ] {
+        let (_, stdout, _) = run(&dir, &model, args);
+        assert!(
+            stdout
+                .lines()
+                .any(|l| l.starts_with("approve") && l.contains("yolo")),
+            "{args:?}: {stdout}"
+        );
+    }
+    // The yolo of the sessions a person watches is auto where nobody
+    // does: what runs dangerous commands there is a setting of its own.
+    let unattended = |stdout: &str| {
         stdout
             .lines()
-            .any(|l| l.starts_with("approve") && l.contains("auto"))
+            .find(|l| l.starts_with("unattended"))
+            .unwrap_or_else(|| panic!("{stdout}"))
+            .to_string()
+    };
+    let (_, stdout, _) = run(&dir, &model, &["--yolo", "doctor"]);
+    let line = unattended(&stdout);
+    assert!(
+        line.contains("auto (from approve = yolo") && line.contains("refused there"),
+        "{line}"
+    );
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    std::fs::write(
+        dir.join("home/config.toml"),
+        "unattended_approve = \"yolo\"\n",
+    )
+    .unwrap();
+    let (_, stdout, _) = run(&dir, &model, &["doctor"]);
+    let line = unattended(&stdout);
+    assert!(
+        line.starts_with("unattended  yolo") && line.contains("yolo_approved"),
+        "{line}"
     );
 }
 

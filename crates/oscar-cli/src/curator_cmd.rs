@@ -34,7 +34,7 @@ pub enum CuratorCmd {
     Consolidate {
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, default_value_t = 0.6)]
+        #[arg(long, default_value_t = oscar_learn::MERGE_THRESHOLD)]
         threshold: f64,
     },
     /// Delete archived skills older than `curator_purge_after_days` (or

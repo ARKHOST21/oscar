@@ -366,11 +366,6 @@ impl Contents {
         Ok(self.addresses.last().expect("just pushed"))
     }
 
-    /// Logins that may be filled on a page at `page`.
-    pub fn for_page<'a>(&'a self, page: &'a Origin) -> impl Iterator<Item = &'a Login> + 'a {
-        self.logins.iter().filter(move |l| l.binding.allows(page))
-    }
-
     /// Add a login. Refuses a taken handle and a second login with the same
     /// username on the same origin.
     pub fn add(&mut self, new: NewLogin) -> Result<&Login, VaultError> {

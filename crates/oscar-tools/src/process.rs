@@ -386,16 +386,6 @@ pub fn render_for_model(events: &[ProcessEvent]) -> String {
     out
 }
 
-/// The message of a turn started for reports while no turn was running.
-pub fn wake_message(events: &[ProcessEvent]) -> String {
-    format!(
-        "{}\n\nThis turn was started by Oscar because of the report above, not by the user. \
-         If it needs something from you (tell the user what happened, fix and rerun, start \
-         the next step), do it; otherwise answer in one short line.",
-        render_for_model(events)
-    )
-}
-
 /// How a background process is started.
 #[derive(Default)]
 pub struct StartOptions {
@@ -961,14 +951,6 @@ impl ProcessRegistry {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    /// Whether any process of this registry is still running.
-    pub fn any_running(&self) -> bool {
-        self.procs
-            .lock()
-            .map(|p| p.iter().any(|p| p.exit_code().is_none()))
-            .unwrap_or(false)
     }
 
     /// A process of `owner` by id or unique id prefix.

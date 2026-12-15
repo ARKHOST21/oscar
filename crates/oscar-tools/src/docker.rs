@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::host::Ran;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -75,6 +76,80 @@ pub(crate) fn pid_file() -> String {
         "/tmp/.oscar-run-{:x}-{n}.pid",
         crate::files::fnv1a(format!("{nanos}-{}", std::process::id()).as_bytes())
     )
+}
+
+/// What a command carried by `docker` or `ssh` printed, and how it ended.
+pub(crate) struct Waited {
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    /// Its exit status; none when it was stopped at its time limit.
+    pub(crate) status: Option<std::process::ExitStatus>,
+}
+
+impl Waited {
+    /// What it printed: its output, then its errors.
+    pub(crate) fn text(&self) -> String {
+        let mut text = String::from_utf8_lossy(&self.stdout).into_owned();
+        let err = String::from_utf8_lossy(&self.stderr);
+        if !err.is_empty() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&err);
+        }
+        text
+    }
+}
+
+/// Wait for `child` (the `docker` or `ssh` program carrying a command) at
+/// most `timeout`, reading what it prints as it comes, so that is there
+/// also when the time is up: then the program is killed, `stop` stops the
+/// command where it really runs, and what it printed until then is kept.
+/// Shared by the Docker and SSH backends.
+pub(crate) async fn wait_reading(
+    mut child: tokio::process::Child,
+    timeout: Duration,
+    stop: Box<dyn Fn() + Send + Sync>,
+) -> Result<Waited, String> {
+    let (stdout, stdout_read) = crate::host::collect(child.stdout.take());
+    let (stderr, stderr_read) = crate::host::collect(child.stderr.take());
+    // One future for both readers: when the time is up it is taken up
+    // where it was, so a reader that had finished is not awaited again.
+    let reading = async {
+        let _ = stdout_read.await;
+        let _ = stderr_read.await;
+    };
+    tokio::pin!(reading);
+    // Its exit and the end of its output, as `wait_with_output` waits.
+    let finished = tokio::time::timeout(timeout, async {
+        let status = child.wait().await;
+        reading.as_mut().await;
+        status
+    })
+    .await;
+    let status = match finished {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(e)) => return Err(format!("wait: {e}")),
+        Err(_) => {
+            let _ = child.start_kill();
+            let _ = tokio::task::spawn_blocking(stop).await;
+            // The rest of what it wrote before it was stopped.
+            let _ = tokio::time::timeout(Duration::from_secs(2), reading).await;
+            None
+        }
+    };
+    // Taken, not copied: nothing reads these again.
+    let all = |bytes: &std::sync::Mutex<Vec<u8>>| {
+        bytes
+            .lock()
+            .map(|mut all| std::mem::take(&mut *all))
+            .unwrap_or_default()
+    };
+    Ok(Waited {
+        stdout: all(&stdout),
+        stderr: all(&stderr),
+        status,
+    })
 }
 
 /// The default image: small, with bash and coreutils.
@@ -582,12 +657,26 @@ impl DockerBox {
     }
 
     /// Run `command` in the container, in the workspace, and wait (at most
-    /// `timeout`; then it is stopped inside the container too).
+    /// `timeout`; then it is stopped inside the container too). A command
+    /// stopped at its time limit is an error here;
+    /// [`Self::exec_keeping_output`] keeps what it printed.
     pub async fn exec(
         self: &Arc<Self>,
         command: &str,
         timeout: Duration,
     ) -> Result<(String, i32), String> {
+        self.exec_keeping_output(command, timeout)
+            .await?
+            .exited(timeout)
+    }
+
+    /// [`Self::exec`], with what a command stopped at its time limit
+    /// printed until then.
+    pub async fn exec_keeping_output(
+        self: &Arc<Self>,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<Ran, String> {
         let started = Instant::now();
         let outcome = self.exec_inner(command, timeout).await;
         if let Some(path) = &self.config.audit {
@@ -596,18 +685,14 @@ impl DockerBox {
                 "docker_command",
                 &self.config.workspace,
                 command,
-                &outcome,
+                &crate::host::recorded(&outcome, timeout),
                 started.elapsed(),
             );
         }
         outcome
     }
 
-    async fn exec_inner(
-        self: &Arc<Self>,
-        command: &str,
-        timeout: Duration,
-    ) -> Result<(String, i32), String> {
+    async fn exec_inner(self: &Arc<Self>, command: &str, timeout: Duration) -> Result<Ran, String> {
         self.ensure().await?;
         self.touch();
         self.start_reaper();
@@ -619,26 +704,12 @@ impl DockerBox {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let child = cmd.spawn().map_err(|e| format!("docker exec: {e}"))?;
-        let waited = tokio::time::timeout(timeout, child.wait_with_output()).await;
-        let result = match waited {
-            Ok(Ok(out)) => {
-                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-                let err = String::from_utf8_lossy(&out.stderr);
-                if !err.is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&err);
-                }
-                Ok((text, out.status.code().unwrap_or(-1)))
-            }
-            Ok(Err(e)) => Err(format!("wait: {e}")),
-            Err(_) => {
-                let kill = self.killer(&pid_file);
-                let _ = tokio::task::spawn_blocking(kill).await;
-                Err(format!("timed out after {}s", timeout.as_secs()))
-            }
-        };
+        let result = wait_reading(child, timeout, self.killer(&pid_file))
+            .await
+            .map(|waited| match waited.status {
+                Some(status) => Ran::Exited(waited.text(), status.code().unwrap_or(-1)),
+                None => Ran::TimedOut(waited.text()),
+            });
         self.touch();
         if let Some(why) = git.check() {
             return Err(format!("refusing to run: {why}"));

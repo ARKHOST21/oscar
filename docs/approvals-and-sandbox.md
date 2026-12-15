@@ -231,9 +231,12 @@ key or read your cloud credentials; use it only for a run you watch.
 
 ## Secret stores: reading keys always asks
 Some files are nothing but keys. A shell command that reads one is
-dangerous (confirm tier): a human answers, in every approval mode — auto
-and smart included — whatever your allow rules, and with nobody to ask it
-is refused. You can allow reading credentials [for the
+dangerous (confirm tier): a human answers — in auto and smart too —
+whatever your allow rules, and with nobody to ask it
+is refused. The one exception is the [yolo mode](#yolo), which you choose
+yourself: there such a read runs without asking, like every other
+dangerous command, with a `yolo_approved` line in the audit log. You can
+allow reading credentials [for the
 session](#answers) ("reading credentials for the rest of the session"):
 every read of a secret store in that session then runs without asking. A key
 read into the conversation is a key the model, the provider and the
@@ -528,12 +531,14 @@ and keep the list short.
 |---|---|---|
 | allow | `ls`, `cat`, `grep`, `head` | runs |
 | ask | writing files, `git commit`, `cargo build`, unknown programs, pipelines | asks (auto mode approves, smart mode lets the reviewer decide first, an allow rule runs it) |
-| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, writing system configuration (`tee /etc/hosts`, `cp app.conf /etc/nginx/…`, `sed -i … /etc/ssh/sshd_config`; a redirect into `/etc` is refused), `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) or [writing](#writing-a-secret-store) another program's (`echo … >> ~/.npmrc`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed it [for the session](#answers) (what that covers is in the prompt; until the session ends, unless `dangerous_session_minutes` sets a limit); refused when nobody can answer |
+| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, writing system configuration (`tee /etc/hosts`, `cp app.conf /etc/nginx/…`, `sed -i … /etc/ssh/sshd_config`; a redirect into `/etc` is refused), `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) or [writing](#writing-a-secret-store) another program's (`echo … >> ~/.npmrc`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed it [for the session](#answers) (what that covers is in the prompt; until the session ends, unless `dangerous_session_minutes` sets a limit); refused when nobody can answer. Only the [yolo mode](#yolo) runs it without asking |
 | deny | `rm -rf /`, `rm -rf ~` (a home folder or all in it, however it is spelled, `cd ~ && rm -rf *` included), writing to block devices, `mkfs`, `shred`, writing or deleting a credential file or one of Oscar's own keys (`echo … >> ~/.oscar/credentials.env`), invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
 
 Where this page says a command "asks a person every time", it is in the
 confirm tier: it asks whenever nothing you allowed [for the
-session](#answers) covers it.
+session](#answers) covers it. The [yolo mode](#yolo) is the exception
+throughout: it runs these without asking, apart from the few calls listed
+there.
 
 A command's verdict includes what runs inside it: `sh -c '…'`, `$( … )`,
 backticks, `<( … )`, `eval` and a here-string that feeds a shell (`sh
@@ -1002,11 +1007,19 @@ same line in two layers:
   accept`; `oscar setup`; `oscar restore`; `oscar import --apply`. It finds
   them however they are written: a path to the binary, behind `env`,
   `sudo`, `nohup`, `command`, inside `sh -c`, `$( … )`, backticks, `eval`
-  or a quoted command string, after global flags (`-p work`), and a program
-  the shell computes (`$(which oscar) config set …`). A command that
-  mentions `OSCAR_TOOL_SHELL` is confirm-tier too. Asking for help
+  or a quoted command string, after global flags (`-p work`), a program
+  the shell computes (`$(which oscar) config set …`), and words kept in a
+  variable set on the same line (`S="config set approve auto"; oscar $S`).
+  A command that
+  mentions `OSCAR_TOOL_SHELL` is confirm-tier too, and so is starting an
+  Oscar in the yolo mode (`oscar --yolo …`, `oscar --approve yolo …`),
+  also in a text that only quotes such a command (`grep 'oscar --yolo'
+  docs`).
+  These stay a person's in the [yolo mode](#yolo) as well. Asking for help
   changes nothing and needs no one: `oscar setup --help`,
-  `oscar config set --help`, `oscar help mcp`.
+  `oscar config set --help`, `oscar help mcp`. (`help` behind a flag that
+  may take it as its value, as in `oscar -m help config set …`, is no wish
+  for help, and neither is `--help` beside `--yolo`.)
 - **The binary**: every shell a tool starts (the host, the workspace
   sandbox, a container) has `OSCAR_TOOL_SHELL=1`, and there the same
   subcommands refuse to run — so a call the classifier did not catch (a
@@ -1016,7 +1029,10 @@ same line in two layers:
   approved the command in a chat. A command you type yourself in a chat
   (`!oscar config set …`, [shell mode](chat-and-tui.md#shell-mode)) is
   yours, not a tool's, and works there. (If a shell of your own ever
-  carries the variable, `unset OSCAR_TOOL_SHELL` there.)
+  carries the variable, `unset OSCAR_TOOL_SHELL` there.) An Oscar started
+  there never runs in the [yolo mode](#yolo): `--yolo`, `--approve yolo`
+  and a configured `yolo` count as `auto` (`oscar doctor` says so), and a
+  chat or an editor session there cannot be switched to it.
 
 Neither layer is a sandbox: with `sandbox = "host"` and auto approvals the
 agent runs code as you, and the workspace sandbox or a container is what
@@ -1033,11 +1049,16 @@ keeps it away from Oscar's home.
 - `smart`: a cheap model (the *reviewer*) judges each ask-tier call first
   (see below); what it neither approves nor refuses is asked as in `ask`.
 - `never`: refuse everything that needs approval.
+- `yolo`: as `auto`, and dangerous commands run too, without asking, each
+  after an audit line of its own. Deny-tier commands stay refused, and a
+  few calls still ask (see [yolo](#yolo) below).
 
 Two other names are accepted wherever a mode is read (`approve` in
 config.toml, `--approve`, `OSCAR_APPROVE`, `/approvals`, `!approvals`):
 `manual` is `ask`, and `off` is `auto` — never more than `auto`, so
-dangerous commands still ask a person even with approvals "off".
+dangerous commands still ask a person even with approvals "off". Only
+`yolo` runs them without asking, and `yolo` is the one mode the
+environment cannot choose: `OSCAR_APPROVE=yolo` counts as `auto`.
 (`unattended_approve` keeps its own words: there `off` is `never`.)
 
 `oscar setup` offers the choice, with `auto` selected; a mode already in
@@ -1056,6 +1077,85 @@ after changing it.
 `send_message` asks before posting into any chat other than the one the
 conversation is in, and "allow for this session" covers that one chat;
 `cronjob` asks before creating, changing, running or removing a job.
+
+### Yolo
+`yolo` is `auto` with one difference: dangerous (confirm-tier) commands run
+too, without asking. Nothing waits for you.
+
+- **What it runs.** Everything `auto` runs, and every dangerous command
+  you could have allowed "for this session" ([answers](#answers)):
+  recursive deletes, hard resets, force pushes, a danger behind `sudo` or
+  `ssh`, reading or writing another program's credential files, dangerous
+  input to a background process. Helpers and background prompts of the
+  session run under it too.
+- **On record.** Each dangerous command it lets run is written to
+  `audit/approvals.jsonl` before it runs, as an event of its own:
+  `yolo_approved` (a person's yes is `approved`, auto's is
+  `auto_approved`). If that line cannot be written, the command does not
+  run. The chat or terminal says it in one line ("⚡ bash: recursive
+  delete, not asked (approvals yolo)"), and the `approval_decided` hooks
+  hear it with `"why": "yolo mode"`. `oscar approvals suggest` proposes
+  no rule from it.
+- **Still refused.** What the policy refuses outright is refused in every
+  mode: `rm -rf /` or `~`, `dd` onto a disk, `shutdown`, Oscar's own keys
+  and data, and what your `deny` rules name. It is never asked about, so
+  no mode can allow it.
+- **Still asked**, and refused when nobody can answer:
+  - a change to [Oscar's own settings](#oscars-own-settings) (`oscar
+    config set approve …`, `oscar approvals add`, `oscar mcp add` and the
+    others listed there, and any command that mentions
+    `OSCAR_TOOL_SHELL`): the mode you chose for the work does not hand
+    over Oscar itself;
+  - the vault's `fill_card` (a saved payment card);
+  - the tools of an MCP server marked `untrusted` (those that do not say
+    they only read), and a local file handed to one (`oscar-file+…`):
+    trust the server, or allow the tool for the session, to stop the
+    question;
+  - a command that cannot be read to the end (too long, nested too
+    deeply, a quote or here-document that does not end).
+- **Who chooses it.** A person: `--approve yolo` or `--yolo`,
+  `approve = "yolo"` in `config.toml`, `/yolo` (or `/approvals yolo`) in a
+  terminal chat, `!yolo` in a chat gateway (an admin who may also answer
+  approvals there), the mode picker of an editor. `/yolo off` or
+  `/approvals auto` goes back to `auto`. It is kept out of the model's
+  reach in these ways:
+  - `oscar config set approve yolo`, and starting an Oscar with `--yolo`
+    or `--approve yolo`, are commands that always ask a person
+    ([Oscar's own settings](#oscars-own-settings));
+  - an Oscar started from one of Oscar's tool shells never runs in yolo:
+    the setting is refused there, the flags and a configured `yolo` count
+    as `auto`, and a chat or an editor session there cannot be switched
+    to it;
+  - it is not taken from the environment: `OSCAR_APPROVE=yolo` and
+    `OSCAR_UNATTENDED_APPROVE=yolo` count as `auto` (`oscar doctor` says
+    why), because a variable is set by whatever starts the program;
+  - `/yolo` is typed by a person: a line chat fed from a pipe or a file,
+    with nobody at a terminal, refuses the switch (start such a run with
+    `--yolo`).
+
+  As for every other setting, this is no sandbox: with `sandbox = "host"`
+  the agent runs programs as you, and only the workspace sandbox or a
+  container keeps it away from Oscar's home and from starting an Oscar of
+  its own outside these checks.
+- **Where it holds.** The terminal chats and `oscar run` (without a
+  terminal too: that is what the mode is for), the chat gateways (per
+  conversation; in a room several people use it holds for everyone who
+  may talk to Oscar there, and a gateway whose own mode is yolo starts
+  every conversation in it), the dashboard, editors, API runs whose caller
+  answers approvals, and `oscar batch --approve yolo`. A session
+  [handed over](chat-and-tui.md#handing-a-session-to-a-chat) between the
+  terminal and a chat does not take it along: it goes on in `auto` until
+  someone chooses yolo there. A harness client is asked as before.
+- **Where nobody watches** (scheduled jobs, the board worker, the API
+  without a caller to ask, `oscar mcp serve`), `approve = "yolo"` counts
+  as `auto`: dangerous commands stay refused there. `unattended_approve =
+  "yolo"` is the separate choice that runs them there too
+  ([unattended runs](#unattended-runs)). Webhooks never run in yolo.
+
+**`--yolo`, `/yolo` and `!yolo` used to mean `auto`.** They were other
+names for `--approve auto` and `/approvals auto`, and dangerous commands
+kept asking. They now select this mode. To keep being asked before
+dangerous commands, use `--approve auto` and `/approvals auto`.
 
 ## Smart approvals
 With `approve = "smart"`, an ask-tier call goes to the reviewer before a
@@ -1183,7 +1283,8 @@ the approval; the approve commands never count as a redirect. Only users on
 the allowed list can answer.
 
 **A dangerous call for this session.** A dangerous (confirm-tier) call
-goes to a person the first time, in every mode, and its prompt has three
+goes to a person the first time, in every mode but [yolo](#yolo) (which
+runs it), and its prompt has three
 answers: allow once, **allow for this session**, deny. As upstream, the
 session answer allows that danger for the rest of the conversation, for
 example "🔁 allow recursive delete for the rest of the session". With
@@ -1229,7 +1330,8 @@ If a task works somewhere you do not trust, answer "allow once".
   call.
 - **Still every time.** The vault's `fill_card`, and a call that hands a
   local file to an untrusted MCP server (`oscar-file+…`): the same
-  arguments may name other content the next time. A tool's own check for
+  arguments may name other content the next time. These ask in the
+  [yolo mode](#yolo) too. A tool's own check for
   "this needs a person" runs on every call before any grant is looked at;
   a grant covers a later call only when the check gives the same reason
   again.
@@ -1259,14 +1361,17 @@ had typed at that prompt without pressing Enter is thrown away with it
 (and said: "What you had typed without Enter was discarded."), so half an
 answer cannot become the start of the next one.
 
-**Changing the mode in a conversation.** `/approvals [ask|auto|smart|never]
-[save]` (`!approvals` in chats) switches this session's mode at once: the
-rules, the reviewer and the questions all follow it; `save` makes it the
-default in `config.toml`. `/yolo [save]` (`!yolo` in chats, for the
-gateway's admins, like `!approvals`) is the same as `/approvals auto`. It does
-**not** approve dangerous commands: those still ask a person (and are
-refused when nobody can answer), and refused commands stay refused; it says
-so every time.
+**Changing the mode in a conversation.** `/approvals
+[ask|auto|smart|never|yolo] [save]` (`!approvals` in chats) switches this
+session's mode at once: the rules, the reviewer and the questions all
+follow it; `save` makes it the default in `config.toml`. `/yolo [off] [save]`
+(`!yolo` in chats) is the same as `/approvals yolo`: dangerous commands run
+without asking from then on (see [yolo](#yolo) for what is still refused
+and what still asks; the reply says it every time), and `/yolo off` goes
+back to `auto`. In a chat gateway `!approvals` is for the admins, and
+choosing yolo there is for an admin who may also answer approvals. A line
+chat that reads its input from a pipe or a file refuses the switch to yolo
+(nobody is at a terminal to make it): start it with `--yolo` instead.
 
 ## Unattended runs
 [Scheduled jobs](scheduling.md#what-a-run-can-do), the
@@ -1277,16 +1382,29 @@ have nobody to ask, so
 - `never`: calls that need approval are refused at once (the default);
 - `auto`: ask-tier calls run with an audit line;
 - `smart`: what the reviewer approves runs; what it refuses or leaves open is
-  refused.
+  refused;
+- `yolo`: as `auto`, and dangerous commands run too, each with a
+  `yolo_approved` audit line. Nobody sees a command before it runs. It
+  holds for every job and board card there is, whoever made it: Oscar
+  itself can schedule a job in any session (in `auto` without asking
+  you), and that job then runs dangerous commands here although the
+  session would have asked. Choose it only for a machine where that is
+  acceptable. It is set in `config.toml` (`unattended_approve = "yolo"`);
+  from the environment it counts as `auto`. What the policy refuses stays
+  refused, and what [still asks in yolo](#yolo) is refused here.
 
 **When `unattended_approve` is not set** it is `never` — with one exception
 kept for configurations from before this setting existed: if `approve =
 "auto"`, unattended runs are `auto` too (`oscar doctor` then says "auto
-(from approve = auto)"). Set `unattended_approve = "never"` to keep auto in
-the chats but refuse in unattended runs, or `"auto"`/`"smart"` to let
-unattended runs decide while the chats ask. Allow and deny rules apply as
-everywhere. Confirm-tier (dangerous) commands are always refused in an
-unattended run, and what the policy or the reviewer refused is listed in a
-job's result (a call a deny rule refused is reported to the model, like any
-refusal). Nothing waits for an answer that cannot come. `oscar doctor` shows
-the policy and where it came from.
+(from approve = auto)"). `approve = "yolo"` counts as `auto` here: the yolo
+of your own sessions never reaches a run nobody watches. Set
+`unattended_approve = "never"` to keep auto in the chats but refuse in
+unattended runs, or `"auto"`/`"smart"` to let unattended runs decide while
+the chats ask. Allow and deny rules apply as everywhere. Confirm-tier
+(dangerous) commands are always refused in an unattended run unless
+`unattended_approve` is `yolo`, and what the policy or the reviewer refused
+is listed in a job's result (a call a deny rule refused is reported to the
+model, like any refusal). Nothing waits for an answer that cannot come.
+`oscar doctor` shows the policy and where it came from. A
+[webhook](chat-gateways.md#webhook-triggers) never runs in yolo: under that
+policy it runs in `auto`.

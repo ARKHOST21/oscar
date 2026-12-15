@@ -129,11 +129,6 @@ pub fn detach(conversation: &str) {
     }
 }
 
-/// Whether someone can be asked for `conversation`.
-pub fn can_ask(conversation: &str) -> bool {
-    asker(conversation).is_some_and(|a| a.prompt.available())
-}
-
 fn asker(conversation: &str) -> Option<Arc<Asker>> {
     askers().lock().ok()?.get(conversation).cloned()
 }

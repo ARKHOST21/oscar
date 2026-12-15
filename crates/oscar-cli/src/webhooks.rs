@@ -20,7 +20,9 @@
 //! `approve = "auto"`, otherwise `never`). Under `never` everything that
 //! needs approval is refused; under `auto` what is not dangerous runs and is
 //! written to the audit log; under `smart` what the reviewer model approves
-//! runs; dangerous commands are always refused. Payload values reach
+//! runs; dangerous commands are always refused: a request from outside
+//! starts the run, so `yolo` (as `approve`, or as the unattended policy)
+//! counts as `auto` for a webhook. Payload values reach
 //! the model inside `<untrusted>` markers, escaped and size-capped, and the
 //! model is told they are data, not instructions.
 
@@ -115,6 +117,8 @@ impl Hook {
             Some("auto") => crate::ApproveMode::Auto,
             Some("smart") => crate::ApproveMode::Smart,
             Some(_) => crate::ApproveMode::Never,
+            // A request from outside starts the run: no yolo here.
+            None if policy == crate::ApproveMode::Yolo => crate::ApproveMode::Auto,
             None => policy,
         };
         Self {
@@ -150,7 +154,12 @@ pub(crate) fn hooks(
         match crate::live::parse_mode(&configured) {
             // `off` is `auto` (dangerous commands still need a person, so
             // unattended runs refuse them).
-            Some(mode @ (crate::ApproveMode::Auto | crate::ApproveMode::Smart)) => mode,
+            // `yolo` is `auto` where nobody watches (the policy says so).
+            Some(
+                mode @ (crate::ApproveMode::Auto
+                | crate::ApproveMode::Smart
+                | crate::ApproveMode::Yolo),
+            ) => mode,
             Some(crate::ApproveMode::Never) => crate::ApproveMode::Never,
             // Not set (or `ask`): no `auto` anyone chose (the built-in
             // default leaves unattended runs refusing, see
@@ -901,6 +910,16 @@ mod tests {
         assert_eq!(
             Hook::new(with(Some("smart")), ApproveMode::Never).approve,
             ApproveMode::Smart
+        );
+        // No webhook runs in yolo: under that policy it runs in auto, and
+        // its own `approve` cannot name it.
+        assert_eq!(
+            Hook::new(with(None), ApproveMode::Yolo).approve,
+            ApproveMode::Auto
+        );
+        assert_eq!(
+            Hook::new(with(Some("yolo")), ApproveMode::Yolo).approve,
+            ApproveMode::Never
         );
         assert_eq!(Hook::new(with(None), ApproveMode::Never).path, "/hooks/ci");
         // The policy as the approvals define it: unset, auto only with

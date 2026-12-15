@@ -6,7 +6,7 @@ Discord and Slack, in one process or as a system service), with tools that
 run in a sandbox behind an approval gate, durable sessions, long-term memory,
 and skills that grow from the work you do.
 
-**Status: `0.1.67`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
+**Status: `0.1.68`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
 
 Documentation: [`docs/`](docs/README.md) — start with
 [getting started](docs/getting-started.md).
@@ -281,11 +281,11 @@ per room). The TUI shows the same as tool cards with durations.
 **Approvals in chat:** when a tool needs approval the gateway posts a message
 with three pre-seeded pills: ✅ allow once, 🔁 allow for this session (the
 exact shell command, or the whole tool for other tools), ❌ deny — or type
-`!approve`, `!approve session`, `!deny`. A dangerous command always asks a
-person first, with the same three answers: 🔁 says what it covers and for
-how long ("allow for this session (60 min): recursive delete in
-/srv/app"), and calls of that kind then run without asking, each with a
-short line that says so. The TUI (`y`/`s`/`n`)
+`!approve`, `!approve session`, `!deny`. A dangerous command asks a person
+first (except in the `yolo` mode, where it runs without a question), with
+the same three answers: 🔁 says what it covers ("allow recursive delete for
+the rest of the session"), and calls of that kind then run without asking,
+each with a short line that says so. The TUI (`y`/`s`/`n`)
 and line chat (`[y/s/N]`) offer the same choices. Otherwise the gateway waits
 for ✅ / ❌. A reaction from anyone not on the allowed list is ignored; an
 unrecognised key is ignored; no answer in time (five minutes in chats, half an
@@ -389,8 +389,8 @@ Oscar's shell and file tools reach:
 - **`host`** (default): on this machine as the user running Oscar, starting in
   the workspace, with network — like a terminal. It can edit system files, run
   ansible, ssh to your servers. Safety comes from the approval gate (commands
-  that change things ask; dangerous ones ask a human in every mode, every time
-  unless you allowed them for the session; system-destroying
+  that change things ask; dangerous ones ask a human every time, unless you
+  allowed them for the session or chose the `yolo` mode; system-destroying
   ones are refused in every mode), from Oscar's own folder being out of reach
   (no reading its keys or editing its audit log), from secrets being removed
   from the environment commands see, and from an audit log of every command

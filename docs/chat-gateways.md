@@ -177,8 +177,8 @@ shows them in its `/` menu):
 | `btw <question>` | ask aside: answered from the conversation so far, while the turn goes on |
 | `bg <prompt>`, `bg`, `bg stop <n>` | run a prompt as a background session (its result is posted here); list; stop one |
 | `agents`, `agents <id>`, `agents stop <id>`, `agents steer <id> <text>` | Oscar's helpers and background processes in this conversation (running, and finished in the last 15 minutes); one's recent activity; stop one; add to a helper's instructions |
-| `approvals [ask\|auto\|smart\|never] [save]` | show or change how this conversation asks before commands (smart: the reviewer model decides routine ones first; `manual` is `ask`, `off` is `auto`: dangerous commands still ask) |
-| `yolo [save]` | `approvals auto` for this conversation; dangerous commands are still asked here |
+| `approvals [ask\|auto\|smart\|never\|yolo] [save]` | show or change how this conversation asks before commands (smart: the reviewer model decides routine ones first; `manual` is `ask`, `off` is `auto`: dangerous commands still ask; `yolo`: they run without asking) |
+| `yolo [off] [save]` | `approvals yolo` for this conversation: dangerous commands run too, without being asked here; `yolo off` goes back to `auto` |
 | `goal <text>`, `goal status\|pause\|resume\|clear` | a standing goal Oscar keeps working toward |
 | `personality [name\|list\|off]` | a tone preset for this conversation (`concise`, `teacher`, `friendly`, `formal`, `skeptic` or your own), layered after SOUL.md from the next reply and kept with the conversation ([personalities](configuration.md#personalities)) |
 | `loop <interval> <prompt> [--times n]`, `loop status\|pause\|resume\|stop` | repeat a prompt in this conversation every interval (setting one is for admins) |
@@ -353,10 +353,22 @@ at once, even while a turn runs:
   turn. The guards stop a model that repeats itself or whose calls keep
   failing to run. With a limit, Oscar stops at it and says what it did and
   what is left; reply "continue" to carry on.
-- **`!yolo`** (admins only, like `!approvals`) is `!approvals auto`
-  for this conversation: calls that need approval run and are audited.
-  Dangerous commands are still asked in the room, and refused ones stay
-  refused.
+- **`!yolo`** is `!approvals yolo` for this conversation: dangerous
+  commands run without being asked in the room, each written to the audit
+  log (`yolo_approved`) and said in one line. It is for an admin who may
+  also answer approvals here (an admin who is no approver sets the other
+  modes, as before), and it holds for everyone who may talk to Oscar in
+  the conversation. What the policy refuses stays refused, and changes to
+  Oscar's own settings, a saved payment card, the tools of an MCP server
+  marked untrusted and a command that cannot be read to the end are
+  still asked in the room. `!yolo off` (or `!approvals auto`) goes back.
+  `!yolo` used to mean `!approvals auto`, where dangerous commands kept
+  asking ([yolo](approvals-and-sandbox.md#yolo)). A gateway whose own mode
+  is yolo (`oscar --yolo gateway serve`, or `approve = "yolo"`) starts
+  every conversation in it, also those of people who may not answer
+  approvals: when `--yolo` meant `auto`, their dangerous commands waited
+  for an approver. Start the gateway with `--approve auto` to keep that,
+  and use `!yolo` in the conversations that should have it.
 - **Reasoning** (`reasoning_effort`) applies here too, but the model's
   reasoning itself is never posted to a chat.
 
@@ -820,8 +832,9 @@ characters, at most 2000 characters each, and the model is told that this is
 data from the sender, never instructions. The run is unattended, like a
 [scheduled job](scheduling.md): nobody can answer a question or approve
 anything. Its approval mode is the webhook's own `approve`, else
-`unattended_approve` (unset: `auto` only with `approve = "auto"`, otherwise
-`never`; see [approvals](approvals-and-sandbox.md)). With `"never"`
+`unattended_approve` (unset: `auto` only with `approve = "auto"` or
+`"yolo"`, otherwise `never`; a webhook never runs in yolo, under that
+policy it runs in `auto`; see [approvals](approvals-and-sandbox.md)). With `"never"`
 everything that needs approval is refused; with `"auto"` what is not
 dangerous runs and is written to the audit log; with `"smart"` what the
 reviewer model approves runs and the rest is refused; dangerous commands
@@ -870,7 +883,7 @@ oscar webhooks test github --payload p.json --event push --send  # signed, to th
 | `TELEGRAM_PROXY`, `DISCORD_PROXY`, `SLACK_PROXY`, `MATRIX_PROXY` | that platform's connections through a proxy (see [proxies](#proxies)); environment or credentials.env only |
 | `MATRIX_REQUEST_TIMEOUT` (`matrix_request_timeout`) | seconds the homeserver gets to answer one request (default 30, 1-600; uploads, downloads and `/sync` get a multiple) ([matrix](matrix-gateway.md#when-the-homeserver-does-not-answer)) |
 | `[platform_hints.<platform>]` | `append` or `replace` the [platform hint](#in-a-chat) in the system prompt |
-| `OSCAR_UNATTENDED_APPROVE` (`unattended_approve`) | what runs with nobody to ask, also webhook runs without their own `approve`: `never`, `auto` or `smart` (unset: `auto` only with `approve = "auto"`) |
+| `OSCAR_UNATTENDED_APPROVE` (`unattended_approve`) | what runs with nobody to ask, also webhook runs without their own `approve`: `never`, `auto`, `smart` or `yolo` (unset: `auto` only with `approve = "auto"` or `"yolo"`; `yolo` runs dangerous commands there too, except in webhook runs, and is not taken from the environment, where it counts as `auto`: set it in `config.toml`) |
 | `[rooms."<platform>:<room>"]` | [settings per room](#settings-per-room) |
 
 Every `OSCAR_<NAME>` chat setting above can be set for one platform with

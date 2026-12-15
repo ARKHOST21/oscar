@@ -87,7 +87,7 @@ pub enum RoomCommand {
     /// `!bg [prompt | stop <n>]`: a prompt run as a background session;
     /// alone, the list.
     Bg(String),
-    /// `!approvals [ask|auto|smart|never] [save]`: the approval mode of this
+    /// `!approvals [ask|auto|smart|never|yolo] [save]`: the approval mode of this
     /// conversation.
     Approvals(String),
     /// `!goal [text | status | pause | resume | clear]`: a standing goal.
@@ -268,8 +268,8 @@ const TOPICS: &[(&str, &[&str], &[&str])] = &[
         &[
             "!approve / !approve session / !deny [reason] — answer the approval I am waiting for (✅ / 🔁 / ❌); a reason after !deny tells me why, or what to do instead",
             "!approve always — allow it and save the rule the approval offers (📌)",
-            "!approvals [ask|auto|smart|never] [save] — how I ask before commands in this conversation",
-            "!yolo [save] — approvals auto here; dangerous commands still ask",
+            "!approvals [ask|auto|smart|never|yolo] [save] — how I ask before commands in this conversation",
+            "!yolo [off] [save] — approvals yolo here: dangerous commands run too, without asking",
         ],
     ),
     (
@@ -509,9 +509,9 @@ pub const MENU: [(&str, &str); 56] = [
     ),
     (
         "approvals",
-        "How I ask before commands: /approvals ask|auto|smart|never",
+        "How I ask before commands: /approvals ask|auto|smart|never|yolo",
     ),
-    ("yolo", "Approvals auto here; dangerous commands still ask"),
+    ("yolo", "Approvals yolo here: dangerous commands run too"),
     ("goal", "A goal I keep working toward: /goal <text>"),
     (
         "loop",
@@ -705,7 +705,7 @@ pub fn parse(text: &str) -> Option<RoomCommand> {
                 .filter(|focus| !focus.is_empty());
             RoomCommand::Compress(focus)
         }
-        // `yolo` is `approvals auto` (dangerous commands still ask).
+        // `yolo` is `approvals yolo` (`yolo off`: back to auto).
         "yolo" => RoomCommand::Approvals(
             format!("yolo {}", tail.unwrap_or_default())
                 .trim()

@@ -245,6 +245,7 @@ mod tests {
                     completion_tokens: 1,
                     cached_tokens: 9000,
                     cache_write_tokens: 0,
+                    cache_write_1h_tokens: 0,
                 },
                 stop: oscar_core::StopReason::EndTurn,
             })

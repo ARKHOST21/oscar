@@ -82,9 +82,6 @@ impl Origin {
     pub fn is_bundled(self) -> bool {
         self == Self::Bundled
     }
-    pub fn is_agent(self) -> bool {
-        self == Self::Agent
-    }
     /// From outside Oscar's home (a project or another folder): read-only
     /// here, and written by someone else.
     pub fn is_external(self) -> bool {
@@ -781,11 +778,6 @@ impl Library {
         self
     }
 
-    /// The external folders in use, highest precedence first.
-    pub fn external_roots(&self) -> &[(Origin, PathBuf)] {
-        &self.external
-    }
-
     /// Add the skill folders of plugins (each holds `<skill>/SKILL.md`).
     pub fn with_plugin_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.plugins = roots;
@@ -913,10 +905,6 @@ impl Library {
 
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    pub fn bundled_root(&self) -> Option<&Path> {
-        self.bundled.as_deref()
     }
 
     /// Writable location for a named skill: where the user's skill of that

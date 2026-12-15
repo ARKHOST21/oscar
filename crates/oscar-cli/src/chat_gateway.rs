@@ -314,6 +314,12 @@ fn approvals_line(mode: ApproveMode, how: &str) -> String {
              for how long)."
         ),
         ApproveMode::Never => "never — anything that needs approval is refused.".into(),
+        ApproveMode::Yolo => format!(
+            "yolo — commands run without asking and are written to the audit log, dangerous \
+             ones too. What the policy refuses stays refused, and a few calls still ask here \
+             ({how}): changes to my own settings, a saved payment card, the tools of an MCP \
+             server marked untrusted, a command I cannot read to the end."
+        ),
     }
 }
 
@@ -381,8 +387,9 @@ impl Approver for ChatApprover {
         }
         match self.mode.get() {
             ApproveMode::Never => return Decision::Deny("approval mode is 'never'".into()),
-            // The room is a human, so dangerous commands still go there.
-            ApproveMode::Auto if !prompt.dangerous => {
+            // The room is a human, so dangerous commands still go there
+            // (in yolo: the ones the guard in front left to a person).
+            ApproveMode::Auto | ApproveMode::Yolo if !prompt.dangerous => {
                 return match crate::audit_auto(&self.audit, &self.session, prompt) {
                     Ok(()) => Decision::Allow,
                     Err(e) => Decision::Deny(format!("audit log unavailable: {e}")),
@@ -1806,6 +1813,10 @@ impl ChatHandler {
         {
             return Ok(Now::Reply(authz::refusal(p, name)));
         }
+        let approver = access.may_approve_as(&inbound.sender, &inbound.meta.roles);
+        if let Some(no) = authz::yolo_refusal(p, &command, approver) {
+            return Ok(Now::Reply(no));
+        }
         let running = || {
             self.controls
                 .lock()
@@ -2102,6 +2113,7 @@ impl ChatHandler {
                     .split_whitespace()
                     .any(|w| w == "save" || w == "--save")
                     && !reply.contains("not saved")
+                    && !reply.starts_with("refused")
                 {
                     self.shared.default_mode.set(live.get());
                 }
@@ -2597,6 +2609,12 @@ impl ChatHandler {
             && !admin
         {
             return Ok(CommandOutcome::Reply(authz::refusal(p, name)));
+        }
+        let approver = self
+            .access
+            .may_approve_as(&inbound.sender, &inbound.meta.roles);
+        if let Some(no) = authz::yolo_refusal(p, &command, approver) {
+            return Ok(CommandOutcome::Reply(no));
         }
         let reply = match command {
             // `help`: the short list; `help <command|topic>`: the details;

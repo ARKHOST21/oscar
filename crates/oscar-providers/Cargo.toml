@@ -21,7 +21,6 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
-thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 tracing = { workspace = true }
 

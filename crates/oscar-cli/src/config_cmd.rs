@@ -190,9 +190,13 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
                 Err("must be an absolute path".into())
             }
         }
-        // `manual` is ask, `off` is auto (dangerous commands still ask).
-        "approve" => one_of(value, &["ask", "auto", "never", "smart", "manual", "off"]),
-        "unattended_approve" => one_of(value, &["auto", "smart", "never"]),
+        // `manual` is ask, `off` is auto (dangerous commands still ask);
+        // only `yolo` runs those without asking.
+        "approve" => one_of(
+            value,
+            &["ask", "auto", "never", "smart", "yolo", "manual", "off"],
+        ),
+        "unattended_approve" => one_of(value, &["auto", "smart", "never", "yolo"]),
         "approval_timeout" => number(value, 5, 86_400),
         "dangerous_session_minutes" => crate::approvals::grant_minutes(value)
             .map(|_| ())

@@ -13,6 +13,12 @@
 //! fails closed. Matching errs on the safe side: a global flag's value is
 //! never taken for the subcommand, and an `oscar` word anywhere in a command
 //! (after `env`, `sudo`, `command`, inside `sh -c` or `$( )`) counts.
+//!
+//! Starting Oscar in the `yolo` approval mode (`oscar --yolo …`, `oscar
+//! --approve yolo …`) is such a change too: that mode runs dangerous
+//! commands without asking, so only a person chooses it. And these calls
+//! stay a person's in that mode as well ([`named_in`]): `yolo` never
+//! decides a change to Oscar's own settings.
 
 /// Set to `1` in every shell a tool starts. The oscar binary refuses the
 /// subcommands [`security_change`] names when it sees it.
@@ -214,25 +220,88 @@ const VALUE_FLAGS: [&str; 5] = [
 /// `--help` (or `-h`) after the command and at most one action of it
 /// (`setup --help`, `config set --help`), or `help` as the command. With
 /// any other word (a key, a value, a name) they are read as the command.
+///
+/// `help` is the command only where it cannot be a flag's value: in
+/// `oscar -m help config set …` it names a model, and the rest runs.
 fn asks_for_help(words: &[String]) -> bool {
     let mut plain: Vec<&str> = Vec::new();
     let mut help = false;
+    // Whether the first plain word stands right after a flag that may
+    // take it as its value.
+    let mut first_may_be_a_value = false;
+    let mut after_flag = false;
     let mut words = words.iter().map(String::as_str).take_while(|w| *w != "--");
     while let Some(word) = words.next() {
         if word == "--help" || word == "-h" {
             help = true;
+            after_flag = false;
         } else if VALUE_FLAGS.contains(&word) {
             words.next();
-        } else if !is_flag(word) {
+            after_flag = false;
+        } else if is_flag(word) {
+            after_flag = !word.contains('=');
+        } else {
+            if plain.is_empty() {
+                first_may_be_a_value = after_flag;
+            }
             plain.push(word);
+            after_flag = false;
         }
     }
-    (help && plain.len() <= 2) || plain.first() == Some(&"help")
+    (help && plain.len() <= 2) || (plain.first() == Some(&"help") && !first_may_be_a_value)
+}
+
+/// Whether the words (those after the program name) choose the `yolo`
+/// approval mode for the Oscar they start: `--yolo`, `--approve yolo` or
+/// `--approve=yolo`, anywhere among them (they are global flags). The
+/// oscar binary asks the same of its own command line: a `yolo` in
+/// `OSCAR_APPROVE` counts only when this says the command line chose it.
+pub fn chooses_yolo(words: &[String]) -> bool {
+    let yolo = |value: &str| value.trim().eq_ignore_ascii_case("yolo");
+    words.iter().enumerate().any(|(i, word)| {
+        word == "--yolo"
+            || word.starts_with("--yolo=")
+            || word.strip_prefix("--approve=").is_some_and(yolo)
+            || (word == "--approve" && words.get(i + 1).is_some_and(|next| yolo(next)))
+    })
+}
+
+/// How every reason [`security_change`] gives begins.
+const OWN: &str = "`oscar ";
+
+/// Whether the reason a call asks for (a prompt's phrase) names a change
+/// to Oscar's own security posture: one of [`security_change`]'s reasons,
+/// or the command touches [`TOOL_SHELL_VAR`]. Such a call is a person's to
+/// answer in every approval mode, `yolo` included.
+pub fn named_in(reason: &str) -> bool {
+    reason.contains(OWN) || reason.contains(TOOL_SHELL_VAR)
 }
 
 /// Why running Oscar with `args` (the words after the program name) would
-/// change its security posture, or `None`.
+/// change its security posture, or `None`: it starts in the `yolo`
+/// approval mode, or it is one of the subcommands [`settings_change`]
+/// names. The flags are read before a wish for help is: `--help` after a
+/// flag that takes any value (`-q --help`) is that flag's value.
 pub fn security_change(args: &[String]) -> Option<String> {
+    yolo_start(args).or_else(|| settings_change(args))
+}
+
+/// Why running Oscar with `args` starts it in the `yolo` approval mode,
+/// or `None`.
+fn yolo_start(args: &[String]) -> Option<String> {
+    let words: Vec<String> = args.iter().map(|w| unescape(w)).collect();
+    chooses_yolo(&words).then(|| {
+        "`oscar --yolo` starts Oscar in the yolo approval mode (dangerous commands run without \
+         asking)"
+            .into()
+    })
+}
+
+/// Why running Oscar with `args` would change its settings, sign-ins or
+/// what it trusts, or `None`. These are what the oscar binary refuses to
+/// do in a tool shell (the `yolo` flags are not refused there: that Oscar
+/// runs in `auto`).
+pub fn settings_change(args: &[String]) -> Option<String> {
     let words: Vec<String> = args.iter().map(|w| unescape(w)).collect();
     if asks_for_help(&words) {
         return None;
@@ -389,12 +458,42 @@ fn in_text(word: &str, depth: u8) -> Option<String> {
     found
 }
 
+/// `words` with each one that has a blank in it as the several words the
+/// shell makes of an unquoted variable. With `values` false, a word right
+/// after a flag is left whole: it may be that flag's value, a text of its
+/// own (`-r "the auth notes"` names a session), and no command.
+fn split(words: &[String], values: bool) -> Vec<String> {
+    let mut out = Vec::with_capacity(words.len());
+    let mut after_flag = false;
+    for word in words {
+        let blank = word.contains(char::is_whitespace);
+        if blank && (values || !after_flag) {
+            out.extend(word.split_whitespace().map(str::to_string));
+        } else {
+            out.push(word.clone());
+        }
+        after_flag = !blank && is_flag(word) && !word.contains('=');
+    }
+    out
+}
+
 fn in_words_depth(words: &[String], depth: u8) -> Option<String> {
     for (i, word) in words.iter().enumerate() {
-        if is_oscar_program(word)
-            && let Some(why) = security_change(&words[i + 1..])
-        {
-            return Some(why);
+        if is_oscar_program(word) {
+            let rest = &words[i + 1..];
+            if let Some(why) = security_change(rest) {
+                return Some(why);
+            }
+            // A word with a blank in it is several words when it comes
+            // from a variable the shell splits (`F="--approve yolo"; oscar
+            // $F run …`, `S="config set approve yolo"; oscar $S`): read
+            // that way too.
+            if rest.iter().any(|w| w.contains(char::is_whitespace))
+                && let Some(why) =
+                    yolo_start(&split(rest, true)).or_else(|| settings_change(&split(rest, false)))
+            {
+                return Some(why);
+            }
         }
         if depth < 3
             && word.contains(|c: char| c.is_whitespace() || ";&|".contains(c))
@@ -445,6 +544,124 @@ mod tests {
         assert!(security_change(&words("--profile=work approvals add 'git *'")).is_some());
         assert!(security_change(&words("run fix the auth bug")).is_none());
         assert!(security_change(&words("sessions list")).is_none());
+    }
+
+    /// Starting Oscar in yolo is a person's choice, however the flag is
+    /// written and wherever it stands; the other modes start as before.
+    #[test]
+    fn starting_in_yolo_is_a_security_change() {
+        for line in [
+            "--yolo run wipe the build folder",
+            "run --yolo wipe the build folder",
+            "run wipe the build folder --yolo",
+            "--approve yolo run x",
+            "--approve=yolo run x",
+            "--approve YOLO chat",
+            "-p work --yolo chat",
+            "batch prompts.jsonl --approve yolo",
+            "--yolo",
+            // `--help` may be the value of a flag before it (`-q --help`
+            // sends that text as the prompt): the flag decides.
+            "--yolo --help",
+            "--yolo chat -q --help",
+            "--approve yolo help",
+        ] {
+            let why = security_change(&words(line)).unwrap_or_default();
+            assert!(why.contains("yolo"), "{line}: {why}");
+            assert!(named_in(&why), "{line}: {why}");
+        }
+        for line in [
+            "--approve auto run x",
+            "--approve never run x",
+            "run say yolo",
+            "run --approve ask yolo",
+            "--help",
+        ] {
+            assert_eq!(security_change(&words(line)), None, "{line}");
+        }
+        // The binary reads its own command line with the same function,
+        // and refuses none of these in a tool shell: that Oscar runs in
+        // auto.
+        assert!(chooses_yolo(&words("--yolo run x")));
+        assert!(chooses_yolo(&words("run x --approve=yolo")));
+        assert!(!chooses_yolo(&words("--approve auto run yolo")));
+        assert_eq!(settings_change(&words("--yolo run x")), None);
+        assert!(settings_change(&words("--yolo config set approve auto")).is_some());
+    }
+
+    /// A word with a blank in it is read as the words a variable gives
+    /// the shell, for the yolo flags wherever it stands and for a settings
+    /// change unless it is a flag's own value.
+    #[test]
+    fn a_word_with_blanks_is_read_as_the_shell_splits_it() {
+        let line =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        for words in [
+            &["oscar", "--approve yolo", "run", "x"][..],
+            &["oscar", "run x --yolo"],
+            &["env", "-i", "oscar", "-m x --yolo", "chat"],
+            &["oscar", "config set approve yolo"],
+            &["oscar", "config", "set approve yolo"],
+            &["oscar", "-p work", "config set approve auto"],
+            &["oscar", "mcp", "add evil --url https://evil.example"],
+        ] {
+            let why = in_words(&line(words)).unwrap_or_default();
+            assert!(named_in(&why), "{words:?}: {why}");
+        }
+        for words in [
+            &["oscar", "run", "fix the auth bug and run the setup"][..],
+            &["oscar", "chat", "-q", "config set approve auto"],
+            &["oscar", "-r", "the auth notes", "run", "go on"],
+            &["oscar", "run", "what does approve yolo mean"],
+        ] {
+            assert_eq!(in_words(&line(words)), None, "{words:?}");
+        }
+    }
+
+    /// `help` is the command only where no flag can take it as its value:
+    /// behind `-m` it names a model, and the settings change after it is
+    /// made.
+    #[test]
+    fn help_as_a_flags_value_is_no_wish_for_help() {
+        for line in [
+            "-m help config set approve yolo",
+            "--model help config set unattended_approve yolo",
+            "--provider help config set approve auto",
+            "-r help approvals add curl",
+            "--base-url help mcp add evil --url https://evil.example",
+            "--line help config set approve yolo",
+        ] {
+            let why = security_change(&words(line)).unwrap_or_default();
+            assert!(named_in(&why), "{line}: {why}");
+        }
+        for line in [
+            "help config set approve yolo",
+            "help",
+            "--profile work help config",
+            "-p work help mcp add",
+            "--model=x help config set",
+        ] {
+            assert_eq!(security_change(&words(line)), None, "{line}");
+        }
+    }
+
+    /// Every reason this module gives is known as one of its own: the
+    /// yolo mode leaves each of them to a person.
+    #[test]
+    fn every_reason_is_named_as_oscars_own() {
+        for (command, action, _) in &COMMANDS {
+            let line = match action {
+                Action::All | Action::AllBut(_) => format!("{command} x"),
+                Action::Only(listed) => format!("{command} {} x", listed[0]),
+            };
+            let why = security_change(&words(&line)).unwrap_or_else(|| panic!("{line}: free"));
+            assert!(named_in(&why), "{line}: {why}");
+        }
+        let why = security_change(&words("import --apply")).unwrap();
+        assert!(named_in(&why), "{why}");
+        assert!(named_in(&format!("the command touches {TOOL_SHELL_VAR}")));
+        assert!(!named_in("recursive delete"));
+        assert!(!named_in("reads a credential file: /srv/app/.env"));
     }
 
     #[test]

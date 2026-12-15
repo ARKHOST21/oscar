@@ -3,7 +3,8 @@
 What the model can use. "Asks" means the call goes through the approval gate
 (see [approvals and sandbox](approvals-and-sandbox.md)): in `auto` mode (the
 default) it is approved and written to the audit log, in `ask` mode you are
-asked, and dangerous commands always need a human. Optional tools exist only
+asked, and dangerous commands need a human in every mode except
+[yolo](approvals-and-sandbox.md#yolo), which runs them without asking. Optional tools exist only
 when configured; `oscar doctor` lists them.
 
 **Several calls at once.** When one reply makes several calls that only read
@@ -150,7 +151,8 @@ message from the user ends the wait early, and the result says how long it
 waited), sends input (`write`, or `submit` to press Enter) or kills the
 process and everything it started. Sending input asks
 like a command does: input the policy would refuse is refused, dangerous input
-always needs a human, and "allow for this session" covers exactly that input.
+needs a human (except in the [yolo](approvals-and-sandbox.md#yolo) mode, which
+sends it), and "allow for this session" covers exactly that input.
 Processes belong to the conversation that started them. They stop when the
 Oscar process that runs them ends: `oscar run` and the chats stop theirs on
 exit; the Matrix gateway keeps them running. In the workspace sandbox they run

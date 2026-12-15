@@ -482,7 +482,8 @@ Installing shows what the repository holds first. Then:
   `base_url` gets a key), any `base_url` or URL, `sudo_*`, who may talk to
   or approve for Oscar (`*_allowed_*`, `*_admins`, approvers, pairing),
   `web_fetch_allow_private`, `ca_bundle`, `terminal_env_passthrough`,
-  `unattended_approve`, `workspace`, program paths and commands, and any
+  `unattended_approve`, `approve = "yolo"` (dangerous commands without a
+  question), `workspace`, program paths and commands, and any
   value that reads a `${VARIABLE}`. A yes typed at a terminal keeps them, or
   `--accept-risky`;
 - anything else (scripts at the top, other folders) is listed and left out.
@@ -516,7 +517,7 @@ oscar config path
 ```
 
 `set` checks the key and the value before writing: provider ids, `approve`
-(ask, auto, smart, never), `sandbox` (host, workspace, docker, ssh), themes, browser modes,
+(ask, auto, smart, never, yolo), `sandbox` (host, workspace, docker, ssh), themes, browser modes,
 memory providers, search backends, voice backends, update channels, numbers
 in their ranges, on/off values, URLs, the fallback chain. It changes only the
 key's own line, so comments, blank lines and alignment stay. A lower-case

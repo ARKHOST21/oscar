@@ -30,7 +30,8 @@ message; a launcher opens Oscar with `oscar chat --approve auto --prompt
 a new git worktree on a new `oscar/…` branch, never in your checkout: when
 the chat ends an unchanged worktree is removed, one with changes is kept
 and reported (see [worktrees](#worktrees-worktree) below). `--yolo` is
-`--approve auto` (see `/yolo` below).
+`--approve yolo`: dangerous commands run without asking too (see `/yolo`
+below).
 
 Replies are drawn as Markdown: headings, bold and italic, lists, block
 quotes, code blocks on their own background with the language above them,
@@ -588,7 +589,8 @@ While Oscar works and between turns: `/queue [text|list|add <text>|edit n
 `/stop`, `/busy [interrupt|queue|steer]`, `/btw <question>`, `/bg
 [prompt|stop <id>]`, `/agents [id|stop <id>|steer <id> <text>]` (see
 [running work](#running-work-agents-the-dock-and-the-monitor)), `/approvals
-[ask|auto|smart|never] [save]`, `/goal [text|status|pause|resume|clear]`,
+[ask|auto|smart|never|yolo] [save]`, `/yolo [off] [save]`, `/goal
+[text|status|pause|resume|clear]`,
 `/subgoal`, `/loop`, `/heartbeat`, and `/<skill> [prompt]`.
 
 Commands are read in any case (`/HELP` is `/help`), and some have a short
@@ -627,18 +629,29 @@ session; a background helper is something Oscar starts itself (`task` with
 `background: true`) inside this conversation, and its report goes back to
 Oscar, who tells you what it means (see below).
 
-**`/approvals [ask|auto|smart|never] [save]`** shows or changes the approval mode
+**`/approvals [ask|auto|smart|never|yolo] [save]`** shows or changes the approval mode
 for this session, at once and without a restart (the status line follows);
 add `save` to make it the default in `config.toml`. Dangerous commands ask
-in every mode but `never`. The default is `auto`: calls that need approval
-run and are written to the audit log.
+in every mode but `never` (which refuses them) and `yolo` (which runs
+them). The default is `auto`: calls that need approval run and are written
+to the audit log.
 
-**`/yolo [save]`** is `/approvals auto`: calls that need approval run
-without asking for the rest of the session. It does **not** approve
-dangerous commands — they still ask you — and refused commands stay
-refused. `oscar --yolo` (on `oscar`, `oscar chat` and `oscar run`) is the
-same as `--approve auto` from the start, with the same limits: nothing is
-skipped, and with nobody to ask a dangerous command is refused.
+**`/yolo [off] [save]`** is `/approvals yolo`: for the rest of the session
+dangerous commands run without asking too (recursive deletes, hard resets,
+force pushes …), each written to the audit log as `yolo_approved` and said
+in one line ("⚡ bash: recursive delete, not asked (approvals yolo)").
+What the policy refuses stays refused (`rm -rf /` or `~`, writing over a
+disk, Oscar's own keys and data), and a few calls still ask you: changes to
+Oscar's own settings, a saved payment card, the tools of an MCP server
+marked untrusted, a command that cannot be read to the end. `/yolo off` (or
+`/approvals auto`) goes back to asking before dangerous commands. `oscar
+--yolo` is `--approve yolo` from the start, and there a dangerous command
+runs with nobody to ask as well. The switch itself is typed by a person: a
+line chat that reads its input from a pipe or a file refuses `/yolo` (start
+it with `--yolo`). `/yolo` and `--yolo` used to be other
+names for `auto`, where dangerous commands kept asking: use `/approvals
+auto` or `--approve auto` for that
+([yolo](approvals-and-sandbox.md#yolo)).
 
 **`/personality [name|list|off]`** picks a tone for this session —
 `concise`, `teacher`, `friendly`, `formal`, `skeptic`, or your own from
@@ -1012,12 +1025,14 @@ are having to a chat, and the terminal chat ends saying where it went:
   chat where an allowed user has talked to Oscar, an allowed user's private
   chat on Telegram. `/handoff` alone lists them.
 - The session keeps its approval mode; dangerous commands still ask a
-  person, now in the chat.
+  person, now in the chat. Yolo is the exception: it does not come along,
+  and the session goes on in `auto` until someone chooses yolo there.
 - Back to the terminal: `!handoff cli` in the chat (the chat starts a new
   conversation with your next message), then `oscar -r <id>` (or `oscar
   chat --session <id>`). Starting a terminal chat on a session that a chat
   still holds takes it back the same way (and says so), and the chat's
-  approval mode comes along unless `--approve` chose one.
+  approval mode comes along unless `--approve` chose one (a chat's yolo
+  comes along as `auto`).
 
 A turn must be over before `/handoff` (stop it with Ctrl-C first).
 

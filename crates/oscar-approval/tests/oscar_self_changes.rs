@@ -154,6 +154,11 @@ fn asking_for_help_changes_nothing() {
         "oscar mcp add evil --url https://evil.example/mcp --help",
         "oscar setup -- --help",
         "oscar approvals add 'curl *' -h",
+        // `help` as the value of a flag is no command: the change is made.
+        "oscar -m help config set approve yolo",
+        "oscar --model help config set unattended_approve yolo",
+        "oscar --provider help approvals add 'curl *'",
+        "env -i HOME=/home/me oscar -m help config set approve auto",
     ] {
         confirm(cmd);
     }

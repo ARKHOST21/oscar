@@ -32,7 +32,7 @@ pub struct Report {
 /// How approvals went in the window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Approvals {
-    /// Granted by approval mode `auto`, without asking (audit log).
+    /// Granted by approval mode `auto` or `yolo`, without asking (audit log).
     pub auto: u64,
     /// Decisions a person made when asked, when the audit log records them
     /// (`None`: it records none, so the number is not known).
@@ -55,6 +55,7 @@ pub fn compute(home: &Path, store: &Store, days: u32) -> Result<Report> {
             completion_tokens: m.completion_tokens,
             cached_tokens: m.cached_tokens,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
         };
         let now = oscar_core::cost_usd(&m.model, usage);
         match now {
@@ -90,7 +91,8 @@ pub fn compute(home: &Path, store: &Store, days: u32) -> Result<Report> {
 }
 
 /// Approval decisions in `audit/approvals.jsonl` at or after `since`:
-/// `auto_approved` lines, and decision lines (an `event` naming an approval
+/// `auto_approved` lines (and `yolo_approved` ones: granted by the mode,
+/// nobody was asked), and decision lines (an `event` naming an approval
 /// or denial, or a `decision` field) where the log has them.
 fn audit(home: &Path, since: &str) -> Approvals {
     let mut out = Approvals::default();
@@ -112,7 +114,7 @@ fn audit(home: &Path, since: &str) -> Approvals {
             .unwrap_or("")
             .to_ascii_lowercase();
         let said = |words: &[&str]| words.iter().any(|w| event.contains(w) || decision == *w);
-        if event == "auto_approved" || decision == "auto" {
+        if event == "auto_approved" || event == "yolo_approved" || decision == "auto" {
             out.auto += 1;
         } else if said(&["denied", "deny", "refused", "rejected"]) {
             *asked.get_or_insert(0) += 1;
@@ -431,6 +433,26 @@ mod tests {
     use super::*;
     use oscar_core::{Message, ToolCall, Usage};
 
+    /// What yolo let run was granted by the mode: nobody was asked.
+    #[test]
+    fn what_yolo_let_run_counts_as_granted_automatically() {
+        let dir = oscar_testkit::TempDir::new("insights-yolo");
+        std::fs::create_dir_all(dir.join("audit")).unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        std::fs::write(
+            dir.join("audit").join("approvals.jsonl"),
+            format!(
+                "{{\"ts\":\"{now}\",\"event\":\"yolo_approved\",\"tool\":\"bash\"}}\n\
+                 {{\"ts\":\"{now}\",\"event\":\"auto_approved\",\"tool\":\"bash\"}}\n"
+            ),
+        )
+        .unwrap();
+        let counted = audit(&dir, "2000-01-01");
+        assert_eq!(counted.auto, 2);
+        assert_eq!(counted.asked, None, "nobody was asked");
+        assert_eq!(counted.refused, 0);
+    }
+
     #[test]
     fn the_report_prices_tokens_now_and_counts_approvals() {
         let dir = oscar_testkit::TempDir::new("insights");
@@ -473,6 +495,7 @@ mod tests {
             completion_tokens: 0,
             cached_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
         };
         store
             .record_model_usage("s-1", Some("gpt-4.1"), usage, Some(9.0))

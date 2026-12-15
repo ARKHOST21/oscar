@@ -11,7 +11,7 @@
 //! [`KanbanTool`] is the model's way in (`kanban`); `oscar kanban` and the
 //! `!kanban` chat command use the same store.
 
-use crate::{StateError, Store};
+use crate::{StateError, Store, clip};
 use async_trait::async_trait;
 use chrono::Utc;
 use oscar_core::{Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
@@ -194,14 +194,6 @@ pub struct CardFilter {
 
 fn other(message: impl Into<String>) -> StateError {
     StateError::Other(message.into())
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() > limit {
-        text.chars().take(limit).collect::<String>() + "… [truncated]"
-    } else {
-        text.to_string()
-    }
 }
 
 /// A board slug: lowercase letters, digits and dashes.

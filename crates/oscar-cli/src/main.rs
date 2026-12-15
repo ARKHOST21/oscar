@@ -158,7 +158,7 @@ mod yaml;
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Credentials, FileConfig, Flags, Settings, Source};
-use oscar_core::{Agent, AgentEvent, Approver, Decision, Provider, Recorder, ToolContext, Toolbox};
+use oscar_core::{Agent, AgentEvent, Approver, Decision, Provider, ToolContext, Toolbox};
 use oscar_gateway::Transport;
 use oscar_state::{SessionWriter, Store};
 use oscar_tools::{Bash, CheckpointTool, Jail};
@@ -222,13 +222,15 @@ struct Cli {
     /// `ask`  — prompt (deny when there is no terminal)
     /// `smart`— a cheap model judges first; what it leaves open is asked
     /// `never`— refuse without prompting
+    /// `yolo` — as `auto`, and dangerous commands run too, without asking,
+    ///          each with an audit line; `deny` stays refused
     /// (`manual` is another name for `ask`, `off` for `auto`.)
     #[arg(long, value_enum, global = true, env = "OSCAR_APPROVE")]
     approve: Option<ApproveMode>,
 
-    /// The same as `--approve auto`: calls that need approval run and are
-    /// audited, but dangerous commands still ask a human (and are refused
-    /// with nobody to ask); `deny` stays refused. Nothing is skipped.
+    /// The same as `--approve yolo`: dangerous commands run without asking
+    /// too, each with an audit line. What the policy refuses (`deny`) stays
+    /// refused, and changes to Oscar's own settings still ask a human.
     #[arg(long, global = true)]
     yolo: bool,
 
@@ -371,6 +373,12 @@ enum ApproveMode {
     /// does not approve or refuse is asked as in `ask`.
     Smart,
     Never,
+    /// As `auto`, and dangerous commands run too, without asking, each with
+    /// an audit line of its own. What the policy refuses stays refused, and
+    /// a few calls stay a person's (see `approvals::Guard`, the one place
+    /// that decides them: a surface's own approver treats this mode as
+    /// `auto`).
+    Yolo,
 }
 
 #[derive(Subcommand)]
@@ -1103,13 +1111,40 @@ fn sandbox_mode(
 
 /// Approval mode: flag/`OSCAR_APPROVE` > config.toml > `auto` (calls that
 /// need approval run and are audited; dangerous commands still ask a
-/// human, and are refused with nobody to ask).
+/// human, and are refused with nobody to ask). `yolo` is not taken from
+/// `OSCAR_APPROVE` (see [`tool_shell_guard::not_from_the_environment`]),
+/// and in a shell one of Oscar's tools started it counts as `auto`
+/// wherever it was chosen (see [`tool_shell_guard::without_yolo`]).
 fn approve_mode(
     cli: &Cli,
     home: &Path,
     file: Option<&FileConfig>,
 ) -> Result<(ApproveMode, Source)> {
-    // `--yolo` is `--approve auto`: dangerous commands still ask a human.
+    let (mode, source) = chosen_approve_mode(cli, home, file)?;
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let (mode, source) = tool_shell_guard::not_from_the_environment(
+        mode,
+        source,
+        oscar_approval::oscar_self::chooses_yolo(&args),
+    );
+    let marker = std::env::var(oscar_approval::oscar_self::TOOL_SHELL_VAR).ok();
+    Ok(tool_shell_guard::without_yolo(
+        mode,
+        source,
+        marker.as_deref(),
+    ))
+}
+
+/// [`approve_mode`] as it was chosen, wherever this Oscar runs.
+fn chosen_approve_mode(
+    cli: &Cli,
+    home: &Path,
+    file: Option<&FileConfig>,
+) -> Result<(ApproveMode, Source)> {
+    // `--yolo` is `--approve yolo`.
     if cli.yolo {
         let from_env = |mode: ApproveMode| {
             std::env::var("OSCAR_APPROVE")
@@ -1118,15 +1153,15 @@ fn approve_mode(
                 == Some(mode)
         };
         if let Some(mode) = cli.approve
-            && mode != ApproveMode::Auto
+            && mode != ApproveMode::Yolo
             && !from_env(mode)
         {
             anyhow::bail!(
-                "--yolo is --approve auto; it cannot go with --approve {}",
+                "--yolo is --approve yolo; it cannot go with --approve {}",
                 format!("{mode:?}").to_lowercase()
             );
         }
-        return Ok((ApproveMode::Auto, Source::Flag("--yolo")));
+        return Ok((ApproveMode::Yolo, Source::Flag("--yolo")));
     }
     if let Some(mode) = cli.approve {
         let from_env = std::env::var("OSCAR_APPROVE")
@@ -1146,8 +1181,8 @@ fn approve_mode(
             .map(|m| (m, Source::File(FileConfig::path(home))))
             .map_err(|_| {
                 anyhow!(
-                    "{}: approve must be ask, auto, smart or never (manual = ask, off = auto; \
-                     got `{value}`)",
+                    "{}: approve must be ask, auto, smart, never or yolo (manual = ask, off = \
+                     auto; got `{value}`)",
                     FileConfig::path(home).display()
                 )
             }),
@@ -2191,26 +2226,36 @@ impl Approver for CliApprover {
             return Decision::Deny("approval mode is 'never'".into());
         }
 
-        if mode == ApproveMode::Auto && prompt.dangerous && !session_is_interactive() {
+        // In yolo the guard in front of this approver has let the dangerous
+        // calls run that the mode covers: one that comes here is a
+        // person's in every mode, and everything else is as in auto.
+        let routine = matches!(mode, ApproveMode::Auto | ApproveMode::Yolo);
+        let tag = format!("[approve:{}]", live::mode_name(mode));
+        if routine && prompt.dangerous && !session_is_interactive() {
             eprintln!(
                 "{} {}: {}",
-                style.bad("[approve:auto] refused dangerous"),
+                style.bad(&format!("{tag} refused dangerous")),
                 visible_inline(name),
                 visible_inline(&summary)
             );
-            return Decision::Deny(
-                "dangerous command: auto mode never approves it and no human is attached".into(),
-            );
+            return Decision::Deny(match mode {
+                ApproveMode::Yolo => "dangerous command: this one needs a human in every \
+                                      approval mode, and no human is attached"
+                    .into(),
+                _ => {
+                    "dangerous command: auto mode never approves it and no human is attached".into()
+                }
+            });
         }
         // Dangerous commands fall through to the prompt even in auto mode.
-        if mode == ApproveMode::Auto && !prompt.dangerous {
-            eprintln!("{} {}", style.ask("[approve:auto]"), visible_inline(name));
+        if routine && !prompt.dangerous {
+            eprintln!("{} {}", style.ask(&tag), visible_inline(name));
             match self.record_auto(prompt) {
                 Ok(()) => return Decision::Allow,
                 Err(e) => {
                     eprintln!(
                         "{} audit write failed: {e}; refusing to run",
-                        style.bad("[approve:auto]")
+                        style.bad(&tag)
                     );
                     return Decision::Deny(format!("audit log unavailable: {e}"));
                 }
@@ -3215,9 +3260,6 @@ fn session_is_interactive() -> bool {
     // `oscar run -z` asks nobody: its stderr goes nowhere.
     !overrides::bare() && std::io::stdin().is_terminal()
 }
-
-#[allow(dead_code)]
-fn assert_recorder<T: Recorder>() {}
 
 fn record_turn(
     store: &Arc<Mutex<Store>>,

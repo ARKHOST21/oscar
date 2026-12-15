@@ -352,7 +352,9 @@ fn poll(lookup: &Lookup) -> Duration {
 /// log; under `smart`, what the reviewer approves runs (the guard in front
 /// of this approver asks it); anything else that needs approval is refused
 /// at once (never waited on) and listed in the job's result. Dangerous
-/// commands are always refused.
+/// commands are always refused here: under `yolo` the guard in front has
+/// let run what that mode covers, so one that comes here is a person's in
+/// every mode, and the rest is as under `auto`.
 pub(crate) struct JobApprover {
     mode: ApproveMode,
     audit: std::path::PathBuf,
@@ -398,21 +400,28 @@ impl Approver for JobApprover {
     async fn ask(&self, prompt: &oscar_core::ApprovalPrompt) -> Decision {
         if prompt.dangerous {
             self.note(prompt, "dangerous: never run without a person");
-            return Decision::Deny(
-                "dangerous command refused: this is a scheduled job running unattended, and a \
-                 dangerous command needs a person to approve it. Do not retry it; report what \
-                 you would have needed."
+            return Decision::Deny(match self.mode {
+                ApproveMode::Yolo => "dangerous command refused: this one needs a person in \
+                                      every approval mode, and this is a scheduled job running \
+                                      unattended. Do not retry it; report what you would have \
+                                      needed."
                     .into(),
-            );
+                _ => "dangerous command refused: this is a scheduled job running unattended, \
+                      and a dangerous command needs a person to approve it. Do not retry it; \
+                      report what you would have needed."
+                    .into(),
+            });
         }
         match self.mode {
-            ApproveMode::Auto => match crate::audit_auto(&self.audit, &self.session, prompt) {
-                Ok(()) => Decision::Allow,
-                Err(e) => {
-                    self.note(prompt, "the audit log could not be written");
-                    Decision::Deny(format!("audit log unavailable: {e}"))
+            ApproveMode::Auto | ApproveMode::Yolo => {
+                match crate::audit_auto(&self.audit, &self.session, prompt) {
+                    Ok(()) => Decision::Allow,
+                    Err(e) => {
+                        self.note(prompt, "the audit log could not be written");
+                        Decision::Deny(format!("audit log unavailable: {e}"))
+                    }
                 }
-            },
+            }
             ApproveMode::Ask => {
                 self.note(prompt, "needs approval");
                 Decision::Deny(
@@ -466,6 +475,12 @@ pub(crate) fn approvals_note(cfg: &Cfg) -> &'static str {
         ApproveMode::Smart => {
             "Tools that need approval run only when a reviewer model approves them; anything \
              it does not approve is refused, and dangerous commands are always refused."
+        }
+        ApproveMode::Yolo => {
+            "Tools that need approval run without asking and are logged, dangerous commands \
+             too: nobody reviews a command before it runs, so be careful with what cannot be \
+             undone. What the policy refuses stays refused, and so does a change to Oscar's \
+             own settings."
         }
         ApproveMode::Ask | ApproveMode::Never => {
             "Tools that need approval are refused, so work with what runs without approval."
@@ -2260,6 +2275,25 @@ mod tests {
             never.ask(&prompt("write_file", "x", false)).await,
             Decision::Deny(_)
         ));
+    }
+
+    /// Every tier in every mode in front of a job's approver: only an
+    /// unattended policy of yolo lets a dangerous command run, on record;
+    /// what stays a person's in yolo is refused and listed.
+    #[tokio::test]
+    async fn every_tier_in_every_mode_with_nobody_attached() {
+        crate::approvals::table::check_unattended("job", &|mode, home| {
+            Arc::new(approver(mode, home))
+        })
+        .await;
+        let home = oscar_testkit::TempPath::new("job-yolo", "dir");
+        let yolo = approver(ApproveMode::Yolo, &home);
+        let d = yolo
+            .ask(&prompt("bash", "oscar config set approve yolo", true))
+            .await;
+        assert!(matches!(d, Decision::Deny(ref why) if why.contains("every approval mode")));
+        assert_eq!(yolo.refused().len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]

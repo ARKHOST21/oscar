@@ -59,6 +59,77 @@ fn security_changes_are_refused_in_a_tool_shell() {
     assert!(!config(&dir).contains("sudo_unattended"));
 }
 
+/// Switching to the yolo approval mode is a person's: from a tool shell
+/// neither the setting nor the saved default of unattended runs gets
+/// through, however the command is dressed. The flags that start Oscar
+/// in it are not refused there: that Oscar runs in auto, as it did when
+/// `--yolo` meant auto.
+#[test]
+fn yolo_cannot_be_chosen_from_a_tool_shell() {
+    let dir = oscar_testkit::TempDir::new("tool-shell-guard-yolo");
+    for args in [
+        &["config", "set", "approve", "yolo"][..],
+        &["config", "set", "unattended_approve", "yolo"],
+        &["config", "unset", "approve"],
+        &["--yolo", "config", "set", "approve", "yolo"],
+        // `help` as the value of a flag is no wish for help.
+        &["-m", "help", "config", "set", "approve", "yolo"],
+        &[
+            "--model",
+            "help",
+            "config",
+            "set",
+            "unattended_approve",
+            "yolo",
+        ],
+        &["--provider", "help", "config", "set", "approve", "auto"],
+    ] {
+        let (ok, out) = oscar(&dir, true, args);
+        assert!(!ok, "{args:?} ran: {out}");
+        assert!(out.contains("OSCAR_TOOL_SHELL"), "{args:?}: {out}");
+    }
+    assert!(!config(&dir).contains("approve"), "{}", config(&dir));
+    for args in [
+        &["--yolo", "config", "path"][..],
+        &["--approve", "yolo", "config", "path"],
+        &["config", "path", "--approve=yolo"],
+    ] {
+        let (ok, out) = oscar(&dir, true, args);
+        assert!(ok, "{args:?}: {out}");
+    }
+    let (_, out) = oscar(&dir, true, &["--yolo", "approvals", "list"]);
+    let line = out.lines().find(|l| l.starts_with("approve")).unwrap_or("");
+    assert!(
+        line.contains("auto") && line.contains("counts as auto"),
+        "{out}"
+    );
+    assert!(!config(&dir).contains("yolo"), "{}", config(&dir));
+    // In a person's own terminal the setting is made, and a tool shell
+    // then reads it as auto (the other commands keep working there).
+    let (ok, out) = oscar(&dir, false, &["config", "set", "approve", "yolo"]);
+    assert!(ok, "{out}");
+    assert!(
+        config(&dir).contains("approve = \"yolo\""),
+        "{}",
+        config(&dir)
+    );
+    let (ok, out) = oscar(&dir, true, &["config", "get", "approve"]);
+    assert!(ok, "{out}");
+    let (ok, out) = oscar(&dir, true, &["approvals", "list"]);
+    assert!(ok, "{out}");
+    let line = out.lines().find(|l| l.starts_with("approve")).unwrap_or("");
+    assert!(
+        line.contains("auto") && line.contains("counts as auto"),
+        "{out}"
+    );
+    let (_, out) = oscar(&dir, false, &["approvals", "list"]);
+    let line = out.lines().find(|l| l.starts_with("approve")).unwrap_or("");
+    assert!(
+        line.contains("yolo") && !line.contains("counts as"),
+        "{out}"
+    );
+}
+
 #[test]
 fn harmless_settings_and_a_person_s_own_terminal_still_work() {
     let dir = oscar_testkit::TempDir::new("tool-shell-guard-ok");

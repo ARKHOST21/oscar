@@ -7,6 +7,9 @@
 //!   time is up or with the conversation.
 //! - Every prompt says how long there is to answer, and when nobody does
 //!   the room is told that the command was not run.
+//! - In the yolo mode (`!yolo`) a dangerous command runs without a prompt:
+//!   the room is told, and it is on record. A change to Oscar's own
+//!   settings still asks, and `!yolo off` brings the prompts back.
 
 #[path = "../../oscar-matrix/tests/fake_homeserver/mod.rs"]
 mod fake_homeserver;
@@ -44,6 +47,9 @@ fn cleaner() -> String {
             asked if asked.contains("dist") => "rm -rf dist",
             asked if asked.contains("permissions") => "chmod -R 755 .",
             asked if asked.contains("image") => "dd if=a.img of=b.img",
+            // Oscar's own approval mode (refused in the chat, or by the
+            // oscar binary itself in a tool's shell).
+            asked if asked.contains("settings") => "oscar config set approve never",
             // On other machines (nothing here is ever reached: they are
             // refused in the chat).
             asked if asked.contains("server") => "ssh root@server.invalid 'sudo rm -rf /srv/data'",
@@ -523,4 +529,94 @@ fn a_dangerous_command_on_another_machine_asks_a_person_in_auto_mode() {
         !ran.contains("rm -rf"),
         "a refused remote command ran: {ran}"
     );
+}
+
+/// `!yolo` switches the conversation to the yolo mode: a dangerous command
+/// runs without a prompt, the room is told that nobody was asked, and the
+/// audit log has it as the mode's doing. What stays a person's in every
+/// mode still asks, and `!yolo off` brings the prompts back.
+#[test]
+fn in_yolo_a_dangerous_command_runs_unasked_and_the_room_is_told() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = fresh_dir("approval-yolo");
+    let gw = gateway(&hs, &dir, &[]);
+    let replied = |start: &str| said(&hs).iter().any(|text| text.starts_with(start));
+
+    says(&hs, "!yolo");
+    wait_for("the switch", &gw, &hs, || {
+        replied("approvals yolo for this session")
+    });
+    let build = folder(&dir, "build");
+    says(&hs, "clean the build");
+    wait_for("the run", &gw, &hs, || answers(&hs) == 1);
+    assert!(!build.exists(), "{:#?}", said(&hs));
+    assert!(prompts(&hs).is_empty(), "asked: {:#?}", said(&hs));
+    wait_for("the note", &gw, &hs, || {
+        replied("⚡ bash: recursive delete, not asked (approvals yolo)")
+    });
+    let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap();
+    assert!(
+        audit.lines().any(|line| line.contains("\"yolo_approved\"")
+            && line.contains("rm -rf build")
+            && line.contains("\"dangerous\":true")),
+        "{audit}"
+    );
+    assert!(!audit.contains("\"event\":\"approved\""), "{audit}");
+
+    // Oscar's own settings are a person's in yolo too: asked, and denied.
+    says(&hs, "change the settings");
+    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
+    let prompt = prompts(&hs).remove(0);
+    assert!(prompt.contains("oscar config set approve"), "{prompt}");
+    says(&hs, "!deny");
+    wait_for("the refusal", &gw, &hs, || answers(&hs) == 2);
+
+    // Off again: auto, and the same dangerous command asks.
+    says(&hs, "!yolo off");
+    wait_for("the switch back", &gw, &hs, || {
+        replied("approvals auto for this session")
+    });
+    let build = folder(&dir, "build");
+    says(&hs, "clean the build again");
+    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 2);
+    assert!(build.exists(), "nothing ran before the answer");
+    says(&hs, "!deny");
+    wait_for("the second refusal", &gw, &hs, || answers(&hs) == 3);
+    assert!(build.exists());
+    let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap();
+    assert_eq!(audit.matches("\"yolo_approved\"").count(), 1, "{audit}");
+}
+
+/// A gateway that one of Oscar's tools started (`OSCAR_TOOL_SHELL` is set)
+/// is never in yolo: `!yolo` and `!approvals yolo save` are refused there
+/// and nothing is saved, and the dangerous command still asks in the room.
+#[test]
+fn a_gateway_a_tool_started_is_not_switched_to_yolo() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = fresh_dir("approval-yolo-nested");
+    let gw = gateway(&hs, &dir, &[("OSCAR_TOOL_SHELL", "1".to_string())]);
+    let refusals = || {
+        said(&hs)
+            .iter()
+            .filter(|text| text.starts_with("refused: yolo is chosen by a person"))
+            .count()
+    };
+    says(&hs, "!yolo");
+    wait_for("the refusal", &gw, &hs, || refusals() == 1);
+    says(&hs, "!approvals --SAVE yolo");
+    wait_for("the second refusal", &gw, &hs, || refusals() == 2);
+    let config = std::fs::read_to_string(dir.join("home/config.toml")).unwrap_or_default();
+    assert!(!config.contains("yolo"), "{config}");
+
+    let build = folder(&dir, "build");
+    says(&hs, "clean the build");
+    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
+    assert!(build.exists(), "nothing ran before the answer");
+    says(&hs, "!deny");
+    wait_for("the answer", &gw, &hs, || answers(&hs) == 1);
+    assert!(build.exists());
+    let audit = std::fs::read_to_string(dir.join("home/audit/approvals.jsonl")).unwrap_or_default();
+    assert!(!audit.contains("yolo_approved"), "{audit}");
 }

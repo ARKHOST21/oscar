@@ -83,6 +83,41 @@ struct Editor {
     next: u64,
 }
 
+/// An `oscar acp` that one of Oscar's tools started (`OSCAR_TOOL_SHELL`
+/// is set) is fed by that tool, not by a person at an editor's mode
+/// picker: yolo is not picked there, and the dangerous command still
+/// asks.
+#[test]
+fn yolo_is_not_picked_in_an_editor_session_a_tool_started() {
+    let root = root("nested-yolo");
+    let model = provider();
+    let env = [("OSCAR_APPROVE", "auto"), ("OSCAR_TOOL_SHELL", "1")];
+    let mut editor = Editor::start(&root, &model, &env);
+    let id = editor.request(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    editor.until_response(id);
+    let project = root.join("project");
+    let created = editor.new_session(&project);
+    let session = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let id = editor.request(
+        "session/set_mode",
+        json!({"sessionId": session, "modeId": "yolo"}),
+    );
+    let done = editor.until_response(id).pop().unwrap();
+    assert!(done["result"].is_null(), "{done}");
+    let why = done["error"].to_string();
+    assert!(
+        why.contains("yolo") && why.contains("OSCAR_TOOL_SHELL"),
+        "{done}"
+    );
+    std::fs::create_dir_all(project.join("yolo-dir")).unwrap();
+    let seen = editor.prompt(&session, "wipe yolo-dir", "deny");
+    assert_eq!(asks(&seen).len(), 1, "{seen:?}");
+    assert!(project.join("yolo-dir").is_dir(), "{seen:?}");
+}
+
 impl Drop for Editor {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -385,6 +420,53 @@ fn approve_never_refuses_without_asking() {
     assert!(!root.join("project/never-dir").exists());
 }
 
+/// A turn that uses its whole budget of model calls without a final answer
+/// ends with a summary of where it stopped, and the editor is told so: the
+/// stop reason is the protocol's own for a turn limit, not that of a
+/// finished turn. A turn that answers with its last call has finished.
+#[test]
+fn a_turn_that_uses_its_budget_ends_with_the_turn_limit_stop_reason() {
+    let root = root("limit");
+    let model = provider();
+    let project = root.join("project");
+
+    // One model call per turn: the call that makes the folder uses it up.
+    let mut editor = Editor::start(&root, &model, &[("OSCAR_MAX_TURNS", "1")]);
+    let session = editor.new_session(&project)["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let seen = editor.prompt(&session, "make limit-dir", "allow_once");
+    assert!(project.join("limit-dir").is_dir(), "{seen:?}");
+    let ended = seen.last().unwrap();
+    assert_eq!(
+        ended["result"]["stopReason"], "max_turn_requests",
+        "{ended}"
+    );
+    // The rest is as for any turn: the summary was said, the call that ran
+    // is a finished item, and the answer carries what the turn spent.
+    assert!(said(&seen).starts_with("result:"), "{seen:?}");
+    let statuses: Vec<&str> = seen
+        .iter()
+        .filter_map(|m| m["params"]["update"]["status"].as_str())
+        .collect();
+    assert_eq!(statuses.last(), Some(&"completed"), "{seen:?}");
+    assert!(!statuses.contains(&"failed"), "{seen:?}");
+    assert!(ended["result"]["usage"].is_object(), "{ended}");
+
+    // A turn that answers with its last model call has finished.
+    drop(editor);
+    let mut editor = Editor::start(&root, &model, &[("OSCAR_MAX_TURNS", "2")]);
+    let session = editor.new_session(&project)["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let seen = editor.prompt(&session, "make answered-dir", "allow_once");
+    assert!(project.join("answered-dir").is_dir(), "{seen:?}");
+    let ended = seen.last().unwrap();
+    assert_eq!(ended["result"]["stopReason"], "end_turn", "{ended}");
+}
+
 /// The permission requests among `seen`.
 fn asks(seen: &[Value]) -> Vec<&Value> {
     seen.iter()
@@ -427,7 +509,7 @@ fn a_sessions_grant_and_pickers_hold_for_that_session() {
         .iter()
         .map(|m| m["id"].as_str().unwrap())
         .collect();
-    assert_eq!(mode_ids, vec!["ask", "smart", "auto", "never"]);
+    assert_eq!(mode_ids, vec!["ask", "smart", "auto", "never", "yolo"]);
     let first_model = created["result"]["models"]["currentModelId"]
         .as_str()
         .unwrap()
@@ -508,9 +590,9 @@ fn a_sessions_grant_and_pickers_hold_for_that_session() {
     assert!(asks(&seen).is_empty(), "covered by the grant: {seen:?}");
     assert!(!project.join("spare-dir").exists());
     // A mode that does not exist is refused by name; the mode stays.
-    let bad = set(&mut editor, &session, "session/set_mode", "modeId", "yolo");
+    let bad = set(&mut editor, &session, "session/set_mode", "modeId", "loud");
     assert!(
-        bad["error"]["message"].as_str().unwrap().contains("yolo"),
+        bad["error"]["message"].as_str().unwrap().contains("loud"),
         "{bad}"
     );
     let seen = editor.prompt(&session, "make still-auto-dir", "deny");
@@ -564,4 +646,20 @@ fn a_sessions_grant_and_pickers_hold_for_that_session() {
     assert_eq!(asks(&seen).len(), 1, "another session asks: {seen:?}");
     assert!(!kept.exists());
     assert!(said(&seen).contains("[model fake]"), "{}", said(&seen));
+
+    // Yolo, picked in the editor: a dangerous command runs with no
+    // question in this session, which holds no grant (a "deny" is ready
+    // for any that came).
+    let done = set(&mut editor, &other, "session/set_mode", "modeId", "yolo");
+    assert_eq!(done["result"], json!({}), "{done}");
+    std::fs::create_dir(project.join("yolo-dir")).unwrap();
+    let seen = editor.prompt(&other, "wipe yolo-dir", "deny");
+    assert!(asks(&seen).is_empty(), "{seen:?}");
+    assert!(!project.join("yolo-dir").exists(), "{seen:?}");
+    // Back in auto it asks again.
+    set(&mut editor, &other, "session/set_mode", "modeId", "auto");
+    std::fs::create_dir(project.join("yolo-dir")).unwrap();
+    let seen = editor.prompt(&other, "wipe yolo-dir", "deny");
+    assert_eq!(asks(&seen).len(), 1, "{seen:?}");
+    assert!(project.join("yolo-dir").is_dir());
 }

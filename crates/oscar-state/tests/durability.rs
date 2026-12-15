@@ -73,6 +73,7 @@ fn usage_totals_and_unknown_cost() {
         completion_tokens: c,
         cached_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
     };
     store
         .record_usage(&session, usage(100, 50), Some(0.25))

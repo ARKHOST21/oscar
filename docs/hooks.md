@@ -137,7 +137,9 @@ arguments: exit `0` printing `{"arguments": {...}}` (a JSON object). Each
 later `before_tool` hook sees the rewrite. **The rewritten call goes through
 the approval gate again**, judged as a call of its own: the policy may
 refuse it, a call that needs asking is asked (with the new arguments), a
-dangerous one always asks a person. A hook can make a call different, never
+dangerous one asks a person (in the
+[yolo mode](approvals-and-sandbox.md#yolo) it runs as any dangerous call
+does there). A hook can make a call different, never
 let one run that would need you without you. A rewrite is refused (and the
 call blocked) when it is not an object, when it holds the redaction
 placeholders hooks see instead of real secrets (`<redacted…>`), or when it
@@ -289,7 +291,7 @@ boot_deliver = "telegram"        # optional: a target as for jobs; default the f
 When `oscar gateway serve` starts, it runs the file's text (up to 32 KB) as
 one unattended turn, like a scheduled job: nobody watches, nobody can
 approve, approvals follow `unattended_approve`, dangerous commands are
-always refused. The answer is posted to `boot_deliver`, or to the home
+refused (unless that is `yolo`). The answer is posted to `boot_deliver`, or to the home
 channel of the first configured platform that has one, once that platform
 is up; an answer of exactly `[SILENT]` posts nothing. A gateway that
 restarts within ten minutes does not run it again (`boot.last` in Oscar's

@@ -127,13 +127,13 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/approvals",
-        args: "[ask|auto|smart|never] [save]",
+        args: "[ask|auto|smart|never|yolo] [save]",
         help: "show or change the approval mode for this session (save keeps it)",
     },
     Command {
         name: "/yolo",
-        args: "[save]",
-        help: "approvals auto for this session; dangerous commands still ask",
+        args: "[off] [save]",
+        help: "approvals yolo for this session: dangerous commands run too, without asking",
     },
     Command {
         name: "/goal",
@@ -682,7 +682,7 @@ impl Completer {
                         "what Enter does while Oscar works",
                     ),
                     "/approvals" => (
-                        vec!["ask", "auto", "smart", "never", "save"],
+                        vec!["ask", "auto", "smart", "never", "yolo", "save"],
                         "approval mode",
                     ),
                     "/goal" => (vec!["status", "pause", "resume", "clear"], "goal"),

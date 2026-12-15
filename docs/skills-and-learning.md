@@ -380,9 +380,10 @@ Oscar learns from your sessions in the background, after the reply, so it
 never slows a turn down:
 
 - **Memory review**, every 10 messages you send in a conversation
-  (`review_memory_every`; chat, the full-screen chat, chat gateways): a
-  short review with only the `memory` tool reads the recent conversation and
-  saves what is worth keeping to `MEMORY.md` or `USER.md`, or nothing.
+  (`review_memory_every`; chat, the full-screen chat, the dashboard chat,
+  chat gateways): a short review with only the `memory` tool reads the
+  recent conversation and saves what is worth keeping to `MEMORY.md` or
+  `USER.md`, or nothing.
   Recalled memories from a memory provider are left out, so they are never
   copied back.
 - **Skill review**, at the end of a turn once 10 tool-calling steps passed
@@ -393,8 +394,12 @@ never slows a turn down:
   stored conversation, so it carries across messages and restarts. Never
   for helpers, scheduled jobs, the HTTP API or a run from a script; nothing
   is ever added to the conversation itself. The reviewer reads the recent
-  conversation and the skills that were in play (read with `skill_view`),
-  and when there is a lesson worth keeping — a technique or fix that
+  conversation: what was said, the tool calls that were made (the tool and
+  its arguments, so a shell command itself; a long call is shortened, and
+  secrets in it are redacted as they are in tool results) and what came
+  back. It also reads the skills that were in play (read with `skill_view`;
+  of a long one the first 4,000 characters, with a line saying where it is
+  cut). When there is a lesson worth keeping — a technique or fix that
   worked, a correction or preference you stated, a skill that proved wrong
   or incomplete — it **writes it at once** through `skill_manage`, in this
   order: a section added to the skill that was in play, a support file

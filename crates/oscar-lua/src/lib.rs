@@ -140,7 +140,7 @@ impl LuaTool {
             return Err(format!("larger than {SOURCE_LIMIT} bytes"));
         }
         let chunk_name = chunk_name(file);
-        let lua = sandbox(&[])?;
+        let lua = sandbox()?;
         let def: Table = lua
             .load(source)
             .set_name(&chunk_name)
@@ -209,7 +209,7 @@ impl LuaTool {
 
     /// Run the tool in a fresh VM. Blocking; call from a blocking thread.
     pub fn call(&self, args: &serde_json::Value, workspace: &Path) -> Result<String, String> {
-        let lua = sandbox(&self.capabilities)?;
+        let lua = sandbox()?;
         let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         install_host(&lua, &self.capabilities, workspace, log.clone())?;
         if !self.config.is_empty() {
@@ -347,7 +347,7 @@ fn lua_message(e: &mlua::Error) -> String {
 
 /// A VM with the safe libraries only, the dangerous base functions removed,
 /// and the instruction and memory limits set.
-fn sandbox(_caps: &[Capability]) -> Result<Lua, String> {
+fn sandbox() -> Result<Lua, String> {
     sandbox_with(None)
 }
 

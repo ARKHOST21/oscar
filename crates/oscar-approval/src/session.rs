@@ -187,6 +187,49 @@ impl SessionAllows {
         Some(offer.to_string())
     }
 }
+
+/// The tools whose dangerous calls are commands the policy judged: a
+/// shell command, and input to a background process.
+const SHELL_TOOLS: [&str; 2] = ["bash", "process_manage"];
+
+/// What the policy says a dangerous shell command (or input to a
+/// background process) does: its dangers, `; ` between them. `None` for
+/// any other prompt.
+fn dangers(prompt: &Prompt) -> Option<&str> {
+    let why = why(prompt);
+    why.strip_suffix(MUST_APPROVE)
+        .filter(|_| why.starts_with("dangerous"))
+        .and_then(|said| said.split_once(": "))
+        .map(|(_, said)| said)
+}
+
+/// Whether a dangerous call is a person's to answer in every approval
+/// mode: the `yolo` mode, which runs dangerous commands without asking,
+/// leaves it to a person (and with nobody to ask it is refused).
+///
+/// `yolo` is for the commands the policy calls dangerous: recursive
+/// deletes, hard resets, reading a secret store and the like, what a
+/// person could have allowed for the session. A person's in every mode:
+/// - a command not read to the end (no grant covers it either);
+/// - every change to Oscar's own security posture (see
+///   [`crate::oscar_self`]): a mode chosen for the work does not hand the
+///   model Oscar's own settings;
+/// - any call of another tool that needs a person, which is the tool's
+///   own check and no judgement of a command: a payment card filled into
+///   a page, a tool of an MCP server marked untrusted, a local file
+///   handed to one.
+pub fn person_only(prompt: &Prompt) -> bool {
+    if !prompt.dangerous {
+        return false;
+    }
+    let command = SHELL_TOOLS.contains(&prompt.tool.as_str())
+        && dangers(prompt).is_some_and(|said| first_danger(said).is_some());
+    !command
+        || kind(prompt).is_none()
+        || prompt.detail.contains(crate::oscar_self::TOOL_SHELL_VAR)
+        || crate::oscar_self::named_in(&prompt.phrase)
+}
+
 /// What a grant covers: what it is kept under (a later call is covered
 /// when every one of them is granted), and how the prompt says it.
 struct Kind {
@@ -208,12 +251,7 @@ fn kind(prompt: &Prompt) -> Option<Kind> {
     }
     let why = why(prompt);
     // A shell command, or input to a background process: its danger.
-    if let Some(said) = why
-        .strip_suffix(MUST_APPROVE)
-        .filter(|_| why.starts_with("dangerous"))
-        .and_then(|said| said.split_once(": "))
-        .map(|(_, said)| said)
-    {
+    if let Some(said) = dangers(prompt) {
         let danger = first_danger(said)?;
         return Some(Kind {
             keys: vec![format!("dangerous\u{0}kind\u{0}{danger}")],

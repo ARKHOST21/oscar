@@ -28,14 +28,23 @@ pub struct Price {
 }
 
 impl Price {
-    pub fn cost(&self, usage: Usage) -> f64 {
+    /// What `usage` costs. `hour_write` is the price of input written to
+    /// the one-hour cache: no price source lists it, [`cost_usd`] knows it.
+    pub fn cost(&self, usage: Usage, hour_write: f64) -> f64 {
+        let written = usage.cache_write_tokens;
+        // The hour's writes are a part of the writes, never more.
+        let hour = usage.cache_write_1h_tokens.min(written);
         let uncached = usage
             .prompt_tokens
             .saturating_sub(usage.cached_tokens)
-            .saturating_sub(usage.cache_write_tokens) as f64;
+            .saturating_sub(written) as f64;
+        // Every write at the write price, and what an hour costs above it
+        // on top: where the two prices are one, or no write was for an
+        // hour, that adds exactly nothing and the sum is what it always was.
         (uncached * self.input
             + usage.cached_tokens as f64 * self.cached_input
-            + usage.cache_write_tokens as f64 * self.cache_write
+            + written as f64 * self.cache_write
+            + hour as f64 * (hour_write - self.cache_write)
             + usage.completion_tokens as f64 * self.output)
             / 1_000_000.0
     }
@@ -179,7 +188,7 @@ fn claude_version(model: &str) -> Option<(Family, Option<u32>)> {
 }
 
 /// Anthropic's first-party prices. Cache reads differ by model; five-minute
-/// cache writes are 1.25 × input everywhere.
+/// cache writes are 1.25 × input everywhere (an hour's: [`hour_write`]).
 fn claude_price(model: &str) -> Option<Price> {
     let (family, version) = claude_version(model)?;
     let (input, output, cached) = match (family, version) {
@@ -206,9 +215,29 @@ fn claude_price(model: &str) -> Option<Price> {
     })
 }
 
+/// The price of input written to the one-hour cache. Anthropic bills it at
+/// 2 × input (the five-minute cache at 1.25 ×), and the price sources list
+/// one write price, the five-minute one: Claude's is computed here, from
+/// whichever input price is in use. Another model has one write price.
+fn hour_write(model: &str, price: &Price) -> f64 {
+    if is_claude(model) {
+        price.input * 2.0
+    } else {
+        price.cache_write
+    }
+}
+
+/// `model` is one of Anthropic's, by its id: any of them, also a family the
+/// built-in table does not know yet and a source prices. The same test
+/// decides which models a router gets cache markers for.
+fn is_claude(model: &str) -> bool {
+    let id = model.trim().to_ascii_lowercase();
+    id.starts_with("anthropic/") || id.contains("claude")
+}
+
 /// `Some(cost)` when the model is known, `None` otherwise.
 pub fn cost_usd(model: &str, usage: Usage) -> Option<f64> {
-    price_for(model).map(|p| p.cost(usage))
+    price_for(model).map(|p| p.cost(usage, hour_write(model, &p)))
 }
 
 pub fn format_usd(cost: f64) -> String {
@@ -241,6 +270,7 @@ mod tests {
             completion_tokens: c,
             cached_tokens: cached,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
         }
     }
 
@@ -266,6 +296,74 @@ mod tests {
         )
         .unwrap();
         assert!((gpt - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_hour_in_the_cache_costs_twice_the_input_on_claude() {
+        let written = |hour: u64| Usage {
+            cache_write_tokens: 1_000_000,
+            cache_write_1h_tokens: hour,
+            ..usage(1_000_000, 0, 0)
+        };
+        // Sonnet 4.5 at $3 input: five minutes 1.25 ×, an hour 2 ×.
+        let five = cost_usd("claude-sonnet-4-5", written(0)).unwrap();
+        let hour = cost_usd("claude-sonnet-4-5", written(1_000_000)).unwrap();
+        assert!((five - 3.75).abs() < 1e-9, "{five}");
+        assert!((hour - 6.0).abs() < 1e-9, "{hour}");
+        // A turn of both: each part at its own price.
+        let mixed = cost_usd("claude-sonnet-4-5", written(400_000)).unwrap();
+        assert!((mixed - (0.6 * 3.75 + 0.4 * 6.0)).abs() < 1e-9, "{mixed}");
+        // The same model as routers name it.
+        let routed = cost_usd("anthropic/claude-sonnet-4.5", written(1_000_000)).unwrap();
+        assert!((routed - 6.0).abs() < 1e-9, "{routed}");
+        // The hour's writes are part of the writes: no token is priced twice.
+        let over = cost_usd("claude-sonnet-4-5", written(5_000_000)).unwrap();
+        assert!((over - 6.0).abs() < 1e-9, "{over}");
+        // A model with one write price pays it for every write.
+        let gpt = cost_usd("gpt-4.1", written(1_000_000)).unwrap();
+        assert!((gpt - 2.0).abs() < 1e-9, "{gpt}");
+        // No price, no cost.
+        assert_eq!(cost_usd("some-local-model", written(1_000_000)), None);
+    }
+
+    #[test]
+    fn a_model_with_one_write_price_costs_the_same_to_the_last_digit() {
+        // Counts whose sum, taken in two parts, rounds differently: the
+        // cost recorded for such a model must not move at all.
+        let spent = |hour: u64| Usage {
+            prompt_tokens: 132_998,
+            completion_tokens: 16_234,
+            cached_tokens: 66_864,
+            cache_write_tokens: 35_223,
+            cache_write_1h_tokens: hour,
+        };
+        let p = builtin_price("deepseek-chat").unwrap();
+        let before = (30_911.0 * p.input
+            + 66_864.0 * p.cached_input
+            + 35_223.0 * p.input
+            + 16_234.0 * p.output)
+            / 1_000_000.0;
+        assert_eq!(cost_usd("deepseek-chat", spent(0)), Some(before));
+        assert_eq!(cost_usd("deepseek-chat", spent(4_136)), Some(before));
+        assert_eq!(cost_usd("deepseek-chat", spent(35_223)), Some(before));
+    }
+
+    #[test]
+    fn usage_without_hour_writes_costs_what_it_did() {
+        let spent = Usage {
+            prompt_tokens: 123_457,
+            completion_tokens: 6_789,
+            cached_tokens: 100_003,
+            cache_write_tokens: 20_011,
+            cache_write_1h_tokens: 0,
+        };
+        let p = builtin_price("claude-opus-4-8").unwrap();
+        let before = (3_443.0 * p.input
+            + 100_003.0 * p.cached_input
+            + 20_011.0 * p.cache_write
+            + 6_789.0 * p.output)
+            / 1_000_000.0;
+        assert_eq!(cost_usd("claude-opus-4-8", spent), Some(before));
     }
 
     #[test]
@@ -332,18 +430,40 @@ mod tests {
     #[test]
     fn an_installed_source_wins_and_falls_back_to_the_table() {
         // A model id no other test uses: the source is process-wide.
-        set_price_source(Some(Arc::new(|model: &str| {
-            (model == "catalogue-only-model-x").then_some(Price {
+        set_price_source(Some(Arc::new(|model: &str| match model {
+            "catalogue-only-model-x" => Some(Price {
                 input: 1.0,
                 output: 2.0,
                 cached_input: 0.5,
                 cache_write: 1.0,
-            })
+            }),
+            "claude-sonnet-catalogue-x" | "anthropic/claude-catalogue-y-7" => Some(Price {
+                input: 10.0,
+                output: 50.0,
+                cached_input: 1.0,
+                cache_write: 12.5,
+            }),
+            _ => None,
         })));
         assert_eq!(
             price_for("catalogue-only-model-x").map(|p| p.output),
             Some(2.0)
         );
+        // An hour's cache writes follow the source's input price too, also
+        // for a family of Claude the built-in table has never heard of.
+        let written = Usage {
+            cache_write_tokens: 1_000_000,
+            cache_write_1h_tokens: 1_000_000,
+            ..usage(1_000_000, 0, 0)
+        };
+        assert_eq!(builtin_price("anthropic/claude-catalogue-y-7"), None);
+        for id in [
+            "claude-sonnet-catalogue-x",
+            "anthropic/claude-catalogue-y-7",
+        ] {
+            let hour = cost_usd(id, written).unwrap();
+            assert!((hour - 20.0).abs() < 1e-9, "{id}: {hour}");
+        }
         assert!(price_for("gpt-4.1").is_some(), "the table still answers");
         set_price_source(None);
         assert_eq!(price_for("catalogue-only-model-x"), None);

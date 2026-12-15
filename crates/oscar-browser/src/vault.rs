@@ -622,13 +622,8 @@ async fn code_steps(
 }
 
 impl BrowserTool {
-    /// The URL of the page being driven; `None` when no browser session is
+    /// The URL of a named session's page; `None` when that session is not
     /// open (this never starts one).
-    pub async fn current_url(&self) -> Option<String> {
-        self.current_url_in(crate::DEFAULT_SESSION).await
-    }
-
-    /// The URL of a named session's page.
     pub async fn current_url_in(&self, name: &str) -> Option<String> {
         let slot = self.existing(name)?;
         let guard = slot.session.lock().await;
@@ -637,21 +632,10 @@ impl BrowserTool {
         (!url.is_empty()).then_some(url)
     }
 
-    /// Fill a login into the current page: the identifier by trusted typing
-    /// (when the page has a field for it and `username` is given), the
-    /// password by the native setter. Refuses unless the page origin is
+    /// Fill a login into a named session's page: the identifier by trusted
+    /// typing (when the page has a field for it and `username` is given),
+    /// the password by the native setter. Refuses unless the page origin is
     /// allowed by `binding`. Never submits.
-    pub async fn fill_login(
-        &self,
-        binding: &Binding,
-        username: Option<&str>,
-        password: &Secret,
-    ) -> Result<Filled, FillError> {
-        self.fill_login_in(crate::DEFAULT_SESSION, binding, username, password)
-            .await
-    }
-
-    /// [`Self::fill_login`] in a named session.
     pub async fn fill_login_in(
         &self,
         name: &str,
@@ -673,14 +657,8 @@ impl BrowserTool {
         result
     }
 
-    /// Enter a one-time code into the current page's code field (or row of
-    /// single-digit boxes), under the same origin rule.
-    pub async fn fill_code(&self, binding: &Binding, code: &Secret) -> Result<Filled, FillError> {
-        self.fill_code_in(crate::DEFAULT_SESSION, binding, code)
-            .await
-    }
-
-    /// [`Self::fill_code`] in a named session.
+    /// Enter a one-time code into the code field (or row of single-digit
+    /// boxes) of a named session's page, under the same origin rule.
     pub async fn fill_code_in(
         &self,
         name: &str,

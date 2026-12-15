@@ -568,9 +568,11 @@ price for the model, or from Oscar's built-in table for the main families
 tokens, Opus 5.5 at $4/$20, Sonnet 5 and 5.5 at $2/$10, Haiku 4.5 at $1/$5 —
 GPT-5 and GPT-4.1, the o-series, Gemini 2.5, DeepSeek and Grok). Cached
 input is priced at the cache-read price and Claude's cache writes at 1.25 ×
-input. A model neither knows has an unknown cost, never a cost of zero:
-`/cost`, `/usage`, `!usage` and the footer after each reply say so. `oscar
-doctor` prints the configured model's prices and where they came from.
+input, or at 2 × input for what went to the one-hour cache (see
+[Prompt caching](#prompt-caching)). A model neither knows has an unknown
+cost, never a cost of zero: `/cost`, `/usage`, `!usage` and the footer after
+each reply say so. `oscar doctor` prints the configured model's prices and
+where they came from.
 
 ## Choosing and switching models
 - `oscar model`: on a terminal, a picker for the provider (custom providers
@@ -853,7 +855,13 @@ it where the API needs marking:
 
 Cached tokens are counted where the API reports them: `/cost`, `usage` and
 the footer show them, and the cost uses the cache prices (Anthropic and
-Bedrock report cache writes too, priced at 1.25 × input for Claude).
+Bedrock report cache writes too, priced at 1.25 × input for Claude). What a
+request wrote to the one-hour cache is priced at 2 × input for Claude.
+Anthropic's reply says how much it wrote for each lifetime, and that is
+what counts. Where a reply does not say (OpenRouter, some
+Anthropic-compatible endpoints), the writes of a request whose breakpoints
+asked for an hour count as an hour's. Elsewhere (Bedrock's cache points,
+Claude Code) Oscar asks for no lifetime and the writes stay at 1.25 ×.
 `prompt_caching = "off"` sends no markers; a provider that refuses them gets
 the request again without, for the rest of the session. `oscar doctor`
 shows how the configured model is cached.

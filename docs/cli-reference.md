@@ -10,8 +10,8 @@ Global options (work with every command):
 | `--provider <id>` | provider id or alias (`openrouter`, `anthropic`, `openai-codex`, `deepseek`…; see providers-and-models) |
 | `--model <id>`, `-m` | model id for this run, or `provider:model` for both at once (`-m openrouter:moonshotai/kimi-k3`; a custom provider's `<name>:<model>` too), or an alias from `[model_aliases]`; a model id with a colon of its own (`qwen3:8b`) stays a model id |
 | `--base-url <url>` | provider base URL for this run |
-| `--approve ask\|auto\|smart\|never` (env `OSCAR_APPROVE`) | approval mode (see approvals-and-sandbox); default `auto` (dangerous commands still ask); `smart`: a reviewer model judges ask-tier calls first; `manual` is another name for `ask`, `off` for `auto` (never more than `auto`: dangerous commands still ask) |
-| `--yolo` | the same as `--approve auto` (for `oscar`, `oscar chat` and `oscar run`): calls that need approval run and are audited, dangerous commands still ask a human and are refused with nobody to ask; nothing is skipped. With `--approve` other than `auto` it is an error |
+| `--approve ask\|auto\|smart\|never\|yolo` (env `OSCAR_APPROVE`) | approval mode (see approvals-and-sandbox); default `auto` (dangerous commands still ask); `smart`: a reviewer model judges ask-tier calls first; `yolo`: as `auto`, and dangerous commands run too, without asking (not from the environment: `OSCAR_APPROVE=yolo` counts as `auto`); `manual` is another name for `ask`, `off` for `auto` (never more than `auto`: dangerous commands still ask) |
+| `--yolo` | the same as `--approve yolo`: calls that need approval run and are audited, dangerous commands too, without asking, also with nobody attached. Still refused: what the policy refuses outright (removing the root or home folder, writing over a disk, Oscar's own keys and data). Still asked, and refused with nobody to ask: changes to Oscar's own settings, a saved payment card, the tools of an MCP server marked untrusted, a command that cannot be read to the end. It used to be another name for `--approve auto`; use that to keep being asked before dangerous commands. With `--approve` other than `yolo` it is an error, `--yolo --approve auto` too (the two were the same and no longer are: keep one). In an Oscar that one of Oscar's tools starts (a script it runs) it counts as `--approve auto`, as before ([yolo](approvals-and-sandbox.md#yolo)) |
 | `--sandbox host\|workspace\|docker\|ssh` (env `OSCAR_SANDBOX`) | where commands and file tools reach (see approvals-and-sandbox) |
 | `--line` | plain line chat instead of the full-screen interface |
 | `--max-turns <n>` | model calls one turn may make before it stops and says where it got to; 0 for no limit (default: no limit in chats and on a terminal, 150 for runs nobody watches; config `max_turns`) |
@@ -184,20 +184,23 @@ oscar chat --approve auto --prompt "$prompt"  # with one
 
 `--prompt` (also `-q` / `--query`) is the first message, sent exactly as
 typed — a dash or a `/` at its start is text, not an option or a command —
-and the chat stays open. `--approve auto` (or `--yolo`) runs commands, writes
+and the chat stays open. `--approve auto` runs commands, writes
 and web calls without stopping, each with a line in `audit/approvals.jsonl`;
 destructive commands (recursive deletes, force pushes, hard resets) still
-stop for you, and refused ones stay refused
+stop for you (`--yolo` runs those too), and refused ones stay refused
 ([approvals](approvals-and-sandbox.md)). On a fresh install the window first
 offers the setup, then opens the chat with the prompt sent.
 - `oscar batch <prompts.jsonl> --out <dir> [--workers N] [--approve
-  never|auto] [--toolsets LIST] [--no-tools LIST] [--keep-workspaces]
+  never|auto|yolo] [--toolsets LIST] [--no-tools LIST] [--keep-workspaces]
   [--retry-failed]` — many prompts unattended, each in its own session and
   temporary workspace; results as JSON lines in `<dir>/results.jsonl`
   (answer, conversation, tool calls, tokens, cost, outcome) and a
   `summary.json`. Running it again resumes. Approvals are `never` unless
   `--approve auto` is given on the command line; dangerous commands are
-  always refused. See [batch runs](batch.md).
+  refused unless `--approve yolo` (`--yolo`) is given there. A prompt line's
+  own `setup` and `check` commands run in its workspace before and after
+  the turn and say whether the task was solved. See
+  [batch runs](batch.md).
 - In a terminal chat, `/handoff <telegram|discord|slack|matrix> [chat]` moves the
   session to a chat (a new thread where it can); `!handoff cli` there brings
   it back. See [chat](chat-and-tui.md#handing-a-session-to-a-chat).

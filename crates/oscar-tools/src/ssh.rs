@@ -24,7 +24,8 @@
 
 #![forbid(unsafe_code)]
 
-use crate::docker::{KILL_SCRIPT, RUN_SCRIPT, pid_file};
+use crate::docker::{KILL_SCRIPT, RUN_SCRIPT, pid_file, wait_reading};
+use crate::host::Ran;
 use oscar_core::{RemoteKind, RemoteStat};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -421,8 +422,21 @@ impl SshHost {
     }
 
     /// Run `command` on the remote host and wait (at most `timeout`; then
-    /// it is stopped there too).
+    /// it is stopped there too). A command stopped at its time limit is an
+    /// error here; [`Self::exec_keeping_output`] keeps what it printed.
     pub async fn exec(&self, command: &str, timeout: Duration) -> Result<(String, i32), String> {
+        self.exec_keeping_output(command, timeout)
+            .await?
+            .exited(timeout)
+    }
+
+    /// [`Self::exec`], with what a command stopped at its time limit
+    /// printed until then.
+    pub async fn exec_keeping_output(
+        &self,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<Ran, String> {
         let started = Instant::now();
         let outcome = self.exec_inner(command, timeout).await;
         if let Some(path) = &self.config.audit {
@@ -431,14 +445,14 @@ impl SshHost {
                 "ssh_command",
                 &PathBuf::from(format!("{}:{}", self.label(), self.workspace().display())),
                 command,
-                &outcome,
+                &crate::host::recorded(&outcome, timeout),
                 started.elapsed(),
             );
         }
         outcome
     }
 
-    async fn exec_inner(&self, command: &str, timeout: Duration) -> Result<(String, i32), String> {
+    async fn exec_inner(&self, command: &str, timeout: Duration) -> Result<Ran, String> {
         let pid_file = pid_file();
         let mut cmd = self.command(&self.run_command(&pid_file, command));
         cmd.stdin(Stdio::null())
@@ -452,34 +466,20 @@ impl SshHost {
                 self.config.program.display()
             )
         })?;
-        match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(Ok(out)) => {
-                let code = out.status.code().unwrap_or(-1);
-                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-                let err = String::from_utf8_lossy(&out.stderr);
-                if !err.is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&err);
-                }
-                // 255 is ssh's own failure (no connection), not the command's.
-                if code == 255 && out.stdout.is_empty() {
-                    return Err(format!(
-                        "could not reach {} over SSH: {}",
-                        self.label(),
-                        err.trim()
-                    ));
-                }
-                Ok((text, code))
-            }
-            Ok(Err(e)) => Err(format!("wait: {e}")),
-            Err(_) => {
-                let kill = self.killer(&pid_file);
-                let _ = tokio::task::spawn_blocking(kill).await;
-                Err(format!("timed out after {}s", timeout.as_secs()))
-            }
+        let waited = wait_reading(child, timeout, self.killer(&pid_file)).await?;
+        let Some(status) = waited.status else {
+            return Ok(Ran::TimedOut(waited.text()));
+        };
+        let code = status.code().unwrap_or(-1);
+        // 255 is ssh's own failure (no connection), not the command's.
+        if code == 255 && waited.stdout.is_empty() {
+            return Err(format!(
+                "could not reach {} over SSH: {}",
+                self.label(),
+                String::from_utf8_lossy(&waited.stderr).trim()
+            ));
         }
+        Ok(Ran::Exited(waited.text(), code))
     }
 
     /// Start `command` on the remote host without waiting; its input and

@@ -1,8 +1,13 @@
-//! The learning loop: review a finished task, propose a skill, let a human (or
-//! policy) accept it.
+//! The learning loop: review a finished task (or learn from a source) and
+//! describe the skill change worth making as a [`Proposal`].
 //!
-//! Design rule, in one sentence: **the reviewer only ever writes proposals.**
-//! Nothing in this crate mutates a skill without an explicit `accept`.
+//! What becomes of a proposal is the surface's choice. By default
+//! (`skill_review_apply = direct`) the CLI writes it at once through
+//! `skill_manage`; with `propose`, and after a conversation that read
+//! untrusted content (unless `review_untrusted = direct`), it waits in the
+//! [`ProposalStore`] until the user accepts or rejects it. In this crate a
+//! skill changes only through [`apply`] (an accepted proposal) and
+//! [`consolidate::apply`] (a merge the user asked for).
 
 #![forbid(unsafe_code)]
 

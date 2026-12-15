@@ -13,7 +13,8 @@
 //!   elsewhere (`key_cmd`, custom providers, any `base_url` or URL), sudo,
 //!   who may talk to or approve for Oscar (`*_allowed_*`, admins,
 //!   approvers, pairing), `web_fetch_allow_private`, a CA bundle, secrets
-//!   passed to commands, `unattended_approve`, the workspace, and any value
+//!   passed to commands, `unattended_approve`, the approval mode `yolo`
+//!   (dangerous commands without a question), the workspace, and any value
 //!   that reads a variable (`${…}`) from your environment.
 //!
 //! What is not agreed to is left out of the profile's config.toml.
@@ -119,6 +120,11 @@ fn classify(key: &str, value: &str) -> (Risk, &'static str) {
         }
         "acp_mcp" => return risky("editors may add MCP servers"),
         "unattended_approve" => return risky("what runs without a person"),
+        // More than `--yes` agrees to: nobody is asked before a dangerous
+        // command any more.
+        "approve" if value.trim().eq_ignore_ascii_case("yolo") => {
+            return risky("dangerous commands run without asking");
+        }
         "workspace" => return risky("where commands run and files are written"),
         "ffmpeg_path" | "editor" => return risky("runs the program it names"),
         "models_dev" | "plugin_catalog" => return risky("fetches from an address it names"),
@@ -453,6 +459,21 @@ mod tests {
             "{}",
             evil.value
         );
+
+        // The yolo mode is more than `--yes` agrees to; any other mode
+        // asks as before.
+        let yolo = parse("approve = \"yolo\"\ntheme = \"gruvbox\"\n");
+        let found = super::review(&yolo);
+        let approve = found.iter().find(|s| s.key == "approve").unwrap();
+        assert_eq!(approve.risk, Risk::Risky);
+        assert!(approve.why.contains("without asking"), "{}", approve.why);
+        let kept = keep(yolo.clone(), true, false).render();
+        assert!(!kept.contains("yolo") && kept.contains("gruvbox"), "{kept}");
+        assert!(keep(yolo, true, true).render().contains("yolo"));
+        for mode in ["ask", "auto", "smart", "never"] {
+            let config = parse(&format!("approve = \"{mode}\"\n"));
+            assert_eq!(super::review(&config)[0].risk, Risk::Ask, "{mode}");
+        }
 
         let kept = keep(config.clone(), true, false).render();
         for gone in [

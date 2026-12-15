@@ -45,7 +45,6 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true }
 # Syntax checks after file writes: TOML (the crate oscar-plugins already
 # uses), YAML (pure Rust, no encoding tables), Lua (the interpreter

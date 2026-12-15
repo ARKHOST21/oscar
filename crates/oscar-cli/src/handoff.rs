@@ -122,11 +122,24 @@ fn set_held(store: &Store, session: &str, held: &Held) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The approval mode a session takes along when it changes hands: its
+/// own, except `yolo`. That one stays where a person chose it (a terminal
+/// is not a chat room others may talk in), and the session goes on in
+/// `auto`: dangerous commands ask again until someone chooses yolo there.
+fn carried(mode: ApproveMode) -> ApproveMode {
+    match mode {
+        ApproveMode::Yolo => ApproveMode::Auto,
+        other => other,
+    }
+}
+
 /// The approval mode a handed-over session keeps (for the side that takes
 /// it); `None` for a session never handed over.
 pub fn kept_mode(store: &Arc<Mutex<Store>>, session: &str) -> Option<ApproveMode> {
     let store = store.lock().ok()?;
-    held(&store, session).and_then(|h| crate::live::parse_mode(&h.approve))
+    held(&store, session)
+        .and_then(|h| crate::live::parse_mode(&h.approve))
+        .map(carried)
 }
 
 /// `/handoff`'s words: the platform, and the chat when one is named.
@@ -260,6 +273,7 @@ pub async fn hand_off_to(
     target: &Target,
     transport: Arc<dyn Transport>,
 ) -> Result<Handed, String> {
+    let mode = carried(mode);
     let (title, last, owner) = {
         let store = store.lock().map_err(|_| "session store poisoned")?;
         if !store.session_exists(session).unwrap_or(false) {
@@ -419,6 +433,7 @@ pub fn chat_command(
     prefix: &str,
 ) -> Result<String, String> {
     let store = store.lock().map_err(|_| "session store poisoned")?;
+    let mode = carried(mode);
     let word = arg
         .map(|a| a.trim().to_ascii_lowercase())
         .unwrap_or_default();
@@ -529,7 +544,7 @@ pub fn take_back(
     let Some(held) = held(&store, session) else {
         return (None, None);
     };
-    let mode = crate::live::parse_mode(&held.approve);
+    let mode = crate::live::parse_mode(&held.approve).map(carried);
     if !held.in_chat() {
         let note = format!(
             "This session came back from {} (approvals: {}).",
@@ -823,6 +838,43 @@ mod tests {
         // A session never handed over: nothing to say.
         drop(s);
         assert_eq!(take_back(&store, "other"), (None, None));
+    }
+
+    /// Yolo stays where a person chose it: a session handed over from a
+    /// terminal in yolo goes on in auto in the chat, and comes back in
+    /// auto.
+    #[tokio::test]
+    async fn yolo_does_not_travel_with_a_session() {
+        let store = store_with("s-6");
+        let fake = Arc::new(Fake::default());
+        hand_off_to(
+            &store,
+            "s-6",
+            ApproveMode::Yolo,
+            "tui",
+            &target("matrix", "!r:x.org"),
+            fake.clone(),
+        )
+        .await
+        .unwrap();
+        let sent = fake.sent.lock().unwrap().clone();
+        assert!(sent[0].1.contains("approvals: auto"), "{}", sent[0].1);
+        assert_eq!(kept_mode(&store, "s-6"), Some(ApproveMode::Auto));
+        assert_eq!(take_back(&store, "s-6").1, Some(ApproveMode::Auto));
+        // The same from a chat to the terminal.
+        let said = chat_command(
+            &store,
+            "matrix",
+            "!r:x.org",
+            "!r:x.org",
+            "s-6",
+            ApproveMode::Yolo,
+            Some("cli"),
+            "!",
+        )
+        .unwrap();
+        assert!(said.contains("approvals auto"), "{said}");
+        assert_eq!(take_back(&store, "s-6").1, Some(ApproveMode::Auto));
     }
 
     #[tokio::test]

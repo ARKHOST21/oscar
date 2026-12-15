@@ -351,7 +351,7 @@ impl Provider for OpenAiCompat {
                 ..Accum::default()
             };
             acc.ingest(&whole_as_delta(value), &sink);
-            return Ok(acc.finish(&self.label, &issuer, &request.model));
+            return Ok(self.finished(acc, &issuer, &request));
         }
 
         // Each event is taken as it arrives, so text streams to the sink
@@ -371,7 +371,7 @@ impl Provider for OpenAiCompat {
         })
         .await?;
 
-        Ok(acc.finish(&self.label, &issuer, &request.model))
+        Ok(self.finished(acc, &issuer, &request))
     }
 }
 
@@ -380,6 +380,21 @@ impl OpenAiCompat {
     /// returns: it goes back only where it came from.
     fn issuer(&self) -> String {
         format!("{:016x}", crate::affinity::fnv1a(self.base.as_bytes()))
+    }
+
+    /// `request` goes out with Anthropic's `cache_control` markers.
+    fn marks_cache(&self, request: &CompletionRequest) -> bool {
+        self.cache_markers && request.cache && is_anthropic_model(&request.model)
+    }
+
+    /// The reply gathered in `acc`. What a marked request wrote to the
+    /// cache it wrote for the lifetime its markers asked for.
+    fn finished(&self, acc: Accum, issuer: &str, request: &CompletionRequest) -> Completion {
+        let mut done = acc.finish(&self.label, issuer, &request.model);
+        if self.marks_cache(request) {
+            crate::anthropic::count_hour_writes(&mut done.usage, request.cache_ttl);
+        }
+        done
     }
 
     /// The request body for `request`, with the model's reasoning sent back
@@ -398,7 +413,7 @@ impl OpenAiCompat {
             reasoning && !refused_here(&issuer, &request.model),
             must_send(&request.model),
         );
-        if self.cache_markers && request.cache && is_anthropic_model(&request.model) {
+        if self.marks_cache(request) {
             mark_cacheable(&mut messages, request.cache_ttl);
         }
         let mut body = json!({

@@ -113,6 +113,7 @@ impl Session for FakeSession {
             completion_tokens: 2,
             cached_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
         }));
         let _ = events.send(AgentEvent::Delta {
             text: " Done.".into(),

@@ -311,12 +311,6 @@ pub fn padded(area: Rect) -> Rect {
     }
 }
 
-/// Every transcript line at `width`, already wrapped. Public for tests and
-/// for the CLI's scroll bounds.
-pub fn transcript_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    transcript_layout(app, theme, width).0.lines
-}
-
 /// The transcript rows (with what each is, for copying), and where each
 /// entry's rows start.
 fn transcript_layout(app: &App, theme: &Theme, width: usize) -> (Rows, Vec<usize>) {
@@ -628,6 +622,7 @@ fn banner(app: &App, theme: &Theme, width: usize, out: &mut Rows) {
     let s = &app.status;
     let approve_note = match s.approve.as_str() {
         "auto" => "runs without asking, each logged; dangerous ones still ask",
+        "yolo" => "runs without asking, each logged; dangerous ones too",
         "never" => "refuses anything that needs approval",
         _ => "asks before commands that change things",
     };

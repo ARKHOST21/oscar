@@ -413,28 +413,29 @@ impl Approver for TuiApprover {
                 ));
                 Decision::Deny("approval mode is 'never'".into())
             }
-            // Dangerous commands always go to the modal, even in auto mode.
-            ApproveMode::Auto if !prompt.dangerous => {
+            // Dangerous commands always go to the modal, even in auto mode
+            // (in yolo: the ones the guard in front left to a person).
+            mode @ (ApproveMode::Auto | ApproveMode::Yolo) if !prompt.dangerous => {
+                let tag = format!("[approve:{}]", crate::live::mode_name(mode));
                 match audit_auto(&self.audit, &self.session, prompt) {
                     Ok(()) => {
                         // One line: the whole call (a skill's text, a long
                         // script) is in the audit log, and on its card.
                         self.notes.say(format!(
-                            "[approve:auto] {}: {}",
+                            "{tag} {}: {}",
                             prompt.tool,
                             crate::clip_inline(&prompt.detail, crate::AUTO_NOTE_CHARS)
                         ));
                         Decision::Allow
                     }
                     Err(e) => {
-                        self.notes.say(format!(
-                            "[approve:auto] audit write failed: {e}; refusing to run"
-                        ));
+                        self.notes
+                            .say(format!("{tag} audit write failed: {e}; refusing to run"));
                         Decision::Deny(format!("audit log unavailable: {e}"))
                     }
                 }
             }
-            ApproveMode::Ask | ApproveMode::Auto | ApproveMode::Smart => {
+            ApproveMode::Ask | ApproveMode::Auto | ApproveMode::Smart | ApproveMode::Yolo => {
                 let (reply, answer) = tokio::sync::oneshot::channel();
                 // "Allow always" shows the exact rule; never for dangerous
                 // commands.

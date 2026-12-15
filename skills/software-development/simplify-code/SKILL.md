@@ -43,7 +43,7 @@ If the diff is very large (over about 2,000 changed lines), warn the user that e
 
 ## Phase 2: Run four reviewers
 
-Delegate each lens to a helper with the `task` tool. Oscar runs tool calls one after another, so the helpers run in sequence. Each one needs approval and returns a report of up to about 8,000 characters. Tell each helper to keep findings terse.
+Delegate the lenses to helpers with the `task` tool, all in one call (`tasks`, one entry per lens): the helpers of one call run at the same time and their reports come back in the order given, while separate `task` calls run one after another. The call needs approval, and with four helpers each report is up to about 6,000 characters. Tell each helper to keep findings terse.
 
 **No delegation?** If `task` is denied or unavailable (in a helper, in a non-interactive run, or after the user declines), don't skip lenses. Work through all four yourself, one after another, to the same standard, and say in the summary that this was a single-context review.
 

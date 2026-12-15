@@ -165,7 +165,8 @@ Scripts and checks are commands that run with nobody watching, so the
 unattended rules apply exactly as to a run's own commands: what needs
 approval runs only when `unattended_approve` is `auto` (with an audit line)
 or the `smart` reviewer approves it; otherwise it is refused and the run says
-so. **Dangerous commands are always refused.** The approval prompt for
+so. **Dangerous commands are always refused** (unless `unattended_approve`
+is `yolo`). The approval prompt for
 creating or changing a job shows both commands in full.
 
 ### One job's result in another
@@ -275,13 +276,14 @@ A run is an agent turn with Oscar's tools in a conversation of its own
 `oscar chat --session <id>`). Nobody is watching it, so:
 
 - **Approvals**: `unattended_approve` decides (unset: `never`, or `auto` when
-  `approve = "auto"`). With `auto`, calls that need approval and are not
-  dangerous run and are written to the audit log, as in an attended `auto`
-  session; with `smart`, those the reviewer model approves run. Otherwise
+  `approve = "auto"` or `"yolo"`). With `auto`, calls that need approval and
+  are not dangerous run and are written to the audit log, as in an attended
+  `auto` session; with `smart`, those the reviewer model approves run. Otherwise
   they are **refused at once** (nothing waits for an answer) and listed at the
   end of the result ("Not done — these need approval and nobody was there to
   give it"). Allow and deny rules apply as everywhere. **Dangerous commands
-  are always refused** in a run, in every mode (see
+  are always refused** in a run, in every mode but `unattended_approve =
+  "yolo"`, which runs them with an audit line (see
   [approvals and sandbox](approvals-and-sandbox.md#unattended-runs)). The
   tools of an MCP server marked `untrusted` that may change something are
   refused too (they always need a person).

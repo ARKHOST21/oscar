@@ -288,6 +288,70 @@ async fn background_processes_run_remotely_and_a_timeout_stops_the_remote_comman
 }
 
 #[tokio::test]
+async fn a_timeout_returns_what_the_remote_command_printed_with_a_note() {
+    let s = setup("timeout-output");
+    let h = host(&s, "box");
+    let bash = Bash::with_executor(Executor::Ssh(h.clone()));
+    let c = ctx(&s, &h);
+    let started = std::time::Instant::now();
+    let out = bash
+        .run(
+            json!({"command": "echo first-result; echo a-warning >&2; sleep 3; touch late.txt", "timeout": 1}),
+            &c,
+        )
+        .await
+        .expect("a result with what it printed, not a bare error");
+    assert!(out.is_error, "{}", out.content);
+    // (The fake's shell outlives the `ssh` it stands for and may report
+    // the stop on a line of its own, between the output and the note.)
+    assert!(
+        out.content.starts_with("first-result\na-warning\n"),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content
+            .contains("\n[timed out after 1s and stopped; above is what it printed until then."),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content
+            .ends_with("give `timeout` more seconds or run it with `background: true`]"),
+        "{}",
+        out.content
+    );
+    // Stopped on the remote host, not waited for; the log says how it ended.
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(calls(&s).iter().any(|c| c.contains("kill -KILL")));
+    let audit = std::fs::read_to_string(s.bin.join("audit.jsonl")).unwrap();
+    assert!(audit.contains("timed out after 1s"), "{audit}");
+    // Past the moment it would have made the file, had it gone on.
+    tokio::time::sleep(Duration::from_secs(5).saturating_sub(started.elapsed())).await;
+    assert!(
+        !s.remote.join("late.txt").exists(),
+        "the command was stopped"
+    );
+
+    // A command that ended and left something holding its error output
+    // open is waited for until the limit, as before; what it printed is
+    // returned then too.
+    let out = bash
+        .run(
+            json!({"command": "sleep 5 >/dev/null & echo started", "timeout": 1}),
+            &c,
+        )
+        .await
+        .expect("a result with what it printed, not a bare error");
+    assert!(
+        out.content
+            .starts_with("started\n[timed out after 1s and stopped; above is what it printed"),
+        "{}",
+        out.content
+    );
+}
+
+#[tokio::test]
 async fn an_unreachable_host_is_reported_not_worked_around() {
     let s = setup("down");
     let h = host(&s, "unreachable");

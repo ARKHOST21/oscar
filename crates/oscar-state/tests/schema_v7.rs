@@ -525,6 +525,7 @@ fn stats_optimize_and_insights_read_the_whole_store() {
         completion_tokens: 100,
         cached_tokens: 10,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
     };
     store
         .record_model_usage("s-1", Some("model-b"), usage, Some(0.25))

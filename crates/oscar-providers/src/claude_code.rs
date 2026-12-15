@@ -2865,6 +2865,9 @@ fn step_usage(u: &Value) -> Usage {
         completion_tokens: n("output_tokens"),
         cached_tokens: read,
         cache_write_tokens: written,
+        // Claude Code chooses the cache's lifetime and this count does not
+        // say which: none is counted as written for an hour.
+        cache_write_1h_tokens: 0,
     }
 }
 

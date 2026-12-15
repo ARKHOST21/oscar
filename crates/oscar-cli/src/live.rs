@@ -160,7 +160,7 @@ pub struct LiveMode(Arc<Mutex<ApproveMode>>);
 
 impl LiveMode {
     pub fn new(mode: ApproveMode) -> Self {
-        Self(Arc::new(Mutex::new(mode)))
+        Self(Arc::new(Mutex::new(here(mode))))
     }
 
     pub fn get(&self) -> ApproveMode {
@@ -168,8 +168,18 @@ impl LiveMode {
     }
 
     pub fn set(&self, mode: ApproveMode) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = mode;
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = here(mode);
     }
+}
+
+/// `mode` as this Oscar may hold it: an Oscar that one of Oscar's tools
+/// started never runs in `yolo`, whatever sets the mode while it runs (a
+/// chat command read from a pipe, an editor's mode picker, a session
+/// handed over). The guard and every surface's approver read the mode
+/// from a [`LiveMode`], so this holds for all of them.
+fn here(mode: ApproveMode) -> ApproveMode {
+    let marker = std::env::var(oscar_approval::oscar_self::TOOL_SHELL_VAR).ok();
+    crate::tool_shell_guard::in_reach(mode, marker.as_deref())
 }
 
 pub fn mode_name(mode: ApproveMode) -> &'static str {
@@ -178,53 +188,67 @@ pub fn mode_name(mode: ApproveMode) -> &'static str {
         ApproveMode::Auto => "auto",
         ApproveMode::Smart => "smart",
         ApproveMode::Never => "never",
+        ApproveMode::Yolo => "yolo",
     }
 }
 
 /// An approval mode by name: `ask` (or `manual`), `auto` (or `off`),
-/// `smart`, `never`. `off` is `auto`, never more: calls that need approval
-/// run with an audit line, and dangerous commands still ask a person.
+/// `smart`, `never`, `yolo`. `off` is `auto`, never more: calls that need
+/// approval run with an audit line, and dangerous commands still ask a
+/// person. Only `yolo` runs those without asking.
 pub fn parse_mode(name: &str) -> Option<ApproveMode> {
     Some(match name.trim().to_ascii_lowercase().as_str() {
         "ask" | "manual" => ApproveMode::Ask,
         "auto" | "off" => ApproveMode::Auto,
         "smart" => ApproveMode::Smart,
         "never" => ApproveMode::Never,
+        "yolo" => ApproveMode::Yolo,
         _ => return None,
     })
 }
 
-/// `/approvals [ask|auto|smart|never] [save]`.
+/// `/approvals [ask|auto|smart|never|yolo] [save]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalsCommand {
     Show,
     Set { mode: ApproveMode, save: bool },
 }
 
+/// What `/approvals <args>` asks for. `yolo off` is `auto` (the way back
+/// that `/yolo off` is). This is the one reader of these words: what
+/// decides who may choose a mode ([`asks_for_yolo`]) and what applies it
+/// ([`approvals_command`]) cannot read them differently.
 pub fn parse_approvals(args: &str) -> Result<ApprovalsCommand, String> {
     let words: Vec<String> = args
         .split_whitespace()
         .map(|w| w.to_ascii_lowercase())
         .collect();
     let save = words.iter().any(|w| w == "save" || w == "--save");
-    let modes: Vec<&String> = words
+    let modes: Vec<&str> = words
         .iter()
+        .map(String::as_str)
         .filter(|w| *w != "save" && *w != "--save")
         .collect();
     match modes.as_slice() {
         [] if !save => Ok(ApprovalsCommand::Show),
+        ["yolo", "off"] => Ok(ApprovalsCommand::Set {
+            mode: ApproveMode::Auto,
+            save,
+        }),
+        ["yolo", _, ..] => Err(YOLO_USAGE.into()),
         [mode] => {
             let mode = match parse_mode(mode) {
                 Some(mode) => mode,
                 None => {
                     return Err(format!(
-                        "`{mode}` is not ask, auto or never (or smart; manual = ask, off = auto)"
+                        "`{mode}` is not ask, auto, never or yolo (or smart; manual = ask, off = \
+                         auto)"
                     ));
                 }
             };
             Ok(ApprovalsCommand::Set { mode, save })
         }
-        _ => Err("usage: approvals [ask|auto|smart|never] [save]".into()),
+        _ => Err("usage: approvals [ask|auto|smart|never|yolo] [save]".into()),
     }
 }
 
@@ -241,11 +265,22 @@ pub fn mode_line(mode: ApproveMode) -> &'static str {
              the rest, and dangerous ones always, ask first"
         }
         ApproveMode::Never => "never: anything that needs approval is refused",
+        ApproveMode::Yolo => {
+            "yolo: commands run without asking and are written to the audit log, dangerous ones \
+             too; what the policy refuses stays refused"
+        }
     }
 }
 
-/// Make `mode` the default in config.toml.
+/// Make `mode` the default in config.toml. Not yolo from an Oscar one of
+/// Oscar's tools started: there `oscar config set approve yolo` is
+/// refused, and so is this.
 pub fn save_approve(cfg: &Cfg, mode: ApproveMode) -> Result<()> {
+    if mode == ApproveMode::Yolo
+        && let Some(no) = crate::tool_shell_guard::no_yolo_here()
+    {
+        return Err(anyhow!(no));
+    }
     let mut file = crate::config::FileConfig::load(&cfg.home)
         .map_err(|e| anyhow!(e))?
         .unwrap_or_default();
@@ -254,60 +289,91 @@ pub fn save_approve(cfg: &Cfg, mode: ApproveMode) -> Result<()> {
     Ok(())
 }
 
-/// What `/yolo` (`!yolo` in chats) says, every time: it is `auto`, and
-/// dangerous commands still ask.
-pub const YOLO_NOTE: &str = "yolo is approvals auto: calls that need approval run without asking \
-and are written to the audit log. It does NOT approve dangerous commands: those still ask a \
-person (and are refused when nobody can answer), and refused commands stay refused.";
+/// What a switch to yolo adds to the mode's own line: what still asks,
+/// and the way back.
+pub const YOLO_NOTE: &str = "Still asked (refused when nobody can answer): changes to Oscar's own \
+settings, a saved payment card, the tools of an MCP server marked untrusted, and a command that \
+cannot be read to the end. `approvals auto` goes back to asking before dangerous commands.";
 
-/// Apply `/yolo [save]` to `live`: the session switches to `auto`.
-pub fn yolo_command(cfg: &Cfg, live: &LiveMode, args: &str) -> String {
-    let save = args
-        .split_whitespace()
-        .any(|w| w.eq_ignore_ascii_case("save") || w == "--save");
-    let rest: Vec<&str> = args
-        .split_whitespace()
-        .filter(|w| !w.eq_ignore_ascii_case("save") && *w != "--save")
-        .collect();
-    if !rest.is_empty() {
-        return "usage: yolo [save] (approvals auto for this session)".to_string();
-    }
-    let reply = approvals_command(cfg, live, if save { "auto save" } else { "auto" });
-    format!("{reply}\n{YOLO_NOTE}")
+const YOLO_USAGE: &str =
+    "usage: yolo [off] [save] (approvals yolo for this session; off: back to auto)";
+
+/// What is said to `/yolo` (or `/approvals yolo`) read where nobody is at
+/// a terminal (the line chat fed from a pipe or a file): the switch is a
+/// person's, and such a run chooses the mode when it starts.
+pub const YOLO_NEEDS_A_TERMINAL: &str = "refused: nobody is at a terminal here, and switching to \
+yolo in a chat is for a person. Start Oscar with --yolo to run this in yolo.";
+
+/// Whether `/approvals <args>` switches to the yolo mode (`yolo`, `yolo
+/// save`, `--save yolo`): where not everyone who may change the mode may
+/// choose that one (a chat gateway, a chat nobody sits at), this is asked
+/// before the command is applied.
+pub fn asks_for_yolo(args: &str) -> bool {
+    matches!(
+        parse_approvals(args),
+        Ok(ApprovalsCommand::Set {
+            mode: ApproveMode::Yolo,
+            ..
+        })
+    )
 }
 
-/// Apply `/approvals …` to `live`; the reply to show. `yolo` as the first
-/// word is `/yolo`.
-pub fn approvals_command(cfg: &Cfg, live: &LiveMode, args: &str) -> String {
-    let mut words = args.split_whitespace();
-    if words.next().is_some_and(|w| w.eq_ignore_ascii_case("yolo")) {
-        return yolo_command(cfg, live, &words.collect::<Vec<_>>().join(" "));
+/// `/yolo <args>` as the `/approvals` arguments it stands for.
+pub fn yolo_args(args: &str) -> String {
+    format!("yolo {args}")
+}
+
+/// Apply `/yolo [save]` to `live`: the session switches to `yolo`. `/yolo
+/// off` goes back to `auto`.
+pub fn yolo_command(cfg: &Cfg, live: &LiveMode, args: &str) -> String {
+    match parse_approvals(&yolo_args(args)) {
+        Ok(ApprovalsCommand::Set { mode, save }) => switch(cfg, live, mode, save),
+        _ => YOLO_USAGE.to_string(),
     }
+}
+
+/// Make `mode` the session's mode (and the default, with `save`); the
+/// reply to show. Yolo is not switched on, nor saved, in an Oscar one of
+/// Oscar's tools started.
+fn switch(cfg: &Cfg, live: &LiveMode, mode: ApproveMode, save: bool) -> String {
+    if mode == ApproveMode::Yolo
+        && let Some(no) = crate::tool_shell_guard::no_yolo_here()
+    {
+        return no;
+    }
+    live.set(mode);
+    tracing::info!(
+        mode = mode_name(mode),
+        save,
+        "approval mode changed in chat"
+    );
+    let saved = if save {
+        match save_approve(cfg, mode) {
+            Ok(()) => " (saved as the default)".to_string(),
+            Err(e) => format!(" (not saved: {e})"),
+        }
+    } else {
+        " for this session".to_string()
+    };
+    let reply = format!("approvals {}{saved}: {}", mode_name(mode), mode_line(mode));
+    match mode {
+        ApproveMode::Yolo => format!("{reply}\n{YOLO_NOTE}"),
+        _ => reply,
+    }
+}
+
+/// Apply `/approvals …` to `live`; the reply to show. `yolo` as the mode
+/// is `/yolo`.
+pub fn approvals_command(cfg: &Cfg, live: &LiveMode, args: &str) -> String {
     match parse_approvals(args) {
         Err(why) => why,
         Ok(ApprovalsCommand::Show) => format!(
-            "approvals {} for this session ({}). `approvals ask|auto|smart|never` changes it; add \
-             `save` to keep it as the default.",
+            "approvals {} for this session ({}). `approvals ask|auto|smart|never|yolo` changes \
+             it; add `save` to keep it as the default.",
             mode_name(live.get()),
             mode_line(live.get())
         ),
-        Ok(ApprovalsCommand::Set { mode, save }) => {
-            live.set(mode);
-            tracing::info!(
-                mode = mode_name(mode),
-                save,
-                "approval mode changed in chat"
-            );
-            let saved = if save {
-                match save_approve(cfg, mode) {
-                    Ok(()) => " (saved as the default)".to_string(),
-                    Err(e) => format!(" (not saved: {e})"),
-                }
-            } else {
-                " for this session".to_string()
-            };
-            format!("approvals {}{saved}: {}", mode_name(mode), mode_line(mode))
-        }
+        Ok(ApprovalsCommand::Set { mode, save }) => switch(cfg, live, mode, save),
     }
 }
 
@@ -785,8 +851,95 @@ mod tests {
                 save: true
             })
         );
-        assert!(parse_approvals("yolo").is_err());
+        // `yolo` is a mode of its own.
+        assert_eq!(
+            parse_approvals("yolo save"),
+            Ok(ApprovalsCommand::Set {
+                mode: ApproveMode::Yolo,
+                save: true
+            })
+        );
+        assert_eq!(parse_mode("YOLO"), Some(ApproveMode::Yolo));
+        assert_eq!(mode_name(ApproveMode::Yolo), "yolo");
+        for mode in [
+            ApproveMode::Ask,
+            ApproveMode::Auto,
+            ApproveMode::Smart,
+            ApproveMode::Never,
+            ApproveMode::Yolo,
+        ] {
+            assert_eq!(parse_mode(mode_name(mode)), Some(mode));
+            assert!(mode_line(mode).starts_with(mode_name(mode)));
+        }
+        assert!(parse_approvals("loud").unwrap_err().contains("yolo"));
         assert!(parse_approvals("ask auto").is_err());
+        // What asks for yolo, however it is written: exactly what the
+        // command then switches to yolo. Nothing else does.
+        for args in [
+            "yolo",
+            "YOLO",
+            "yolo save",
+            "save yolo",
+            "--save yolo",
+            "--SAVE yolo",
+            "--Save YOLO",
+            "yolo --SAVE",
+            "SAVE Yolo",
+        ] {
+            assert!(asks_for_yolo(args), "{args}");
+            assert!(
+                matches!(
+                    parse_approvals(args),
+                    Ok(ApprovalsCommand::Set {
+                        mode: ApproveMode::Yolo,
+                        ..
+                    })
+                ),
+                "{args}"
+            );
+        }
+        for args in [
+            "",
+            "auto",
+            "off",
+            "yolo off",
+            "yolo off save",
+            "yolo OFF --SAVE",
+            "save",
+            "yolo x",
+            "yolo yolo",
+            "yolo auto",
+        ] {
+            assert!(!asks_for_yolo(args), "{args}");
+            assert!(
+                !matches!(
+                    parse_approvals(args),
+                    Ok(ApprovalsCommand::Set {
+                        mode: ApproveMode::Yolo,
+                        ..
+                    })
+                ),
+                "{args}"
+            );
+        }
+        // `yolo off` is the way back to auto; `/yolo <args>` is
+        // `/approvals yolo <args>`.
+        assert_eq!(
+            parse_approvals("yolo off --SAVE"),
+            Ok(ApprovalsCommand::Set {
+                mode: ApproveMode::Auto,
+                save: true
+            })
+        );
+        assert!(
+            parse_approvals("yolo x")
+                .unwrap_err()
+                .contains("usage: yolo")
+        );
+        assert!(asks_for_yolo(&yolo_args("")));
+        assert!(asks_for_yolo(&yolo_args("--SAVE")));
+        assert!(!asks_for_yolo(&yolo_args("off")));
+        assert!(!asks_for_yolo(&yolo_args("now")));
         // `manual` is ask; `off` is auto, never more than auto.
         assert_eq!(
             parse_approvals("manual"),

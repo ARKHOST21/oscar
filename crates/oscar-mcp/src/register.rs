@@ -136,10 +136,6 @@ impl McpServerTool {
         &self.server
     }
 
-    pub fn mcp_name(&self) -> &str {
-        &self.tool
-    }
-
     /// Whether this tool's own manager holds its server untrusted.
     fn untrusted(&self) -> bool {
         self.manager

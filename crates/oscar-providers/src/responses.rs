@@ -1047,6 +1047,7 @@ fn usage(u: &Value) -> Usage {
             "/prompt_tokens_details/cached_tokens",
         ]),
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
     }
 }
 

@@ -7,6 +7,54 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.68] - 2026-12-15
+
+### Added
+- `oscar batch` can check the work. A prompt line may carry a `setup` and a
+  `check` command, run in the prompt's workspace before and after the turn;
+  the result says whether the check passed (`passed`, `check`), and
+  `summary.json` counts passed, failed and unchecked prompts. See
+  [Batch runs](docs/batch.md).
+
+### Changed
+- `yolo` is an approval mode of its own. With `--yolo`, `--approve yolo`,
+  `approve = "yolo"` in `config.toml`, or `/yolo` (`!yolo` in chats),
+  dangerous commands such as recursive deletes, hard resets and force
+  pushes run without asking, each written to the audit log as
+  `yolo_approved`. Before, `--yolo` and `/yolo` were other names for
+  `auto`: use `--approve auto` or `/approvals auto` to keep being asked
+  before dangerous commands. `auto` and the other modes are unchanged.
+  What the policy refuses outright stays refused in every mode (removing
+  the root or home folder, writing over a disk, Oscar's own keys and
+  data). Changes to Oscar's own settings, a saved payment card, the tools
+  of an untrusted MCP server and a command that cannot be read to the end
+  still ask a person. Yolo is a person's choice only: it is not taken from
+  the environment, and scheduled jobs use it only with
+  `unattended_approve = "yolo"`. See
+  [Approvals and sandbox](docs/approvals-and-sandbox.md).
+
+### Fixed
+- An editor connected over ACP is told when a turn stopped at its
+  `max_turns` limit without a final answer: the stop reason is
+  `max_turn_requests`. Before, it was `end_turn`.
+- A command stopped at its time limit in a Docker container or over SSH
+  returns what it printed until then, with a note on what to do for a
+  command that takes longer, as on the host. Before, the output was lost.
+- When a model reached through the Anthropic messages API declines to
+  answer, the turn ends with a plain note saying so, where the answer would
+  be or after the part that was written. Before, the request was sent again
+  or the turn ended with an empty reply. A tool call in such a reply does
+  not run.
+- The cost shown for Claude models prices what a request wrote to the
+  one-hour prompt cache at 2 × input. Before, every cache write was priced
+  at the five-minute cache's 1.25 × input.
+- The background skill review reads the tool calls that were made (for the
+  shell, the command itself), with secrets redacted, alongside what was said
+  and what came back. When a long skill is shown to it only in part, it is
+  told where the text is cut.
+- The bundled `simplify-code` skill runs its reviewers at the same time, in
+  one `task` call.
+
 ## [0.1.67] - 2026-12-14
 
 ### Added
@@ -2819,7 +2867,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.67...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.68...main
+[0.1.68]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.67...v0.1.68
 [0.1.67]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.66...v0.1.67
 [0.1.66]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.65...v0.1.66
 [0.1.65]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.64...v0.1.65

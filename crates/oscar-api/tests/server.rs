@@ -95,6 +95,7 @@ impl Backend for Fake {
                 completion_tokens: 3,
                 cached_tokens: 0,
                 cache_write_tokens: 0,
+                cache_write_1h_tokens: 0,
             },
             attachments: Vec::new(),
         })

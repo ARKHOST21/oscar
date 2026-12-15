@@ -1,10 +1,11 @@
 //! Matrix transport over the client-server HTTP API.
 //!
-//! **Encryption policy:** this adapter does not implement Olm/Megolm. A room
-//! with `m.room.encryption` in its state is refused before anything is sent —
-//! degrading to plaintext in an encrypted room is the one failure mode that
-//! makes the whole gateway untrustworthy. The capability reports unavailable
-//! rather than "mostly works".
+//! **Encryption policy:** a message never goes into an encrypted room in
+//! plaintext — that is the one failure mode that makes the whole gateway
+//! untrustworthy. With `MATRIX_E2EE=on` what is sent to a room with
+//! `m.room.encryption` in its state is encrypted by the crypto layer
+//! ([`crypto`]; reactions go in the clear, as other clients send them);
+//! without it such a room is refused before anything is sent.
 
 #![forbid(unsafe_code)]
 
@@ -1271,9 +1272,9 @@ fn text_content(msgtype: &str, text: &str) -> serde_json::Value {
     content
 }
 
-/// Matrix transport. In an encrypted room it encrypts every event through the
-/// crypto layer; without one it refuses. Plaintext is never sent into an
-/// encrypted room.
+/// Matrix transport. In an encrypted room it encrypts what it sends through
+/// the crypto layer, except reactions, which go in the clear; without one it
+/// refuses. A message is never sent into an encrypted room in plaintext.
 pub struct MatrixTransport {
     client: std::sync::Arc<MatrixClient>,
     known_encrypted: Mutex<BTreeSet<String>>,

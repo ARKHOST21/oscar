@@ -3271,15 +3271,6 @@ impl Progress {
         &self.session
     }
 
-    /// Show every call in full (`verbose`) or with a short preview (`all`).
-    pub fn set_detailed(&mut self, detailed: bool) {
-        self.mode = if detailed {
-            ProgressMode::Verbose
-        } else {
-            ProgressMode::All
-        };
-    }
-
     /// How much of the activity to show (`progress`).
     pub fn set_mode(&mut self, mode: ProgressMode) {
         self.mode = mode;
@@ -3318,12 +3309,6 @@ impl Progress {
                 within.as_secs().max(1)
             ))),
         }
-    }
-
-    /// The newest activity message, once one was posted.
-    pub async fn activity_message(&self) -> Option<String> {
-        let state = self.state.lock().await;
-        state.segments.iter().rev().find_map(|s| s.message.clone())
     }
 
     /// Every activity message of the turn, oldest first (for
@@ -3652,13 +3637,6 @@ impl Progress {
         if seen.insert(name.to_string()) {
             self.notices.lock().unwrap().push(format!("· {name}"));
         }
-    }
-
-    /// Stream replies into the room through `transport`, at most `limit`
-    /// characters per message.
-    pub fn set_streaming(&mut self, transport: Arc<dyn Transport>, limit: usize, room: &str) {
-        self.room = room.to_string();
-        self.stream_to = Some((transport, limit.max(100)));
     }
 
     /// Text the model wrote: posted early once it has been written for a
@@ -4103,11 +4081,6 @@ impl Gateway {
             .pref(platform, room, "progress")
             .and_then(|v| ProgressMode::parse(&v))
             .unwrap_or(self.progress)
-    }
-
-    /// The platform's progress mode (rooms without their own).
-    pub fn default_progress(&self) -> ProgressMode {
-        self.progress
     }
 
     /// Admit, run the handler, then deliver. Execution is at-most-once:

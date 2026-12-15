@@ -678,7 +678,8 @@ fn plan_settings(config: &Value, file: Option<&FileConfig>) -> SettingsPlan {
         }
         Some("off") => plan.notes.push(
             "approvals: your previous agent ran commands without asking; Oscar keeps asking. \
-             Set approve = \"auto\" in config.toml yourself if you want that"
+             Set approve = \"auto\" (dangerous commands still ask) or \"yolo\" (they run too) \
+             in config.toml yourself if you want that"
                 .into(),
         ),
         _ => {}

@@ -205,7 +205,7 @@ pub fn place(cfg: &Cfg) -> Option<String> {
              workspace, the same folder the container sees; commands reach nothing else on this \
              machine. Packages and files outside the workspace last until the container is \
              removed (when Oscar exits{}). Commands that change things pass the approval \
-             gate, dangerous ones always need the human's yes.",
+             gate, dangerous ones need the human's yes.",
             b.describe(),
             match b.config().idle {
                 Some(idle) => format!(" or after {} idle minutes", idle.as_secs() / 60),

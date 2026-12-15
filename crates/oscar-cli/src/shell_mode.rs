@@ -110,10 +110,10 @@ impl Outcome {
     }
 }
 
-/// The host shell shell-mode commands run in: the workspace, Oscar's
-/// secrets left out, the protected paths refused, audited as
-/// `user_command`.
-fn shell(cfg: &Cfg) -> oscar_tools::host::HostShell {
+/// The host shell the user's own commands run in (shell mode, a batch's
+/// `setup` and `check`): the workspace, Oscar's secrets left out, the
+/// protected paths refused, audited as `user_command`.
+pub(crate) fn shell(cfg: &Cfg) -> oscar_tools::host::HostShell {
     users(
         oscar_tools::host::HostShell::new(
             &cfg.workspace,

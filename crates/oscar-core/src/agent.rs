@@ -16,11 +16,6 @@ pub enum AgentError {
     Provider(#[from] crate::provider::ProviderError),
     #[error("tool error: {0}")]
     Tool(#[from] crate::tool::ToolError),
-    /// No longer returned by the loop, which ends a turn at its budget with
-    /// a summary instead (see [`RunOutcome::stopped_at_limit`]). Kept for
-    /// callers that match on it.
-    #[error("turn limit reached after {0} model calls without a final answer")]
-    TurnLimit(usize),
     #[error("loop guard: tool {tool} called {count} times with identical arguments")]
     LoopGuard { tool: String, count: usize },
     /// The stall guard: the model made this many steps in a row in which
@@ -41,7 +36,6 @@ impl AgentError {
         match self {
             AgentError::Provider(_) => "provider_error",
             AgentError::Tool(_) => "tool_error",
-            AgentError::TurnLimit(_) => TurnRecord::AT_LIMIT,
             AgentError::LoopGuard { .. } => "loop_guard",
             AgentError::Stalled { .. } => "stalled",
             AgentError::Stopped => "stopped",
@@ -952,11 +946,6 @@ where
         self
     }
 
-    pub fn with_reasoning(mut self, effort: Option<ReasoningEffort>) -> Self {
-        self.call.reasoning = effort;
-        self
-    }
-
     /// Change how hard the model thinks from the next request on.
     pub fn set_reasoning(&mut self, effort: Option<ReasoningEffort>) {
         self.call.reasoning = effort;
@@ -1358,6 +1347,37 @@ where
             // history stays valid for every API.
             let mut message = completion.message;
             let cut_off = completion.stop == StopReason::MaxTokens;
+            // The model declined (a refusal): the turn ends here, with a
+            // plain note where the answer would be, or after what was
+            // written of it (in this reply, or before the nudge it
+            // answers). Nothing is asked again: the verify nudge is held
+            // back below, and the intent nudge reads the last paragraph,
+            // which is the note. A call in such a reply neither runs nor
+            // stays: no call is left without its result.
+            let mut declined = None;
+            if completion.stop == StopReason::Refusal {
+                message.tool_calls.clear();
+                let written = message.content.trim_end().len();
+                message.content.truncate(written);
+                let nothing =
+                    written == 0 && after_nudge.as_deref().is_none_or(|t| t.trim().is_empty());
+                let (gap, note) = if nothing {
+                    ("", DECLINED)
+                } else {
+                    ("\n\n", DECLINED_PARTWAY)
+                };
+                if written > 0 {
+                    message.content.push_str(gap);
+                }
+                message.content.push_str(note);
+                send(
+                    &events,
+                    AgentEvent::Delta {
+                        text: format!("{gap}{note}"),
+                    },
+                );
+                declined = Some(note);
+            }
             let broken: Vec<usize> = message
                 .tool_calls
                 .iter()
@@ -1398,6 +1418,7 @@ where
                 if self.policy.verify_on_stop
                     && !verify_nudged
                     && !cut_off
+                    && declined.is_none()
                     && !(limited && turns >= self.max_turns)
                     && self.unverified.load(std::sync::atomic::Ordering::Relaxed)
                     && !self.toolbox.specs().is_empty()
@@ -1409,12 +1430,18 @@ where
                     pending_nudge = Some((nudge, text));
                     continue;
                 }
+                // What is remembered of a reply the model declined is what
+                // it wrote, not the note.
+                let said = match declined {
+                    Some(note) => text.strip_suffix(note).unwrap_or(&text).trim_end(),
+                    None => text.as_str(),
+                };
                 if let Some(memory) = &self.memory
-                    && !text.trim().is_empty()
+                    && !said.trim().is_empty()
                 {
                     // Saving must never hold up the reply.
                     let memory = memory.clone();
-                    let (user, assistant) = (input.to_string(), text.clone());
+                    let (user, assistant) = (input.to_string(), said.to_string());
                     let session = self.conversation.clone();
                     self.memory_saves.retain(|save| !save.is_finished());
                     self.memory_saves.push(tokio::spawn(async move {
@@ -2942,13 +2969,21 @@ fn jitter(wait: std::time::Duration) -> std::time::Duration {
     std::time::Duration::from_millis(wait.as_millis() as u64 * permille / 1000)
 }
 
-/// A reply with nothing in it: no text, no call, and not cut off at the
-/// output limit (that one is handled as a cut).
+/// A reply with nothing in it: no text, no call, and neither cut off at
+/// the output limit (that one is handled as a cut) nor declined (asking
+/// again would be declined the same way).
 fn is_empty_reply(completion: &Completion) -> bool {
     completion.message.content.trim().is_empty()
         && completion.message.tool_calls.is_empty()
         && completion.stop != StopReason::MaxTokens
+        && completion.stop != StopReason::Refusal
 }
+
+/// What the user reads where the answer would be when the model declined
+/// to give one, and after what was written of an answer it declined to
+/// go on with.
+const DECLINED: &str = "The model declined to answer this request, so there is no reply.";
+const DECLINED_PARTWAY: &str = "The model declined to continue, so the reply ends here.";
 
 /// Asked of the model after an empty reply.
 const EMPTY_NUDGE: &str = "[Oscar: your last reply was empty: no text and no tool call. Reply \
@@ -3371,9 +3406,4 @@ fn one_line(text: &str, limit: usize) -> String {
         short.push('…');
     }
     short
-}
-
-/// Convenience: a history that starts with an assistant preamble, for tests.
-pub fn seeded_history(system: &str) -> Vec<Message> {
-    vec![Message::text(Role::System, system)]
 }

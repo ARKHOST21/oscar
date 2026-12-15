@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::{SearchFilter, SearchScope, StateError, Store, StoredMessage};
+use crate::{SearchFilter, SearchScope, StateError, Store, StoredMessage, clip};
 use async_trait::async_trait;
 use oscar_core::{Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
 use serde::{Deserialize, Serialize};
@@ -24,14 +24,6 @@ fn short_date(rfc3339: &str) -> String {
                 .to_string()
         })
         .unwrap_or_else(|_| rfc3339.to_string())
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() > limit {
-        text.chars().take(limit).collect::<String>() + "… [truncated]"
-    } else {
-        text.to_string()
-    }
 }
 
 fn db_error(e: StateError) -> ToolError {

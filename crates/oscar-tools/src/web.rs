@@ -114,8 +114,6 @@ pub struct WebFetch {
     private_networks: bool,
     /// `render: true` goes here; `None`: rendering is off.
     renderer: Option<std::sync::Arc<dyn Renderer>>,
-    /// Who extracts document text; `None`: the process-wide default.
-    extractor: Option<std::sync::Arc<dyn crate::documents::Extractor>>,
     /// Sites not visited; `None`: the process's `website_blocklist`.
     blocklist: Option<oscar_core::website::Blocklist>,
     /// Who reads pages (`web_fetch_backend`); built-in unless set.
@@ -134,7 +132,6 @@ impl WebFetch {
             allow_private: false,
             private_networks: false,
             renderer: None,
-            extractor: None,
             blocklist: None,
             plan: crate::firecrawl::FetchPlan::builtin(),
         }
@@ -285,15 +282,6 @@ impl WebFetch {
         self
     }
 
-    /// Extract documents with this instead of the process-wide default.
-    pub fn with_extractor(
-        mut self,
-        extractor: std::sync::Arc<dyn crate::documents::Extractor>,
-    ) -> Self {
-        self.extractor = Some(extractor);
-        self
-    }
-
     async fn fetch(&self, raw: &str, max_chars: usize) -> Result<String, String> {
         // Pages and text get the page cap; documents (by type or by name)
         // the larger one.
@@ -315,12 +303,8 @@ impl WebFetch {
         let kind = crate::documents::DocKind::detect(&fetched.content_type, &path, &fetched.body);
         let out = match kind {
             Some(kind) => {
-                let extractor = self
-                    .extractor
-                    .clone()
-                    .unwrap_or_else(crate::documents::default_extractor);
                 let label = kind.name().to_uppercase();
-                let text = extractor
+                let text = crate::documents::default_extractor()
                     .extract(kind, fetched.body)
                     .await
                     .map_err(|e| format!("{label} document: {e}"))?;

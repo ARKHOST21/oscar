@@ -495,13 +495,15 @@ impl Approver for DashApprover {
                 });
                 return Decision::Deny("approval mode is 'never'".into());
             }
-            // The page is a human, so dangerous commands still go there.
-            ApproveMode::Auto if !prompt.dangerous => {
+            // The page is a human, so dangerous commands still go there
+            // (in yolo: the ones the guard in front left to a person).
+            ApproveMode::Auto | ApproveMode::Yolo if !prompt.dangerous => {
                 return match audit_auto(&self.audit, &self.session, prompt) {
                     Ok(()) => {
                         self.asker.send(ChatEvent::Notice {
                             text: format!(
-                                "[approve:auto] {}: {}",
+                                "[approve:{}] {}: {}",
+                                crate::live::mode_name(self.mode),
                                 prompt.tool,
                                 crate::clip_inline(
                                     &mask_text(&prompt.detail),
@@ -1638,6 +1640,26 @@ mod tests {
         assert!(matches!(asking.await.unwrap(), Decision::Deny(_)));
         let log = std::fs::read_to_string(&audit).unwrap();
         assert!(log.contains("dashboard_denied"), "{log}");
+
+        // yolo: to the page's own approver it is auto (the guard in front
+        // decides the dangerous calls it covers), and the notice names it.
+        let (a, pending, mut rx) = approver(ApproveMode::Yolo, &audit);
+        assert_eq!(a.ask(&prompt(false)).await, Decision::Allow);
+        assert!(pending.is_empty());
+        match rx.recv().await.unwrap() {
+            ChatEvent::Notice { text } => assert!(text.starts_with("[approve:yolo] "), "{text}"),
+            _ => panic!("no notice"),
+        }
+        let asking = tokio::spawn(async move { a.ask(&prompt(true)).await });
+        let id = loop {
+            if let ChatEvent::Approval { id, .. } = rx.recv().await.unwrap() {
+                break id;
+            }
+        };
+        pending
+            .answer(&id, oscar_dashboard::Answer::Approval(ApprovalChoice::Deny))
+            .unwrap();
+        assert!(matches!(asking.await.unwrap(), Decision::Deny(_)));
 
         // ask: "allow for this session" is remembered and audited.
         let (a, pending, mut rx) = approver(ApproveMode::Ask, &audit);

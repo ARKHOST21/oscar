@@ -17,18 +17,49 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 
-/// How a command run with [`HostShell::run_script`] ended.
+/// How a command run in the foreground ended, on the host
+/// ([`HostShell::run_script`]), in a Docker container or over SSH.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ran {
     /// It exited: what it printed (its output, then its errors) and its
-    /// exit status as a shell reports it.
+    /// exit status: on the host as a shell reports it, elsewhere what the
+    /// `docker` or `ssh` program carrying it exited with.
     Exited(String, i32),
     /// It was stopped at its time limit: what it printed until then.
     TimedOut(String),
 }
 
+impl Ran {
+    /// For a caller that has no use for partial output: a command stopped
+    /// at its time limit (`timeout`) is an error.
+    pub fn exited(self, timeout: std::time::Duration) -> Result<(String, i32), String> {
+        match self {
+            Ran::Exited(text, code) => Ok((text, code)),
+            Ran::TimedOut(_) => Err(timed_out(timeout)),
+        }
+    }
+}
+
+fn timed_out(timeout: std::time::Duration) -> String {
+    format!("timed out after {}s", timeout.as_secs())
+}
+
+/// What the audit log records of `outcome`: how the command ended (one
+/// stopped at its time limit, `timeout`, as that), without a copy of what
+/// it printed, which the log does not hold.
+pub(crate) fn recorded(
+    outcome: &Result<Ran, String>,
+    timeout: std::time::Duration,
+) -> Result<(String, i32), String> {
+    match outcome {
+        Ok(Ran::Exited(_, code)) => Ok((String::new(), *code)),
+        Ok(Ran::TimedOut(_)) => Err(timed_out(timeout)),
+        Err(e) => Err(e.clone()),
+    }
+}
+
 /// What a pipe of a command delivers, read as it comes until it closes.
-fn collect<R>(pipe: Option<R>) -> (Arc<Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>)
+pub(crate) fn collect<R>(pipe: Option<R>) -> (Arc<Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
@@ -306,10 +337,9 @@ impl HostShell {
         timeout: std::time::Duration,
         input: Option<&oscar_core::Secret>,
     ) -> Result<(String, i32), String> {
-        match self.run_script(command, script, timeout, input).await? {
-            Ran::Exited(text, code) => Ok((text, code)),
-            Ran::TimedOut(_) => Err(format!("timed out after {}s", timeout.as_secs())),
-        }
+        self.run_script(command, script, timeout, input)
+            .await?
+            .exited(timeout)
     }
 
     /// [`Self::exec_script`], with what a command stopped at its time
@@ -406,12 +436,7 @@ impl HostShell {
                 Ok(Ran::TimedOut(printed()))
             }
         };
-        let recorded = match &outcome {
-            Ok(Ran::Exited(text, code)) => Ok((text.clone(), *code)),
-            Ok(Ran::TimedOut(_)) => Err(format!("timed out after {}s", timeout.as_secs())),
-            Err(e) => Err(e.clone()),
-        };
-        self.record(command, &recorded, started.elapsed());
+        self.record(command, &recorded(&outcome, timeout), started.elapsed());
         outcome
     }
 
@@ -437,14 +462,9 @@ impl HostShell {
     }
 
     /// Start a foreground command that may later be moved to the
-    /// background: the same guards and environment; the caller closes its
-    /// input and writes the audit line with [`Self::audit`] once it knows
-    /// how the command ended.
-    pub fn spawn_attached(&self, command: &str) -> Result<tokio::process::Child, String> {
-        self.spawn_attached_script(command, command)
-    }
-
-    /// [`Self::spawn_attached`] running `script` for `command`.
+    /// background, running `script` for `command`: the same guards and
+    /// environment; the caller closes its input and writes the audit line
+    /// with [`Self::audit`] once it knows how the command ended.
     pub fn spawn_attached_script(
         &self,
         command: &str,
@@ -457,8 +477,9 @@ impl HostShell {
         child
     }
 
-    /// The audit line for a command started with [`Self::spawn_attached`]:
-    /// its exit status, or what became of it.
+    /// The audit line for a command started with
+    /// [`Self::spawn_attached_script`]: its exit status, or what became of
+    /// it.
     pub fn audit(&self, command: &str, status: Result<i32, String>, took: std::time::Duration) {
         let outcome = status.map(|code| (String::new(), code));
         self.record(command, &outcome, took);

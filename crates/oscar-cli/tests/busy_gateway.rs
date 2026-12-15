@@ -498,7 +498,7 @@ fn the_approval_mode_changes_for_the_conversation_without_a_restart() {
     });
     api.push_text(YURI, YURI, "/approvals sometimes");
     wait_for(&api, &gw, before, "the refusal", |s| {
-        s.text.contains("is not ask, auto or never")
+        s.text.contains("is not ask, auto, never or yolo")
     });
     // Not saved: the configuration is untouched.
     let config = std::fs::read_to_string(dir.join("home/config.toml")).unwrap_or_default();
@@ -506,7 +506,7 @@ fn the_approval_mode_changes_for_the_conversation_without_a_restart() {
 }
 
 #[test]
-fn approvals_are_auto_by_default_and_yolo_never_covers_dangerous_commands() {
+fn approvals_are_auto_by_default_and_yolo_is_a_mode_of_its_own() {
     let api = FakeBotApi::start(TOKEN);
     let dir = fresh_dir("busy-yolo");
     let gw = start(&api, &dir, &model(), &[]);
@@ -522,15 +522,34 @@ fn approvals_are_auto_by_default_and_yolo_never_covers_dangerous_commands() {
     });
     api.push_text(YURI, YURI, "/yolo");
     let reply = wait_for(&api, &gw, before, "yolo", |s| {
-        s.text.contains("does NOT approve dangerous commands")
+        s.text.starts_with("approvals yolo for this session")
     });
+    // It says what runs now, what still asks, and the way back.
     assert!(
-        reply.text.starts_with("approvals auto for this session"),
+        reply.text.contains("dangerous ones too")
+            && reply.text.contains("Still asked")
+            && reply.text.contains("approvals auto"),
         "{}",
         reply.text
     );
     api.push_text(YURI, YURI, "/status");
-    wait_for(&api, &gw, before, "the status", |s| s.text.contains("auto"));
+    wait_for(&api, &gw, before, "the status", |s| {
+        s.text.contains("yolo — commands run without asking")
+    });
+    // `/yolo off` goes back to auto; `/approvals yolo` is `/yolo`.
+    let before = replies(&api).len();
+    api.push_text(YURI, YURI, "/yolo off");
+    wait_for(&api, &gw, before, "yolo off", |s| {
+        s.text.starts_with("approvals auto for this session")
+    });
+    let before = replies(&api).len();
+    api.push_text(YURI, YURI, "/approvals yolo");
+    wait_for(&api, &gw, before, "approvals yolo", |s| {
+        s.text.starts_with("approvals yolo for this session")
+    });
+    // Not saved: the configuration is untouched.
+    let config = std::fs::read_to_string(dir.join("home/config.toml")).unwrap_or_default();
+    assert!(!config.contains("yolo"), "{config}");
 }
 
 #[test]

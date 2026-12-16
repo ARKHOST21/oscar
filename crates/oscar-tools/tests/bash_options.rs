@@ -201,24 +201,6 @@ async fn a_status_that_is_no_error_says_so_and_is_no_failed_call() {
             "LC_ALL=C grep 'x||y' a.txt",
             "no matches found, which is not an error",
         ),
-        // Echoes behind a test that was false did not run: the last round
-        // of a loop that found nothing to print.
-        (
-            "for f in a.txt b.txt; do out=$(grep -h one $f); [ -n \"$out\" ] && { echo \"== $f\"; echo \"$out\"; }; done",
-            "the condition is false, which is not an error",
-        ),
-        (
-            "out=$(grep zzz a.txt); [ -n \"$out\" ] && echo \"$out\"",
-            "the condition is false, which is not an error",
-        ),
-        (
-            "for a in x y; do for m in A B; do out=$(printf '%s\\n' \"$a/$m\" 2>/dev/null | grep -E '^│ zz'); [ -n \"$out\" ] && { echo \"== $a / $m\"; echo \"$out\"; }; done; done",
-            "the condition is false, which is not an error",
-        ),
-        (
-            "[[ -s missing.txt ]] && echo yes",
-            "the condition is false, which is not an error",
-        ),
     ] {
         let out = tool.run(json!({"command": command}), &ctx).await.unwrap();
         assert!(!out.is_error, "{command}: {}", out.content);
@@ -237,9 +219,9 @@ async fn a_status_that_is_no_error_says_so_and_is_no_failed_call() {
         // Neither a quoted nor a commented-out grep is the last command.
         ("cat missing.txt '| grep x' 2>&1", "[exit status 1]"),
         ("cat missing.txt 2>&1 # | grep x", "[exit status 1]"),
-        // Where something else may have set the status, it stays a failure:
+        // Echoes at the end set no meaning for a status they did not set:
         // an echo that ran and failed, a branch, an earlier failure in a
-        // chain, `exit` or `set -e`, a subshell, `printf`.
+        // chain, `exit` or `set -e`, a subshell, an expansion error.
         (
             "grep -q zzz a.txt || echo zzz >> /nonexistent-dir/a.txt",
             "[exit status 1]",
@@ -278,6 +260,11 @@ async fn a_status_that_is_no_error_says_so_and_is_no_failed_call() {
             "[exit status 1]",
         ),
         ("[ -f a.txt ] && printf '%d\\n' abc", "[exit status 1]"),
+        ("[[ 09 -gt 8 ]] && echo late", "[exit status 1]"),
+        (
+            "size=0; pct=\"$((50 * 100 / size))\"; [ \"$pct\" -gt 90 ] && echo full",
+            "[exit status 1]",
+        ),
     ] {
         let out = tool.run(json!({"command": command}), &ctx).await.unwrap();
         assert!(out.is_error, "{command}: {}", out.content);

@@ -1,15 +1,24 @@
-# Oscar Agent
+# Oscar
 
-A local AI agent in Rust, extensible in Lua: a terminal chat, one-shot
-runs, and chat gateways (Matrix with end-to-end encryption, Telegram,
-Discord and Slack, in one process or as a system service), with tools that
-run in a sandbox behind an approval gate, durable sessions, long-term memory,
-and skills that grow from the work you do.
+Your own AI agent that lives in your chat, runs on your server, and asks before it does anything dangerous.
 
-**Status: `0.1.70`, an early release.** Expect breaking changes until 1.0; see [CHANGELOG.md](CHANGELOG.md).
+One signed Rust binary. No Python, no Node, no account. Bring any model.
 
-Documentation: [`docs/`](docs/README.md) — start with
-[getting started](docs/getting-started.md).
+![Oscar asks before a recursive delete, then runs it](docs/assets/demo.gif)
+<sub>Real oscar TUI, real commands and approval gate; model replies scripted for the recording.</sub>
+
+- **Talks where you already are:** Matrix (end-to-end encrypted), Telegram, Discord, Slack, a terminal UI and an HTTP API.
+- **A real approval gate:** read-only commands just run, and destructive ones (`rm -r`, force push, `dd`) wait for a person, also in the default `auto` mode. Writing over a disk is refused. Only yolo, which you turn on yourself, lets destructive commands through, and each one is logged.
+- **An optional sandbox:** with `sandbox = "workspace"`, tools run in an unshare + chroot jail with no network and `.git` mounted read-only.
+- **Your model, your bill:** OpenCode Go, OpenRouter, Anthropic, or any OpenAI-compatible endpoint, local ones included.
+- **It learns your work:** memory, skills it writes from what you do, scheduled jobs, MCP, Lua plugins.
+
+```bash
+curl -fsSLO https://oscar-agent.com/install.sh && sh install.sh
+oscar setup
+```
+
+Linux x86_64 / aarch64. MIT. Documentation: [`docs/`](docs/README.md), starting with [getting started](docs/getting-started.md).
 
 ## Install
 

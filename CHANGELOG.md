@@ -7,6 +7,13 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.71] - 2026-12-16
+
+### Fixed
+- When a command exits with 1 and its last step is not a test, a search
+  or a comparison, as in `[ -n "$out" ] && echo "$out"`, it shows as
+  failed: another step of it may have set that status.
+
 ## [0.1.70] - 2026-12-16
 
 ### Changed
@@ -2928,7 +2935,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.70...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.71...main
+[0.1.71]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.70...v0.1.71
 [0.1.70]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.69...v0.1.70
 [0.1.69]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.68...v0.1.69
 [0.1.68]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.67...v0.1.68

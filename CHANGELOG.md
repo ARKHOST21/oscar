@@ -7,6 +7,37 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.70] - 2026-12-16
+
+### Changed
+- The `himalaya` skill covers more of version 2: options go before the
+  words of a search, `message read` leaves a message unread and has no
+  `--preview`, and `message read --raw` gives the original message with
+  all its headers.
+
+### Fixed
+- A command that ends with echoes behind a test and exits with 1 because
+  the test was false no longer shows as failed. An example is
+  `[ -n "$out" ] && echo "$out"` in the last round of a loop that found
+  nothing to print.
+- A memory change waiting for approval says in words what it does
+  ("add to MEMORY.md: …", "remove from MEMORY.md: …") and writes out the
+  entry that a removal or replacement takes away. Before, its lines began
+  with `+` or `-`, which a chat such as Matrix shows as list bullets, so
+  an added entry and a removed one looked alike, and a removal named only
+  an entry number. The memory notice and the `/refine` report say "added
+  to" and "removed from" too.
+- A waiting memory change removes or replaces the entry it showed, or
+  fails, even when memory changed before it was approved. Before, an entry
+  named by its number or by a piece of its text could by then be another
+  one.
+- When a memory file is full, Oscar and the background memory review are
+  told to make room by removing entries that are out of date or repeated,
+  merging related ones or shortening wording, and to keep names, paths,
+  ids and numbers exactly as written. Before, a review could trim a file
+  name or drop a fact to fit. When the review finds no room for something,
+  the chat says that memory is full and how to make room.
+
 ## [0.1.69] - 2026-12-16
 
 ### Changed
@@ -2897,7 +2928,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.69...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.70...main
+[0.1.70]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.69...v0.1.70
 [0.1.69]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.68...v0.1.69
 [0.1.68]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.67...v0.1.68
 [0.1.67]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.66...v0.1.67

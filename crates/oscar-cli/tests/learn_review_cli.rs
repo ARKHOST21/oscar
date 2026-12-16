@@ -397,7 +397,7 @@ fn review_settings_set_the_cadence_the_model_and_the_notice() {
     let out = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("+ USER.md: Deploys on Fridays are banned."),
+        stderr.contains("added to USER.md: Deploys on Fridays are banned."),
         "verbose notice: {stderr}"
     );
     let seen = seen.lock().unwrap();

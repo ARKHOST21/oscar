@@ -150,9 +150,9 @@ impl Tool for MemoryTool {
                  old_text). remove names an entry by `index` or by `old_text`, a piece of its \
                  text only that entry has. `operations` applies several adds, patches and \
                  removes together, all or nothing (e.g. remove two stale entries and add one). \
-                 When a file is full, consolidate in one call: remove stale entries, shorten \
-                 one with patch, or merge related ones (remove them and add one).{approval}",
-                files.join(" or ")
+                 When a file is full, {}{approval}",
+                files.join(" or "),
+                crate::memory::MAKING_ROOM
             ),
             schema(
                 json!({

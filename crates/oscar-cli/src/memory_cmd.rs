@@ -184,8 +184,15 @@ pub fn command(home: &Path, arg: &str, prefix: &str) -> String {
             let mut out = String::new();
             for p in &shown {
                 out.push_str(&format!("{} ({})\n", p.id, p.created));
-                for op in &p.ops {
-                    out.push_str(&format!("  {}\n", crate::visible_inline(&op.describe())));
+                for line in store.describe_ops(&p.ops) {
+                    out.push_str(&format!("  {}\n", crate::visible_inline(&line)));
+                }
+                // Approving checks it again against memory as it is then.
+                if let Err(e) = store.check(&p.ops) {
+                    out.push_str(&format!(
+                        "  (it would not apply to memory as it is now: {})\n",
+                        crate::visible_inline(&e.to_string())
+                    ));
                 }
             }
             if named.is_empty() {
@@ -363,6 +370,206 @@ mod tests {
         assert!(
             command(&dir, &format!("reject {kept},"), "!").contains(&format!("{kept}: rejected"))
         );
+    }
+
+    #[test]
+    fn a_pending_change_says_in_words_what_it_does_and_names_what_it_takes_away() {
+        use oscar_tools::memory::{Op, Target};
+        let dir = home("pending-words");
+        let store = store(&dir);
+        for entry in [
+            "Notes in Projects/Setup (Blog).md",
+            "old host web-0 at 10.0.0.7",
+            "deploys with ./ship.sh",
+        ] {
+            store.add(Scope::Memory, entry).unwrap();
+        }
+        let id = store
+            .propose(vec![
+                // Indexes count after the changes before them: entry 1 is
+                // "deploys …" once entry 0 is gone.
+                Op::Remove {
+                    scope: Scope::Memory,
+                    target: Target::Index(0),
+                },
+                Op::Patch {
+                    scope: Scope::Memory,
+                    old_text: "./ship.sh".into(),
+                    text: "./release.sh".into(),
+                },
+                Op::Replace {
+                    scope: Scope::Memory,
+                    target: Target::Index(1),
+                    text: "deploys with ./release.sh on Mondays".into(),
+                },
+                Op::Remove {
+                    scope: Scope::Memory,
+                    target: Target::Text("web-0".into()),
+                },
+                Op::Add {
+                    scope: Scope::Memory,
+                    text: "new host web-1".into(),
+                },
+            ])
+            .unwrap();
+        let shown = command(&dir, &format!("pending {id}"), "!");
+        let lines: Vec<&str> = shown.lines().skip(1).take(5).map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [
+                "remove from MEMORY.md: Notes in Projects/Setup (Blog).md",
+                "change in MEMORY.md: \"./ship.sh\" → \"./release.sh\"",
+                "replace in MEMORY.md: \"deploys with ./release.sh\" → \"deploys with ./release.sh on Mondays\"",
+                "remove from MEMORY.md: old host web-0 at 10.0.0.7",
+                "add to MEMORY.md: new host web-1",
+            ],
+            "{shown}"
+        );
+        // As a Matrix client shows it: no line became a list bullet, so an
+        // added entry and a removed one never look alike.
+        let html = oscar_matrix::format::markdown_html(&shown).unwrap_or_default();
+        assert!(!html.contains("<li>"), "{html}");
+        // Nothing was applied by showing it.
+        assert_eq!(store.load(Scope::Memory).unwrap().len(), 3);
+        // An entry named by its number is pinned to its text: once memory
+        // changed (here by hand), the change neither shows nor removes
+        // the entry that moved into its place, and approving it fails.
+        store.remove(Scope::Memory, 0).unwrap();
+        let now = command(&dir, &format!("pending {id}"), "!");
+        let first = now.lines().nth(1).unwrap_or_default().trim();
+        assert_eq!(
+            first, "remove from MEMORY.md: the entry \"Notes in Projects/Setup (Blog).md\"",
+            "{now}"
+        );
+        assert!(
+            now.contains("(it would not apply to memory as it is now:"),
+            "{now}"
+        );
+        assert!(
+            command(&dir, &format!("approve {id}"), "!").contains("no longer in memory as it was")
+        );
+        assert_eq!(
+            store.load(Scope::Memory).unwrap(),
+            ["old host web-0 at 10.0.0.7", "deploys with ./ship.sh"]
+        );
+    }
+
+    #[test]
+    fn changes_waiting_together_each_take_away_the_entry_they_show() {
+        use oscar_tools::memory::{Op, Target};
+        let dir = home("pending-pinned");
+        let store = store(&dir);
+        for entry in [
+            "uses podman",
+            "uses podman, not docker",
+            "tests take 4 minutes",
+        ] {
+            store.add(Scope::Memory, entry).unwrap();
+        }
+        // One review, two changes, both numbered against the same file.
+        let remove = |i| {
+            store
+                .propose(vec![Op::Remove {
+                    scope: Scope::Memory,
+                    target: Target::Index(i),
+                }])
+                .unwrap()
+        };
+        let (a, b) = (remove(0), remove(1));
+        let shown = command(&dir, &format!("pending {a} {b}"), "!");
+        assert!(
+            shown.contains("remove from MEMORY.md: uses podman\n")
+                && shown.contains("remove from MEMORY.md: uses podman, not docker\n"),
+            "{shown}"
+        );
+        // Approved together, in either order: exactly the two shown go.
+        let done = command(&dir, &format!("approve {b} {a}"), "!");
+        assert!(
+            !done.contains("error") && !done.contains("no entry"),
+            "{done}"
+        );
+        assert_eq!(store.load(Scope::Memory).unwrap(), ["tests take 4 minutes"]);
+    }
+
+    #[test]
+    fn a_waiting_change_never_takes_an_entry_it_did_not_show() {
+        use oscar_tools::memory::{Op, Target};
+        let dir = home("pending-exact");
+        let store = store(&dir);
+        for entry in [
+            "Uses fish shell",
+            "Uses Zed; never replace this",
+            "old host web-0",
+        ] {
+            store.add(Scope::User, entry).unwrap();
+        }
+        let propose = |op| store.propose(vec![op]).unwrap();
+        let remove = propose(Op::Remove {
+            scope: Scope::User,
+            target: Target::Index(0),
+        });
+        let replace = propose(Op::Replace {
+            scope: Scope::User,
+            target: Target::Text("Zed".into()),
+            text: "Uses Helix".into(),
+        });
+        let by_text = propose(Op::Remove {
+            scope: Scope::User,
+            target: Target::Text("web-0".into()),
+        });
+        // Memory changes before they are approved: the entries they showed
+        // grow, change case, or give way to one with the same piece.
+        let patch = |old: &str, new: &str| {
+            store
+                .apply(&[Op::Patch {
+                    scope: Scope::User,
+                    old_text: old.into(),
+                    text: new.into(),
+                }])
+                .unwrap()
+        };
+        patch(
+            "Uses fish shell",
+            "Uses fish shell on the laptop, zsh on servers",
+        );
+        patch("Uses Zed", "Uses ZED");
+        store
+            .apply(&[Op::Add {
+                scope: Scope::User,
+                text: "new host web-01, keep".into(),
+            }])
+            .unwrap();
+        store
+            .apply(&[Op::Remove {
+                scope: Scope::User,
+                target: Target::Text("old host web-0".into()),
+            }])
+            .unwrap();
+        for id in [&remove, &replace, &by_text] {
+            let done = command(&dir, &format!("approve {id}"), "!");
+            assert!(done.contains("no longer in memory as it was"), "{done}");
+        }
+        assert_eq!(
+            store.load(Scope::User).unwrap(),
+            [
+                "Uses fish shell on the laptop, zsh on servers",
+                "Uses ZED; never replace this",
+                "new host web-01, keep"
+            ]
+        );
+        // Of identical entries, the first goes, as the one shown would.
+        let dup = home("pending-dup");
+        let store = super::store(&dup);
+        store.add(Scope::Memory, "alpha").unwrap();
+        std::fs::write(dup.join("MEMORY.md"), "alpha\n\nalpha\n").unwrap();
+        let id = store
+            .propose(vec![Op::Remove {
+                scope: Scope::Memory,
+                target: Target::Index(1),
+            }])
+            .unwrap();
+        assert!(command(&dup, &format!("approve {id}"), "!").contains("approved"));
+        assert_eq!(store.load(Scope::Memory).unwrap(), ["alpha"]);
     }
 
     #[test]

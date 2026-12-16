@@ -32,6 +32,15 @@ pub const MEMORY_CHAR_LIMIT: usize = 2_200;
 pub const USER_CHAR_LIMIT: usize = 1_375;
 /// Operations in one batch.
 pub const MAX_OPERATIONS: usize = 20;
+/// How a full file makes room, for the tool, its "is full" answer and the
+/// background review: an entry trimmed word by word to fit loses the file
+/// names, ids and numbers it is kept for.
+pub const MAKING_ROOM: &str = "make room in one call together with the change (several \
+operations apply together), without losing anything that still matters: remove an entry only \
+when it is out of date or another entry says the same, merge entries about the same thing \
+(remove them and add one), or shorten wording with patch. In whatever you merge or shorten, \
+names, paths, file names, hosts, addresses, ids and numbers stay exactly as written. If that \
+does not make room, change nothing and say that memory is full and which entries could go.";
 /// A patch cannot drop text by itself, and `remove` would drop the rest of
 /// the entry with it.
 const PATCH_DROP_HINT: &str = "To drop text inside an entry, patch a longer span that contains \
@@ -120,12 +129,15 @@ impl Limits {
     }
 }
 
-/// An entry, by its number or by a piece of its text that only it has.
+/// An entry, by its number or by a piece of its text that only it has;
+/// `Exact`, by all of its text (the first of identical ones), is what a
+/// change waiting for approval names it by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
     Index(usize),
     Text(String),
+    Exact(String),
 }
 
 impl std::fmt::Display for Target {
@@ -133,6 +145,7 @@ impl std::fmt::Display for Target {
         match self {
             Target::Index(i) => write!(f, "entry {i}"),
             Target::Text(t) => write!(f, "the entry containing {t:?}"),
+            Target::Exact(t) => write!(f, "the entry {t:?}"),
         }
     }
 }
@@ -177,24 +190,28 @@ impl Op {
         }
     }
 
-    /// One line for people: what the change does.
+    /// One line for people: what the change does. It starts with a word, not
+    /// a `+` or `-`, which a chat's Markdown would turn into a list bullet
+    /// (an added and a removed entry would then look alike).
     pub fn describe(&self) -> String {
         match self {
-            Op::Add { scope, text } => format!("+ {}: {text}", scope.file_name()),
+            Op::Add { scope, text } => format!("add to {}: {text}", scope.file_name()),
             Op::Replace {
                 scope,
                 target,
                 text,
             } => format!(
-                "~ {} {target}, the whole entry, becomes: {text}",
+                "replace in {}: {target}, the whole entry, becomes: {text}",
                 scope.file_name()
             ),
             Op::Patch {
                 scope,
                 old_text,
                 text,
-            } => format!("~ {}: {old_text:?} → {text:?}", scope.file_name()),
-            Op::Remove { scope, target } => format!("- {} {target}", scope.file_name()),
+            } => format!("change in {}: {old_text:?} → {text:?}", scope.file_name()),
+            Op::Remove { scope, target } => {
+                format!("remove from {}: {target}", scope.file_name())
+            }
         }
     }
 }
@@ -459,9 +476,7 @@ impl MemoryStore {
                     .collect();
                 return Err(ToolError::Failed(format!(
                     "{} is full: {before}/{limit} characters used, this change would make it \
-                     {after}.{} Consolidate first, in one call (several operations apply \
-                     together): remove entries that no longer matter, shorten one with patch, \
-                     or merge related ones (remove them and add one), then try again.",
+                     {after}.{} To save it, {MAKING_ROOM}",
                     scope.file_name(),
                     named.concat()
                 )));
@@ -548,7 +563,7 @@ impl MemoryStore {
                 scope.title(),
                 used * 100 / limit,
                 if used > limit {
-                    ", over budget: consolidate"
+                    ", over budget: make room as the memory tool says"
                 } else {
                     ""
                 }
@@ -574,6 +589,7 @@ impl MemoryStore {
     /// apply now. Returns the id.
     pub fn propose(&self, ops: Vec<Op>) -> Result<String, ToolError> {
         self.check(&ops)?;
+        let ops = self.pinned(ops);
         let id = format!(
             "mem-{}",
             &format!(
@@ -623,6 +639,57 @@ impl MemoryStore {
             .collect();
         out.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
         out
+    }
+
+    /// One line per change for the person who approves it, as
+    /// [`Op::describe`] but with the entry a replace or remove takes away
+    /// written out (an index such as "entry 3" tells them nothing), as the
+    /// files are now and after the changes before it.
+    pub fn describe_ops(&self, ops: &[Op]) -> Vec<String> {
+        let Ok(mut files) = Files::load(self) else {
+            return ops.iter().map(Op::describe).collect();
+        };
+        ops.iter()
+            .map(|op| {
+                let file = op.scope().file_name();
+                match (op, step(files.get_mut(op.scope()), op)) {
+                    (Op::Replace { text, .. }, Some(old)) => {
+                        format!("replace in {file}: {old:?} → {text:?}")
+                    }
+                    (Op::Remove { .. }, Some(old)) => format!("remove from {file}: {old}"),
+                    _ => op.describe(),
+                }
+            })
+            .collect()
+    }
+
+    /// `ops` with the entry each remove or replace names pinned to all of
+    /// its text ([`Target::Exact`]), so that a change waiting for approval
+    /// removes or replaces the entry the person was shown, or fails, however
+    /// memory changed in between (another approved change, an edit by hand):
+    /// a number or a piece of text would by then name whatever entry is in
+    /// its place or holds that piece.
+    fn pinned(&self, ops: Vec<Op>) -> Vec<Op> {
+        let Ok(mut files) = Files::load(self) else {
+            return ops;
+        };
+        ops.into_iter()
+            .map(|op| {
+                let taken = step(files.get_mut(op.scope()), &op);
+                match (op, taken) {
+                    (Op::Remove { scope, .. }, Some(entry)) => Op::Remove {
+                        scope,
+                        target: Target::Exact(entry),
+                    },
+                    (Op::Replace { scope, text, .. }, Some(entry)) => Op::Replace {
+                        scope,
+                        target: Target::Exact(entry),
+                        text,
+                    },
+                    (op, _) => op,
+                }
+            })
+            .collect()
     }
 
     fn pending_path(&self, id: &str) -> Result<PathBuf, ToolError> {
@@ -747,6 +814,10 @@ fn find(entries: &[String], target: &Target) -> Result<usize, String> {
         Target::Index(i) if *i < entries.len() => Ok(*i),
         Target::Index(i) => Err(format!("no entry at index {i} (have {})", entries.len())),
         Target::Text(t) if t.trim().is_empty() => Err("the text to match is empty".into()),
+        Target::Exact(t) => entries
+            .iter()
+            .position(|e| e == t)
+            .ok_or_else(|| format!("the entry {t:?} is no longer in memory as it was")),
         Target::Text(t) => {
             let needle = t.trim();
             let mut hits: Vec<usize> = entries
@@ -787,6 +858,43 @@ fn find(entries: &[String], target: &Target) -> Result<usize, String> {
                         .join(", ")
                 )),
             }
+        }
+    }
+}
+
+/// `op` applied to `entries` as [`MemoryStore::apply`] would, without its
+/// checks (a change that fails leaves them as they are); for a replace or a
+/// remove, the entry it took away.
+fn step(entries: &mut Vec<String>, op: &Op) -> Option<String> {
+    match op {
+        Op::Add { text, .. } => {
+            if let Ok(entry) = validate(text) {
+                let entry = without_own_number(entry, entries.len());
+                if !entries.iter().any(|e| e.eq_ignore_ascii_case(&entry)) {
+                    entries.push(entry);
+                }
+            }
+            None
+        }
+        Op::Replace { target, text, .. } => {
+            let i = find(entries, target).ok()?;
+            let entry = validate(text).ok()?;
+            Some(std::mem::replace(
+                &mut entries[i],
+                without_own_number(entry, i),
+            ))
+        }
+        Op::Patch { old_text, text, .. } => {
+            if let Ok(i) = find(entries, &Target::Text(old_text.clone()))
+                && let Ok(entry) = validate(&entries[i].replacen(old_text.as_str(), text, 1))
+            {
+                entries[i] = entry;
+            }
+            None
+        }
+        Op::Remove { target, .. } => {
+            let i = find(entries, target).ok()?;
+            Some(entries.remove(i))
         }
     }
 }

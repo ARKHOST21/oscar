@@ -134,7 +134,7 @@ fn refine_in_the_line_chat_runs_both_reviews_now() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Refined this conversation."), "{stdout}");
     assert!(
-        stdout.contains("+ USER.md: Deploys on Fridays are banned."),
+        stdout.contains("added to USER.md: Deploys on Fridays are banned."),
         "{stdout}"
     );
     assert!(
@@ -258,7 +258,7 @@ fn refine_in_a_chat_gateway_reports_what_it_kept() {
     let _ = child.wait();
     assert!(text.starts_with("Refined this conversation."), "{text}");
     assert!(
-        text.contains("+ USER.md: Deploys on Fridays are banned."),
+        text.contains("added to USER.md: Deploys on Fridays are banned."),
         "{text}"
     );
     assert!(

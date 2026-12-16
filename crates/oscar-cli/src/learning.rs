@@ -299,9 +299,10 @@ answered, personal details they chose to share.\n\
 tool quirks, decisions that will matter again.\n\
 Save only what is durable and useful in a future session, short and in your own words. Never \
 save secrets, one-off task state, or anything already in memory (it is listed below). To change \
-part of an entry, patch exactly that text; the rest of the entry stays. If a file is full, \
-consolidate in one call: remove stale entries, shorten one with patch, or merge related ones \
-(remove them and add one). If nothing is worth saving, reply \"Nothing to save.\" and stop.";
+part of an entry, patch exactly that text; the rest of the entry stays.";
+/// The end of the memory review's instructions, after how a full file
+/// makes room ([`oscar_tools::memory::MAKING_ROOM`]).
+const MEMORY_REVIEW_END: &str = "If nothing is worth saving, reply \"Nothing to save.\" and stop.";
 
 /// Steps counted for the cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -571,6 +572,10 @@ pub struct MemoryOutcome {
     /// What the conversation read from outside, when that is why its
     /// changes wait (`review_untrusted = propose`); empty otherwise.
     pub untrusted: Vec<String>,
+    /// The files that refused what the review wanted to save as full, when
+    /// it then saved nothing (making room would have lost something that
+    /// matters): the person is told, as nothing else would say so.
+    pub full: Vec<&'static str>,
 }
 
 /// What the skill review came to.
@@ -1090,16 +1095,27 @@ impl Reviewer {
             if self.settings.notice == Notice::Verbose {
                 let mut lines = vec!["🧠 memory updated from this conversation:".to_string()];
                 for (scope, entry) in &outcome.added {
-                    lines.push(format!("+ {}: {}", file_of(scope), clip_line(entry, 160)));
+                    lines.push(format!(
+                        "added to {}: {}",
+                        file_of(scope),
+                        clip_line(entry, 160)
+                    ));
                 }
                 for (scope, entry) in &outcome.removed {
-                    lines.push(format!("- {}: {}", file_of(scope), clip_line(entry, 160)));
+                    lines.push(format!(
+                        "removed from {}: {}",
+                        file_of(scope),
+                        clip_line(entry, 160)
+                    ));
                 }
                 return Some(Note::told(lines.join("\n")));
             }
             return Some(Note::told(
                 "🧠 memory updated from this conversation".to_string(),
             ));
+        }
+        if !outcome.full.is_empty() {
+            return Some(Note::told(format!("🧠 {}", full_text(&outcome.full))));
         }
         // With write approval on, what the review would save waits.
         (outcome.pending > 0).then(|| Note {
@@ -1172,7 +1188,8 @@ impl Reviewer {
         let before = store.render_for_prompt(usize::MAX);
         let toolbox = oscar_core::tool::Registry::new().with(tool);
         let system = format!(
-            "{MEMORY_REVIEW}\n\n# Current memory\n{}",
+            "{MEMORY_REVIEW} If a file is full, {} {MEMORY_REVIEW_END}\n\n# Current memory\n{}",
+            oscar_tools::memory::MAKING_ROOM,
             if before.trim().is_empty() {
                 "(empty)"
             } else {
@@ -1191,6 +1208,18 @@ impl Reviewer {
         .with_max_turns(6);
         let task = format!("The conversation to review:\n\n{transcript}");
         let error = agent.run(&task, None).await.err().map(|e| e.to_string());
+        let refused_full: Vec<&'static str> = ["MEMORY.md", "USER.md"]
+            .into_iter()
+            .filter(|file| {
+                let said = format!("{file} is full: ");
+                agent
+                    .history()
+                    .iter()
+                    // The refusal opens the tool's answer; an entry quoted
+                    // in a listing further down is no refusal.
+                    .any(|m| m.role == Role::Tool && m.content.trim_start().starts_with(&said))
+            })
+            .collect();
         let after_entries = entries(&store);
         // What this review left waiting (not what waited before it).
         let pending_ids: Vec<String> = store
@@ -1200,21 +1229,29 @@ impl Reviewer {
             .filter(|id| !waiting.contains(id))
             .collect();
         let pending = pending_ids.len();
+        let added: Vec<_> = after_entries
+            .iter()
+            .filter(|e| !before_entries.contains(e))
+            .cloned()
+            .collect();
+        let removed: Vec<_> = before_entries
+            .iter()
+            .filter(|e| !after_entries.contains(e))
+            .cloned()
+            .collect();
+        let full = if added.is_empty() && removed.is_empty() && pending == 0 {
+            refused_full
+        } else {
+            Vec::new()
+        };
         Some(MemoryOutcome {
-            added: after_entries
-                .iter()
-                .filter(|e| !before_entries.contains(e))
-                .cloned()
-                .collect(),
-            removed: before_entries
-                .iter()
-                .filter(|e| !after_entries.contains(e))
-                .cloned()
-                .collect(),
+            added,
+            removed,
             error,
             pending,
             pending_ids,
             untrusted,
+            full,
         })
     }
 
@@ -1725,6 +1762,27 @@ impl Reviewer {
     }
 }
 
+/// Said when the memory review had something to keep and the files it
+/// belongs in had no room (see [`MemoryOutcome::full`]).
+fn full_text(files: &[&str]) -> String {
+    let limits: Vec<&str> = files
+        .iter()
+        .map(|f| {
+            if *f == "USER.md" {
+                "`user_char_limit`"
+            } else {
+                "`memory_char_limit`"
+            }
+        })
+        .collect();
+    format!(
+        "memory is full: something from this conversation was not saved, as {} has no room \
+         left. To make room, raise {} in config.toml or remove entries you no longer need.",
+        files.join(" and "),
+        limits.join(" and ")
+    )
+}
+
 /// The text `/refine` shows.
 pub fn refine_report(
     memory: Option<MemoryOutcome>,
@@ -1757,6 +1815,8 @@ pub fn refine_report(
                 )
             }
         ));
+    } else if !memory.full.is_empty() {
+        out.push_str(&format!("Memory: {}\n", full_text(&memory.full)));
     } else if memory.added.is_empty() && memory.removed.is_empty() {
         out.push_str("Memory: nothing new worth keeping");
         match &memory.error {
@@ -1772,7 +1832,7 @@ pub fn refine_report(
             } else {
                 "MEMORY.md"
             };
-            out.push_str(&format!("+ {file}: {}\n", clip(entry)));
+            out.push_str(&format!("added to {file}: {}\n", clip(entry)));
         }
         for (scope, entry) in &memory.removed {
             let file = if *scope == "user" {
@@ -1780,7 +1840,7 @@ pub fn refine_report(
             } else {
                 "MEMORY.md"
             };
-            out.push_str(&format!("- {file}: {}\n", clip(entry)));
+            out.push_str(&format!("removed from {file}: {}\n", clip(entry)));
         }
     }
     match skills {
@@ -2401,8 +2461,14 @@ mod tests {
             }),
             "!",
         );
-        assert!(text.contains("+ USER.md: Prefers short answers."), "{text}");
-        assert!(text.contains("- MEMORY.md: old host web-0"), "{text}");
+        assert!(
+            text.contains("added to USER.md: Prefers short answers."),
+            "{text}"
+        );
+        assert!(
+            text.contains("removed from MEMORY.md: old host web-0"),
+            "{text}"
+        );
         assert!(text.contains("proposed a new skill `deploy-web`"), "{text}");
         assert!(text.contains("!accept p-1"), "{text}");
         let text = refine_report(
@@ -3610,6 +3676,52 @@ mod tests {
                 stop: oscar_core::StopReason::EndTurn,
             })
         }
+    }
+
+    #[tokio::test]
+    async fn a_review_that_finds_no_room_says_memory_is_full() {
+        let home = oscar_testkit::TempDir::new("memory-full");
+        let mut reviewer = reviewer_at(&home, FREEZE);
+        reviewer.provider = Arc::new(SavesAFact);
+        let store = crate::memory_cmd::store(&home);
+        let filler = "x".repeat(680);
+        store
+            .add(oscar_tools::memory::Scope::User, &filler)
+            .unwrap();
+        store
+            .add(oscar_tools::memory::Scope::User, &filler.replace('x', "y"))
+            .unwrap();
+        // The add is refused as full and the review leaves it at that.
+        let outcome = reviewer
+            .memory_review_outcome(&conversation())
+            .await
+            .unwrap();
+        assert!(
+            outcome.added.is_empty() && outcome.pending == 0,
+            "{outcome:?}"
+        );
+        assert_eq!(outcome.full, ["USER.md"]);
+        let note = reviewer.memory_review(&conversation()).await.unwrap();
+        assert!(
+            note.text.starts_with("🧠 memory is full: something from this conversation was not saved, as USER.md has no room left.")
+                && note.text.contains("`user_char_limit`"),
+            "{}",
+            note.text
+        );
+        let report = refine_report(Some(outcome), Some(SkillOutcome::Failed("x".into())), "!");
+        assert!(report.contains("Memory: memory is full"), "{report}");
+        // With room, nothing is said about it.
+        let home = oscar_testkit::TempDir::new("memory-room");
+        let mut reviewer = reviewer_at(&home, FREEZE);
+        reviewer.provider = Arc::new(SavesAFact);
+        let outcome = reviewer
+            .memory_review_outcome(&conversation())
+            .await
+            .unwrap();
+        assert!(
+            outcome.full.is_empty() && outcome.added.len() == 1,
+            "{outcome:?}"
+        );
     }
 
     #[tokio::test]

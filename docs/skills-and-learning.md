@@ -517,7 +517,7 @@ never slows a turn down:
 - **`/refine`** (the full-screen and line chats) and **`!refine`** (chat
   gateways; `/refine` on Telegram) run both reviews now on the current
   conversation instead of waiting for the cadence, and report what they did:
-  the memory entries added or removed (`+ USER.md: …`), and the skill it
+  the memory entries added or removed (`added to USER.md: …`), and the skill it
   created or updated (with `propose`: the proposal with its id, to accept
   or reject as usual) or why there was none.
   It runs also with `OSCAR_REVIEW=0` — you asked — and the cadence counts
@@ -709,8 +709,11 @@ by its number or by a piece of its text, `old_text`), and `operations` for
 several changes at once, applied together or not at all (free space, then
 add). `oscar memory list|add|remove` does the same from the shell. They are a
 curated snapshot, not an archive: when a file is full, a new entry is refused
-and the agent is told to consolidate (remove stale entries, shorten one with
-a patch, or merge related ones); a refused change answers with the entries as
+and the agent is told to make room without losing anything that still
+matters (remove an entry only when it is out of date or repeated, merge
+entries about the same thing, shorten wording but keep names, paths, ids and
+numbers exactly as written) or else to leave the file as it is and say that
+memory is full; a refused change answers with the entries as
 they are, and a change that would overflow names the entry it targets and its current
 length (a stale index is plain to see). After each write the reply says how
 full each file is now, with every entry's length. Blank lines inside an

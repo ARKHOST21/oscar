@@ -287,6 +287,12 @@ fn exit_meaning(command: &str, code: i32) -> Option<(String, bool)> {
             false,
         ));
     }
+    if code == 1 && false_test_before_echo(command) {
+        return Some((
+            "the condition is false, which is not an error".to_string(),
+            true,
+        ));
+    }
     // Read as the shell reads it: a `|` or `;` in quotes (`grep -E
     // 'a|b'`) or in a comment ends no command.
     let parsed = oscar_approval::parse(command);
@@ -328,6 +334,141 @@ fn exit_meaning(command: &str, code: i32) -> Option<(String, bool)> {
         _ => return None,
     };
     Some((meaning.to_string(), no_error))
+}
+
+/// Whether a line ends with echoes behind a test, `[ -n "$out" ] && echo
+/// "$out"` or `… && { echo …; echo …; }`, alone or as the end of the body
+/// of loops (`…; done`), so that its status 1 can only be that test being
+/// false: the echoes did not run. Only that exact shape: another `&&` or
+/// `||` anywhere, `exit`, `set`, `return` or `trap`, a subshell, a
+/// here-document, a backtick, or a redirect or arithmetic in the echoes
+/// could set the status otherwise, and the line is left to the rules for
+/// its last command.
+fn false_test_before_echo(command: &str) -> bool {
+    // The line with what is quoted, escaped or inside `$( … )` blanked out,
+    // so that only its own structure is left.
+    let text: Vec<char> = command.chars().collect();
+    let mut top = Vec::with_capacity(text.len());
+    let (mut single, mut double, mut depth) = (false, false, 0usize);
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        if single {
+            single = c != '\'';
+            top.push('_');
+        } else if c == '\\' {
+            top.push('_');
+            if i + 1 < text.len() {
+                top.push('_');
+                i += 1;
+            }
+        } else if double {
+            double = c != '"';
+            top.push('_');
+        } else if c == '`' {
+            return false;
+        } else if c == '\'' || c == '"' {
+            (single, double) = (c == '\'', c == '"');
+            top.push('_');
+        } else if c == '(' {
+            // A subshell or a function: the status may come from inside.
+            if i == 0 || text[i - 1] != '$' {
+                return false;
+            }
+            depth += 1;
+            top.push('_');
+        } else if c == ')' {
+            // One without its `(`: a `case` pattern.
+            let Some(outer) = depth.checked_sub(1) else {
+                return false;
+            };
+            depth = outer;
+            top.push('_');
+        } else {
+            // Only the line's own ASCII structure is kept, so that a
+            // position in it is one in `text` too.
+            top.push(if depth > 0 || !c.is_ascii() { '_' } else { c });
+        }
+        i += 1;
+    }
+    if single || double || depth > 0 {
+        return false;
+    }
+    let top: String = top.into_iter().collect();
+    let words = |part: &str| -> Vec<String> {
+        part.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    if top.contains("<<")
+        || top.contains("||")
+        || words(&top)
+            .iter()
+            .any(|w| matches!(w.as_str(), "exit" | "set" | "return" | "trap"))
+    {
+        return false;
+    }
+    // The end of the line: loops closing, then the echoes and their test.
+    let trim = |s: &str| {
+        s.trim_end_matches(|c: char| c.is_whitespace() || c == ';')
+            .len()
+    };
+    let mut end = trim(&top);
+    while top[..end].ends_with("done")
+        && top[..end - 4]
+            .chars()
+            .last()
+            .is_none_or(|c| c.is_whitespace() || c == ';')
+    {
+        end = trim(&top[..end - 4]);
+    }
+    let group = top[..end].ends_with('}');
+    if group {
+        end = trim(&top[..end - 1]);
+    }
+    let Some(and) = top[..end].rfind("&&") else {
+        return false;
+    };
+    // The one `&&` of the line.
+    if top[..and].contains("&&") {
+        return false;
+    }
+    let mut echoes = top[and + 2..end].trim_start();
+    if group {
+        let Some(rest) = echoes.strip_prefix('{') else {
+            return false;
+        };
+        echoes = rest;
+    }
+    let echoes_at = end - echoes.len();
+    let original: String = text[echoes_at..end].iter().collect();
+    if original.contains("$((") || original.contains("${") {
+        return false;
+    }
+    let pieces: Vec<&str> = echoes
+        .split([';', '\n'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if pieces.is_empty()
+        || (!group && pieces.len() > 1)
+        || !pieces.iter().all(|p| {
+            (*p == "echo" || p.starts_with("echo ") || p.starts_with("echo\t"))
+                && !p.contains(['&', '|', '>', '<', '{', '}'])
+        })
+    {
+        return false;
+    }
+    // The test: after the last `;`, line break or `do` before the `&&`.
+    let before = &top[..and];
+    let from = before.rfind([';', '\n']).map_or(0, |i| i + 1);
+    let test = before[from..].trim();
+    let test = test.strip_prefix("do ").map_or(test, str::trim);
+    let bracketed = (test.starts_with("[ ") && test.ends_with(" ]"))
+        || (test.starts_with("[[ ") && test.ends_with(" ]]"))
+        || test.starts_with("test ");
+    bracketed && !test.contains(['&', '|', '>', '<', '{', '}'])
 }
 
 #[async_trait]

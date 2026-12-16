@@ -65,7 +65,12 @@ SIGTERM), as a shell does, with the signal's name. A status with a known
 meaning says it: `grep` finding nothing (1), `diff` finding a difference
 (1) and a false `test` (1) are no error, so the call is not marked failed;
 `find` (1), `curl` (6, 7, 22, 28) and `git` (1) name their cause. The last
-command of a line sets the status. `bash_auto_background_secs` (off by default) moves a foreground
+command of a line sets the status. A line that ends with echoes behind a
+test, `[ -n "$out" ] && echo "$out"` (often the last round of a loop), and
+exits with 1 had a false test, so it is no error either; with anything else
+in the line that could have set the status (another `&&` or `||`, `exit`,
+a subshell, a redirect in the echoes), it counts as failed.
+`bash_auto_background_secs` (off by default) moves a foreground
 command that is still running after that many seconds to the background:
 the call returns its `process_id` and what it printed so far, like
 `background: true`, and its exit is reported. `pty: true` runs the command

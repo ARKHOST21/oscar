@@ -213,7 +213,7 @@ fn restore_refuses_a_symlink_destination() {
 }
 
 #[test]
-fn a_full_memory_file_refuses_and_asks_to_consolidate() {
+fn a_full_memory_file_refuses_and_asks_to_make_room() {
     use oscar_tools::memory::{USER_CHAR_LIMIT, used_chars};
     let root = tmp("mem-budget");
     let store = MemoryStore::new(&root);
@@ -225,7 +225,7 @@ fn a_full_memory_file_refuses_and_asks_to_consolidate() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("USER.md is full") && err.contains("Consolidate"),
+        err.contains("USER.md is full") && err.contains("make room"),
         "{err}"
     );
     let entries = store.load(Scope::User).unwrap();
@@ -244,7 +244,7 @@ fn a_full_memory_file_refuses_and_asks_to_consolidate() {
     )
     .unwrap();
     let rendered = store.render_for_prompt(10_000);
-    assert!(rendered.contains("over budget: consolidate"), "{rendered}");
+    assert!(rendered.contains("over budget: make room"), "{rendered}");
     assert!(
         rendered.contains(&"b".repeat(1000)),
         "never truncated by the budget"

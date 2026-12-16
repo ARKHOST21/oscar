@@ -416,6 +416,59 @@ impl GatewayError {
     }
 }
 
+/// What a platform answered with an error, fit for one line of a log or
+/// an error message: on one line, at most `max` characters. An HTML page
+/// (a proxy's "502 Bad Gateway" in front of the platform) is told by its
+/// title, or else its text, never its markup.
+pub fn error_body(body: &str, max: usize) -> String {
+    // ASCII lower case keeps every byte where it was, so a position found
+    // in it is one in `body`.
+    let lower = body.to_ascii_lowercase();
+    let page = lower.trim_start().starts_with('<')
+        && ["<html", "<!doctype html", "<title", "<body"]
+            .iter()
+            .any(|tag| lower.contains(tag));
+    let text = if page {
+        let between = |open: &str, close: &str| {
+            let start = lower.find(open)?;
+            let start = start + lower[start..].find('>')? + 1;
+            let end = start + lower[start..].find(close)?;
+            Some(&body[start..end]).filter(|inner| !inner.trim().is_empty())
+        };
+        match between("<title", "</title").or_else(|| between("<h1", "</h1")) {
+            Some(title) => title.to_string(),
+            None => {
+                // Its text: what stands outside the tags.
+                let mut text = String::new();
+                let mut inside = false;
+                for c in body.chars() {
+                    match c {
+                        '<' => inside = true,
+                        '>' if inside => {
+                            inside = false;
+                            text.push(' ');
+                        }
+                        c if !inside => text.push(c),
+                        _ => {}
+                    }
+                }
+                text
+            }
+        }
+    } else {
+        body.to_string()
+    };
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.chars().count() > max {
+        true => line
+            .chars()
+            .take(max.saturating_sub(1))
+            .chain(['…'])
+            .collect(),
+        false => line,
+    }
+}
+
 /// The reply a handler gives for a turn the user stopped; the gateway marks
 /// such a turn as cancelled rather than done.
 pub const STOPPED_REPLY: &str = "Stopped.";
@@ -1817,14 +1870,19 @@ pub trait Transport: Send + Sync {
     /// Default: the text, then each offer's emoji as a reaction pill on it
     /// (our own reactions never answer anything). The message is what
     /// counts: a pill that fails or takes too long is skipped, and so are
-    /// the ones after it (the text says what to type instead).
+    /// the ones after it (the text says what to type instead). The text
+    /// goes with a key of its offers (see [`Transport::send_keyed`]): the
+    /// same prompt sent again after a send that failed on the way, which
+    /// may have arrived after all, is still posted once.
     async fn send_choices(
         &self,
         room: &str,
         text: &str,
         offers: &Offers,
     ) -> Result<String, GatewayError> {
-        let id = self.send(room, text).await?;
+        let id = self
+            .send_keyed(room, text, &format!("choices-{}", offers.token))
+            .await?;
         for offer in &offers.options {
             if let Some(emoji) = &offer.emoji
                 && tokio::time::timeout(PILL_WITHIN, self.react(room, &id, emoji))
@@ -2346,6 +2404,10 @@ pub struct Approvals {
     reasons: Mutex<HashMap<String, String>>,
     /// How long posting a prompt may take ([`APPROVAL_POST_WITHIN`]).
     post_within: Mutex<Duration>,
+    /// The prompts waiting to be posted again (the platform could not
+    /// take them for a moment), by number: their room, and what calls
+    /// their wait off ([`Approvals::call_off_unposted`]).
+    unposted: Mutex<HashMap<u64, (String, Arc<tokio::sync::Notify>)>>,
 }
 
 /// How long posting an approval prompt may take (its file, when the command
@@ -2353,6 +2415,13 @@ pub struct Approvals {
 /// by then is a refusal: nobody can answer what they cannot see, and the
 /// turn must not wait for a platform that does not answer.
 pub const APPROVAL_POST_WITHIN: Duration = Duration::from_secs(90);
+
+/// How long after a prompt could not be posted for a moment (the platform
+/// timed out or answered with a server error) it is posted again: this
+/// long the first time, twice as long each time after, at most
+/// [`REPOST_AT_MOST`].
+const REPOST_FIRST: Duration = Duration::from_secs(2);
+const REPOST_AT_MOST: Duration = Duration::from_secs(30);
 
 /// How long seeding one reaction pill under a message may take. The pills
 /// are a convenience (the message says what to type instead), so a slow one
@@ -2408,7 +2477,25 @@ impl Approvals {
             pending: Mutex::new(HashMap::new()),
             reasons: Mutex::new(HashMap::new()),
             post_within: Mutex::new(APPROVAL_POST_WITHIN),
+            unposted: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Refuse the prompts of `room` that wait to be posted again (as a
+    /// new message in `interrupt` mode refuses the one waiting for an
+    /// answer, see [`Approvals::pending_for_room`]). Only ever a refusal:
+    /// nobody has seen them. Whether there was one.
+    pub fn call_off_unposted(&self, room: &str) -> bool {
+        let unposted = self.unposted.lock().unwrap();
+        let mut any = false;
+        for (in_room, called_off) in unposted.values() {
+            if in_room == room {
+                // Kept until the wait looks, if it is posting right now.
+                called_off.notify_one();
+                any = true;
+            }
+        }
+        any
     }
 
     /// Give a prompt `within` to be posted instead of
@@ -2699,21 +2786,60 @@ impl Approvals {
         // as pills. Our own reactions are from the bot, so `resolve` ignores
         // them.
         let offers = approval_offers(chat::new_token('a'), offer_session, always.is_some());
-        // Posted within `post_within`, or refused: an error and a platform
-        // that does not answer both end in `Deny`, never in a call that
-        // runs unseen or a turn that waits without end.
-        let posting = self.transport.send_choices(room, &text, &offers);
-        let event_id = match tokio::time::timeout(post_within, posting).await {
-            Ok(Ok(id)) => id,
-            Ok(Err(e)) => return self.refuse_unposted(room, name, id, &e.to_string()),
-            Err(_) => {
-                let why = format!(
-                    "the chat did not take the prompt within {}s",
-                    post_within.as_secs().max(1)
-                );
-                return self.refuse_unposted(room, name, id, &why);
+        // Posted, or refused: an error and a platform that does not answer
+        // both end in `Deny`, never in a call that runs unseen or a turn
+        // that waits without end. A platform down for a moment (it timed
+        // out, or answered with a server error) gets the prompt again, as
+        // the same message (`send_choices` keys it by its offers), until
+        // the time to answer it is up: a restart of the chat server costs
+        // a wait, not a refusal. An error that says the prompt will not be
+        // taken, and a platform that holds it past `post_within` without a
+        // word, are a refusal at once.
+        let give_up = tokio::time::Instant::now() + self.timeout;
+        let mut pause = REPOST_FIRST;
+        let called_off = Arc::new(tokio::sync::Notify::new());
+        // Known while it waits to be posted, and forgotten however the
+        // wait ends (a turn stopped drops it).
+        struct Unposted<'a>(&'a Approvals, u64);
+        impl Drop for Unposted<'_> {
+            fn drop(&mut self) {
+                self.0.unposted.lock().unwrap().remove(&self.1);
+            }
+        }
+        self.unposted
+            .lock()
+            .unwrap()
+            .insert(id, (room.to_string(), called_off.clone()));
+        let unposted = Unposted(self, id);
+        let event_id = loop {
+            let posting = self.transport.send_choices(room, &text, &offers);
+            match tokio::time::timeout(post_within, posting).await {
+                Ok(Ok(id)) => break id,
+                Ok(Err(e)) if e.is_temporary() && tokio::time::Instant::now() + pause < give_up => {
+                    eprintln!(
+                        "approval {id}: the prompt could not be posted ({e}); trying again in {}s",
+                        pause.as_secs().max(1)
+                    );
+                    tokio::select! {
+                        _ = tokio::time::sleep(pause) => {}
+                        _ = called_off.notified() => {
+                            let why = "a new message came while it waited to be posted";
+                            return self.refuse_unposted(room, name, id, why);
+                        }
+                    }
+                    pause = (pause * 2).min(REPOST_AT_MOST);
+                }
+                Ok(Err(e)) => return self.refuse_unposted(room, name, id, &e.to_string()),
+                Err(_) => {
+                    let why = format!(
+                        "the chat did not take the prompt within {}s",
+                        post_within.as_secs().max(1)
+                    );
+                    return self.refuse_unposted(room, name, id, &why);
+                }
             }
         };
+        drop(unposted);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending.lock().unwrap().insert(

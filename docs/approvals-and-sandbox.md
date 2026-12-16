@@ -404,9 +404,9 @@ them. Only the `workspace` and `docker` sandboxes keep a program's own
 code from those files.
 
 **A text in quotes** (`sh -c '…'`, `ssh host '…'`, `docker exec app sh
--c '…'`, `python3 -c "…"`, the pattern of a `grep`, a query for `mysql
--e`) is looked through for paths, and each is judged as a read of that
-file. So is a path in what another machine is told to run: `ssh host
+-c '…'`, `python3 -c "…"`, a query for `mysql -e`) is looked through for
+paths, and each is judged as a read of that file. So is a path in what
+another machine is told to run: `ssh host
 'cat ~/.ssh/id_ed25519'` asks a human every time, since the other side
 may be this machine (`ssh localhost`) and what a key file there holds
 comes back into the conversation. A piece of such a text with no letter
@@ -417,6 +417,20 @@ folder, and a query on another machine that took its password from a
 file there asked a human every time.) A pattern from a home is one all
 the same (`glob('~/.*')`), and so is a word of the line itself (`cat
 ~/.*`).
+
+**What `grep`, `rg`, `sed` and `awk` are told to look for or to do** is
+no name of a file: the pattern of `grep` and `rg`, the script of `sed`,
+the program of `awk`, as the first word that is no option or as the
+value of `-e`. `sed -i 's/^PORT=.*/PORT=8080/' app.conf` and `grep -rn
+'href=.*/' src/` are judged like the same commands with any other
+pattern. A pattern reads no file. A `sed` script reads and writes the
+files its `r`, `R`, `w` and `W` commands name (`sed 'r ~/.ssh/id_ed25519'
+notes.txt` asks a human every time), and an `awk` program the paths
+written in it. The files such a command is given are judged as before
+(`grep KEY ~/.ssh/id_ed25519`, `sed -n p ~/.ssh/id_ed25519`), and so are
+the files its options name (`grep -f`, `sed -f`). Where an option is not
+one the program is known to have, every word is judged as the name of a
+file it may be.
 
 The same holds for a program that is **not among those above** and
 writes a file an option of its own names: `git init ~/.ssh`, `git config
@@ -443,6 +457,25 @@ asked about like any file, since it is a store only by its name. Oscar's
 settings (`config.toml`), `mcp.json`, skills and memory are no key files
 either: a redirect there asks, as `tee` and `cp` there do; what may
 change them is in [Oscar's own settings](#oscars-own-settings).
+
+**A write into a system folder** is judged by where it lands, the same
+for a redirect (`>`, `>>`, `2>`, `&>`) as for `tee` or a copy to that
+file:
+
+- **A file in `/etc`** asks a person every time: `echo … > /etc/hosts`,
+  `… | tee /etc/hosts`, `cp app.conf /etc/nginx/…`. Allowed for the
+  session, the next redirect into `/etc` runs without asking, whichever
+  file and operator it has. `/etc/sudoers` and `/etc/sudoers.d/` are
+  refused, as above.
+- **A disk or the machine's memory**, by its name in `/dev`, is refused:
+  `/dev/sda`, `/dev/nvme0n1`, `/dev/vda`, `/dev/mmcblk0`, `/dev/loop0`,
+  `/dev/md0`, `/dev/dm-0`, `/dev/mapper/…`, `/dev/disk/…`, `/dev/mem`,
+  `/dev/kmem`, `/dev/port`. A write there goes past every file system.
+- **`/proc/sysrq-trigger`**, which restarts or halts the machine at once,
+  is refused, as `reboot` is.
+- **Anywhere else** in `/var`, `/usr`, `/boot`, `/bin`, `/sbin`, `/lib`,
+  `/dev` and `/proc` (`/var/log/app.log`, `/usr/local/bin/tool`,
+  `/dev/shm/x`) it asks like any write outside the project.
 
 To give Oscar a key, use `oscar setup` (or write `credentials.env`
 yourself). The model is told never to print a secret or any part of one,
@@ -531,8 +564,8 @@ and keep the list short.
 |---|---|---|
 | allow | `ls`, `cat`, `grep`, `head` | runs |
 | ask | writing files, `git commit`, `cargo build`, unknown programs, pipelines | asks (auto mode approves, smart mode lets the reviewer decide first, an allow rule runs it) |
-| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, writing system configuration (`tee /etc/hosts`, `cp app.conf /etc/nginx/…`, `sed -i … /etc/ssh/sshd_config`; a redirect into `/etc` is refused), `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) or [writing](#writing-a-secret-store) another program's (`echo … >> ~/.npmrc`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed it [for the session](#answers) (what that covers is in the prompt; until the session ends, unless `dangerous_session_minutes` sets a limit); refused when nobody can answer. Only the [yolo mode](#yolo) runs it without asking |
-| deny | `rm -rf /`, `rm -rf ~` (a home folder or all in it, however it is spelled, `cd ~ && rm -rf *` included), writing to block devices, `mkfs`, `shred`, writing or deleting a credential file or one of Oscar's own keys (`echo … >> ~/.oscar/credentials.env`), invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
+| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, writing system configuration (`echo … > /etc/hosts`, `tee /etc/hosts`, `cp app.conf /etc/nginx/…`, `sed -i … /etc/ssh/sshd_config`), `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) or [writing](#writing-a-secret-store) another program's (`echo … >> ~/.npmrc`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed it [for the session](#answers) (what that covers is in the prompt; until the session ends, unless `dangerous_session_minutes` sets a limit); refused when nobody can answer. Only the [yolo mode](#yolo) runs it without asking |
+| deny | `rm -rf /`, `rm -rf ~` (a home folder or all in it, however it is spelled, `cd ~ && rm -rf *` included), writing to a disk or the machine's memory (`> /dev/sda`, `tee /dev/nvme0n1`, `dd of=/dev/sda`), `reboot`, a write to `/proc/sysrq-trigger`, `mkfs`, `shred`, writing or deleting a credential file or one of Oscar's own keys (`echo … >> ~/.oscar/credentials.env`), invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
 
 Where this page says a command "asks a person every time", it is in the
 confirm tier: it asks whenever nothing you allowed [for the
@@ -924,7 +957,7 @@ exec`, `nsenter`, `chroot`, `systemd-run`, `watch`, `flock`. A dangerous
 command on the other side is dangerous here and asks a person (allowed
 for the session, it is that danger, wherever it runs); one that
 would be refused on this machine
-(writing under `/etc`, `rm -rf /`) is asked about rather than refused,
+(`rm -rf /`, a write to a disk) is asked about rather than refused,
 since on a server you administer that is your decision. What is harmless
 there runs as before: `ansible web -m shell -a "apt-get install -y nginx"`
 does not ask more than it did. A program whose name the shell computes is

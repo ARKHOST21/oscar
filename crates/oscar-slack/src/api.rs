@@ -265,7 +265,7 @@ impl SlackApi {
             if status != 200 {
                 return Err(SlackError::Status {
                     status,
-                    message: self.scrub(&text.chars().take(200).collect::<String>()),
+                    message: self.scrub(&oscar_gateway::error_body(&text, 200)),
                 });
             }
             let value: Value = serde_json::from_str(&text)

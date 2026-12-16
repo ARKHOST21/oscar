@@ -289,6 +289,10 @@ fn the_same_lines_are_still_judged_where_they_run() {
         // Where it is written is judged as for any redirect.
         (
             format!("cat > /etc/cron.d/job <<'{WORD}'\n{body}\n{WORD}"),
+            Tier::Confirm,
+        ),
+        (
+            format!("cat > /dev/sda <<'{WORD}'\n{body}\n{WORD}"),
             Tier::Deny,
         ),
         // The shell runs what a plain document substitutes.

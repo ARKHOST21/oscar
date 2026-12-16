@@ -81,6 +81,9 @@ struct State {
     refuse_photos: bool,
     /// Answer the next N `sendMessage` calls with flood control (429).
     flood: usize,
+    /// Answer the next N `sendMessage` calls with a proxy's HTML page for
+    /// a 502, in front of the Bot API.
+    bad_gateway: usize,
     /// `parse_mode: HTML` texts containing this are refused as unparsable.
     refuse_html: Option<String>,
     /// Private chats whose user turned topics on.
@@ -206,6 +209,10 @@ impl FakeBotApi {
 
     pub fn flood(&self, times: usize) {
         self.state.lock().unwrap().flood = times;
+    }
+
+    pub fn bad_gateway(&self, times: usize) {
+        self.state.lock().unwrap().bad_gateway = times;
     }
 
     pub fn refuse_html_containing(&self, marker: &str) {
@@ -620,6 +627,13 @@ fn serve(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
         }
         "sendMessage" => {
             let mut s = state.lock().unwrap();
+            if s.bad_gateway > 0 {
+                s.bad_gateway -= 1;
+                drop(s);
+                let page = "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n\
+                            <center><h1>502 Bad Gateway</h1></center>\r\n</body>\r\n</html>\r\n";
+                return respond(&mut stream, 502, page.as_bytes(), "text/html");
+            }
             if s.flood > 0 {
                 s.flood -= 1;
                 drop(s);

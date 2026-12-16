@@ -150,7 +150,7 @@ fn nothing_gets_weaker() {
     all_keep(
         &[
             "rm -rf /",
-            "echo x > /etc/cron.d/job",
+            "echo x > /dev/sda",
             "timeout 5 rm -rf /",
             "a=rm; $a -rf /",
             "{rm,-rf,/}",
@@ -197,7 +197,7 @@ fn what_is_refused_here_is_asked_on_the_other_side() {
     all_keep(
         &[
             "rm -rf /",
-            "echo x > /etc/cron.d/job",
+            "echo x > /dev/sda",
             "reboot",
             "dd if=/dev/zero of=/dev/sda",
         ],
@@ -205,6 +205,7 @@ fn what_is_refused_here_is_asked_on_the_other_side() {
     );
     all_every_time(&[
         "ssh host 'rm -rf /'",
+        "ssh host 'echo x > /dev/sda'",
         "ssh host 'echo x > /etc/cron.d/job'",
         "ssh host reboot",
         "ansible all -m raw -a 'dd if=/dev/zero of=/dev/sda'",

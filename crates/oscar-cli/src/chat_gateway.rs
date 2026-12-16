@@ -1662,19 +1662,21 @@ impl ChatHandler {
             BusyMode::Steer => control.steer(text),
             BusyMode::Queue => Taken::No,
         };
-        if taken == Taken::Yes
-            && busy == BusyMode::Interrupt
-            && let Some(target) = self.approvals.pending_for_room(&inbound.room)
-        {
+        if taken == Taken::Yes && busy == BusyMode::Interrupt {
             // Refusing is always safe: the person whose turn it is may
-            // refuse what it waits for, approver or not.
-            self.approvals.resolve(
-                &deny_only(access),
-                &inbound.room,
-                &inbound.sender,
-                &target,
-                false,
-            );
+            // refuse what it waits for, approver or not. That is a prompt
+            // waiting for its answer, or one still waiting to be posted
+            // (the platform could not take it for a moment).
+            if let Some(target) = self.approvals.pending_for_room(&inbound.room) {
+                self.approvals.resolve(
+                    &deny_only(access),
+                    &inbound.room,
+                    &inbound.sender,
+                    &target,
+                    false,
+                );
+            }
+            self.approvals.call_off_unposted(&inbound.room);
         }
         (taken == Taken::Yes).then_some(match busy {
             BusyMode::Steer => oscar_gateway::Busy::Steered,

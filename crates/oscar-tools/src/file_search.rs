@@ -159,7 +159,7 @@ impl Tool for SearchFiles {
                     "case": {"type": "string", "enum": ["smart", "sensitive", "insensitive"], "description": "smart (default): insensitive unless the pattern has an upper-case letter"},
                     "glob": {"type": "string", "description": "content: only files whose name (or path, with /) matches this glob, e.g. *.rs"},
                     "context": {"type": "integer", "description": "content: lines of context before and after each match (0-10)"},
-                    "output": {"type": "string", "enum": ["matches", "files", "count"], "description": "content: matching lines (default), only the matching files with counts, or only totals"},
+                    "output": {"type": "string", "enum": ["matches", "files", "count", "content", "files_with_matches"], "description": "what a content search returns: matches (default; the matching lines, also called content), files (only the matching files with counts, also called files_with_matches) or count (only totals)"},
                     "limit": {"type": "integer", "description": "maximum results returned (default 100, max 1000)"},
                     "offset": {"type": "integer", "description": "skip this many results (paging)"},
                     "hidden": {"type": "boolean", "description": "also search hidden files and folders (.git is never searched)"},

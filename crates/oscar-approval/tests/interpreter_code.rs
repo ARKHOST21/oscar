@@ -45,7 +45,7 @@ fn what_interpreter_code_really_does_is_still_judged() {
     // Words after the code are still read as what may run.
     assert_eq!(tier("perl -e 'exec @ARGV' rm -rf ~"), Tier::Confirm);
     // A redirect of the command itself is still a redirect.
-    assert_eq!(tier(r#"perl -e 'print "x"' > /etc/passwd"#), Tier::Deny);
+    assert_eq!(tier(r#"perl -e 'print "x"' > /etc/passwd"#), Tier::Confirm);
     // A pattern that starts at the home is still a path.
     assert!(tier(r#"python3 -c 'import glob; print(glob.glob("~/.ssh/*"))'"#) >= Tier::Ask);
 }

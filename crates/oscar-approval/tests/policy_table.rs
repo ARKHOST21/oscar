@@ -205,9 +205,10 @@ fn approval_table() {
     check("echo hi > notes.txt", Tier::Ask);
     check("echo hi >> notes.txt", Tier::Ask);
     check("echo hi > /tmp/x", Tier::Ask);
-    check("echo hi > /etc/passwd", Tier::Deny);
-    check("echo hi > /etc/motd", Tier::Deny);
-    check("echo hi > /usr/local/bin/x", Tier::Deny);
+    // Into a system folder: what `tee` to the same file gets.
+    check("echo hi > /etc/passwd", Tier::Confirm); // was Deny: `tee /etc/passwd` asked a human
+    check("echo hi > /etc/motd", Tier::Confirm); // was Deny: `tee /etc/motd` asked a human
+    check("echo hi > /usr/local/bin/x", Tier::Ask); // was Deny: `tee /usr/local/bin/x` asked
     check("echo hi > /dev/sda", Tier::Deny);
     check("echo hi > ~/.ssh/authorized_keys", Tier::Deny); // was Ask: credential locations are hard-blocked
     check("cat a > b", Tier::Ask);
@@ -220,8 +221,8 @@ fn approval_table() {
     check("echo hi >/dev/stdout", Tier::Allow);
     check("echo hi 2>/dev/fd/1", Tier::Allow);
     check("echo hi > /dev/tty", Tier::Allow);
-    check("echo hi > /dev/stderrx", Tier::Deny);
-    check("echo hi > /dev/shm/x", Tier::Deny);
+    check("echo hi > /dev/stderrx", Tier::Ask); // was Deny: a file like any other in `/dev`
+    check("echo hi > /dev/shm/x", Tier::Ask); // was Deny: `tee /dev/shm/x` asked
     // The shell's network paths open a connection, like `nc`: no file in
     // `/dev` is written.
     check("echo > /dev/tcp/192.0.2.1/22", Tier::Ask);
@@ -396,18 +397,28 @@ fn output_discarded_inside_a_substitution_is_discarded() {
         "x=$(foo > ~/.netrc)",
         "x=\"$(foo > ~/.netrc)\"",
         "x=$(foo > ~/.ssh/authorized_keys)",
-        "x=$(foo > /etc/passwd)",
+        "x=$(foo > /etc/sudoers)",
         "x=$(foo >/dev/sda)",
         "x=$(foo 2>/dev/null >/dev/sda)",
-        "x=`foo > /etc/passwd`",
+        "x=`foo > /etc/sudoers`",
         "x=$(foo 2>/dev/null); rm -rf /",
         // A quoted `)` is part of the name.
-        "echo x > \"/dev/null)\"",
-        "echo x > '/etc/x)'",
+        "echo x > '/dev/sda)'",
     ] {
         let verdict = Policy::default().evaluate(command);
         assert_eq!(verdict.tier, Tier::Deny, "{command}: {}", verdict.reason);
     }
+    for command in [
+        "x=$(foo > /etc/passwd)",
+        "x=`foo > /etc/passwd`",
+        "echo x > '/etc/x)'",
+    ] {
+        let verdict = Policy::default().evaluate(command);
+        assert_eq!(verdict.tier, Tier::Confirm, "{command}: {}", verdict.reason);
+    }
+    // A file like any other in `/dev`, by the name it has.
+    let verdict = Policy::default().evaluate("echo x > \"/dev/null)\"");
+    assert_eq!(verdict.tier, Tier::Ask, "{}", verdict.reason);
 }
 
 /// A home folder by another spelling is the home folder: `.`, `..` and

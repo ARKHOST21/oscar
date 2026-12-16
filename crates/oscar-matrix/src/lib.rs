@@ -394,7 +394,7 @@ impl MatrixClient {
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
-                body: text.chars().take(300).collect(),
+                body: oscar_gateway::error_body(&text, 300),
             });
         }
         serde_json::from_str(&text).map_err(|e| MatrixError::Decode(e.to_string()))
@@ -422,7 +422,7 @@ impl MatrixClient {
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
-                body: text.chars().take(300).collect(),
+                body: oscar_gateway::error_body(&text, 300),
             });
         }
         Ok(())
@@ -537,7 +537,7 @@ impl MatrixClient {
                 .unwrap_or_default();
             let error = MatrixError::Status {
                 status: status.as_u16(),
-                body: body.chars().take(300).collect(),
+                body: oscar_gateway::error_body(&body, 300),
             };
             // Only "this server has no such endpoint" moves on to the next.
             if !matches!(status.as_u16(), 400 | 404 | 405) {
@@ -585,7 +585,7 @@ impl MatrixClient {
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
-                body: body.chars().take(300).collect(),
+                body: oscar_gateway::error_body(&body, 300),
             });
         }
         let value: serde_json::Value =
@@ -661,7 +661,7 @@ impl MatrixClient {
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
-                body: body.chars().take(300).collect(),
+                body: oscar_gateway::error_body(&body, 300),
             });
         }
         let value: serde_json::Value =
@@ -781,7 +781,7 @@ impl MatrixClient {
             let body = response.text().await.unwrap_or_default();
             return Err(MatrixError::Status {
                 status,
-                body: body.chars().take(200).collect(),
+                body: oscar_gateway::error_body(&body, 200),
             });
         }
         Ok(())
@@ -812,7 +812,7 @@ impl MatrixClient {
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
-                body: body.chars().take(300).collect(),
+                body: oscar_gateway::error_body(&body, 300),
             });
         }
         let value: serde_json::Value =

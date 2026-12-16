@@ -482,7 +482,7 @@ impl Crypto {
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).chars().take(300).collect(),
+                body: oscar_gateway::error_body(&String::from_utf8_lossy(&bytes), 300),
             });
         }
         serde_json::from_slice(&bytes).map_err(|e| MatrixError::Decode(e.to_string()))
@@ -962,7 +962,7 @@ impl Crypto {
         if !status.is_success() {
             return Err(MatrixError::Status {
                 status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).chars().take(300).collect(),
+                body: oscar_gateway::error_body(&String::from_utf8_lossy(&bytes), 300),
             });
         }
         Ok(bytes.to_vec())

@@ -302,6 +302,147 @@ fn a_pattern_and_its_group_name_no_file() {
 }
 
 #[test]
+fn what_to_look_for_and_what_to_do_name_no_file() {
+    // The pattern of a searcher, the script of `sed` and the program of
+    // `awk` are no operands that name a file: a `.*` in one is no folder's
+    // hidden files, and what stands behind a `=`, a `@` or a `:` in one is
+    // no value of an option. Each is judged like the same command with a
+    // pattern that has none of these in it, with and without a known
+    // workspace.
+    for (command, plain) in [
+        (
+            "sed -i 's/^PORT=.*/PORT=8080/' app.conf",
+            "sed -i 's/^PORT=x/PORT=8080/' app.conf",
+        ),
+        ("grep -rn 'href=.*/' src/", "grep -rn 'href=x' src/"),
+        (
+            "env | grep -iE \"foo\" | sed 's/=.*/=<set>/'",
+            "env | grep -iE \"foo\" | sed 's/=x/=<set>/'",
+        ),
+        (
+            "sed -e 's/@.*/@x/' -e 's/=.*/=y/' list.txt",
+            "sed -e 's/@x/@x/' -e 's/=x/=y/' list.txt",
+        ),
+        (
+            "sed -n -e '/^a=.*/p' notes.txt",
+            "sed -n -e '/^a=x/p' notes.txt",
+        ),
+        ("sed -n '/^a=.*/p' notes.txt", "sed -n '/^a=x/p' notes.txt"),
+        (
+            "sed --expression='s/=.*/=y/' notes.txt",
+            "sed --expression='s/=x/=y/' notes.txt",
+        ),
+        (
+            "sed -E 's/=.*/= <hidden>/' notes.txt",
+            "sed -E 's/=x/= <hidden>/' notes.txt",
+        ),
+        (
+            "cd /srv/app; sed 's/.*= //' notes.txt",
+            "cd /srv/app; sed 's/x= //' notes.txt",
+        ),
+        ("grep -n '.*/foo' notes.txt", "grep -n 'x/foo' notes.txt"),
+        (
+            "grep -A 3 'href=.*/' notes.txt",
+            "grep -A 3 'href=x' notes.txt",
+        ),
+        (
+            "grep -e 'href=.*/' -e 'src=.*/' notes.txt",
+            "grep -e 'href=x' -e 'src=x' notes.txt",
+        ),
+        (
+            "grep -rn --include='*.html' 'href=.*/' src/",
+            "grep -rn --include='*.html' 'href=x' src/",
+        ),
+        (
+            "grep -rn --include '*.html' 'href=.*/' src/",
+            "grep -rn --include '*.html' 'href=x' src/",
+        ),
+        (
+            "grep -rn 'see ~/.ssh/id_rsa' docs/",
+            "grep -rn 'see x' docs/",
+        ),
+        ("rg -i 'href=.*/' src/", "rg -i 'href=x' src/"),
+        (
+            "awk -F= '/^PORT=.*/ {print $2}' app.conf",
+            "awk -F= '/^PORT=x/ {print $2}' app.conf",
+        ),
+        ("awk '/^PORT=.*/' app.conf", "awk '/^PORT=x/' app.conf"),
+        (
+            "ssh host 'grep -E \"password\" /var/www/app/config.php | sed \"s/=.*/= <hidden>/\"'",
+            "ssh host 'grep -E \"password\" /var/www/app/config.php | sed \"s/=x/= <hidden>/\"'",
+        ),
+    ] {
+        for policy in [Policy::default(), Policy::default().with_guard(guard())] {
+            let (v, plain) = (policy.evaluate(command), policy.evaluate(plain));
+            assert!(v.tier < Tier::Confirm, "{command}: {}", v.reason);
+            assert_eq!(v.tier, plain.tier, "{command}: {}", v.reason);
+        }
+    }
+    // A file such a program does read still asks: an operand, the value
+    // of an option, a file a `sed` script or an `awk` program names, and
+    // what a substitution in a pattern reads.
+    for command in [
+        "cat ~/.ssh/id_rsa",
+        "cat ~/.s*/id_*",
+        "cat ~/.*/id_rsa",
+        "grep x ~/.ssh/id_ed25519",
+        "grep '^TOKEN=' /root/.otheragent/.env",
+        "grep -r . ~/.ssh",
+        "grep -A 2 x ~/.ssh/id_rsa",
+        "grep -- x ~/.ssh/id_rsa",
+        "grep --color x ~/.ssh/id_rsa",
+        // The pattern is given by an option: every operand is a file.
+        "grep -eBEGIN ~/.ssh/id_rsa",
+        "grep -e x -e y ~/.ssh/id_rsa",
+        "grep -ie x ~/.ssh/id_rsa",
+        "grep --regexp x ~/.ssh/id_rsa",
+        "grep --regexp=x ~/.ssh/id_rsa",
+        "grep --reg x ~/.ssh/id_rsa",
+        "grep ~/.ssh/id_rsa -e x",
+        "grep -f ~/.ssh/id_rsa notes.txt",
+        "grep --file=~/.ssh/id_rsa notes.txt",
+        "grep -f patterns.txt ~/.ssh/id_rsa",
+        "rg x ~/.ssh/id_rsa",
+        "rg -e x ~/.ssh/id_rsa",
+        "rg -r y x ~/.ssh/id_rsa",
+        "sed -n p ~/.ssh/id_rsa",
+        "sed -n -ep ~/.ssh/id_rsa",
+        "sed -ne p ~/.ssh/id_rsa",
+        "sed -n -e p -e p ~/.ssh/id_rsa",
+        "sed --expression=p ~/.ssh/id_rsa",
+        "sed -n --exp p ~/.ssh/id_rsa",
+        "sed -l 5 -n l ~/.ssh/id_rsa",
+        "sed -n '/BEGIN/,/END/p' ~/.ssh/id_rsa",
+        "sed -f ~/.ssh/id_rsa notes.txt",
+        "sed -f edit.sed ~/.ssh/id_rsa",
+        "sed 'r ~/.ssh/id_rsa' notes.txt",
+        "sed -e '1r ~/.ssh/id_rsa' notes.txt",
+        "sed --expression='r ~/.ssh/id_rsa' notes.txt",
+        "sed 'R /root/.ssh/id_rsa' notes.txt",
+        "sed -n '$r /root/.ssh/id_rsa' notes.txt",
+        "awk '{print}' ~/.ssh/id_rsa",
+        "awk -F= '{print $2}' /root/.otheragent/.env",
+        "awk -f ~/.ssh/id_rsa",
+        "awk 'BEGIN { while ((getline l < \"/root/.ssh/id_rsa\") > 0) print l }'",
+        "awk -e '{print}' ~/.ssh/id_rsa",
+        "awk '{print}' -e ~/.ssh/id_rsa",
+        "sed \"s/x/$(cat ~/.ssh/id_rsa)/\" notes.txt",
+        "grep \"$(cat ~/.ssh/id_rsa)\" notes.txt",
+        "ssh host 'grep x ~/.ssh/id_rsa | sed \"s/=.*/=y/\"'",
+    ] {
+        for policy in [Policy::default(), Policy::default().with_guard(guard())] {
+            let v = policy.evaluate(command);
+            assert_eq!(v.tier, Tier::Confirm, "{command}: {}", v.reason);
+            assert!(
+                v.reason.contains("credential file"),
+                "{command}: {}",
+                v.reason
+            );
+        }
+    }
+}
+
+#[test]
 fn listing_names_and_ordinary_files_stay_as_they_were() {
     // Read-only commands that name a store without reading it, or read
     // ordinary files: the same tier as before.
@@ -1169,11 +1310,15 @@ fn a_path_with_a_word_in_place_of_a_variable_is_judged_as_both() {
         "rm -rf \"${HOME:?}\"",
         "rm -rf \"${HOME:-/root}\"",
         "rm -rf \"${HOME:?}/\"*",
-        "echo x > \"${OUT:-/etc/passwd}\"",
+        "echo x > \"${OUT:-/etc/sudoers}\"",
+        "echo x > \"${OUT:-/dev/sda}\"",
     ] {
         let v = verdict(command);
         assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
     }
+    // System configuration: a person is asked, as with the path written out.
+    let v = verdict("echo x > \"${OUT:-/etc/passwd}\"");
+    assert_eq!(v.tier, Tier::Confirm, "{}", v.reason);
     // An ordinary word in the place of a variable is an ordinary path.
     for command in [
         "cat \"${X:-.}/README.md\"",

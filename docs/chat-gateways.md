@@ -410,9 +410,14 @@ at once, even while a turn runs:
   denied." is added under its text (as "✅ Allowed once." is after a
   press); on Matrix the line is added and the pills, which cannot be taken
   back, answer nothing any more.
-  A prompt that cannot be posted is a deny too (the platform refuses it, or
-  does not take it within 90 seconds): the command does not run, and the
-  chat is told so once a message gets through. A `steer` or `queue` sent
+  A prompt the platform cannot take for a moment (it times out, or answers
+  with a server error, as while it restarts) is posted again, with growing
+  pauses, until the time to answer it is up; on Matrix it goes again as
+  the same message, so it never shows twice. A prompt that cannot be
+  posted is a deny (the platform refuses it, does not take it within 90
+  seconds, or is still down when the time to answer is up): the command
+  does not run, and the chat is told so once a message gets through. A
+  `steer` or `queue` sent
   while the turn waits for an approval gets, in place of its ⏩ or ⏳, a
   line saying what the turn waits for and how to answer it.
 - **Questions** (`clarify`) come with numbered buttons (or 1️⃣ 2️⃣ pills);

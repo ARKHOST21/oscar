@@ -109,6 +109,22 @@ async fn literal_regex_glob_context_and_output_modes() {
     assert!(out.contains("no matches"), "{out}");
 }
 
+/// The names other search tools give the output modes (`content`,
+/// `files_with_matches`) pass the published schema, which is checked
+/// before the tool runs, and mean what `matches` and `files` mean.
+#[tokio::test]
+async fn other_names_for_the_output_modes_pass_the_schema() {
+    let ws = project("output-names");
+    let ctx = ToolContext::new(&ws);
+    let schema = SearchFiles.spec().parameters;
+    for (other, same) in [("content", "matches"), ("files_with_matches", "files")] {
+        let args = json!({"pattern": "TODO", "output": other});
+        oscar_core::schema::validate(&args, &schema).unwrap_or_else(|e| panic!("{other}: {e}"));
+        let expected = search(&ctx, json!({"pattern": "TODO", "output": same})).await;
+        assert_eq!(search(&ctx, args).await, expected, "{other}");
+    }
+}
+
 #[tokio::test]
 async fn file_names_by_glob() {
     let ws = project("names");

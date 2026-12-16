@@ -322,10 +322,10 @@ fn a_dangerous_command_is_allowed_for_the_session_as_its_kind() {
     assert!(build.exists());
 }
 
-/// What a command refused on this machine does on other servers (a file
-/// written under `/etc` over `ssh`, with a here-document) is one danger
-/// there: the prompt names it without the ordinary steps around it, and
-/// "for this session" covers the next step on other servers too.
+/// A file written under `/etc` on other servers (over `ssh`, with a
+/// here-document) is one danger there: the prompt names it without the
+/// ordinary steps around it, and "for this session" covers the next step
+/// on other servers too.
 #[test]
 fn a_system_file_written_over_ssh_is_allowed_for_the_session_as_its_danger() {
     let hs = FakeHomeserver::start();
@@ -336,13 +336,12 @@ fn a_system_file_written_over_ssh_is_allowed_for_the_session_as_its_danger() {
     says(&hs, "set up the timers");
     wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
     let prompt = prompts(&hs).remove(0);
-    let danger = "redirect > writes to protected path /etc";
-    // The reason's line is Markdown, its `>` escaped.
+    let danger = "a redirect writes system configuration in /etc";
     assert!(
         prompt.contains(
             "⚠️ dangerous: timeout wraps a dangerous command: ssh runs a dangerous command \
-             on the other side: redirect \\> writes to protected path /etc — a human must \
-             approve\n"
+             on the other side: a redirect writes system configuration in /etc — a human \
+             must approve\n"
         ),
         "{prompt}"
     );

@@ -1852,11 +1852,11 @@ impl Policy {
                                     shown(target.trim())
                                 ),
                             )
-                        } else if let Some(system) = system_path(target) {
-                            Verdict::new(
-                                Tier::Deny,
-                                format!("redirect {operator} writes to protected path {system}"),
-                            )
+                        } else if let Some((tier, what)) = system_write(target) {
+                            // In a system folder: what `tee` to the same
+                            // file gets, by one name for every operator,
+                            // so a grant for a session covers the next.
+                            Verdict::new(tier, format!("a redirect {what}"))
                         } else if target.starts_with(".git/") || target.contains("/.git/") {
                             Verdict::new(
                                 Tier::Ask,
@@ -3369,9 +3369,10 @@ impl Policy {
         if let Some(why) = self.credential_write(base, args) {
             return Verdict::new(Tier::Deny, why);
         }
-        // System configuration a program writes, as `> /etc/x` does.
-        if let Some(why) = system_config_write(base, args) {
-            return Verdict::new(Tier::Confirm, why);
+        // What a program writes in the system's folders, as `> /etc/x`
+        // and `> /dev/sda` do.
+        if let Some((tier, why)) = system_write_by(base, args) {
+            return Verdict::new(tier, why);
         }
         if base == "rm"
             && let Some(why) = self.catastrophic_rm(args)
@@ -4022,11 +4023,12 @@ fn is_outside_or_absolute(target: &str) -> bool {
     t.starts_with('/') || t.starts_with('~') || t == "/dev/null"
 }
 
-/// Why `program args` writes system configuration, as a redirect into
-/// `/etc` does (upstream asks for these too): the files `tee` writes, what
-/// `mv` takes from `/etc` or puts there, where `cp` or `install` puts a
-/// copy, and the files `sed -i` edits.
-fn system_config_write(base: &str, args: &[String]) -> Option<String> {
+/// How what `program args` writes in the system's folders is judged, and
+/// why, as a redirect to the same file is (see [`system_write`]; upstream
+/// asks for a write into `/etc` too): the files `tee` writes, what `mv`
+/// takes from there or puts there, where `cp` or `install` puts a copy,
+/// and the files `sed -i` edits. The strictest of them counts.
+fn system_write_by(base: &str, args: &[String]) -> Option<(Tier, String)> {
     let closed = without_closing(args);
     let args = closed.as_deref().unwrap_or(args);
     // Not options, and not a redirect or the file it names (`< /etc/x`).
@@ -4069,24 +4071,70 @@ fn system_config_write(base: &str, args: &[String]) -> Option<String> {
         }
         _ => return None,
     };
-    written
-        .iter()
-        .any(|word| system_path(word).as_deref() == Some("/etc"))
-        .then(|| format!("{base} writes system configuration in /etc"))
+    let mut worst: Option<(Tier, String)> = None;
+    for (tier, what) in written.iter().filter_map(|word| system_write(word)) {
+        if worst.as_ref().is_none_or(|(so_far, _)| tier > *so_far) {
+            worst = Some((tier, format!("{base} {what}")));
+        }
+    }
+    worst
 }
 
-fn system_path(target: &str) -> Option<String> {
-    // `//etc/x` and `/etc//x` are `/etc/x`.
+/// How a write to `target` is judged by where in the system's folders it
+/// lands, whatever writes it (a redirect, `tee`, a copy), and what it
+/// does there, to be said after the name of what writes:
+///
+/// - a disk or the machine's memory, by its name in `/dev`: refused. A
+///   write there goes past every file system.
+/// - `/proc/sysrq-trigger`: refused, as `reboot` is. It restarts or halts
+///   the machine at once.
+/// - a file in `/etc`: dangerous. It is system configuration.
+///
+/// `None` anywhere else, the other system folders included: a write there
+/// is asked about like any write outside the project.
+fn system_write(target: &str) -> Option<(Tier, String)> {
+    /// How the names of disks start in `/dev`.
+    const DISKS: [&str; 13] = [
+        "sd", "hd", "vd", "xvd", "nvme", "mmcblk", "loop", "dm-", "md", "sr", "nbd", "mapper/",
+        "disk/",
+    ];
+    let t = single_slashes(target);
+    if let Some(device) = t.strip_prefix("/dev/")
+        && (matches!(device, "mem" | "kmem" | "port")
+            || DISKS.iter().any(|disk| device.starts_with(disk)))
+    {
+        return Some((
+            Tier::Deny,
+            format!("writes directly to a block device or raw memory ({t})"),
+        ));
+    }
+    if t == "/proc/sysrq-trigger" {
+        let what = "writes /proc/sysrq-trigger, which restarts or halts the machine at once";
+        return Some((Tier::Deny, what.to_string()));
+    }
+    let what = "writes system configuration in /etc";
+    (system_path(&t).as_deref() == Some("/etc")).then(|| (Tier::Confirm, what.to_string()))
+}
+
+/// A path with each run of slashes as one: `//etc/x` and `/etc//x` are
+/// `/etc/x`.
+fn single_slashes(target: &str) -> String {
     let mut t = String::with_capacity(target.len());
     for c in target.trim().chars() {
         if c != '/' || !t.ends_with('/') {
             t.push(c);
         }
     }
-    const PROTECTED: [&str; 9] = [
+    t
+}
+
+/// The system folder `target` lies in.
+fn system_path(target: &str) -> Option<String> {
+    let t = single_slashes(target);
+    const SYSTEM: [&str; 9] = [
         "/etc", "/usr", "/bin", "/sbin", "/boot", "/lib", "/var", "/dev", "/proc",
     ];
-    for p in PROTECTED {
+    for p in SYSTEM {
         if t == p || t.starts_with(&format!("{p}/")) {
             return Some(p.to_string());
         }

@@ -7,6 +7,36 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.69] - 2026-12-16
+
+### Changed
+- A redirect into a system folder gets the same answer as `tee` to the
+  same file. Into `/etc` (`echo … > /etc/hosts`) it asks a person, and
+  allowing it for the session covers later redirects into `/etc`; before,
+  it was refused. Elsewhere in `/var`, `/usr`, `/dev` and the other system
+  folders it is an ordinary write outside the project. Writing to a disk
+  or the machine's memory stays refused, now also with `tee` and `cp`, and
+  so does a write to `/proc/sysrq-trigger`. See
+  [Approvals and sandbox](docs/approvals-and-sandbox.md).
+
+### Fixed
+- A sed script, a grep or rg pattern and an awk program are no longer
+  taken for file names when a command is checked for reading keys: an
+  edit such as `sed -i 's/=.*/=1/' app.conf` no longer asks as if it read
+  an SSH key. The files such a command reads, those a sed script names
+  included, are checked as before.
+- An approval prompt the chat platform cannot take for a moment (it times
+  out or answers with a server error) is posted again until the time to
+  answer it is up. Before, it was refused at once. On Matrix it goes again
+  as the same message, so it never shows twice. A new message in
+  `interrupt` mode refuses such a prompt, as it does one that waits for an
+  answer.
+- An HTML error page from a proxy in front of a chat platform is shown by
+  its title, on one line, in errors and logs. On Telegram such a page
+  counts as a server error, so the message is sent again later.
+- `search_files` accepts `output: "content"` and `"files_with_matches"`.
+  Before, a call with either was rejected.
+
 ## [0.1.68] - 2026-12-15
 
 ### Added
@@ -2867,7 +2897,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.68...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.69...main
+[0.1.69]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.68...v0.1.69
 [0.1.68]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.67...v0.1.68
 [0.1.67]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.66...v0.1.67
 [0.1.66]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.65...v0.1.66

@@ -119,10 +119,10 @@ fn a_here_document_that_is_written_to_a_file_is_text() {
     ]
     .map(|command| keeps(command, Tier::Ask)));
     // Where it is written is judged as for any redirect.
-    all([keeps(
-        "cat > /etc/cron.d/job <<EOF\n* * * * * root true\nEOF",
-        Tier::Deny,
-    )]);
+    all([
+        every_time("cat > /etc/cron.d/job <<EOF\n* * * * * root true\nEOF"),
+        keeps("cat > /dev/sda <<EOF\n* * * * * root true\nEOF", Tier::Deny),
+    ]);
 }
 
 /// The same lines for a shell, an interpreter, another machine, or a
@@ -158,9 +158,11 @@ fn a_here_document_that_is_run_is_judged_by_its_lines() {
     // Refused as a command of its own, refused as a line for a shell.
     all([
         "bash <<EOF\nrm -rf /\nEOF",
-        "sh <<EOF\necho x > /etc/cron.d/job\nEOF",
+        "sh <<EOF\necho x > /dev/sda\nEOF",
     ]
     .map(|command| keeps(command, Tier::Deny)));
+    // Dangerous as a command of its own, dangerous as a line for a shell.
+    all([every_time("sh <<EOF\necho x > /etc/cron.d/job\nEOF")]);
     // Nothing dangerous in the lines: asked as any command with input.
     all([
         "bash <<EOF\nls\nEOF",

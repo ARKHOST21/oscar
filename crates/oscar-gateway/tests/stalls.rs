@@ -334,8 +334,9 @@ async fn an_approval_prompt_that_cannot_be_posted_is_refused_and_said() {
     );
 }
 
-/// A prompt whose posting fails outright is refused as before, and the
-/// room hears why when a plain message still gets through.
+/// A prompt whose posting keeps failing is refused once the time to
+/// answer it is up (it is posted again until then), and the room hears why
+/// when a plain message still gets through.
 #[tokio::test]
 async fn an_approval_prompt_that_fails_to_post_is_refused_and_said() {
     #[derive(Clone, Default)]
@@ -351,7 +352,7 @@ async fn an_approval_prompt_that_fails_to_post_is_refused_and_said() {
         }
     }
     let chat = NoPrompts::default();
-    let approvals = Approvals::new(Arc::new(chat.clone()), Duration::from_secs(300));
+    let approvals = Approvals::new(Arc::new(chat.clone()), Duration::from_secs(3));
     let asked = approvals.request("!r", "bash", "apt-get upgrade -y").await;
     let Approval::Deny(why) = asked else {
         panic!("not refused: {asked:?}");

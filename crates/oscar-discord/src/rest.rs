@@ -291,7 +291,7 @@ impl DiscordRest {
                 let message = value["message"]
                     .as_str()
                     .map(str::to_string)
-                    .unwrap_or_else(|| text.chars().take(200).collect());
+                    .unwrap_or_else(|| oscar_gateway::error_body(&text, 200));
                 return Err(DiscordError::Api {
                     status,
                     message: self.scrub(&message),

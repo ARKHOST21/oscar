@@ -16,6 +16,10 @@
 //! - a path inside a script or a quoted command (`python3 -c '…'`, `ssh
 //!   host 'cat …'`), and names passed through `xargs`.
 //!
+//! What a searcher is told to look for is no name of a file, and neither
+//! is the script of `sed` or the program of `awk`: only the files such a
+//! text names itself are read (see `told`).
+//!
 //! Writing one counts like reading it: a redirect to the file (`>`, `>>`,
 //! `&>`), and where a copy or a move goes (`cp new ~/.npmrc`, `dd of=`).
 //! Not for a `.env` file, which is a store by its name alone: making one
@@ -789,6 +793,301 @@ const DELETERS: &[&str] = &["rm", "unlink"];
 /// Programs whose first word that is no option says what to look for or
 /// what to do, and names no file unless nothing else does.
 const PATTERN_FIRST: &[&str] = &["grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "sed"];
+
+/// How a program takes what it is told to look for or to do: the pattern
+/// of a searcher, the script of `sed`, the program of `awk`. That is its
+/// first operand, or the value of an option, and no name of a file (see
+/// [`told`]).
+struct Told {
+    /// The letters that are options and take no value.
+    flags: &'static str,
+    /// The letters whose value follows: the rest of the word, or the next
+    /// word.
+    values: &'static str,
+    /// The letters whose value, if there is one, is the rest of the word
+    /// (`sed -i.bak`).
+    joined: &'static str,
+    /// The long options whose value is the next word (`--name=value` is
+    /// one word), with a blank between them.
+    long_values: &'static str,
+    /// The option whose value it is: its letter and its long name.
+    given: (char, &'static str),
+    /// The options that name a file it is read from: their letters and
+    /// their long names.
+    files: (&'static str, &'static str),
+    /// An option may stand behind an operand.
+    anywhere: bool,
+    /// The paths such a text names itself; `None` where that is not
+    /// known, and the word is read as before.
+    names: fn(&str) -> Option<Vec<String>>,
+}
+
+const GREP: Told = Told {
+    flags: "EFGHILPRTUVZabchilnoqrsuvwxyz0123456789",
+    values: "ABCDdm",
+    joined: "",
+    long_values: "after-context before-context context max-count binary-files devices \
+                  directories exclude exclude-from exclude-dir include label",
+    given: ('e', "regexp"),
+    files: ("f", "file"),
+    anywhere: true,
+    names: |_| Some(Vec::new()),
+};
+const RG: Told = Told {
+    flags: "FHILNPSUVabchilnopqsuvwxz0.",
+    values: "ABCEMTdgjmrt",
+    joined: "",
+    long_values: "after-context before-context context color colors context-separator \
+                  dfa-size-limit encoding engine field-context-separator \
+                  field-match-separator generate glob iglob hostname-bin hyperlink-format \
+                  ignore-file max-columns max-count max-depth max-filesize path-separator \
+                  pre pre-glob regex-size-limit replace sort sortr threads type type-add \
+                  type-clear type-not",
+    given: ('e', "regexp"),
+    files: ("f", "file"),
+    anywhere: true,
+    names: |_| Some(Vec::new()),
+};
+const SED: Told = Told {
+    flags: "Enrsuz",
+    values: "l",
+    joined: "i",
+    long_values: "line-length",
+    given: ('e', "expression"),
+    files: ("f", "file"),
+    anywhere: true,
+    names: sed_files,
+};
+const AWK: Told = Told {
+    flags: "CIMNOPSVbcghknrst",
+    values: "Filv",
+    joined: "DLdop",
+    long_values: "field-separator assign include load",
+    given: ('e', "source"),
+    files: ("fE", "file exec"),
+    anywhere: false,
+    names: |program| {
+        let mut names = code_tokens(program);
+        names.extend(joined_names(program));
+        Some(names)
+    },
+};
+
+/// For each word of `args`: the paths it names when it is what `base` is
+/// told to look for or to do, and no name of a file itself. A pattern of
+/// `grep` or `rg` names none, a script of `sed` the files it reads and
+/// writes ([`sed_files`]), a program of `awk` the paths written in it.
+/// Such a word is the first operand, unless an option gives one or names
+/// a file to take it from (`-e`, `-f`): then every operand is a file. The
+/// part of a word behind the option that gives it counts the same
+/// (`-es/a/b/`, `--regexp=x`).
+///
+/// Nothing for a program that is none of these, and nothing where an
+/// option is not known or may be a longer one cut short (`--reg`): it may
+/// take the next word, so which word is the pattern is not known, and
+/// every word is read as the name of a file it may be.
+fn told(base: &str, args: &[String]) -> Vec<Option<Vec<String>>> {
+    let how = match base {
+        "grep" | "egrep" | "fgrep" | "zgrep" => &GREP,
+        "rg" => &RG,
+        "sed" => &SED,
+        "awk" | "gawk" | "mawk" => &AWK,
+        _ => return Vec::new(),
+    };
+    // Each such word, and where its text starts in it.
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut operand: Option<usize> = None;
+    let mut by_option = false;
+    let mut at = 0usize;
+    while let Some(arg) = args.get(at) {
+        at += 1;
+        if arg == "--" {
+            operand = operand.or(Some(at));
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, inline) = match long.split_once('=') {
+                Some((name, _)) => (name, Some(name.len() + 3)),
+                None => (long, None),
+            };
+            let named = |names: &str| names.split(' ').any(|full| full == name);
+            let takes_next = if name == how.given.1 {
+                by_option = true;
+                found.push(inline.map_or((at, 0), |start| (at - 1, start)));
+                true
+            } else if named(how.files.1) {
+                by_option = true;
+                true
+            } else if named(how.long_values) {
+                true
+            } else if [how.given.1, how.files.1, how.long_values]
+                .iter()
+                .flat_map(|names| names.split(' '))
+                .any(|full| full.starts_with(name))
+            {
+                // One of those cut short, as getopt takes it.
+                return Vec::new();
+            } else {
+                false
+            };
+            if takes_next && inline.is_none() {
+                at += 1;
+            }
+            continue;
+        }
+        if arg.len() > 1 && arg.starts_with('-') {
+            for (i, letter) in arg.char_indices().skip(1) {
+                let behind = i + letter.len_utf8();
+                let takes_value = if letter == how.given.0 {
+                    by_option = true;
+                    found.push(match behind == arg.len() {
+                        true => (at, 0),
+                        false => (at - 1, behind),
+                    });
+                    true
+                } else if how.files.0.contains(letter) {
+                    by_option = true;
+                    true
+                } else {
+                    how.values.contains(letter)
+                };
+                if takes_value {
+                    if behind == arg.len() {
+                        at += 1;
+                    }
+                    break;
+                }
+                if how.joined.contains(letter) {
+                    break;
+                }
+                if !how.flags.contains(letter) {
+                    return Vec::new();
+                }
+            }
+            continue;
+        }
+        operand = operand.or(Some(at - 1));
+        if !how.anywhere {
+            break;
+        }
+    }
+    if !by_option && let Some(first) = operand {
+        found.push((first, 0));
+    }
+    let mut out = vec![None; args.len()];
+    for (k, start) in found {
+        if let Some(text) = args.get(k).and_then(|arg| arg.get(start..)) {
+            out[k] = (how.names)(text);
+        }
+    }
+    out
+}
+
+/// The files a `sed` script names: what stands behind its `r`, `R`, `w`
+/// and `W` commands and the `w` flag of an `s`, up to the end of the
+/// line. The rest of a script is addresses, patterns and texts, which
+/// name no file.
+///
+/// `None` for a script that runs a command (the `e` command, the `e` flag
+/// of an `s`) or that is not read to its end here (a command this does
+/// not know, a pattern that does not close): what it reads is not known,
+/// and it is read as before, as text any path in which may be read.
+fn sed_files(script: &str) -> Option<Vec<String>> {
+    /// What stands behind the `close` that ends a pattern or a text; in
+    /// a pattern (`brackets`) a `close` between `[` and `]` ends nothing.
+    fn behind(text: &str, close: char, brackets: bool) -> Option<&str> {
+        let mut rest = text.chars();
+        while let Some(c) = rest.next() {
+            if c == '\\' {
+                rest.next();
+            } else if c == close {
+                return Some(rest.as_str());
+            } else if c == '[' && brackets {
+                // A `]` right behind the `[` or its `^` is one of the set.
+                let set = rest.as_str();
+                let mut inner = set.strip_prefix('^').unwrap_or(set).chars();
+                inner.next()?;
+                let inner = inner.as_str();
+                rest = inner[inner.find(']')? + 1..].chars();
+            }
+        }
+        None
+    }
+    /// The line `text` starts with, and what stands behind it.
+    fn line(text: &str) -> (&str, &str) {
+        text.split_once('\n').unwrap_or((text, ""))
+    }
+    let mut files = Vec::new();
+    let mut rest = script;
+    loop {
+        // Addresses: numbers, `$`, steps, `/pattern/` and `\,pattern,`.
+        loop {
+            rest = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || c.is_ascii_digit() || ";$,~+!".contains(c)
+            });
+            let mut chars = rest.chars();
+            let close = match chars.next() {
+                Some('/') => '/',
+                Some('\\') => chars.next()?,
+                _ => break,
+            };
+            rest = behind(chars.as_str(), close, true)?.trim_start_matches(['I', 'M']);
+        }
+        let mut chars = rest.chars();
+        let Some(command) = chars.next() else {
+            return Some(files);
+        };
+        rest = chars.as_str();
+        match command {
+            'r' | 'R' | 'w' | 'W' => {
+                let (name, after) = line(rest);
+                files.push(name.trim().to_string());
+                rest = after;
+            }
+            // A text: its lines, each that ends with a backslash going on.
+            'a' | 'i' | 'c' => loop {
+                let (text, after) = line(rest);
+                rest = after;
+                if !text.ends_with('\\') {
+                    break;
+                }
+            },
+            '#' => rest = line(rest).1,
+            // A label, up to what ends it.
+            ':' | 'b' | 't' | 'T' | 'v' => {
+                rest = rest
+                    .trim_start_matches([' ', '\t'])
+                    .trim_start_matches(|c: char| !c.is_whitespace() && c != ';' && c != '}');
+            }
+            'y' => {
+                let close = chars.next()?;
+                rest = behind(behind(chars.as_str(), close, false)?, close, false)?;
+            }
+            's' => {
+                let close = chars.next()?;
+                rest = behind(behind(chars.as_str(), close, true)?, close, false)?;
+                // Its flags.
+                loop {
+                    let mut flags = rest.chars();
+                    match flags.next() {
+                        Some('w') => {
+                            let (name, after) = line(flags.as_str());
+                            files.push(name.trim().to_string());
+                            rest = after;
+                            break;
+                        }
+                        Some('e') => return None,
+                        Some(flag) if flag.is_ascii_alphanumeric() => rest = flags.as_str(),
+                        _ => break,
+                    }
+                }
+            }
+            '{' | '}' | '=' | 'd' | 'D' | 'g' | 'G' | 'h' | 'H' | 'l' | 'n' | 'N' | 'p' | 'P'
+            | 'q' | 'Q' | 'x' | 'z' | 'F' => {}
+            _ => return None,
+        }
+    }
+}
 
 /// Searchers that go into folders with `-r`, `-R` or `--recursive`.
 const RECURSIVE_WITH_FLAG: &[&str] = &["grep", "egrep", "fgrep", "zgrep", "diff"];
@@ -3423,13 +3722,27 @@ impl Scan<'_> {
         let unlikely = |k: usize| {
             Some(k) == sought || option(&args[k]) || args[k].chars().all(|c| c.is_ascii_digit())
         };
+        // What the program is told to look for or to do is no name of a
+        // file: only the paths it names itself are looked at.
+        let told = told(&base, args);
         for later in [false, true] {
             for (k, arg) in args.iter().enumerate() {
                 if skip[k] || unlikely(k) != later || (!self.options && option(arg)) {
                     continue;
                 }
-                if let Some(why) = self.check_word(arg, &dirs, reads, interpreter) {
-                    return Some(why);
+                let Some(names) = told.get(k).and_then(Option::as_ref) else {
+                    if let Some(why) = self.check_word(arg, &dirs, reads, interpreter) {
+                        return Some(why);
+                    }
+                    continue;
+                };
+                if crate::out_of_work() {
+                    return Some(too_much_work());
+                }
+                for name in names {
+                    if let Some(why) = self.check(name, &dirs, reads, true) {
+                        return Some(why);
+                    }
                 }
             }
         }
@@ -6584,5 +6897,74 @@ mod tests {
             joined_names("os.path.join(h, '.codex', 'auth.json')")
                 .contains(&".codex/auth.json".to_string())
         );
+    }
+
+    #[test]
+    fn a_sed_script_names_the_files_of_its_own_commands() {
+        let names = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        // Addresses, patterns, texts and labels name none.
+        for script in [
+            "s/^PORT=.*/PORT=8080/",
+            "s#=.*#= <set>#g; s/@.*/@x/2p",
+            "/^a=.*/,/^b=.*/{s/x/y/;p}",
+            "\\,/srv/.*,d",
+            "0~3!d;$!N;10q",
+            ":a;N;$!ba;s/\\n/ /g",
+            "y/abc/xyz/",
+            "s/[/]r x/y/",
+            "$a server = /srv/.*\\\nr is text too",
+            "# r /tmp/a",
+        ] {
+            assert_eq!(sed_files(script), names(&[]), "{script}");
+        }
+        assert_eq!(sed_files("1r /tmp/a"), names(&["/tmp/a"]));
+        assert_eq!(sed_files("$!{/x/R /tmp/a\n}"), names(&["/tmp/a"]));
+        assert_eq!(sed_files("s/[/]/x/;r /tmp/a"), names(&["/tmp/a"]));
+        assert_eq!(sed_files(":a;N;ba;w out.txt"), names(&["out.txt"]));
+        assert_eq!(
+            sed_files("s/a/b/gw out.txt\n/x/I W /tmp/b"),
+            names(&["out.txt", "/tmp/b"])
+        );
+        assert_eq!(sed_files("i\\\ntext\nr /tmp/c"), names(&["/tmp/c"]));
+        // One that runs a command, or is not read to its end.
+        for script in ["1e date", "s/a/date/e", "s/a/b/ge", "s/a/b", "/a", "k", "s"] {
+            assert_eq!(sed_files(script), None, "{script}");
+        }
+    }
+
+    #[test]
+    fn what_a_program_is_told_is_its_first_operand_or_an_options_value() {
+        // The words that are it, by their place.
+        let places = |line: &str| -> Vec<usize> {
+            let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+            told(&words[0], &words[1..])
+                .iter()
+                .enumerate()
+                .filter_map(|(at, names)| names.as_ref().map(|_| at))
+                .collect()
+        };
+        assert_eq!(places("grep -rn x src"), [1]);
+        assert_eq!(places("grep -A 3 --include *.c x src -i"), [4]);
+        assert_eq!(places("grep -m1 -- -x src"), [2]);
+        assert_eq!(places("grep -e x -ie y --regexp=z src"), [1, 3, 4]);
+        assert_eq!(places("grep -ex src"), [0]);
+        assert_eq!(places("grep src -f list"), [0usize; 0]);
+        assert_eq!(places("sed -n -i.bak s/a/b/ file"), [2]);
+        assert_eq!(places("sed -ne p --expression=p file"), [1, 2]);
+        assert_eq!(places("sed -f edit.sed file"), [0usize; 0]);
+        assert_eq!(places("awk -F: -v n=1 {print} file -e"), [3]);
+        assert_eq!(places("awk -f prog.awk file"), [0usize; 0]);
+        assert_eq!(places("rg -g *.rs -tpy x src"), [3]);
+        // An option that is not known, or may be one cut short: none.
+        for line in [
+            "grep -X x src",
+            "grep --reg x src",
+            "grep --fil=list src",
+            "sed --exp p file",
+            "awk -W version {print} file",
+            "cat x file",
+        ] {
+            assert_eq!(places(line), [0usize; 0], "{line}");
+        }
     }
 }

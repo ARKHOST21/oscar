@@ -77,6 +77,23 @@ async fn refused_markup_falls_back_to_plain_text_and_flood_control_is_waited_out
     assert_eq!(api.sent_to(5).last().unwrap().text, "after the flood");
 }
 
+/// A proxy's 502 page in front of the Bot API is a server error, worth
+/// sending again later (an approval prompt is posted again), told on one
+/// line by its title.
+#[tokio::test]
+async fn a_proxys_error_page_is_a_temporary_failure_said_in_one_line() {
+    let api = FakeBotApi::start(TOKEN);
+    let transport = TelegramTransport::new(client(&api));
+    api.bad_gateway(1);
+    let error = transport.send("5", "during the outage").await.unwrap_err();
+    assert!(error.is_temporary(), "{error}");
+    let said = error.to_string();
+    assert!(said.contains("502: 502 Bad Gateway"), "{said}");
+    assert!(!said.contains('<') && !said.contains('\n'), "{said}");
+    transport.send("5", "after it").await.unwrap();
+    assert_eq!(api.sent_to(5).last().unwrap().text, "after it");
+}
+
 #[tokio::test]
 async fn choices_are_an_inline_keyboard_and_edits_tolerate_no_change() {
     let api = FakeBotApi::start(TOKEN);

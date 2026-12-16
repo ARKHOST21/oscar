@@ -107,7 +107,7 @@ fn a_grant_for_the_session_still_covers_each_kind_of_danger() {
 }
 
 /// A script that changes system files on other machines (`… > /etc/…`
-/// over ssh: refused here, dangerous there), run over a loop of servers.
+/// over ssh: dangerous here and there), run over a loop of servers.
 fn on_servers(hosts: &str, script: &str) -> String {
     format!(
         "for h in {hosts}; do echo \"== $h\"; timeout 60 ssh -o BatchMode=yes $h '{script}' 2>&1 \
@@ -116,14 +116,14 @@ fn on_servers(hosts: &str, script: &str) -> String {
 }
 
 #[test]
-fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
+fn a_system_file_written_elsewhere_is_one_danger_among_ordinary_steps() {
     let first = on_servers(
         "a.example.invalid b.example.invalid",
         "set -e\nsystemctl unmask x.timer >/dev/null\nmkdir -p /etc/systemd/system/x.timer.d\n\
          printf \"[Timer]\\nOnCalendar=hourly\\n\" > /etc/systemd/system/x.timer.d/y.conf\n\
          systemctl daemon-reload\necho \"$(hostname)\"",
     );
-    let danger = "redirect > writes to protected path /etc";
+    let danger = "a redirect writes system configuration in /etc";
     // Told by its danger alone, not the `set`, `mkdir` and `systemctl`
     // around it, and granted as that danger.
     assert_eq!(
@@ -155,8 +155,8 @@ fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
     ] {
         assert!(allows.covers(&prompt(&later)), "{later}");
     }
-    // Another danger after the refused part is told too; the grant is
-    // for the first danger, as upstream, so it covers the line.
+    // Another danger after it is told too; the grant is for the first
+    // danger, as upstream, so it covers the line.
     let more = on_servers(
         "c.example.invalid",
         "printf x > /etc/x.conf; rm -rf /srv/old; mkdir /srv/new",
@@ -173,8 +173,28 @@ fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
         [danger, "recursive delete"]
     );
     assert!(allows.covers(&prompt(&more)));
-    // Here it stays refused, for the reason it always had.
-    let here = Policy::default().evaluate("printf x > /etc/x.conf; rm -rf /srv/old");
+    // Here it is the same danger, and the same grant covers it.
+    let here = "printf x > /etc/x.conf; rm -rf /srv/old";
+    assert_eq!(told(here), format!("{danger}; recursive delete"));
+    assert!(allows.covers(&prompt(here)));
+}
+
+/// What is refused here (a write to a disk) is one danger where it runs
+/// on another machine, told with the dangers after it.
+#[test]
+fn a_part_refused_here_is_one_danger_where_it_runs_elsewhere() {
+    let danger = "a redirect writes directly to a block device or raw memory (/dev/sdb)";
+    let there = "ssh web1 'mkdir -p /srv/new; cat image > /dev/sdb; rm -rf /srv/old'";
+    assert_eq!(
+        told(there),
+        format!("ssh runs a dangerous command on the other side: {danger}; recursive delete")
+    );
+    assert_eq!(
+        Policy::default().evaluate(there).kinds,
+        [danger, "recursive delete"]
+    );
+    // Here it stays refused, for that reason.
+    let here = Policy::default().evaluate("cat image > /dev/sdb; rm -rf /srv/old");
     assert_eq!(here.tier, Tier::Deny);
     assert_eq!(here.reason, danger);
 }
@@ -190,6 +210,6 @@ fn each_danger_is_told_once() {
     );
     assert_eq!(
         told("ssh root@203.0.113.7 'echo a > /etc/a.conf; echo b > /etc/b.conf'"),
-        "ssh runs a dangerous command on the other side: redirect > writes to protected path /etc"
+        "ssh runs a dangerous command on the other side: a redirect writes system configuration in /etc"
     );
 }

@@ -315,12 +315,25 @@ impl TelegramClient {
             let response = build()?.send().await.map_err(|e| self.http_err(e))?;
             let status = response.status().as_u16();
             let text = response.text().await.map_err(|e| self.http_err(e))?;
-            let body: Value = serde_json::from_str(&text).map_err(|_| {
-                TelegramError::Decode(format!(
-                    "HTTP {status}: {}",
-                    self.scrub(&text.chars().take(200).collect::<String>())
-                ))
-            })?;
+            let body: Value = match serde_json::from_str(&text) {
+                Ok(body) => body,
+                // A server error without Telegram's answer (a proxy's
+                // "502 Bad Gateway" page): the same error as one it
+                // answers itself, worth sending again later.
+                Err(_) if status >= 500 => {
+                    return Err(TelegramError::Api {
+                        code: status,
+                        description: self.scrub(&oscar_gateway::error_body(&text, 200)),
+                        retry_after: None,
+                    });
+                }
+                Err(_) => {
+                    return Err(TelegramError::Decode(format!(
+                        "HTTP {status}: {}",
+                        self.scrub(&oscar_gateway::error_body(&text, 200))
+                    )));
+                }
+            };
             if body["ok"].as_bool() == Some(true) {
                 return Ok(body["result"].clone());
             }

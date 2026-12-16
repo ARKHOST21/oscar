@@ -467,9 +467,126 @@ fn sudo_su_and_eval_never_get_a_session_grant() {
     }
 }
 
+/// A redirect into one of the system's folders gets the answer `tee` gets
+/// for the same file: into `/etc` a person is asked every time, a disk or
+/// the machine's memory is refused, `/proc/sysrq-trigger` is refused as
+/// `reboot` is, and anywhere else it asks like any write outside the
+/// project.
+#[test]
+fn a_redirect_into_a_system_folder_is_judged_like_tee_to_the_same_file() {
+    use oscar_approval::{Policy, Tier};
+    let judge = |command: &str| Policy::default().evaluate(command);
+    // System configuration: one danger, whatever the operator.
+    for command in [
+        "echo x > /etc/motd",
+        "echo x >> /etc/hosts",
+        "echo x >| /etc/motd",
+        "make config 2> /etc/app/errors.log",
+        "make config &> /etc/app/build.log",
+        "echo x > //etc/motd",
+        "echo x > /etc/passwd",
+        "cat > /etc/cron.d/job <<EOF\n0 3 * * * root true\nEOF",
+    ] {
+        let v = judge(command);
+        assert_eq!(v.tier, Tier::Confirm, "{command}: {}", v.reason);
+        assert_eq!(
+            v.kinds,
+            ["a redirect writes system configuration in /etc"],
+            "{command}"
+        );
+    }
+    assert_eq!(judge("echo x | tee /etc/motd").tier, Tier::Confirm);
+    // The secrets kept there stay out of reach.
+    for command in [
+        "echo 'me ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers",
+        "echo x > /etc/sudoers.d/me",
+        "echo x | tee /etc/sudoers.d/me",
+    ] {
+        let v = judge(command);
+        assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
+    }
+    // A disk or the machine's memory: refused, however it is written.
+    for device in [
+        "/dev/sda",
+        "/dev/sdb1",
+        "/dev/hda",
+        "/dev/vda1",
+        "/dev/xvda",
+        "/dev/nvme0n1",
+        "/dev/mmcblk0p1",
+        "/dev/loop0",
+        "/dev/dm-0",
+        "/dev/md0",
+        "/dev/sr0",
+        "/dev/nbd0",
+        "/dev/mapper/vg-root",
+        "/dev/disk/by-id/ata-disk",
+        "/dev/mem",
+        "/dev/kmem",
+        "/dev/port",
+        "//dev/sda",
+    ] {
+        for command in [
+            format!("cat image > {device}"),
+            format!("cat image >> {device}"),
+            format!("cat image | tee {device}"),
+            format!("cat image | tee -a notes.txt {device}"),
+            format!("cat image | sudo tee {device}"),
+            format!("cp image {device}"),
+        ] {
+            let v = judge(&command);
+            assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
+        }
+    }
+    // What restarts or halts the machine at once: refused, as `reboot`.
+    for command in [
+        "echo b > /proc/sysrq-trigger",
+        "echo b | tee /proc/sysrq-trigger",
+        "echo b | sudo tee /proc/sysrq-trigger",
+        "reboot",
+    ] {
+        let v = judge(command);
+        assert_eq!(v.tier, Tier::Deny, "{command}: {}", v.reason);
+    }
+    // Anywhere else in those folders: asked about like any write outside
+    // the project, by a redirect as by `tee`.
+    for path in [
+        "/var/log/app.log",
+        "/var/www/site/index.html",
+        "/var/tmp/x",
+        "/usr/local/bin/tool",
+        "/boot/note.txt",
+        "/bin/tool",
+        "/sbin/tool",
+        "/lib/tool.so",
+        "/dev/shm/x",
+        "/dev/pts/3",
+        "/dev/stderrx",
+        "/proc/sys/vm/drop_caches",
+    ] {
+        for command in [
+            format!("echo x > {path}"),
+            format!("echo x >> {path}"),
+            format!("echo x | tee {path}"),
+        ] {
+            let v = judge(&command);
+            assert_eq!(v.tier, Tier::Ask, "{command}: {}", v.reason);
+        }
+    }
+    // No file is written: as before.
+    for command in [
+        "ls 2> /dev/null",
+        "echo x > /dev/stderr",
+        "echo x > /dev/tty",
+    ] {
+        assert_eq!(judge(command).tier, Tier::Allow, "{command}");
+    }
+    assert_eq!(judge("echo > /dev/tcp/192.0.2.1/22").tier, Tier::Ask);
+}
+
 /// A program that writes system configuration asks, as a redirect into
-/// `/etc` is refused (upstream asks for these too); reading from there
-/// does not.
+/// `/etc` does (upstream asks for these too); reading from there does
+/// not.
 #[test]
 fn a_program_that_writes_system_configuration_asks() {
     use oscar_approval::{Policy, Tier};

@@ -118,8 +118,8 @@ fn the_session_option_says_what_it_covers() {
     }
     // A step beside the danger that is not one itself is passed over.
     assert_eq!(
-        said("S='ssh web1'; $S 'cp a /usr/local/bin/a; printf x > /usr/local/etc/a.conf'"),
-        "redirect > writes to protected path /usr for the rest of the session"
+        said("S='ssh web1'; $S 'cp a /usr/local/bin/a; printf x > /etc/a.conf'"),
+        "a redirect writes system configuration in /etc for the rest of the session"
     );
     // A call that is not dangerous keeps its words.
     let Gate::Ask(build) = gated("bash", &json!({"command": "cargo build"})) else {
@@ -148,6 +148,34 @@ fn the_session_option_says_what_it_covers() {
         bash("kubectl delete pod web-1")
             .phrase
             .ends_with(MUST_APPROVE)
+    );
+}
+
+/// A redirect into `/etc` is one danger, whatever its operator and the
+/// file it names: granted once, the next one is not asked about again.
+#[test]
+fn a_redirect_into_etc_is_granted_once_for_all_of_them() {
+    assert_eq!(
+        covers(&bash("printf 'a\\n' > /etc/app/a.conf")),
+        "a redirect writes system configuration in /etc"
+    );
+    grant(
+        "printf 'a\\n' > /etc/app/a.conf",
+        &[
+            "echo b >> /etc/hosts",
+            "cat a b >| /etc/motd",
+            "make config 2> /etc/app/errors.log",
+            "cat > /etc/cron.d/job <<EOF\n0 3 * * * root true\nEOF",
+            "mkdir -p /etc/app && echo b > /etc/app/b.conf",
+            "sudo sh -c 'echo b >> /etc/hosts'",
+            "ssh web1 'echo b >> /etc/hosts'",
+        ],
+        &[
+            "echo b | tee /etc/hosts",
+            "echo b > /proc/sysrq-trigger",
+            "echo b >> /etc/sudoers",
+            "rm -rf build",
+        ],
     );
 }
 

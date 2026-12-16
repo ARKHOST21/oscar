@@ -206,16 +206,25 @@ fn says(hs: &FakeHomeserver, body: &str) {
     );
 }
 
-/// An approval prompt the homeserver takes and never answers: the command
-/// is refused (it never runs), the room is told, the turn answers, and
-/// nothing is left waiting for an answer nobody could give.
+/// An approval prompt the homeserver takes and never answers: it is sent
+/// again until the time to answer it is up, then the command is refused
+/// (it never runs), the room is told, the turn answers, and nothing is
+/// left waiting for an answer nobody could give.
 #[tokio::test]
 async fn an_approval_prompt_the_homeserver_never_takes_is_a_refusal_said_in_the_room() {
     let hs = FakeHomeserver::start();
     hs.create_room(PLAIN, &[OSCAR, YURI], false);
     let dir = fresh_dir("matrix-stalls-prompt");
-    // The homeserver gets two seconds per request here.
-    let gateway = asking_gateway(&hs, &dir, &[("MATRIX_REQUEST_TIMEOUT", "2".to_string())]);
+    // The homeserver gets two seconds per request here, and a prompt six
+    // seconds to be answered.
+    let gateway = asking_gateway(
+        &hs,
+        &dir,
+        &[
+            ("MATRIX_REQUEST_TIMEOUT", "2".to_string()),
+            ("OSCAR_APPROVAL_TIMEOUT", "6".to_string()),
+        ],
+    );
     hs.fail_saying("/send/m.room.message", "Approval needed", Fault::Stall);
     says(&hs, "clean up");
 
@@ -259,6 +268,54 @@ async fn an_approval_prompt_the_homeserver_never_takes_is_a_refusal_said_in_the_
         said_in_plain(&hs)
     );
     assert!(!dir.join("ws/ran.txt").exists());
+}
+
+/// An approval prompt the homeserver cannot take for a moment (it closes
+/// the connection, as in a restart) is sent again: once the homeserver is
+/// back the prompt is in the room once, and approving it runs the command.
+#[tokio::test]
+async fn an_approval_prompt_the_homeserver_drops_for_a_moment_is_posted_when_it_is_back() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(PLAIN, &[OSCAR, YURI], false);
+    let dir = fresh_dir("matrix-stalls-repost");
+    let gateway = asking_gateway(&hs, &dir, &[]);
+    hs.fail_saying("/send/m.room.message", "Approval needed", Fault::Drop);
+    says(&hs, "clean up");
+    assert!(
+        eventually(Duration::from_secs(40), async || {
+            gateway.log().contains("the prompt could not be posted")
+        })
+        .await,
+        "the prompt was not tried:\n{}",
+        gateway.log()
+    );
+    hs.heal();
+    let prompts = || {
+        said_in_plain(&hs)
+            .iter()
+            .filter(|said| said.starts_with("Approval needed for bash"))
+            .count()
+    };
+    assert!(
+        eventually(Duration::from_secs(40), async || prompts() > 0).await,
+        "the prompt never came:\n{}",
+        gateway.log()
+    );
+    assert!(!dir.join("ws/ran.txt").exists(), "not approved yet");
+    says(&hs, "!approve");
+    assert!(
+        eventually(Duration::from_secs(40), async || {
+            said_in_plain(&hs)
+                .iter()
+                .any(|said| said.starts_with("tool said:"))
+        })
+        .await,
+        "no answer after the approval: {:#?}\ngateway log:\n{}",
+        said_in_plain(&hs),
+        gateway.log()
+    );
+    assert!(dir.join("ws/ran.txt").exists(), "approved: it ran");
+    assert_eq!(prompts(), 1, "{:#?}", said_in_plain(&hs));
 }
 
 /// A `!steer` into a turn that waits for an approval is not left with a ⏩

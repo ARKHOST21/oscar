@@ -7,6 +7,25 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.73] - 2026-12-17
+
+### Fixed
+- Short requests Oscar makes beside a chat leave a thinking model room to
+  think before it answers. These are the check of your notes on a bundled
+  skill after an update, the reviewer of `approve = "smart"`, the `/goal`
+  judge, chat titles and the facts `memory_provider = "local"` keeps.
+  Before, the thinking could use up the reply's limit, and the request
+  failed with an answer that could not be read.
+- You are no longer asked to approve a call that would be refused anyway.
+  A change to Oscar's own settings from a chat, such as `oscar config set
+  approve ask`, is refused at once, with where to make it: your own
+  terminal, or the Config page of `oscar dashboard`. Before, you were
+  asked, and it was refused after you approved. The same holds for a
+  command that names Oscar's own data, a file the file tools may not
+  write, a skill that is locked or not yours, a chat `send_message` may
+  not post to, saving a login where nobody can type it, and a file an MCP
+  argument may not read. Calls nobody is asked about run as before.
+
 ## [0.1.72] - 2026-12-17
 
 ### Changed
@@ -2989,7 +3008,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.72...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.73...main
+[0.1.73]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.72...v0.1.73
 [0.1.72]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.71...v0.1.72
 [0.1.71]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.70...v0.1.71
 [0.1.70]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.69...v0.1.70

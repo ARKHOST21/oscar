@@ -87,6 +87,29 @@ impl Tool for Patch {
         )
     }
 
+    /// A call `run` refuses before it plans anything: arguments it cannot
+    /// read, or a file it may not write (the same check, file by file, in
+    /// the patch's order). Left to `run` over SSH.
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        if matches!(ctx.reach, oscar_core::Reach::Remote(_)) {
+            return None;
+        }
+        let request = match Request::parse(args) {
+            Ok(request) => request,
+            Err(e) => return Some(e.to_string()),
+        };
+        let check = |p: &str| writable(ctx, &Fs::Local, p).err().map(|e| e.to_string());
+        match &request {
+            Request::Edits { path, .. } => check(path),
+            Request::Patch(ops) => ops.iter().find_map(|op| match op {
+                Op::Add { path, .. } | Op::Delete { path } => check(path),
+                Op::Update { path, move_to, .. } => {
+                    check(path).or_else(|| move_to.as_deref().and_then(check))
+                }
+            }),
+        }
+    }
+
     async fn run(
         &self,
         args: serde_json::Value,

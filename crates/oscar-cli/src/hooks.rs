@@ -386,6 +386,14 @@ impl Hooks {
         }
     }
 
+    /// Whether a `before_tool` hook runs for `tool` and so may change or
+    /// block its calls before they run.
+    pub fn rewrites(&self, tool: &str) -> bool {
+        self.hooks
+            .iter()
+            .any(|h| h.event == Event::BeforeTool && h.applies_to(tool))
+    }
+
     /// Run the `before_tool` hooks for `call`. `Err` is the reason the call
     /// is blocked, for the model; the first hook that blocks wins.
     /// `Ok(Some(arguments))`: a hook rewrote the arguments (each later hook
@@ -1449,6 +1457,15 @@ impl Toolbox for HookedToolbox {
         self.inner.needs_human(call)
     }
 
+    /// Passed on, unless a `before_tool` hook may rewrite the call: then
+    /// what runs is not what the tool would be asked about.
+    fn refuses(&self, call: &ToolCall, ctx: &ToolContext) -> Option<String> {
+        if self.hooks.rewrites(&call.name) {
+            return None;
+        }
+        self.inner.refuses(call, ctx)
+    }
+
     fn system_note(&self) -> Option<String> {
         self.inner.system_note()
     }
@@ -1845,6 +1862,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_tool_a_before_tool_hook_watches_may_be_rewritten() {
+        let dir = oscar_testkit::TempDir::new("hook-rewrites");
+        let mut guard = hook(Event::BeforeTool, "exit 0");
+        guard.tools = vec!["bash".into()];
+        let hooks = Hooks::new(vec![guard], dir.to_path_buf());
+        assert!(hooks.rewrites("bash"));
+        assert!(!hooks.rewrites("write_file"));
+        let after = Hooks::new(vec![hook(Event::AfterTool, "exit 0")], dir.to_path_buf());
+        assert!(!after.rewrites("bash"));
+    }
+
     #[tokio::test]
     async fn before_tool_blocks_and_on_error_decides_for_broken_hooks() {
         let dir = oscar_testkit::TempDir::new("hook-before");
@@ -2121,6 +2150,57 @@ mod tests {
         async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
             Ok(ToolOutput::ok(format!("ran {}", args["command"])))
         }
+    }
+
+    /// A `bash` that refuses to run `rm`, and says so before it is asked.
+    struct NoRm;
+
+    #[async_trait]
+    impl oscar_core::Tool for NoRm {
+        fn spec(&self) -> ToolSpec {
+            EchoBash.spec()
+        }
+
+        fn refuses(&self, args: &Value, _ctx: &ToolContext) -> Option<String> {
+            args["command"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("rm "))
+                .then(|| "refusing to run rm".to_string())
+        }
+
+        async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+            match self.refuses(&args, ctx) {
+                Some(why) => Err(ToolError::Failed(why)),
+                None => Ok(ToolOutput::ok("ran")),
+            }
+        }
+    }
+
+    /// The hooks' toolbox says what its tool would refuse, unless a
+    /// `before_tool` hook may change the call first.
+    #[test]
+    fn the_hooked_toolbox_passes_on_what_its_tool_would_refuse() {
+        let dir = oscar_testkit::TempDir::new("hooked-refuses");
+        let inner: Arc<dyn Toolbox> = Arc::new(oscar_core::tool::Registry::new().with(NoRm));
+        let hooked = |hooks: Vec<Hook>| HookedToolbox {
+            inner: inner.clone(),
+            hooks: Arc::new(Hooks::new(hooks, dir.to_path_buf())),
+            session: None,
+            approver: None,
+        };
+        let call = ToolCall {
+            id: "1".into(),
+            name: "bash".into(),
+            arguments: json!({"command": "rm x"}),
+        };
+        let ctx = ToolContext::new(dir.to_path_buf());
+        let watched = hooked(vec![hook(Event::AfterTool, "exit 0")]);
+        assert_eq!(
+            watched.refuses(&call, &ctx).as_deref(),
+            Some("refusing to run rm")
+        );
+        let rewritten = hooked(vec![hook(Event::BeforeTool, "exit 0")]);
+        assert_eq!(rewritten.refuses(&call, &ctx), None);
     }
 
     /// Says no to everything it is asked, and keeps what it was asked.

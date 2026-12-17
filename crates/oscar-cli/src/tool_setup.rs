@@ -213,3 +213,79 @@ pub fn bash_output_cap(cfg: &Cfg) -> usize {
         oscar_tools::shell::DEFAULT_OUTPUT_CAP
     }
 }
+
+#[cfg(test)]
+mod refuses_tests {
+    use super::*;
+    use oscar_core::ToolContext;
+
+    fn cfg(home: &std::path::Path) -> Cfg {
+        std::fs::write(home.join("config.toml"), "").unwrap();
+        let file = crate::config::FileConfig::load(home).unwrap();
+        let env = |name: &str| match name {
+            "OPENAI_API_KEY" => Some("sk-not-used".to_string()),
+            "OPENAI_BASE_URL" => Some("http://127.0.0.1:9/v1".to_string()),
+            "OSCAR_MODEL" => Some("m".to_string()),
+            _ => None,
+        };
+        let settings = crate::config::Settings::resolve(
+            home,
+            &crate::config::Flags::default(),
+            &env,
+            file.as_ref(),
+            &crate::config::Credentials::default(),
+        )
+        .unwrap();
+        Cfg {
+            home: home.to_path_buf(),
+            workspace: home.to_path_buf(),
+            db: home.join("state.db"),
+            settings,
+            main: None,
+            approve: crate::ApproveMode::Auto,
+            approve_source: crate::config::Source::Default,
+            sandbox: crate::SandboxMode::Host,
+            sandbox_source: crate::config::Source::Default,
+            allow_home_workspace: None,
+            tool_flags: Vec::new(),
+            max_turns: None,
+        }
+    }
+
+    /// The file tools as a conversation gets them, each inside its
+    /// checkpoint, file-state guard and diagnostics, still say what they
+    /// would refuse before anyone is asked.
+    #[test]
+    fn the_wrapped_file_tools_still_say_what_they_would_refuse() {
+        let home = oscar_testkit::TempDir::new("tool-setup-refuses");
+        let ws = home.join("ws");
+        std::fs::create_dir_all(ws.join(".git/hooks")).unwrap();
+        std::fs::write(ws.join("notes.txt"), "old\n").unwrap();
+        let cfg = cfg(home.path());
+        assert!(lsp_settings(&cfg).is_some() && crate::rollback::auto_checkpoints(&cfg).is_some());
+        let tools = file_tools(&cfg, Some(Arc::new(FileState::default())));
+        let tool = |name: &str| tools.iter().find(|t| t.spec().name == name).unwrap();
+        let ctx = ToolContext::new(&ws);
+        for (name, args) in [
+            (
+                "write_file",
+                serde_json::json!({"path": ".git/hooks/pre-commit", "content": "x"}),
+            ),
+            (
+                "edit_file",
+                serde_json::json!({"path": ".git/config", "old": "a", "new": "b"}),
+            ),
+            (
+                "patch",
+                serde_json::json!({"patch": "*** Begin Patch\n*** Add File: .git/hooks/x\n+x\n*** End Patch"}),
+            ),
+        ] {
+            let why = tool(name)
+                .refuses(&args, &ctx)
+                .unwrap_or_else(|| panic!("{name}"));
+            assert!(why.contains("inside .git"), "{name}: {why}");
+        }
+        let fine = serde_json::json!({"path": "notes.txt", "content": "new"});
+        assert_eq!(tool("write_file").refuses(&fine, &ctx), None);
+    }
+}

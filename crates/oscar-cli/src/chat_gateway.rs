@@ -381,6 +381,24 @@ impl ChatApprover {
 
 #[async_trait::async_trait]
 impl Approver for ChatApprover {
+    /// [`Approver::ask`], except that a call the tool would refuse
+    /// whatever the answer is refused instead of put before the person
+    /// (see `crate::approvals::refused_ahead`).
+    async fn ask_in(
+        &self,
+        prompt: &oscar_core::ApprovalPrompt,
+        ctx: &oscar_core::ToolContext,
+    ) -> Decision {
+        if let Some(refused) = crate::approvals::refused_ahead(
+            !self.allows.covers(prompt)
+                && crate::approvals::before_a_person(self.mode.get(), prompt),
+            ctx,
+        ) {
+            return refused;
+        }
+        self.ask(prompt).await
+    }
+
     async fn ask(&self, prompt: &oscar_core::ApprovalPrompt) -> Decision {
         if self.allows.covers(prompt) {
             return Decision::Allow;
@@ -5152,6 +5170,69 @@ async fn pair_stranger(gw: &Gateway, pairing: &pairing::Pairing, inbound: &Inbou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In a room, a call the tool would refuse whatever the answer is
+    /// refused without a question to the room; what the mode decides alone
+    /// is decided as before.
+    #[tokio::test]
+    async fn a_room_is_not_asked_about_a_call_the_tool_would_refuse() {
+        struct Shown(Arc<Mutex<Vec<String>>>);
+        #[async_trait::async_trait]
+        impl Transport for Shown {
+            async fn send(&self, _: &str, text: &str) -> Result<String, GatewayError> {
+                self.0.lock().unwrap().push(text.to_string());
+                Ok("m".into())
+            }
+        }
+        let home = oscar_testkit::TempDir::new("chat-refused-ahead");
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let approvals = Approvals::new(Arc::new(Shown(sent.clone())), Duration::from_secs(5));
+        let approver = ChatApprover {
+            approvals,
+            room: "r".into(),
+            allows: Arc::default(),
+            mode: crate::live::LiveMode::new(ApproveMode::Auto),
+            audit: home.join("audit").join("approvals.jsonl"),
+            session: "s".into(),
+            rules: crate::approvals::RuleBook::shared(&home),
+        };
+        let prompt = |detail: &str, dangerous: bool| oscar_core::ApprovalPrompt {
+            tool: "bash".into(),
+            phrase: "shell command requires approval".into(),
+            detail: detail.into(),
+            depth: 0,
+            dangerous,
+            workspace: None,
+        };
+        let why = "refused: `oscar config set approve` changes a security setting";
+        let mut ctx = oscar_core::ToolContext::new(home.path());
+        ctx.refused_ahead = Some(why.into());
+        // Auto: dangerous goes to the room, so it is refused instead.
+        let change = prompt("oscar config set approve ask", true);
+        assert_eq!(
+            approver.ask_in(&change, &ctx).await,
+            Decision::Deny(why.into())
+        );
+        // Auto: an ask-tier call is approved without the room, as before.
+        let routine = prompt("ls ~/.oscar", false);
+        assert_eq!(approver.ask_in(&routine, &ctx).await, Decision::Allow);
+        // Never: refused as never mode refuses.
+        approver.mode.set(ApproveMode::Never);
+        assert_eq!(
+            approver.ask_in(&change, &ctx).await,
+            Decision::Deny("approval mode is 'never'".into())
+        );
+        // Ask: every call goes to the room, so it is refused instead.
+        approver.mode.set(ApproveMode::Ask);
+        assert_eq!(
+            approver.ask_in(&routine, &ctx).await,
+            Decision::Deny(why.into())
+        );
+        assert!(
+            sent.lock().unwrap().is_empty(),
+            "nothing was asked in the room"
+        );
+    }
 
     #[tokio::test]
     async fn allow_always_in_a_chat_saves_the_rule_it_showed() {

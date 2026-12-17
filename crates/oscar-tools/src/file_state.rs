@@ -144,6 +144,10 @@ impl<T: Tool> Tool for Tracked<T> {
         self.inner.needs_human(args)
     }
 
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        self.inner.refuses(args, ctx)
+    }
+
     async fn run(
         &self,
         args: serde_json::Value,
@@ -184,6 +188,10 @@ impl<T: ChangesFiles> Tool for Guarded<T> {
 
     fn needs_human(&self, args: &serde_json::Value) -> Option<String> {
         self.inner.needs_human(args)
+    }
+
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        self.inner.refuses(args, ctx)
     }
 
     async fn run(

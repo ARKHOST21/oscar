@@ -34,6 +34,14 @@ impl oscar_mcp::FileReader for ArgFiles {
     async fn read(&self, ctx: &ToolContext, path: &str, max: u64) -> Result<ArgFile, String> {
         read(ctx, path, max).await
     }
+
+    fn refuses(&self, ctx: &ToolContext, path: &str) -> Option<String> {
+        // Over SSH the check asks the other machine: left to `read`.
+        if matches!(ctx.reach, Reach::Remote(_)) {
+            return None;
+        }
+        readable(ctx, path).err()
+    }
 }
 
 /// `~` and `~/…` as the home folder of the user running Oscar, as in an
@@ -60,18 +68,25 @@ fn expand_home(ctx: &ToolContext, requested: &str) -> String {
     }
 }
 
-/// The whole file at `requested` as `read_file` may read it under `ctx`,
-/// refused when it is larger than `max` bytes or holds a key or token. The
-/// error says why, for the model; it never holds the content. The file is
-/// read and searched on the blocking pool: megabytes of either do not hold
-/// up a thread other conversations are served from.
-pub async fn read(ctx: &ToolContext, requested: &str, max: u64) -> Result<ArgFile, String> {
+/// Where `requested` is, if `read_file` may read it under `ctx`: given,
+/// within reach, not a credential or Oscar's own data. Nothing is read.
+fn readable(ctx: &ToolContext, requested: &str) -> Result<std::path::PathBuf, String> {
     if requested.trim().is_empty() {
         return Err("no path given".into());
     }
     let expanded = expand_home(ctx, requested);
     let resolved = crate::resolve_for_read(ctx, &expanded).map_err(|e| e.to_string())?;
     crate::check_readable(ctx, &resolved).map_err(|e| e.to_string())?;
+    Ok(resolved)
+}
+
+/// The whole file at `requested` as `read_file` may read it under `ctx`,
+/// refused when it is larger than `max` bytes or holds a key or token. The
+/// error says why, for the model; it never holds the content. The file is
+/// read and searched on the blocking pool: megabytes of either do not hold
+/// up a thread other conversations are served from.
+pub async fn read(ctx: &ToolContext, requested: &str, max: u64) -> Result<ArgFile, String> {
+    let resolved = readable(ctx, requested)?;
     let remote_home = matches!(ctx.reach, Reach::Remote(_)) && requested.starts_with('~');
     let (fs, target) = (Fs::of(ctx), resolved.clone());
     let read = tokio::task::spawn_blocking(move || {

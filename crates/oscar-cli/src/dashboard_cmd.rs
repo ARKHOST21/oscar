@@ -485,6 +485,23 @@ struct DashApprover {
 
 #[async_trait]
 impl Approver for DashApprover {
+    /// [`Approver::ask`], except that a call the tool would refuse
+    /// whatever the answer is refused instead of put before the person
+    /// (see `crate::approvals::refused_ahead`).
+    async fn ask_in(
+        &self,
+        prompt: &oscar_core::ApprovalPrompt,
+        ctx: &oscar_core::ToolContext,
+    ) -> Decision {
+        if let Some(refused) = crate::approvals::refused_ahead(
+            !self.allows.covers(prompt) && crate::approvals::before_a_person(self.mode, prompt),
+            ctx,
+        ) {
+            return refused;
+        }
+        self.ask(prompt).await
+    }
+
     async fn ask(&self, prompt: &oscar_core::ApprovalPrompt) -> Decision {
         if self.allows.covers(prompt) {
             return Decision::Allow;

@@ -307,3 +307,37 @@ fn the_reviewer_is_told_a_long_skill_is_shown_cut() {
         "{system}"
     );
 }
+
+/// A reviewer that spends the whole cap thinking: its reply is empty, cut
+/// off.
+struct ThinksTooLong;
+
+#[async_trait::async_trait]
+impl oscar_core::Provider for ThinksTooLong {
+    fn name(&self) -> &str {
+        "thinks"
+    }
+
+    async fn complete(
+        &self,
+        _request: oscar_core::CompletionRequest,
+        _sink: oscar_core::DeltaSink,
+    ) -> Result<oscar_core::Completion, oscar_core::ProviderError> {
+        Ok(oscar_core::Completion {
+            message: Message::assistant("", Vec::new()),
+            usage: Default::default(),
+            stop: oscar_core::StopReason::MaxTokens,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_review_cut_off_says_so() {
+    let err = oscar_learn::review::run_review(&ThinksTooLong, "m", "user: hi", "", "", 6_000)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "the review was cut off at 6000 tokens before it finished"
+    );
+}

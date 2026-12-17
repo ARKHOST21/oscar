@@ -232,6 +232,10 @@ impl Tool for ScrubArgs {
         self.0.needs_human(args)
     }
 
+    fn refuses(&self, args: &Value, ctx: &ToolContext) -> Option<String> {
+        self.0.refuses(args, ctx)
+    }
+
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         // On the arguments as the model wrote them: a credential is
         // refused like in the built-in memory, not stored redacted.
@@ -268,6 +272,10 @@ impl Tool for MirroredMemory {
 
     fn needs_human(&self, args: &Value) -> Option<String> {
         self.inner.needs_human(args)
+    }
+
+    fn refuses(&self, args: &Value, ctx: &ToolContext) -> Option<String> {
+        self.inner.refuses(args, ctx)
     }
 
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {

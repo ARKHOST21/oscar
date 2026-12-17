@@ -1464,6 +1464,14 @@ impl Toolbox for Only {
         }
     }
 
+    fn refuses(&self, call: &crate::message::ToolCall, ctx: &ToolContext) -> Option<String> {
+        if self.shows(&call.name) {
+            self.inner.refuses(call, ctx)
+        } else {
+            None
+        }
+    }
+
     async fn execute(
         &self,
         call: &crate::message::ToolCall,
@@ -1556,6 +1564,15 @@ impl Toolbox for CompositeToolbox {
         self.parts.iter().find_map(|p| p.needs_human(call))
     }
 
+    /// The part that runs the call answers: the first that has it, as in
+    /// `execute`.
+    fn refuses(&self, call: &crate::message::ToolCall, ctx: &ToolContext) -> Option<String> {
+        self.parts
+            .iter()
+            .find(|p| p.spec_for(&call.name).is_some())
+            .and_then(|p| p.refuses(call, ctx))
+    }
+
     fn system_note(&self) -> Option<String> {
         let notes: Vec<String> = self.parts.iter().filter_map(|p| p.system_note()).collect();
         (!notes.is_empty()).then(|| notes.join("\n\n"))
@@ -1644,6 +1661,14 @@ impl Toolbox for Without {
         }
     }
 
+    fn refuses(&self, call: &crate::message::ToolCall, ctx: &ToolContext) -> Option<String> {
+        if self.hides(&call.name) {
+            None
+        } else {
+            self.inner.refuses(call, ctx)
+        }
+    }
+
     fn system_note(&self) -> Option<String> {
         self.inner.system_note()
     }
@@ -1726,6 +1751,10 @@ impl Toolbox for WithNote {
 
     fn needs_human(&self, call: &crate::message::ToolCall) -> Option<String> {
         self.inner.needs_human(call)
+    }
+
+    fn refuses(&self, call: &crate::message::ToolCall, ctx: &ToolContext) -> Option<String> {
+        self.inner.refuses(call, ctx)
     }
 
     fn system_note(&self) -> Option<String> {

@@ -296,9 +296,13 @@ impl SecretPrompt for LinePrompt {
         interactive()
     }
 
+    fn why_unavailable(&self) -> String {
+        "there is no terminal to ask on".into()
+    }
+
     async fn ask_secret(&self, request: &SecretRequest) -> SecretReply {
         if !interactive() {
-            return SecretReply::Unavailable("there is no terminal to ask on".into());
+            return SecretReply::Unavailable(self.why_unavailable());
         }
         // In the line chat, input is held for this prompt first; while the
         // line editor (or another program) has the terminal, what is typed

@@ -115,6 +115,15 @@ pub trait FileReader: Send + Sync {
     /// The whole file, refused when it is larger than `max` bytes. Reading
     /// and checking a large file must not hold up the caller's thread.
     async fn read(&self, ctx: &ToolContext, path: &str, max: u64) -> Result<ArgFile, String>;
+
+    /// Why `read` refuses `path` before it reads anything (out of reach, a
+    /// credential, Oscar's own data), or `None`: the same check `read`
+    /// makes first. What only the content shows (a key in the file, its
+    /// size) is left to `read`.
+    fn refuses(&self, ctx: &ToolContext, path: &str) -> Option<String> {
+        let _ = (ctx, path);
+        None
+    }
 }
 
 /// A file that was read for an argument.
@@ -210,6 +219,58 @@ fn slots<'a>(value: &'a mut Value, out: &mut Vec<&'a mut String>) {
         Value::Object(map) => {
             for (_, item) in map.iter_mut() {
                 slots(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Why [`inline`] refuses `arguments` before it reads a file, or `None`:
+/// the first reference it would refuse whatever the file holds (see
+/// [`FileReader::refuses`]), in the same words.
+pub fn refusal_before_reading(
+    arguments: &Value,
+    files: Option<&dyn FileReader>,
+    ctx: &ToolContext,
+) -> Option<String> {
+    let mut found = Vec::new();
+    references(arguments, &mut found);
+    found.into_iter().find_map(|slot| {
+        let reference = parse(slot)?;
+        let Some(files) = files else {
+            return Some(refusal(
+                slot,
+                "local files cannot be read for MCP tool arguments here",
+            ));
+        };
+        if reference.path.is_empty() {
+            return Some(refusal(
+                slot,
+                "it names no file (write the path after the colon)",
+            ));
+        }
+        files
+            .refuses(ctx, reference.path)
+            .map(|why| refusal(slot, why.trim_end_matches('.')))
+    })
+}
+
+/// Every string in `value` that is a reference, in order (as [`slots`]).
+fn references<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => {
+            if parse(text).is_some() {
+                out.push(text);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                references(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for (_, item) in map {
+                references(item, out);
             }
         }
         _ => {}
@@ -851,6 +912,54 @@ mod tests {
 
     fn ctx() -> ToolContext {
         ToolContext::new("/nowhere")
+    }
+
+    /// A reader that refuses `path` before reading (as `read` would).
+    struct Guarded(&'static str);
+
+    #[async_trait::async_trait]
+    impl FileReader for Guarded {
+        async fn read(&self, _ctx: &ToolContext, path: &str, _max: u64) -> Result<ArgFile, String> {
+            if path == self.0 {
+                return Err(format!("{path} is a credential file."));
+            }
+            Ok(ArgFile {
+                path: path.into(),
+                bytes: b"x".to_vec(),
+            })
+        }
+        fn refuses(&self, _ctx: &ToolContext, path: &str) -> Option<String> {
+            (path == self.0).then(|| format!("{path} is a credential file."))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reference_refused_before_reading_is_refused_in_the_same_words() {
+        let ctx = ctx();
+        let args = json!({"key": "oscar-file+base64:/home/u/.ssh/id", "other": "plain"});
+        let guarded = Guarded("/home/u/.ssh/id");
+        let before = refusal_before_reading(&args, Some(&guarded), &ctx).unwrap();
+        let ran = inline(&mut args.clone(), Some(&guarded), &ctx)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(before, ran);
+        assert!(before.ends_with("The call was not sent to the MCP server."));
+        // No reader, or a reference with no path: refused as `inline` does.
+        let none = refusal_before_reading(&args, None, &ctx).unwrap();
+        assert_eq!(
+            none,
+            inline(&mut args.clone(), None, &ctx).await.err().unwrap()
+        );
+        let empty = json!({"key": "oscar-file+base64:"});
+        assert_eq!(
+            refusal_before_reading(&empty, Some(&guarded), &ctx),
+            inline(&mut empty.clone(), Some(&guarded), &ctx).await.err()
+        );
+        // A file it may read, and no reference at all: nothing to refuse.
+        let fine = json!({"key": "oscar-file+base64:/home/u/a.png"});
+        assert_eq!(refusal_before_reading(&fine, Some(&guarded), &ctx), None);
+        assert_eq!(refusal_before_reading(&json!({"k": "v"}), None, &ctx), None);
     }
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR and the rest";

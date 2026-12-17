@@ -73,7 +73,7 @@ pub use oscar_approval::{Gate, PathGuard, Prompt as ApprovalPrompt, Reason as De
 pub use prompt::SystemPrompt;
 pub use provider::{
     CacheTtl, Completion, CompletionRequest, DEFAULT_MAX_OUTPUT_TOKENS, Delta, DeltaSink, Provider,
-    ProviderError, ReasoningEffort, Verbosity, next_turn,
+    ProviderError, ReasoningEffort, THINKING_ROOM, Verbosity, next_turn, with_thinking_room,
 };
 pub use secret::{
     Secret, StreamRedactor, bytes_hold_secret, holds_secret, redact, register_secret,

@@ -172,6 +172,12 @@ impl Tool for McpServerTool {
         crate::file_args::untrusted_reason(&self.server, args)
     }
 
+    /// A file the arguments name that would not be read, whatever it
+    /// holds (see [`Tool::refuses`]).
+    fn refuses(&self, args: &Value, ctx: &ToolContext) -> Option<String> {
+        self.manager.refuses_files(ctx, args)
+    }
+
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         match self
             .manager
@@ -318,6 +324,15 @@ impl Tool for McpUtilityTool {
             return None;
         }
         crate::file_args::untrusted_reason(&self.server, args.get("arguments")?)
+    }
+
+    /// A prompt's arguments naming a file that would not be read,
+    /// whatever it holds (see [`Tool::refuses`]).
+    fn refuses(&self, args: &Value, ctx: &ToolContext) -> Option<String> {
+        if self.kind != Utility::GetPrompt {
+            return None;
+        }
+        self.manager.refuses_files(ctx, args.get("arguments")?)
     }
 
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {

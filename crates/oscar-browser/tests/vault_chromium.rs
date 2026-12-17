@@ -473,6 +473,19 @@ async fn vault_fills_logins_and_codes_in_real_chromium() {
     // Where a typed password would land in a chat history: refused.
     let chat = BrowserVault::new(browser.clone(), vault.clone(), Arc::new(ChatHistoryRefusal));
     assert!(chat.spec().description.contains("oscar vault add"));
+    // Refused before anyone is asked to approve it: nobody could type
+    // the password here.
+    let before = chat
+        .refuses(&json!({"action": "save_login"}), &h.ctx)
+        .unwrap();
+    assert!(
+        before.starts_with(
+            "cannot ask for a login here: a password typed here would be kept in the chat history"
+        ),
+        "{before}"
+    );
+    assert!(before.contains("oscar vault add"), "{before}");
+    assert_eq!(chat.refuses(&json!({"action": "list"}), &h.ctx), None);
     let out = chat
         .run(json!({"action": "save_login"}), &h.ctx)
         .await
@@ -485,6 +498,11 @@ async fn vault_fills_logins_and_codes_in_real_chromium() {
         out.content
     );
     let headless = BrowserVault::new(browser.clone(), vault.clone(), Arc::new(NoSecretPrompt));
+    assert!(
+        headless
+            .refuses(&json!({"action": "save_login"}), &h.ctx)
+            .is_some()
+    );
     let out = headless
         .run(json!({"action": "save_login"}), &h.ctx)
         .await

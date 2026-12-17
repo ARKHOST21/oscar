@@ -186,6 +186,11 @@ pub struct ToolContext {
     /// agent at the start of every run and inherited by its helpers: `task`
     /// with `images: true` forwards them to a helper.
     pub images: std::sync::Arc<Vec<crate::message::ImagePart>>,
+    /// Set by the gate for the approver only: why the tool would refuse
+    /// this call whatever the answer ([`Tool::refuses`]). An approver that
+    /// would ask a person refuses it for this reason instead; one that
+    /// decides alone (auto mode, a grant, the reviewer) decides as before.
+    pub refused_ahead: Option<String>,
 }
 
 fn tool_notes_map() -> &'static std::sync::RwLock<std::collections::HashMap<String, &'static str>> {
@@ -252,6 +257,7 @@ impl ToolContext {
             control: None,
             paths: oscar_approval::PathGuard::process_default(),
             images: Default::default(),
+            refused_ahead: None,
         }
     }
 
@@ -282,6 +288,8 @@ impl ToolContext {
             control: None,
             paths: self.paths.clone(),
             images: self.images.clone(),
+            // A helper's calls are its own: each gets its own answer.
+            refused_ahead: None,
         }
     }
 }
@@ -333,6 +341,19 @@ pub trait Tool: Send + Sync {
         let _ = args;
         None
     }
+
+    /// Why this call would be refused when it runs, whatever anyone
+    /// answers, or `None` (the default). The gate asks it when the call
+    /// needs approval and hands the answer to the approver
+    /// ([`ToolContext::refused_ahead`]): where a person would be asked,
+    /// the call is refused for this reason instead, so nobody is asked to
+    /// approve a call that cannot run. It is the tool's own check, the one
+    /// `run` makes on the same arguments, never a guess. A tool that wraps
+    /// another passes it on.
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        let _ = (args, ctx);
+        None
+    }
 }
 
 #[async_trait]
@@ -347,6 +368,10 @@ impl<T: Tool + ?Sized> Tool for std::sync::Arc<T> {
 
     fn needs_human(&self, args: &serde_json::Value) -> Option<String> {
         (**self).needs_human(args)
+    }
+
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        (**self).refuses(args, ctx)
     }
 
     async fn run(
@@ -395,6 +420,13 @@ pub trait Toolbox: Send + Sync {
     /// that wraps another must pass the question on, or a call that needs
     /// a person would run without one.
     fn needs_human(&self, call: &ToolCall) -> Option<String>;
+
+    /// Why `call` would be refused when it runs, whatever anyone answers
+    /// (see [`Tool::refuses`]), asked by the gate before it asks a person.
+    /// No default, as with [`Toolbox::needs_human`]: a toolbox that wraps
+    /// another passes the question on, or a person would be asked to
+    /// approve a call that cannot run.
+    fn refuses(&self, call: &ToolCall, ctx: &ToolContext) -> Option<String>;
 }
 
 #[async_trait]
@@ -429,6 +461,10 @@ impl<T: Toolbox + ?Sized> Toolbox for std::sync::Arc<T> {
 
     fn needs_human(&self, call: &ToolCall) -> Option<String> {
         (**self).needs_human(call)
+    }
+
+    fn refuses(&self, call: &ToolCall, ctx: &ToolContext) -> Option<String> {
+        (**self).refuses(call, ctx)
     }
 }
 
@@ -495,6 +531,12 @@ impl Toolbox for Registry {
         self.tools
             .get(&call.name)
             .and_then(|tool| tool.needs_human(&call.arguments))
+    }
+
+    fn refuses(&self, call: &ToolCall, ctx: &ToolContext) -> Option<String> {
+        self.tools
+            .get(&call.name)
+            .and_then(|tool| tool.refuses(&call.arguments, ctx))
     }
 
     async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {

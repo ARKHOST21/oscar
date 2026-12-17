@@ -1478,6 +1478,10 @@ impl Toolbox for WithProcessNotices {
         self.inner.needs_human(call)
     }
 
+    fn refuses(&self, call: &ToolCall, ctx: &ToolContext) -> Option<String> {
+        self.inner.refuses(call, ctx)
+    }
+
     async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let mut out = self.inner.execute(call, ctx).await?;
         if self.registry.has_pending(&self.owner) {

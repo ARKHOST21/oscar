@@ -849,6 +849,10 @@ impl<T: ChangesFiles> Tool for Diagnosed<T> {
         self.inner.needs_human(args)
     }
 
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        self.inner.refuses(args, ctx)
+    }
+
     async fn run(
         &self,
         args: serde_json::Value,

@@ -25,6 +25,9 @@ pub const MAX_TITLE_CHARS: usize = 60;
 const MAX_TITLE_WORDS: usize = 12;
 /// A title call that takes longer is abandoned.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Tokens a title's answer takes at most; the model may think first (see
+/// [`oscar_core::with_thinking_room`]).
+const ANSWER_TOKENS: u32 = 300;
 
 const PROMPT: &str = "\
 You name chat sessions so they can be found again in a list. Read the opening of the \
@@ -205,7 +208,8 @@ pub async fn generate(
     );
     let mut request =
         CompletionRequest::new(model, vec![Message::system(PROMPT), Message::user(opening)]);
-    request.max_tokens = 300;
+    let cap = oscar_core::with_thinking_room(ANSWER_TOKENS);
+    request.max_tokens = cap;
     request.temperature = 0.2;
     request.cache = false;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -213,7 +217,13 @@ pub async fn generate(
         .await
         .map_err(|_| "timed out".to_string())?
         .map_err(|e| e.to_string())?;
-    clean(&completion.message.content).ok_or_else(|| "no usable title in the reply".into())
+    clean(&completion.message.content).ok_or_else(|| {
+        if completion.cut_off() && completion.message.content.trim().is_empty() {
+            format!("the reply was cut off at {cap} tokens before a title")
+        } else {
+            "no usable title in the reply".into()
+        }
+    })
 }
 
 /// The title in a model's reply: the `title` of a JSON object (fenced or
@@ -366,5 +376,52 @@ mod tests {
             !sent.contains("abcdefghijklmnopqrstuvwxyz"),
             "redacted: {sent}"
         );
+    }
+
+    /// A model that thinks this many tokens before it answers, its thinking
+    /// counted against the request's cap: a cap it spends thinking leaves
+    /// an empty reply, cut off.
+    struct Thinks(u32);
+
+    #[async_trait::async_trait]
+    impl Provider for Thinks {
+        fn name(&self) -> &str {
+            "thinks"
+        }
+        async fn complete(
+            &self,
+            request: CompletionRequest,
+            _sink: oscar_core::DeltaSink,
+        ) -> Result<oscar_core::Completion, oscar_core::ProviderError> {
+            let room = request.max_tokens >= self.0 + 100;
+            Ok(oscar_core::Completion {
+                message: Message::assistant(
+                    if room {
+                        r#"{"title": "Plan the walrus trip"}"#
+                    } else {
+                        ""
+                    },
+                    vec![],
+                ),
+                usage: Default::default(),
+                stop: if room {
+                    oscar_core::StopReason::EndTurn
+                } else {
+                    oscar_core::StopReason::MaxTokens
+                },
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_that_thinks_first_still_writes_the_title() {
+        let title = generate(&Thinks(2_000), "m", "plan a walrus trip", "Sure")
+            .await
+            .unwrap();
+        assert_eq!(title, "Plan the walrus trip");
+        let err = generate(&Thinks(20_000), "m", "plan a walrus trip", "Sure")
+            .await
+            .unwrap_err();
+        assert_eq!(err, "the reply was cut off at 3300 tokens before a title");
     }
 }

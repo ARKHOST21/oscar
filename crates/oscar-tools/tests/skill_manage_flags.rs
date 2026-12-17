@@ -130,3 +130,56 @@ async fn new_skills_go_to_the_create_folder_and_stay_changeable_there() {
     assert!(dir.join("user/.archive/over-there/SKILL.md").is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What `run` refuses, the tool says before anyone is asked, in the same
+/// words; what it would do, it does not refuse.
+#[tokio::test]
+async fn what_run_refuses_is_refused_before_asking_in_the_same_words() {
+    let dir = root("refuses");
+    let lib = Arc::new(Library::new(dir.join("user")));
+    manage(
+        &lib,
+        "agent",
+        json!({"action":"create","name":"guarded","content":md("guarded","first")}),
+    )
+    .await
+    .unwrap();
+    let tool = SkillManage::new(lib.clone());
+    let ctx = ToolContext::new("/tmp");
+    let edit = json!({"action":"patch","name":"guarded","old":"first","new":"second"});
+    assert_eq!(tool.refuses(&edit, &ctx), None, "its own skill");
+    assert_eq!(
+        tool.refuses(
+            &json!({"action":"create","name":"fresh","content":"x"}),
+            &ctx
+        ),
+        None
+    );
+    assert_eq!(
+        tool.refuses(
+            &json!({"action":"note","name":"guarded","content":"x"}),
+            &ctx
+        ),
+        None
+    );
+    lib.set_flags(
+        "guarded",
+        Flags {
+            pinned: true,
+            locked: true,
+        },
+    )
+    .unwrap();
+    for args in [
+        edit.clone(),
+        json!({"action":"delete","name":"guarded"}),
+        json!({"action":"edit","name":"missing","content":"x"}),
+        json!({"action":"rename","name":"guarded"}),
+    ] {
+        let before = tool
+            .refuses(&args, &ctx)
+            .unwrap_or_else(|| panic!("{args}"));
+        let ran = manage(&lib, "agent", args.clone()).await.unwrap_err();
+        assert_eq!(before, ran, "{args}");
+    }
+}

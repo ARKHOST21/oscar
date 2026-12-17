@@ -249,6 +249,11 @@ impl Bash {
     }
 }
 
+const PTY_NOT_HERE: &str = "pty is available where commands run on this machine (the workspace \
+                            sandbox or the host), not in a container or over SSH";
+const PTY_NEEDS_PROCESSES: &str = "pty needs background processes, which are not available here";
+const NO_BACKGROUND: &str = "background processes are not available here; run it in the foreground";
+
 /// `timeout` (seconds) or `timeout_ms`, else the default.
 fn timeout_of(args: &serde_json::Value) -> Duration {
     if let Some(secs) = u64_arg(args, "timeout") {
@@ -354,6 +359,51 @@ impl Tool for Bash {
         )
     }
 
+    /// What `run` refuses whatever the answer: the same checks, in its
+    /// order, on the same command (see [`Tool::refuses`]). What it learns
+    /// only by starting something (a sudo password) is left to `run`.
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        let asked = args.get("command")?.as_str()?;
+        let command =
+            match self.in_workdir(asked, args.get("workdir").and_then(|v| v.as_str()), ctx) {
+                Ok(command) => command,
+                Err(e) => return Some(e.to_string()),
+            };
+        let pty = args.get("pty").and_then(|v| v.as_bool()) == Some(true);
+        let background = args.get("background").and_then(|v| v.as_bool()) == Some(true);
+        if pty && !self.local() {
+            return Some(PTY_NOT_HERE.into());
+        }
+        if self.processes.is_none() {
+            if background {
+                return Some(NO_BACKGROUND.into());
+            }
+            if pty {
+                return Some(PTY_NEEDS_PROCESSES.into());
+            }
+        }
+        let marked = match &self.executor {
+            Executor::Unavailable(why) => {
+                return Some(ToolError::Unavailable(why.clone()).to_string());
+            }
+            Executor::Host(host) => {
+                if let Some(why) = host.refusal(&command) {
+                    return Some(why);
+                }
+                host.is_tool_shell()
+            }
+            // The sandbox or a container may run another `oscar`, or none;
+            // another machine's Oscar is not this one. Asked as before.
+            Executor::Jail(_) | Executor::Docker(_) | Executor::Ssh(_) => false,
+        };
+        // The oscar binary refuses these in a tool shell; where the command
+        // runs does not change that.
+        if marked {
+            return oscar_approval::oscar_self::refused_in_tool_shell(asked);
+        }
+        None
+    }
+
     async fn run(
         &self,
         args: serde_json::Value,
@@ -396,10 +446,7 @@ impl Bash {
         let command = self.in_workdir(&asked, args.get("workdir").and_then(|v| v.as_str()), ctx)?;
         let pty = args.get("pty").and_then(|v| v.as_bool()) == Some(true);
         if pty && !self.local() {
-            return Ok(ToolOutput::error(
-                "pty is available where commands run on this machine (the workspace sandbox \
-                 or the host), not in a container or over SSH",
-            ));
+            return Ok(ToolOutput::error(PTY_NOT_HERE));
         }
         let prepared = match self.prepare(&command, pty).await {
             Ok(prepared) => prepared,
@@ -431,9 +478,7 @@ impl Bash {
                 .await;
         }
         if pty {
-            return Ok(ToolOutput::error(
-                "pty needs background processes, which are not available here",
-            ));
+            return Ok(ToolOutput::error(PTY_NEEDS_PROCESSES));
         }
 
         let ran = match &self.executor {
@@ -573,9 +618,7 @@ impl Bash {
         pty: bool,
     ) -> Result<ToolOutput, ToolError> {
         let Some((registry, owner)) = &self.processes else {
-            return Ok(ToolOutput::error(
-                "background processes are not available here; run it in the foreground",
-            ));
+            return Ok(ToolOutput::error(NO_BACKGROUND));
         };
         let watch = match crate::process::parse_watch(args) {
             Ok(w) => w,

@@ -1058,8 +1058,14 @@ same line in two layers:
   subcommands refuse to run — so a call the classifier did not catch (a
   script that runs `oscar config set …`) still fails. There is no "type yes"
   way past it, since a tool can get a terminal of its own and type the
-  answer: such a change is made from your own terminal, even when you
-  approved the command in a chat. A command you type yourself in a chat
+  answer: such a change is made from your own terminal (or, for a
+  setting, on the Config page of `oscar dashboard`). So you are not asked
+  to approve such a command where the binary would refuse it: when the
+  command runs on this machine and every program in it is `oscar` or only
+  prints (`oscar config set approve ask; oscar config get approve`), it is
+  refused at once, and Oscar says where you make the change. A command
+  that does other work as well is asked as before. A
+  command you type yourself in a chat
   (`!oscar config set …`, [shell mode](chat-and-tui.md#shell-mode)) is
   yours, not a tool's, and works there. (If a shell of your own ever
   carries the variable, `unset OSCAR_TOOL_SHELL` there.) An Oscar started
@@ -1106,6 +1112,25 @@ editors over ACP (asked in the editor). Surfaces with nobody to ask follow
 gate allowed, never allow what it refuses. In a gateway, auto mode means only
 dangerous (confirm-tier) commands are asked in the room; restart the gateway
 after changing it.
+
+Nobody is asked to approve a call that would be refused anyway. Before a
+person is asked, the tool makes the checks it makes when it runs, on the
+same arguments: for example a command that names Oscar's own data, a
+change to Oscar's own settings its binary refuses, a file the file tools
+may not write (`.git`, a credential, a masked secret), a skill that is
+locked or not yours, a chat `send_message` may not post to, a login nobody
+here can type, a file an MCP argument may not read. Such a call is refused
+at once, with the tool's reason, instead of the question. Where nobody
+would be asked, everything is decided as before: an ask-tier call in auto
+mode, a dangerous one in yolo, a grant for the session and the reviewer's
+approval let it run into the tool's refusal; `never`, scheduled jobs and
+other runs nobody watches refuse it as they always did. A harness client
+is asked as before. What only running can tell (a sudo password, an
+address a host name resolves to) is found out when it runs; so are the
+checks of files with `sandbox = "ssh"`, which would ask the other machine,
+every call of a tool a `before_tool` hook may change, and Oscar's own
+settings commands in the workspace sandbox or a container, where `oscar`
+may be another program or none.
 
 `send_message` asks before posting into any chat other than the one the
 conversation is in, and "allow for this session" covers that one chat;

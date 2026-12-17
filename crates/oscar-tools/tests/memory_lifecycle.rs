@@ -32,9 +32,11 @@ fn ctx() -> ToolContext {
 }
 
 /// A model that answers every extraction with `answer`, and records what it
-/// was asked.
+/// was asked. It thinks `thinking` tokens first, counted against the
+/// request's cap: a cap it spends thinking leaves an empty reply.
 struct Extracting {
     answer: String,
+    thinking: u32,
     asked: Mutex<Vec<String>>,
 }
 
@@ -54,6 +56,13 @@ impl Provider for Extracting {
                 .map(|m| m.content.clone())
                 .unwrap_or_default(),
         );
+        if r.max_tokens < self.thinking + 100 {
+            return Ok(Completion {
+                message: Message::assistant("", Vec::new()),
+                usage: Usage::default(),
+                stop: StopReason::MaxTokens,
+            });
+        }
         Ok(Completion {
             message: Message::assistant(self.answer.clone(), Vec::new()),
             usage: Usage::default(),
@@ -98,6 +107,8 @@ async fn local_memory_extracts_recalls_and_ranks_by_relevance_and_age() {
     let model = Arc::new(Extracting {
         answer: "- The user's dog is called Biscuit.\n- The user deploys with Ansible on Fridays."
             .into(),
+        // A model that thinks first still has room to answer.
+        thinking: 2_000,
         asked: Mutex::default(),
     });
     let memory = local("recall", Some(model.clone()));
@@ -220,6 +231,7 @@ impl DescribeText for LocalMemory {
 async fn a_conversation_end_and_compression_extract_too() {
     let model = Arc::new(Extracting {
         answer: "- The project is called Kestrel.".into(),
+        thinking: 0,
         asked: Mutex::default(),
     });
     let memory = local("end", Some(model.clone()));

@@ -35,6 +35,9 @@ pub type Extractor = Arc<dyn Fn() -> Option<(Arc<dyn Provider>, String)> + Send 
 const MAX_FACT_CHARS: usize = 300;
 /// What one extraction reads at most (the newest part).
 const EXTRACT_READS: usize = 12_000;
+/// Tokens an extraction's answer takes at most; the model may think first
+/// (see [`oscar_core::with_thinking_room`]).
+const EXTRACT_ANSWER_TOKENS: u32 = 600;
 
 #[derive(Debug, Clone)]
 pub struct LocalConfig {
@@ -368,7 +371,7 @@ impl LocalMemory {
                 Message::user(conversation.to_string()),
             ],
         );
-        request.max_tokens = 600;
+        request.max_tokens = oscar_core::with_thinking_room(EXTRACT_ANSWER_TOKENS);
         request.no_tools = true;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Delta>();
         let completion = provider

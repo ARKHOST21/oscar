@@ -150,6 +150,12 @@ impl HostShell {
         self
     }
 
+    /// Whether the commands of this shell carry the tool shell's marker
+    /// (all but the user's own, see [`Self::as_users_own`]).
+    pub fn is_tool_shell(&self) -> bool {
+        !self.users_own
+    }
+
     /// Record its commands under `event` in the audit log.
     pub fn with_audit_event(mut self, event: &'static str) -> Self {
         self.event = event;
@@ -189,12 +195,7 @@ impl HostShell {
     /// the same guards and environment, its own session. Returns the child
     /// with the terminal as its input and output.
     pub fn spawn_pty(&self, command: &str) -> Result<crate::process::Spawned, String> {
-        if let Some(p) = self.names_protected(command) {
-            let why = format!(
-                "refusing to run: the command names {}, Oscar's own data (keys, audit log); \
-                 settings are read with `oscar config show` or `oscar config get <key>`",
-                p.display()
-            );
+        if let Some(why) = self.refusal(command) {
             self.record(command, &Err(why.clone()), std::time::Duration::ZERO);
             return Err(why);
         }
@@ -255,6 +256,20 @@ impl HostShell {
                 || token
                     .strip_prefix(&suffix)
                     .is_some_and(|after| after.starts_with('/'))
+        })
+    }
+
+    /// Why this shell refuses to run `command` at all: it names Oscar's
+    /// own data ([`Self::names_protected`]). Every way a command starts
+    /// here asks this first, and so does the tool before a person is asked
+    /// to approve it.
+    pub fn refusal(&self, command: &str) -> Option<String> {
+        self.names_protected(command).map(|p| {
+            format!(
+                "refusing to run: the command names {}, Oscar's own data (keys, audit log); \
+                 settings are read with `oscar config show` or `oscar config get <key>`",
+                p.display()
+            )
         })
     }
 
@@ -356,12 +371,8 @@ impl HostShell {
         timeout: std::time::Duration,
         input: Option<&oscar_core::Secret>,
     ) -> Result<Ran, String> {
-        if let Some(p) = self.names_protected(command) {
-            return Err(format!(
-                "refusing to run: the command names {}, Oscar's own data (keys, audit log); \
-                 settings are read with `oscar config show` or `oscar config get <key>`",
-                p.display()
-            ));
+        if let Some(why) = self.refusal(command) {
+            return Err(why);
         }
         let started = std::time::Instant::now();
         let mut cmd = Command::new("bash");
@@ -494,12 +505,8 @@ impl HostShell {
     }
 
     fn spawn(&self, command: &str, script: &str) -> Result<tokio::process::Child, String> {
-        if let Some(p) = self.names_protected(command) {
-            return Err(format!(
-                "refusing to run: the command names {}, Oscar's own data (keys, audit log); \
-                 settings are read with `oscar config show` or `oscar config get <key>`",
-                p.display()
-            ));
+        if let Some(why) = self.refusal(command) {
+            return Err(why);
         }
         let mut cmd = Command::new("bash");
         cmd.arg("-c")

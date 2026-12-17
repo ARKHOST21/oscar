@@ -1431,6 +1431,13 @@ impl McpManager {
         .await
     }
 
+    /// Why a call with `arguments` under `ctx` would not be sent, whatever
+    /// the files it names hold: a reference [`file_args::inline`] refuses
+    /// before reading (see [`file_args::refusal_before_reading`]).
+    pub fn refuses_files(&self, ctx: &ToolContext, arguments: &Value) -> Option<String> {
+        file_args::refusal_before_reading(arguments, self.files.as_deref(), ctx)
+    }
+
     /// A tool call the model made, under `ctx`. This is where arguments a
     /// model wrote leave for a server: the files they name are put in
     /// first ([`file_args`]), read as `ctx` may read them, and when one
@@ -1652,6 +1659,13 @@ impl Tool for McpCallTool {
         untrusted.then(|| {
             format!("mcp_call reaches the untrusted MCP server {server} — a human must approve")
         })
+    }
+
+    /// A file the arguments name that would not be read, whatever it
+    /// holds (see [`Tool::refuses`]).
+    fn refuses(&self, args: &Value, ctx: &ToolContext) -> Option<String> {
+        let arguments = args.get("arguments")?;
+        self.manager.refuses_files(ctx, arguments)
     }
 
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {

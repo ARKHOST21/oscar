@@ -563,6 +563,39 @@ impl ImageGenerate {
         Err("the path is empty".into())
     }
 
+    /// The size and the path to save at, after the checks made before an
+    /// image is paid for: a prompt that is there and not too long, a size
+    /// that can be read, a path that may be written.
+    fn checked(args: &Value, ctx: &ToolContext) -> Result<Checked, String> {
+        let prompt = args
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if prompt.is_empty() {
+            return Err("the prompt is empty".into());
+        }
+        if prompt.chars().count() > MAX_PROMPT {
+            return Err(format!(
+                "the prompt is longer than {MAX_PROMPT} characters; shorten it"
+            ));
+        }
+        let size = parse_size(args.get("size").and_then(Value::as_str))?;
+        let chosen = args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string);
+        // Refuse a bad path before paying for an image.
+        if let Some(path) = &chosen
+            && let Err(why) = Self::prepare_target(ctx, path, false)
+        {
+            return Err(format!("cannot save there: {why}"));
+        }
+        Ok((size, chosen))
+    }
+
     /// Write into the workspace at `requested`.
     fn save_in_workspace(
         ctx: &ToolContext,
@@ -578,6 +611,10 @@ impl ImageGenerate {
         Ok(resolved)
     }
 }
+
+/// What [`ImageGenerate::checked`] lets through: the size asked for and
+/// the path to save at.
+type Checked = (Option<(u32, u32)>, Option<String>);
 
 #[async_trait]
 impl Tool for ImageGenerate {
@@ -606,33 +643,19 @@ impl Tool for ImageGenerate {
         )
     }
 
+    /// What `run` refuses before it asks for an image, on the same
+    /// arguments (see [`Tool::refuses`]).
+    fn refuses(&self, args: &Value, ctx: &ToolContext) -> Option<String> {
+        Self::checked(args, ctx).err()
+    }
+
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let prompt = string_arg("image_generate", &args, "prompt")?;
         let prompt = prompt.trim();
-        if prompt.is_empty() {
-            return Ok(ToolOutput::error("the prompt is empty"));
-        }
-        if prompt.chars().count() > MAX_PROMPT {
-            return Ok(ToolOutput::error(format!(
-                "the prompt is longer than {MAX_PROMPT} characters; shorten it"
-            )));
-        }
-        let size = match parse_size(args.get("size").and_then(Value::as_str)) {
-            Ok(size) => size,
+        let (size, chosen) = match Self::checked(&args, ctx) {
+            Ok(checked) => checked,
             Err(why) => return Ok(ToolOutput::error(why)),
         };
-        let chosen = args
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_string);
-        // Refuse a bad path before paying for an image.
-        if let Some(path) = &chosen
-            && let Err(why) = Self::prepare_target(ctx, path, false)
-        {
-            return Ok(ToolOutput::error(format!("cannot save there: {why}")));
-        }
         // The image to edit, then the references.
         let mut wanted: Vec<String> = Vec::new();
         if let Some(image) = args

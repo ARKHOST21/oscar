@@ -617,6 +617,14 @@ impl oscar_core::Toolbox for RecordSkillEnv {
     fn needs_human(&self, call: &oscar_core::ToolCall) -> Option<String> {
         self.inner.needs_human(call)
     }
+
+    fn refuses(
+        &self,
+        call: &oscar_core::ToolCall,
+        ctx: &oscar_core::ToolContext,
+    ) -> Option<String> {
+        self.inner.refuses(call, ctx)
+    }
 }
 
 /// `oscar skills check <name>`.

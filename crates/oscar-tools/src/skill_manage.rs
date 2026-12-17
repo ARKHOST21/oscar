@@ -625,6 +625,33 @@ impl Tool for SkillManage {
         }
     }
 
+    /// What `run` refuses before it changes anything, on the same
+    /// arguments (see [`Tool::refuses`]): a name or action it cannot take,
+    /// a skill the user locked or pinned, or one that is not the user's
+    /// own. Notes are left to `run` (they are proposed, never written).
+    fn refuses(&self, args: &serde_json::Value, _ctx: &ToolContext) -> Option<String> {
+        let action = args.get("action")?.as_str()?;
+        let name = args.get("name")?.as_str()?.trim();
+        if action == "note" {
+            return None;
+        }
+        let refused = (|| {
+            check_name(name)?;
+            if !matches!(
+                action,
+                "create" | "edit" | "patch" | "delete" | "write_file" | "remove_file"
+            ) {
+                return Err(invalid(format!("unknown action '{action}'")));
+            }
+            self.allowed(name, action)?;
+            if action != "create" {
+                self.owned(name)?;
+            }
+            Ok(())
+        })();
+        refused.err().map(|e: ToolError| e.to_string())
+    }
+
     async fn run(
         &self,
         args: serde_json::Value,

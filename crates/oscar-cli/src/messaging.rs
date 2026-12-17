@@ -40,9 +40,27 @@ pub(crate) struct SendMessage {
 /// Longest text one call sends (it is cut into the platform's pieces).
 const MAX_TEXT: usize = 16_000;
 
+/// Why `message` is too long to send, if it is.
+fn too_long(message: &str) -> Option<String> {
+    (message.chars().count() > MAX_TEXT)
+        .then(|| format!("the message is longer than {MAX_TEXT} characters; send a file instead"))
+}
+
 impl SendMessage {
     pub fn new(targets: Arc<ChatTargets>, here: Option<Target>, via: Via) -> Self {
         Self { targets, here, via }
+    }
+
+    /// The chat `wanted` names (`here`, `origin` or nothing: this one),
+    /// if Oscar may post to it; why not otherwise.
+    fn target(&self, wanted: &str) -> Result<Target, String> {
+        if matches!(wanted.to_ascii_lowercase().as_str(), "" | "here" | "origin") {
+            return self.here.clone().ok_or_else(|| {
+                "this conversation is not in a chat: name a target (action list shows them)"
+                    .to_string()
+            });
+        }
+        self.targets.resolve(wanted)
     }
 
     /// The platform's transport, built from the settings (terminals only).
@@ -221,6 +239,20 @@ impl Tool for SendMessage {
         }
     }
 
+    /// What `run` refuses before it sends, on the same arguments (see
+    /// [`Tool::refuses`]): no chat to send to, a chat Oscar may not post
+    /// to, a message that is too long. A file is checked by `run`.
+    fn refuses(&self, args: &Value, _ctx: &ToolContext) -> Option<String> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim);
+        if text("action") == Some("list") {
+            return None;
+        }
+        self.target(text("target").unwrap_or("")).err().or_else(|| {
+            let message = args.get("message").and_then(Value::as_str).unwrap_or("");
+            too_long(message)
+        })
+    }
+
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim);
         let fail = |m: String| Ok(ToolOutput::error(json!({ "error": m }).to_string()));
@@ -239,29 +271,13 @@ impl Tool for SendMessage {
                 .to_string(),
             ));
         }
-        let wanted = text("target").unwrap_or("");
-        let target = if matches!(wanted.to_ascii_lowercase().as_str(), "" | "here" | "origin") {
-            match &self.here {
-                Some(t) => t.clone(),
-                None => {
-                    return fail(
-                        "this conversation is not in a chat: name a target (action list shows \
-                         them)"
-                            .into(),
-                    );
-                }
-            }
-        } else {
-            match self.targets.resolve(wanted) {
-                Ok(t) => t,
-                Err(why) => return fail(why),
-            }
+        let target = match self.target(text("target").unwrap_or("")) {
+            Ok(t) => t,
+            Err(why) => return fail(why),
         };
         let message = args.get("message").and_then(Value::as_str).unwrap_or("");
-        if message.chars().count() > MAX_TEXT {
-            return fail(format!(
-                "the message is longer than {MAX_TEXT} characters; send a file instead"
-            ));
+        if let Some(why) = too_long(message) {
+            return fail(why);
         }
         let mut files = Vec::new();
         if let Some(path) = text("file").filter(|p| !p.is_empty()) {

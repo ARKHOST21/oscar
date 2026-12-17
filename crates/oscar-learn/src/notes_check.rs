@@ -13,8 +13,9 @@ use serde::Deserialize;
 /// Characters of the skill's text, and of the notes, the model reads.
 const SKILL_CHARS: usize = 24_000;
 const NOTES_CHARS: usize = 12_000;
-/// Tokens the model may answer with.
-const REPLY_TOKENS: u32 = 1_000;
+/// Tokens the answer takes at most; the model may think first (see
+/// [`oscar_core::with_thinking_room`]).
+const ANSWER_TOKENS: u32 = 1_000;
 
 const SYSTEM: &str = "You compare the notes kept beside one of Oscar's skills with the \
 skill's text. The skill was updated after the notes were written. For each numbered part of \
@@ -147,15 +148,24 @@ pub async fn run(
             complete: true,
         });
     }
+    let cap = oscar_core::with_thinking_room(ANSWER_TOKENS);
     let mut request = CompletionRequest::new(model, prompt(skill, notes));
-    request.max_tokens = REPLY_TOKENS;
+    request.max_tokens = cap;
     request.temperature = 0.0;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let completion = provider
         .complete(request, tx)
         .await
         .map_err(|e| e.to_string())?;
-    let mut check = parse(&completion.message.content, parts)?;
+    // Nothing written before the cap (a thinking model used it all): said
+    // as that, not as a reply that could not be read.
+    let mut check = parse(&completion.message.content, parts).map_err(|e| {
+        if completion.cut_off() && completion.message.content.trim().is_empty() {
+            format!("the comparison was cut off at {cap} tokens before it answered")
+        } else {
+            e
+        }
+    })?;
     check.complete = complete;
     Ok(check)
 }

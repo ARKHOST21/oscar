@@ -263,6 +263,19 @@ where
             format!("denied by policy: {}", reason.0),
         )),
         oscar_approval::Gate::Ask(mut prompt) => {
+            // Why the tool would refuse the call whatever the answer, for
+            // the approver: where it would ask a person it refuses instead
+            // (see `Tool::refuses`). Where it decides alone, as before.
+            let refused_ahead = toolbox.refuses(call, ctx);
+            let ctx = &match refused_ahead {
+                Some(why) => {
+                    let mut ctx = ctx.clone();
+                    ctx.refused_ahead = Some(why);
+                    std::borrow::Cow::Owned(ctx)
+                }
+                None => std::borrow::Cow::Borrowed(ctx),
+            };
+            let ctx: &ToolContext = ctx;
             prompt.depth = ctx.depth;
             // Where the call runs: a grant "for this session" is for a
             // command in this folder, not for the same words in a
@@ -380,6 +393,160 @@ mod tests {
                 Decision::Allow
             }
         }
+    }
+
+    /// A tool that refuses, when it runs, every call whose `target` is
+    /// `off` (and says why before it is asked).
+    struct Refusing {
+        name: &'static str,
+        needs_approval: bool,
+    }
+
+    #[async_trait]
+    impl Tool for Refusing {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.into(),
+                description: "x".into(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                needs_approval: self.needs_approval,
+            }
+        }
+        fn refuses(&self, args: &serde_json::Value, _ctx: &ToolContext) -> Option<String> {
+            (args["target"] == "off").then(|| "refusing to run: the target is off".to_string())
+        }
+        async fn run(
+            &self,
+            args: serde_json::Value,
+            ctx: &ToolContext,
+        ) -> Result<ToolOutput, crate::tool::ToolError> {
+            match self.refuses(&args, ctx) {
+                Some(why) => Err(crate::tool::ToolError::Failed(why)),
+                None => Ok(ToolOutput::ok("ran")),
+            }
+        }
+    }
+
+    /// Keeps what the gate told it of each call ([`ToolContext::refused_ahead`]),
+    /// and allows everything (as auto mode does with ask-tier calls).
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<Option<String>>>);
+
+    #[async_trait]
+    impl Approver for Told {
+        async fn ask(&self, _prompt: &crate::ApprovalPrompt) -> Decision {
+            Decision::Allow
+        }
+        async fn ask_in(&self, _prompt: &crate::ApprovalPrompt, ctx: &ToolContext) -> Decision {
+            self.0.lock().unwrap().push(ctx.refused_ahead.clone());
+            Decision::Allow
+        }
+    }
+
+    #[tokio::test]
+    async fn the_approver_hears_why_the_tool_would_refuse_the_call() {
+        let registry = Registry::new().with(Refusing {
+            name: "gate_test_refusing",
+            needs_approval: true,
+        });
+        let call = |target: &str| ToolCall {
+            id: "1".into(),
+            name: "gate_test_refusing".into(),
+            arguments: serde_json::json!({ "target": target }),
+        };
+        let told = Told::default();
+        let ctx = ToolContext::new("/tmp");
+        // An approver that decides alone (auto mode) lets it through, and it
+        // runs into the tool's own refusal, as before.
+        assert!(
+            authorize(&registry, &told, &call("off"), &ctx)
+                .await
+                .is_ok()
+        );
+        let (content, ok) = execute(&registry, &call("off"), &ctx).await;
+        assert!(!ok);
+        assert_eq!(content, "tool failed: refusing to run: the target is off");
+        assert!(authorize(&registry, &told, &call("on"), &ctx).await.is_ok());
+        assert_eq!(
+            *told.0.lock().unwrap(),
+            [Some("refusing to run: the target is off".to_string()), None]
+        );
+        assert_eq!(ctx.refused_ahead, None, "only the approver's copy");
+    }
+
+    #[tokio::test]
+    async fn a_call_nobody_is_asked_about_runs_as_before() {
+        // Not gated: the question is not asked, and the tool refuses when
+        // it runs, as it always did.
+        let registry = Registry::new().with(Refusing {
+            name: "gate_test_free",
+            needs_approval: false,
+        });
+        let call = ToolCall {
+            id: "1".into(),
+            name: "gate_test_free".into(),
+            arguments: serde_json::json!({ "target": "off" }),
+        };
+        let auto = Auto(Default::default());
+        let ctx = ToolContext::new("/tmp");
+        assert!(authorize(&registry, &auto, &call, &ctx).await.is_ok());
+        let (content, ok) = execute(&registry, &call, &ctx).await;
+        assert!(!ok);
+        assert_eq!(content, "tool failed: refusing to run: the target is off");
+        assert!(auto.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_wrapper_passes_the_question_on() {
+        use crate::task::{CompositeToolbox, Only, WithNote, Without};
+        use crate::tool::Toolbox;
+        let inner: std::sync::Arc<dyn Toolbox> =
+            std::sync::Arc::new(Registry::new().with(Refusing {
+                name: "gate_test_wrapped",
+                needs_approval: true,
+            }));
+        let call = ToolCall {
+            id: "1".into(),
+            name: "gate_test_wrapped".into(),
+            arguments: serde_json::json!({ "target": "off" }),
+        };
+        let ctx = ToolContext::new("/tmp");
+        let wrapped: Vec<(&str, std::sync::Arc<dyn Toolbox>)> = vec![
+            ("arc", inner.clone()),
+            (
+                "composite",
+                std::sync::Arc::new(CompositeToolbox::new(vec![inner.clone()])),
+            ),
+            (
+                "only",
+                std::sync::Arc::new(Only::new(inner.clone(), ["gate_test_wrapped"])),
+            ),
+            (
+                "without",
+                std::sync::Arc::new(Without::new(inner.clone(), ["something_else"])),
+            ),
+            (
+                "note",
+                std::sync::Arc::new(WithNote::new(inner.clone(), "gate_test_wrapped", "x", "n")),
+            ),
+            (
+                "tool search",
+                std::sync::Arc::new(crate::tool_search::ToolSearch::new(
+                    inner.clone(),
+                    Vec::<String>::new(),
+                )),
+            ),
+        ];
+        for (how, toolbox) in wrapped {
+            assert_eq!(
+                toolbox.refuses(&call, &ctx).as_deref(),
+                Some("refusing to run: the target is off"),
+                "{how}"
+            );
+        }
+        // A tool a wrapper hides is not its to answer for.
+        let hidden = Without::new(inner.clone(), ["gate_test_wrapped"]);
+        assert_eq!(hidden.refuses(&call, &ctx), None);
     }
 
     #[tokio::test]

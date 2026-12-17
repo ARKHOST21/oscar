@@ -1263,6 +1263,22 @@ impl Tool for BrowserVault {
         }
     }
 
+    /// `save_login` where nobody can be asked for the password (a chat,
+    /// an editor, the API): `run` would ask and be told no, so it is
+    /// refused before a person is asked to approve it (see
+    /// [`Tool::refuses`]).
+    fn refuses(&self, args: &Value, _ctx: &ToolContext) -> Option<String> {
+        if text_arg(args, "action") != Some("save_login") || self.prompt.available() {
+            return None;
+        }
+        let site = text_arg(args, "origin").unwrap_or("<the sign-in page's address>");
+        Some(format!(
+            "cannot ask for a login here: {}. Tell the user to run `oscar vault add {site}` on the \
+             host, then call fill.",
+            self.prompt.why_unavailable()
+        ))
+    }
+
     async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let action = text_arg(&args, "action").unwrap_or("");
         let expected = origin_arg(&args)?;

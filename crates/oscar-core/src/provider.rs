@@ -6,6 +6,19 @@ use thiserror::Error;
 /// the model's real limit from its caller; see `max_output_tokens`).
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 16_384;
 
+/// Room a side request (a verdict, a title, a comparison) leaves the model to
+/// think before it answers. Most APIs count a thinking model's reasoning
+/// against `max_tokens`, so a cap sized for the answer alone can be spent
+/// before the answer starts: it comes back empty or cut off. A model that
+/// does not think stops at its answer, as before.
+pub const THINKING_ROOM: u32 = 3_000;
+
+/// The cap for a request whose answer takes up to `answer` tokens: that,
+/// and [`THINKING_ROOM`] to think first.
+pub const fn with_thinking_room(answer: u32) -> u32 {
+    answer.saturating_add(THINKING_ROOM)
+}
+
 /// How hard the model should think before it answers, where the provider has
 /// such a setting. Each adapter maps it to its API (OpenAI reasoning effort,
 /// Anthropic extended thinking, OpenRouter's `reasoning`); adapters for APIs
@@ -236,6 +249,14 @@ pub struct Completion {
     pub message: Message,
     pub usage: Usage,
     pub stop: StopReason,
+}
+
+impl Completion {
+    /// It stopped at the request's `max_tokens`: the reply is unfinished,
+    /// or empty when the model spent the cap thinking.
+    pub fn cut_off(&self) -> bool {
+        self.stop == StopReason::MaxTokens
+    }
 }
 
 #[derive(Debug, Error)]

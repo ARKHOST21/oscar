@@ -72,6 +72,12 @@ pub trait SecretPrompt: Send + Sync {
     fn available(&self) -> bool {
         true
     }
+
+    /// Why it cannot ask, in the words its [`SecretReply::Unavailable`]
+    /// uses (asked when [`Self::available`] is false).
+    fn why_unavailable(&self) -> String {
+        "there is no one to ask on this surface".into()
+    }
 }
 
 /// For surfaces with nobody to ask (headless runs, the harness).
@@ -80,7 +86,7 @@ pub struct NoSecretPrompt;
 #[async_trait]
 impl SecretPrompt for NoSecretPrompt {
     async fn ask_secret(&self, _request: &SecretRequest) -> SecretReply {
-        SecretReply::Unavailable("there is no one to ask on this surface".into())
+        SecretReply::Unavailable(self.why_unavailable())
     }
 
     fn available(&self) -> bool {
@@ -97,11 +103,13 @@ impl SecretPrompt for ChatHistoryRefusal {
         false
     }
 
+    fn why_unavailable(&self) -> String {
+        "a password typed here would be kept in the chat history, so Oscar does not ask for one \
+         in a chat"
+            .into()
+    }
+
     async fn ask_secret(&self, _request: &SecretRequest) -> SecretReply {
-        SecretReply::Unavailable(
-            "a password typed here would be kept in the chat history, so Oscar does not ask \
-             for one in a chat"
-                .into(),
-        )
+        SecretReply::Unavailable(self.why_unavailable())
     }
 }

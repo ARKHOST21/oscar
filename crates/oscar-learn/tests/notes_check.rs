@@ -266,3 +266,100 @@ fn a_trim_is_not_blocked_by_what_it_keeps() {
     assert!(kept.contains("the inbox is `INBOX`"), "{kept}");
     let _ = std::fs::remove_dir_all(&*dir);
 }
+
+/// A review model that thinks `thinking` tokens before it answers
+/// `answer`, its thinking counted against the request's cap, as most APIs
+/// count it: a cap it spends thinking leaves an empty reply, cut off.
+struct Thinks {
+    thinking: u32,
+    answer: &'static str,
+}
+
+#[async_trait::async_trait]
+impl oscar_core::Provider for Thinks {
+    fn name(&self) -> &str {
+        "thinks"
+    }
+
+    async fn complete(
+        &self,
+        request: oscar_core::CompletionRequest,
+        _sink: oscar_core::DeltaSink,
+    ) -> Result<oscar_core::Completion, oscar_core::ProviderError> {
+        let room = request.max_tokens >= self.thinking + 100;
+        Ok(oscar_core::Completion {
+            message: oscar_core::Message::assistant(
+                if room { self.answer } else { "" },
+                Vec::new(),
+            ),
+            usage: Default::default(),
+            stop: if room {
+                oscar_core::StopReason::EndTurn
+            } else {
+                oscar_core::StopReason::MaxTokens
+            },
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_thinks_first_still_compares_and_a_cut_off_reply_says_so() {
+    let (dir, lib) = updated("notes-check-thinks");
+    let v2 = lib.get("himalaya").unwrap();
+    let answer = "{\"drop\": [1], \"why\": \"version 1.1.0 says where `-a` goes\"}";
+    let thinks = |thinking| Thinks { thinking, answer };
+    let check = oscar_learn::notes_check::run(&thinks(2_000), "m", &v2, NOTES)
+        .await
+        .unwrap();
+    assert_eq!(check.drop, [1]);
+    let err = oscar_learn::notes_check::run(&thinks(20_000), "m", &v2, NOTES)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "the comparison was cut off at 4000 tokens before it answered"
+    );
+    let _ = std::fs::remove_dir_all(&*dir);
+}
+
+/// A reply that stopped at the cap, as written.
+struct StoppedAtCap(&'static str);
+
+#[async_trait::async_trait]
+impl oscar_core::Provider for StoppedAtCap {
+    fn name(&self) -> &str {
+        "stopped"
+    }
+
+    async fn complete(
+        &self,
+        _request: oscar_core::CompletionRequest,
+        _sink: oscar_core::DeltaSink,
+    ) -> Result<oscar_core::Completion, oscar_core::ProviderError> {
+        Ok(oscar_core::Completion {
+            message: oscar_core::Message::assistant(self.0, Vec::new()),
+            usage: Default::default(),
+            stop: oscar_core::StopReason::MaxTokens,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_reply_at_the_cap_is_read_when_it_can_be() {
+    let (dir, lib) = updated("notes-check-at-cap");
+    let v2 = lib.get("himalaya").unwrap();
+    // Whole before the cap: it counts.
+    let whole = StoppedAtCap("{\"drop\": [1], \"why\": \"version 1.1.0 covers it\"} and then");
+    let check = oscar_learn::notes_check::run(&whole, "m", &v2, NOTES)
+        .await
+        .unwrap();
+    assert_eq!(check.drop, [1]);
+    // Unfinished: the reading's own error, not "cut off" (something was
+    // written).
+    let part = StoppedAtCap("{\"drop\": [1], \"why\": \"vers");
+    let err = oscar_learn::notes_check::run(&part, "m", &v2, NOTES)
+        .await
+        .unwrap_err();
+    assert_eq!(err, "the comparison gave no JSON");
+    let _ = std::fs::remove_dir_all(&*dir);
+}

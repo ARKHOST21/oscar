@@ -264,6 +264,47 @@ mod tests {
         }
     }
 
+    /// `send_message` refuses a chat it may not post to before anyone is
+    /// asked, in the words its run uses.
+    #[tokio::test]
+    async fn send_message_refuses_before_asking_what_it_would_refuse() {
+        use oscar_core::Tool;
+        let store = Arc::new(Mutex::new(Store::in_memory().unwrap()));
+        store
+            .lock()
+            .unwrap()
+            .note_chat("matrix", "!room:test", "@yuri:test")
+            .unwrap();
+        let home = oscar_testkit::TempDir::new("send-refuses");
+        let tool = crate::messaging::SendMessage::new(
+            Arc::new(targets(store)),
+            None,
+            crate::messaging::Via::Direct(Box::new(crate::connectors::Lookup::load(&home))),
+        );
+        let ctx = oscar_core::ToolContext::new(home.path());
+        let long = "x".repeat(16_001);
+        for args in [
+            serde_json::json!({"target": "telegram:6", "message": "hi"}),
+            serde_json::json!({"target": "discord:1", "message": "hi"}),
+            serde_json::json!({"message": "hi"}),
+            serde_json::json!({"target": "matrix:!room:test", "message": long}),
+        ] {
+            let before = tool
+                .refuses(&args, &ctx)
+                .unwrap_or_else(|| panic!("{args}"));
+            let ran = tool.run(args.clone(), &ctx).await.unwrap();
+            assert!(ran.is_error);
+            let said: serde_json::Value = serde_json::from_str(&ran.content).unwrap();
+            assert_eq!(said["error"], before, "{args}");
+        }
+        let fine = serde_json::json!({"target": "matrix:!room:test", "message": "hi"});
+        assert_eq!(tool.refuses(&fine, &ctx), None);
+        assert_eq!(
+            tool.refuses(&serde_json::json!({"action": "list"}), &ctx),
+            None
+        );
+    }
+
     #[test]
     fn only_known_allowed_chats_home_channels_and_private_chats() {
         let store = Arc::new(Mutex::new(Store::in_memory().unwrap()));

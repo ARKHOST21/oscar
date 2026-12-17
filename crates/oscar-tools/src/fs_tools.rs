@@ -182,6 +182,23 @@ impl Tool for WriteFile {
         )
     }
 
+    /// The checks `run` makes before it writes, on the same arguments (see
+    /// [`Tool::refuses`]). Over SSH they would ask the other machine, so
+    /// they are left to `run` there.
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        if matches!(ctx.reach, oscar_core::Reach::Remote(_)) {
+            return None;
+        }
+        let path = args.get("path")?.as_str()?;
+        let body = args.get("content")?.as_str()?;
+        if body.contains("<redacted:") {
+            return Some(WRITES_A_MARKER.into());
+        }
+        crate::resolve_for_write(ctx, path)
+            .err()
+            .map(|e| e.to_string())
+    }
+
     async fn run(
         &self,
         args: serde_json::Value,
@@ -190,9 +207,7 @@ impl Tool for WriteFile {
         let path = string_arg("write_file", &args, "path")?;
         let body = string_arg("write_file", &args, "content")?;
         if body.contains("<redacted:") {
-            return Err(ToolError::Failed(
-                "content contains a redaction marker; refusing to write a masked secret".into(),
-            ));
+            return Err(ToolError::Failed(WRITES_A_MARKER.into()));
         }
         let crate::WriteTarget {
             path: resolved,
@@ -248,6 +263,26 @@ impl Tool for WriteFile {
 
 pub struct EditFile;
 
+const WRITES_A_MARKER: &str =
+    "content contains a redaction marker; refusing to write a masked secret";
+const EDITS_IN_A_MARKER: &str =
+    "replacement contains a redaction marker; refusing to write a masked secret";
+
+impl EditFile {
+    /// The file `path` names, if it may be edited: within reach, not in
+    /// `.git`, not a credential location.
+    fn target(ctx: &ToolContext, path: &str) -> Result<std::path::PathBuf, ToolError> {
+        let resolved = resolve_for(ctx, path)?;
+        if has_git_component(&resolved) {
+            return Err(ToolError::Failed(
+                "refusing to edit inside .git: git configuration is executed by the host".into(),
+            ));
+        }
+        crate::check_writable(ctx, &resolved)?;
+        Ok(resolved)
+    }
+}
+
 #[async_trait]
 impl Tool for EditFile {
     fn spec(&self) -> ToolSpec {
@@ -267,6 +302,20 @@ impl Tool for EditFile {
         )
     }
 
+    /// The checks `run` makes before it reads the file, on the same
+    /// arguments (see [`Tool::refuses`]); left to `run` over SSH.
+    fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
+        if matches!(ctx.reach, oscar_core::Reach::Remote(_)) {
+            return None;
+        }
+        let path = args.get("path")?.as_str()?;
+        let new = args.get("new")?.as_str()?;
+        if new.contains("<redacted:") {
+            return Some(EDITS_IN_A_MARKER.into());
+        }
+        Self::target(ctx, path).err().map(|e| e.to_string())
+    }
+
     async fn run(
         &self,
         args: serde_json::Value,
@@ -276,9 +325,7 @@ impl Tool for EditFile {
         let old = string_arg("edit_file", &args, "old")?;
         let new = string_arg("edit_file", &args, "new")?;
         if new.contains("<redacted:") {
-            return Err(ToolError::Failed(
-                "replacement contains a redaction marker; refusing to write a masked secret".into(),
-            ));
+            return Err(ToolError::Failed(EDITS_IN_A_MARKER.into()));
         }
         if old.is_empty() {
             return Err(ToolError::InvalidArgs {
@@ -286,13 +333,7 @@ impl Tool for EditFile {
                 message: "`old` must not be empty".into(),
             });
         }
-        let resolved = resolve_for(ctx, &path)?;
-        if has_git_component(&resolved) {
-            return Err(ToolError::Failed(
-                "refusing to edit inside .git: git configuration is executed by the host".into(),
-            ));
-        }
-        crate::check_writable(ctx, &resolved)?;
+        let resolved = Self::target(ctx, &path)?;
         let fs = crate::files::Fs::of(ctx);
         let target = resolved.clone();
         let bytes = fs

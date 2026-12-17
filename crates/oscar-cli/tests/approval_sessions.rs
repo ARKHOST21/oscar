@@ -563,13 +563,12 @@ fn in_yolo_a_dangerous_command_runs_unasked_and_the_room_is_told() {
     );
     assert!(!audit.contains("\"event\":\"approved\""), "{audit}");
 
-    // Oscar's own settings are a person's in yolo too: asked, and denied.
+    // Oscar's own settings are a person's in yolo too, and the binary
+    // refuses to change them from a tool's shell: refused at once, and
+    // nobody is asked a question that could only end in a refusal.
     says(&hs, "change the settings");
-    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
-    let prompt = prompts(&hs).remove(0);
-    assert!(prompt.contains("oscar config set approve"), "{prompt}");
-    says(&hs, "!deny");
     wait_for("the refusal", &gw, &hs, || answers(&hs) == 2);
+    assert!(prompts(&hs).is_empty(), "asked: {:#?}", said(&hs));
 
     // Off again: auto, and the same dangerous command asks.
     says(&hs, "!yolo off");
@@ -578,7 +577,7 @@ fn in_yolo_a_dangerous_command_runs_unasked_and_the_room_is_told() {
     });
     let build = folder(&dir, "build");
     says(&hs, "clean the build again");
-    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 2);
+    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
     assert!(build.exists(), "nothing ran before the answer");
     says(&hs, "!deny");
     wait_for("the second refusal", &gw, &hs, || answers(&hs) == 3);

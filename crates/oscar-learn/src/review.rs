@@ -305,16 +305,25 @@ pub async fn run_review(
     in_play: &str,
     max_tokens: u32,
 ) -> Result<Review, String> {
+    let cap = max_tokens.clamp(256, 8_000);
     let mut request =
         CompletionRequest::new(model, prompt_with(transcript, existing_index, in_play));
-    request.max_tokens = max_tokens.clamp(256, 8_000);
+    request.max_tokens = cap;
     request.temperature = 0.0;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let completion = provider
         .complete(request, tx)
         .await
         .map_err(|e| e.to_string())?;
-    parse(&completion.message.content)
+    // Nothing written before the cap (a thinking model used it all): said
+    // as that, not as a reply that could not be read.
+    parse(&completion.message.content).map_err(|e| {
+        if completion.cut_off() && completion.message.content.trim().is_empty() {
+            format!("the review was cut off at {cap} tokens before it finished")
+        } else {
+            e
+        }
+    })
 }
 
 /// `name`, or, when a skill has it (a bundled one above all: accepting a

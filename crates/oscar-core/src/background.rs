@@ -1216,6 +1216,14 @@ impl Toolbox for WithHelperReports {
         self.inner.needs_human(call)
     }
 
+    fn refuses(
+        &self,
+        call: &crate::message::ToolCall,
+        ctx: &crate::tool::ToolContext,
+    ) -> Option<String> {
+        self.inner.refuses(call, ctx)
+    }
+
     fn system_note(&self) -> Option<String> {
         self.inner.system_note()
     }

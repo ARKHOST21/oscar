@@ -332,6 +332,13 @@ impl Toolbox for ToolSearch {
         self.inner.needs_human(call)
     }
 
+    fn refuses(&self, call: &ToolCall, ctx: &ToolContext) -> Option<String> {
+        if call.name == TOOL_SEARCH {
+            return None;
+        }
+        self.inner.refuses(call, ctx)
+    }
+
     fn system_note(&self) -> Option<String> {
         let mut note = format!(
             "Not every tool is listed: {} tools (such as {}) are left out to keep requests small. \

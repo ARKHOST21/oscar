@@ -36,6 +36,9 @@ use std::time::{Duration, SystemTime};
 
 /// How long the judge may take before the call goes to a person.
 const JUDGE_TIMEOUT: Duration = Duration::from_secs(45);
+/// Tokens the judge's answer takes at most; it may think first (see
+/// [`oscar_core::with_thinking_room`]).
+const JUDGE_ANSWER_TOKENS: u32 = 1_024;
 /// Longest command or argument text the judge is shown.
 const JUDGE_DETAIL_LIMIT: usize = 6_000;
 /// Longest user request the judge is shown.
@@ -325,12 +328,22 @@ impl Judge {
                 oscar_core::Message::user(user),
             ],
         );
-        request.max_tokens = 1_024;
+        let cap = oscar_core::with_thinking_room(JUDGE_ANSWER_TOKENS);
+        request.max_tokens = cap;
         request.temperature = 0.0;
         request.cache = false;
         let (sink, _drain) = tokio::sync::mpsc::unbounded_channel();
         match tokio::time::timeout(self.timeout, self.provider.complete(request, sink)).await {
-            Ok(Ok(completion)) => parse_verdict(&completion.message.content),
+            // Nothing written before the cap (a thinking model used it all):
+            // said as that, not as an answer that could not be read.
+            Ok(Ok(completion)) => match parse_verdict(&completion.message.content) {
+                Verdict::AskHuman(_)
+                    if completion.cut_off() && completion.message.content.trim().is_empty() =>
+                {
+                    Verdict::AskHuman(format!("the judge's answer was cut off at {cap} tokens"))
+                }
+                verdict => verdict,
+            },
             Ok(Err(e)) => Verdict::AskHuman(format!(
                 "the judge failed ({})",
                 one_line(&oscar_core::redact(&e.to_string()), 160)
@@ -827,6 +840,29 @@ impl Guard {
 }
 
 // ---- modes and timeouts ----------------------------------------------------
+
+/// Whether a surface's own approver puts `prompt` before its person in
+/// `mode`: not in `never` (refused), not in auto or yolo for an ask-tier
+/// call (approved with an audit line). A grant for the session and a
+/// surface with nobody there are each surface's own to add.
+pub(crate) fn before_a_person(mode: ApproveMode, prompt: &ApprovalPrompt) -> bool {
+    match mode {
+        ApproveMode::Never => false,
+        ApproveMode::Auto | ApproveMode::Yolo => prompt.dangerous,
+        ApproveMode::Ask | ApproveMode::Smart => true,
+    }
+}
+
+/// The decision of a surface that would put `prompt` before its person
+/// (`asks`) about a call the tool refuses whatever the answer
+/// (`oscar_core::ToolContext::refused_ahead`): refused now, for the tool's
+/// reason, and nobody is asked. `None`: the surface decides as always.
+pub(crate) fn refused_ahead(asks: bool, ctx: &ToolContext) -> Option<Decision> {
+    match &ctx.refused_ahead {
+        Some(why) if asks => Some(Decision::Deny(why.clone())),
+        _ => None,
+    }
+}
 
 /// What runs when nobody can be asked (scheduled jobs, the board worker,
 /// the API server), and where that came from. `unattended_approve` when
@@ -1927,6 +1963,57 @@ mod tests {
         }
     }
 
+    /// A judge that thinks this many tokens before it approves, its
+    /// thinking counted against the request's cap: a cap it spends thinking
+    /// leaves an empty reply, cut off.
+    struct Thinks(u32);
+
+    #[async_trait::async_trait]
+    impl Provider for Thinks {
+        fn name(&self) -> &str {
+            "thinks"
+        }
+
+        async fn complete(
+            &self,
+            request: oscar_core::CompletionRequest,
+            _sink: oscar_core::DeltaSink,
+        ) -> Result<oscar_core::Completion, oscar_core::ProviderError> {
+            let room = request.max_tokens >= self.0 + 100;
+            let answer = r#"{"decision": "approve", "reason": "reads a file"}"#;
+            Ok(oscar_core::Completion {
+                message: oscar_core::Message::assistant(if room { answer } else { "" }, Vec::new()),
+                usage: Default::default(),
+                stop: if room {
+                    oscar_core::StopReason::EndTurn
+                } else {
+                    oscar_core::StopReason::MaxTokens
+                },
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judge_that_thinks_first_still_decides_and_a_cut_off_one_says_so() {
+        let ws = oscar_testkit::TempDir::new("judge-thinks");
+        let ctx = ToolContext::new(ws.path());
+        let prompt = prompt("bash", "cat notes.txt", false);
+        let thinking = |tokens| Judge {
+            provider: Arc::new(Thinks(tokens)),
+            model: "cheap".into(),
+            label: "test:cheap".into(),
+            timeout: Duration::from_secs(5),
+        };
+        assert_eq!(
+            thinking(2_000).judge(&prompt, &ctx).await,
+            Verdict::Approve("reads a file".into())
+        );
+        assert_eq!(
+            thinking(20_000).judge(&prompt, &ctx).await,
+            Verdict::AskHuman("the judge's answer was cut off at 4024 tokens".into())
+        );
+    }
+
     fn judge(reply: Option<&'static str>) -> Arc<Judge> {
         Arc::new(Judge {
             provider: Arc::new(Says(reply)),
@@ -1959,6 +2046,65 @@ mod tests {
             person_records: true,
             hooks: None,
         }
+    }
+
+    /// The guard decides as always and hands the surface's approver what
+    /// the gate learned (`refused_ahead`): only a surface that would put
+    /// the call before its person refuses it for that.
+    #[tokio::test]
+    async fn the_guard_hands_the_tools_reason_to_the_surface() {
+        struct Heard(Mutex<Vec<Option<String>>>);
+        #[async_trait::async_trait]
+        impl Approver for Heard {
+            async fn ask(&self, _prompt: &ApprovalPrompt) -> Decision {
+                Decision::Allow
+            }
+            async fn ask_in(&self, _prompt: &ApprovalPrompt, ctx: &ToolContext) -> Decision {
+                self.0.lock().unwrap().push(ctx.refused_ahead.clone());
+                Decision::Allow
+            }
+        }
+        let home = oscar_testkit::TempDir::new("guard-refused-ahead");
+        let heard = Arc::new(Heard(Mutex::new(Vec::new())));
+        let guard = plain_guard(
+            &home,
+            heard.clone(),
+            Arc::new(SessionAllows::default()),
+            Arc::default(),
+        );
+        let mut ctx = ToolContext::new(home.path());
+        ctx.refused_ahead = Some("refusing to run: x".into());
+        let wipe = prompt("bash", "rm -rf /x/.oscar/logs", true);
+        assert_eq!(guard.ask_in(&wipe, &ctx).await, Decision::Allow);
+        assert_eq!(
+            *heard.0.lock().unwrap(),
+            [Some("refusing to run: x".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_person_sees_what_neither_a_mode_nor_never_decides() {
+        let routine = prompt("bash", "ls", false);
+        let dangerous = prompt("bash", "rm -rf build", true);
+        for (mode, routine_asked, dangerous_asked) in [
+            (ApproveMode::Ask, true, true),
+            (ApproveMode::Smart, true, true),
+            (ApproveMode::Auto, false, true),
+            (ApproveMode::Yolo, false, true),
+            (ApproveMode::Never, false, false),
+        ] {
+            assert_eq!(before_a_person(mode, &routine), routine_asked, "{mode:?}");
+            assert_eq!(
+                before_a_person(mode, &dangerous),
+                dangerous_asked,
+                "{mode:?}"
+            );
+        }
+        let mut ctx = ToolContext::new("/tmp");
+        assert_eq!(refused_ahead(true, &ctx), None);
+        ctx.refused_ahead = Some("no".into());
+        assert_eq!(refused_ahead(false, &ctx), None);
+        assert_eq!(refused_ahead(true, &ctx), Some(Decision::Deny("no".into())));
     }
 
     /// What the prompts and `oscar doctor` say about the limits (the wait

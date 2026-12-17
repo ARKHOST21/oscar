@@ -16,6 +16,10 @@ const TRANSCRIPT_CHARS: usize = 48_000;
 /// The goal judge reads at most this much of the conversation, from the end.
 const JUDGE_CHARS: usize = 16_000;
 
+/// Tokens the goal judge's answer takes at most; it may think first (see
+/// [`crate::with_thinking_room`]).
+const JUDGE_ANSWER_TOKENS: u32 = 512;
+
 const SIDE_SYSTEM: &str = "You are Oscar, answering a quick side question about the \
 conversation below while the main work goes on. You cannot use tools here and nothing you say \
 becomes part of that conversation. Answer briefly and directly from what the transcript shows; \
@@ -170,7 +174,8 @@ pub async fn judge_goal(
 ) -> Result<(Verdict, Usage), ProviderError> {
     let transcript = transcript_tail(history, JUDGE_CHARS);
     let user = format!("Standing goal: {goal}\n\nThe work so far:\n\n{transcript}");
-    let (text, usage) = ask(provider, model, JUDGE_SYSTEM, user, 512).await?;
+    let cap = crate::with_thinking_room(JUDGE_ANSWER_TOKENS);
+    let (text, usage) = ask(provider, model, JUDGE_SYSTEM, user, cap).await?;
     Ok((parse_verdict(&text), usage))
 }
 
@@ -231,6 +236,54 @@ mod tests {
             !parse_verdict("{\"blocked\": true}").blocked,
             "no verdict: unclear"
         );
+    }
+
+    /// A model that thinks `thinking` tokens before it answers `answer`,
+    /// its thinking counted against the request's cap, as most APIs count
+    /// it: a cap it spends thinking leaves an empty reply, cut off.
+    struct Thinks {
+        thinking: u32,
+        answer: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for Thinks {
+        fn name(&self) -> &str {
+            "thinks"
+        }
+
+        async fn complete(
+            &self,
+            request: CompletionRequest,
+            _sink: crate::provider::DeltaSink,
+        ) -> Result<crate::provider::Completion, ProviderError> {
+            let room = request.max_tokens >= self.thinking + 100;
+            Ok(crate::provider::Completion {
+                message: Message::assistant(if room { self.answer } else { "" }, Vec::new()),
+                usage: Usage::default(),
+                stop: if room {
+                    crate::StopReason::EndTurn
+                } else {
+                    crate::StopReason::MaxTokens
+                },
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_goal_judge_leaves_a_thinking_model_room() {
+        let history = [Message::user("make the tests pass")];
+        let answer = "{\"done\": true, \"reason\": \"all tests pass\"}";
+        let thinks = |thinking| Thinks { thinking, answer };
+        let (verdict, _) = judge_goal(&thinks(2_000), "m", "tests pass", &history)
+            .await
+            .unwrap();
+        assert!(verdict.done && !verdict.unclear, "{verdict:?}");
+        // Thinking past even that: unclear, so nothing carries on blind.
+        let (verdict, _) = judge_goal(&thinks(20_000), "m", "tests pass", &history)
+            .await
+            .unwrap();
+        assert!(!verdict.done && verdict.unclear, "{verdict:?}");
     }
 
     #[test]

@@ -3587,6 +3587,32 @@ impl Progress {
         self.render(&mut state, at, false).await;
     }
 
+    /// The call of `name` that just failed was refused by a guard before
+    /// it ran ([`oscar_core::refused_before_running`]): its line says
+    /// "× refused", not "✗ failed".
+    pub async fn step_refused(&self, name: &str) {
+        let mut state = self.state.lock().await;
+        let found = state
+            .segments
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find_map(|(at, segment)| {
+                segment
+                    .steps
+                    .iter_mut()
+                    .rev()
+                    .find(|s| s.name == name && !matches!(s.outcome, StepOutcome::Note(_)))
+                    .map(|step| (at, step))
+            });
+        if let Some((at, step)) = found
+            && matches!(step.outcome, StepOutcome::Finished { ok: false, .. })
+        {
+            step.outcome = StepOutcome::NotRun(oscar_core::not_run("refused"));
+            self.render(&mut state, at, false).await;
+        }
+    }
+
     /// A line that is not a tool call, shown with `name`'s icon, e.g.
     /// "hindsight: recalled 3 memories". Counts only; never recalled text.
     pub async fn note(&self, name: &str, text: &str) {

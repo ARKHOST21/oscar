@@ -2556,6 +2556,16 @@ impl ChatHandler {
                             .note("oscar", "↪ your message joined the turn")
                             .await
                     }
+                    // A call refused before it ran reads "refused": only
+                    // that is taken from a call's output.
+                    AgentEvent::ToolOutput {
+                        name,
+                        ok: false,
+                        output,
+                        ..
+                    } if oscar_core::refused_before_running(&output) => {
+                        progress.step_refused(&name).await
+                    }
                     // Reasoning never goes to a chat, nor a call's output;
                     // the loop's own notes (compression, output limit,
                     // budget) do.

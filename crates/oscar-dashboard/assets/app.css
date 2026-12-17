@@ -17,8 +17,10 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; }
+html { height: 100%; }
 body {
+  min-height: 100%; /* not height: a sticky bar sticks only within the body's box */
   background: var(--bg);
   color: var(--text);
   font: 13px/1.5 var(--mono);
@@ -39,19 +41,20 @@ code { color: var(--heading); }
 .grow { flex: 1; }
 .small { font-size: 12px; }
 
-/* ---- top bar ---- */
+/* ---- top bar (and the banner under it: both stay in view) ---- */
+.top { position: sticky; top: 0; z-index: 10; background: var(--bg); }
 .topbar {
-  position: sticky; top: 0; z-index: 10;
-  display: flex; align-items: center; gap: 14px;
-  height: var(--topbar); padding: 0 16px;
+  display: flex; align-items: center; gap: 12px;
+  min-height: var(--topbar); padding: 4px 16px;
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
 .brand { color: var(--accent); font-weight: 700; font-size: 16px; letter-spacing: 0.5px; }
 .brand:hover { text-decoration: none; }
 .version { font-size: 11px; }
-nav { display: flex; gap: 2px; flex-wrap: nowrap; overflow-x: auto; min-width: 0; scrollbar-width: thin; }
+/* Every tab shows: when the row is too narrow, the tabs wrap. */
+nav { display: flex; gap: 2px; flex-wrap: wrap; min-width: 0; }
 nav a { white-space: nowrap; }
-nav a { color: var(--dim); padding: 4px 8px; border-radius: var(--radius); }
+nav a { color: var(--dim); padding: 4px 7px; border-radius: var(--radius); }
 nav a:hover { color: var(--text); background: var(--surface-2); text-decoration: none; }
 nav a.active { color: var(--accent); background: var(--bg); }
 nav a.busy::after { content: " •"; color: var(--warn); }
@@ -157,8 +160,9 @@ pre, .block {
 .empty { color: var(--dim); font-style: italic; }
 
 /* ---- chat ---- */
-body.chat-mode { height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
-body.chat-mode .topbar { position: static; }
+/* dvh: the height left by a phone browser's own bars (100vh as a fallback). */
+body.chat-mode { height: 100vh; height: 100dvh; overflow: hidden; display: flex; flex-direction: column; }
+body.chat-mode .top { position: static; }
 body.chat-mode main { flex: 1; min-height: 0; max-width: none; width: 100%; padding: 0; }
 main.view-chat .page { height: 100%; gap: 0; }
 .chat { display: flex; flex-direction: column; height: 100%; max-width: 1100px; width: 100%; margin: 0 auto; }
@@ -262,7 +266,35 @@ pre.logs { max-height: calc(100vh - 220px); min-height: 200px; }
 @media (max-width: 900px) {
   .cols { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
-  .topbar { height: auto; flex-wrap: wrap; padding: 6px 12px; }
+  .topbar { padding: 4px 12px; }
+  /* Columns keep whole words (very long ones break at a width cap); a wide
+     table scrolls sideways in its .table-wrap. */
+  td { word-break: normal; overflow-wrap: break-word; max-width: 70vw; }
+  td.actions { max-width: none; }
+}
+
+/* Phones: the bar scrolls away with the page, its tabs in one row that
+   scrolls sideways; the banner alone stays in view. */
+@media (max-width: 600px), (pointer: coarse) and (max-height: 500px) {
+  .top { display: contents; }
+  .topbar { flex-wrap: wrap; row-gap: 0; padding: 4px 12px 0; }
+  nav {
+    order: 1; flex: 1 0 100%; flex-wrap: nowrap;
+    overflow-x: auto; scrollbar-width: thin; margin: 0 -12px; padding: 2px 8px 4px;
+  }
+  .banner { position: sticky; top: 8px; z-index: 10; }
+}
+
+/* Touch screens: fields at 16px (smaller makes iOS zoom in on focus), and
+   buttons and checkboxes a finger hits without touching the next one. */
+@media (pointer: coarse) {
+  input, textarea, select, .kcard select { font-size: 16px; }
+  button:not(.link), .button { min-height: 40px; padding: 8px 14px; line-height: 22px; }
+  .card .actions { gap: 14px; }
+  .question .choices { gap: 10px; }
+  td.actions button { margin: 2px 0 2px 10px; }
+  input[type="checkbox"] { width: 22px; height: 22px; }
+  nav a { padding: 8px 10px; }
 }
 
 /* ---- read-only view of another profile ---- */

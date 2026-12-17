@@ -468,7 +468,8 @@ fn audit_record(path: &Path, record: &Value) -> std::result::Result<(), String> 
         .mode(0o600)
         .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    writeln!(file, "{record}")
+    // One write for the whole line, so writers never splice lines.
+    file.write_all(format!("{record}\n").as_bytes())
         .and_then(|_| file.flush())
         .map_err(|e| format!("{}: {e}", path.display()))
 }

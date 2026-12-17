@@ -170,7 +170,9 @@ impl ProposalStore {
             .append(true)
             .open(path)
             .map_err(|e| e.to_string())?;
-        writeln!(file, "{line}").map_err(|e| e.to_string())
+        // One write for the whole line, so writers never splice lines.
+        file.write_all(format!("{line}\n").as_bytes())
+            .map_err(|e| e.to_string())
     }
 
     /// Rejection removes the proposal. It is a queue entry, not history.

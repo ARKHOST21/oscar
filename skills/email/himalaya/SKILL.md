@@ -1,7 +1,7 @@
 ---
 name: himalaya
 description: Read, search, and send IMAP/SMTP email from the CLI.
-version: 2.1.0
+version: 2.1.1
 author: Oscar
 license: MIT
 metadata:

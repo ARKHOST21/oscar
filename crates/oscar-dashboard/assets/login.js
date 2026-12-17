@@ -17,14 +17,10 @@
     message.textContent = reasons[failed];
     message.hidden = false;
   }
-  const userBox = document.getElementById('user-login');
-  if (failed === 'user' && userBox) {
-    userBox.open = true;
-    document.getElementById('user').focus();
-    return;
-  }
-
-  if (location.hash.startsWith('#token=')) {
+  // Also when the link opens in a tab already on this page: then only the
+  // address's #part changes and the page does not load again.
+  function fromAddress() {
+    if (!location.hash.startsWith('#token=')) return false;
     let token = '';
     try {
       token = decodeURIComponent(location.hash.slice('#token='.length)).trim();
@@ -33,11 +29,18 @@
     }
     // Drop the token from the address bar (and history) before anything else.
     history.replaceState(null, '', '/login');
-    if (token) {
-      input.value = token;
-      form.submit();
-      return;
-    }
+    if (!token) return false;
+    input.value = token;
+    form.submit();
+    return true;
   }
-  input.focus();
+  window.addEventListener('hashchange', fromAddress);
+
+  const userBox = document.getElementById('user-login');
+  if (failed === 'user' && userBox) {
+    userBox.open = true;
+    document.getElementById('user').focus();
+    return;
+  }
+  if (!fromAddress()) input.focus();
 })();

@@ -81,6 +81,16 @@ pub const MAX_RECOVERY_WAIT: std::time::Duration = std::time::Duration::from_sec
 /// the pieces are given back as they are.
 pub const MAX_CONTINUATIONS: usize = 3;
 
+/// Whether a failed call's output says a guard refused it before it ran
+/// because it names Oscar's own data ("refusing to run: the command names
+/// … Oscar's own data"): it is shown as refused, like a call the policy
+/// refused, not as a failure.
+pub fn refused_before_running(output: &str) -> bool {
+    output
+        .strip_prefix("tool failed: ")
+        .is_some_and(|rest| rest.starts_with("refusing to run: the command names "))
+}
+
 /// What a person is shown for a call that never ran, from the code of its
 /// [`AgentEvent::ToolRejected`]: "refused" only when policy or an approval
 /// turned it down; a call the model wrote wrong, or one cut off or

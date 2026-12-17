@@ -1317,6 +1317,13 @@ impl Policy {
                 ),
             );
         }
+        if fork_bomb(command) {
+            return Verdict::new(
+                Tier::Deny,
+                "a fork bomb: a function that starts itself twice in the background, \
+                 over and over, until the machine stops answering",
+            );
+        }
         let (verdict, sh_differs) = self.evaluate_as(command, Shell::Bash, how);
         // `sh` has no `$'…'` and ends that quote elsewhere: what it would
         // run counts as well, and the stricter reading decides.
@@ -3360,6 +3367,38 @@ impl Policy {
                 format!("{base} is destructive at the system level"),
             );
         }
+        // Every file system maker (`mkfs.btrfs`, `mkfs.vfat`, `mke2fs`), not
+        // only those in the list, and the service manager's own way to
+        // reboot or power off the machine.
+        // (A script named so, `./mkfs.sh`, is no file system maker.)
+        if base.strip_prefix("mkfs.").is_some_and(|fs| {
+            !fs.is_empty() && !matches!(fs, "sh" | "bash" | "py" | "pl" | "rb" | "js")
+        }) || base == "mke2fs"
+        {
+            return Verdict::new(
+                Tier::Deny,
+                format!("{base} is destructive at the system level"),
+            );
+        }
+        if base == "systemctl"
+            && let Some(verb) = systemctl_verb(args)
+            && matches!(
+                verb,
+                "reboot" | "poweroff" | "halt" | "kexec" | "soft-reboot"
+            )
+            && !systemctl_only_tells(args)
+        {
+            return Verdict::new(
+                Tier::Deny,
+                format!("systemctl {verb} is destructive at the system level"),
+            );
+        }
+        if base == "kill" && signals_every_process(args) {
+            return Verdict::new(
+                Tier::Deny,
+                "kill -1 signals every process it may (every process, for root)",
+            );
+        }
 
         // Hard denies regardless of the program table.
         // A leading backslash only changes shell lookup, not intent.
@@ -3576,8 +3615,22 @@ impl Policy {
             return Verdict::new(Tier::Ask, "awk can execute a command");
         }
 
-        if base == "dd" && args.iter().any(|a| a.starts_with("of=/dev/")) {
-            return Verdict::new(Tier::Deny, "dd writes directly to a block device");
+        // Any device, however its path is spelled (`//dev/sda`, a volume
+        // group's `/dev/vg0/root`), but not what writes no file
+        // (`of=/dev/null`) or a file in the shared-memory folder.
+        if base == "dd"
+            && let Some(target) = args.iter().filter_map(|a| a.strip_prefix("of=")).find(|t| {
+                let t = single_slashes(t);
+                t.starts_with("/dev/") && !writes_no_file(&t) && !t.starts_with("/dev/shm/")
+            })
+        {
+            return Verdict::new(
+                Tier::Deny,
+                format!(
+                    "dd writes directly to a device ({})",
+                    single_slashes(target)
+                ),
+            );
         }
         if base == "chmod" && args.iter().any(|a| a == "777") && args.iter().any(|a| a == "/") {
             return Verdict::new(Tier::Deny, "chmod 777 /");
@@ -4094,9 +4147,9 @@ fn system_write_by(base: &str, args: &[String]) -> Option<(Tier, String)> {
 /// is asked about like any write outside the project.
 fn system_write(target: &str) -> Option<(Tier, String)> {
     /// How the names of disks start in `/dev`.
-    const DISKS: [&str; 13] = [
+    const DISKS: [&str; 15] = [
         "sd", "hd", "vd", "xvd", "nvme", "mmcblk", "loop", "dm-", "md", "sr", "nbd", "mapper/",
-        "disk/",
+        "disk/", "zram", "ram",
     ];
     let t = single_slashes(target);
     if let Some(device) = t.strip_prefix("/dev/")
@@ -4114,6 +4167,171 @@ fn system_write(target: &str) -> Option<(Tier, String)> {
     }
     let what = "writes system configuration in /etc";
     (system_path(&t).as_deref() == Some("/etc")).then(|| (Tier::Confirm, what.to_string()))
+}
+
+/// The command `systemctl` is given (`reboot` in `systemctl -i reboot`):
+/// its first word that is neither an option nor an option's value.
+fn systemctl_verb(args: &[String]) -> Option<&str> {
+    /// Options whose value is the next word.
+    const VALUED: [&str; 21] = [
+        "-H",
+        "-M",
+        "-t",
+        "-p",
+        "-P",
+        "-n",
+        "-o",
+        "-s",
+        "--host",
+        "--machine",
+        "--type",
+        "--property",
+        "--lines",
+        "--output",
+        "--signal",
+        "--kill-whom",
+        "--root",
+        "--message",
+        "--state",
+        "--job-mode",
+        "--when",
+    ];
+    let mut value_next = false;
+    for arg in args {
+        if std::mem::take(&mut value_next) || arg == "--" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            value_next = VALUED.contains(&arg.as_str());
+            continue;
+        }
+        return Some(arg);
+    }
+    None
+}
+
+/// `systemctl` options that make it only say what it would do, or cancel
+/// a planned shutdown: `--dry-run`, `--help`, `--when=cancel|show`.
+fn systemctl_only_tells(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--dry-run" | "--help" | "-h" | "--when=cancel" | "--when=show"
+        )
+    }) || args
+        .windows(2)
+        .any(|w| w[0] == "--when" && matches!(w[1].as_str(), "cancel" | "show"))
+}
+
+/// `kill … -1`: the signal goes to every process the user may signal.
+/// The first option names the signal (`-1` there is SIGHUP, and `kill -1`
+/// alone signals nothing); `-s` and `-n` name it in the next word.
+fn signals_every_process(args: &[String]) -> bool {
+    let mut rest = args;
+    if let Some(first) = rest.first()
+        && first.starts_with('-')
+        && first != "--"
+    {
+        let (signal, taken) = if matches!(first.as_str(), "-s" | "-n" | "--signal") {
+            (rest.get(1).map_or("", String::as_str), 2)
+        } else {
+            (&first[1..], 1)
+        };
+        // Signal 0 only asks whether the processes exist.
+        if matches!(signal, "0" | "SIG0") {
+            return false;
+        }
+        rest = rest.get(taken..).unwrap_or_default();
+    }
+    rest.iter().any(|a| a == "-1")
+}
+
+/// The classic fork bomb, `:(){ :|:& };:`, however it is spaced or the
+/// function is named: a function, defined outside quotes, whose own body
+/// pipes it into itself in the background (`NAME | NAME &`). One pass over
+/// the words, however many functions the line opens.
+fn fork_bomb(command: &str) -> bool {
+    let tokens = shell_tokens(command);
+    let op = |i: usize, s: &str| tokens.get(i).is_some_and(|(t, is_op)| *is_op && t == s);
+    let word = |i: usize, s: &str| tokens.get(i).is_some_and(|(t, is_op)| !is_op && t == s);
+    // The functions open here: the index of each name, and the depth of
+    // braces inside its body.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0usize;
+    for (i, (text, is_op)) in tokens.iter().enumerate() {
+        if *is_op && text == "{" {
+            if i >= 3 && op(i - 1, ")") && op(i - 2, "(") && !tokens[i - 3].1 {
+                open.push((i - 3, depth + 1));
+            }
+            depth += 1;
+        } else if *is_op && text == "}" {
+            depth = depth.saturating_sub(1);
+            while open.last().is_some_and(|&(_, body)| body > depth) {
+                open.pop();
+            }
+        } else if let Some(&(at, _)) = open.last() {
+            let name = tokens[at].0.as_str();
+            if word(i, name) && op(i + 1, "|") && word(i + 2, name) && op(i + 3, "&") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The words and operators of `command` as [`fork_bomb`] reads them, each
+/// with whether it is an operator: `;`, `&`, `|`, `(`, `)`, `{`, `}` outside
+/// quotes (`||` and `&&` one each). A quoted part stays in its word, quotes
+/// included, so it never reads as a name or an operator.
+fn shell_tokens(command: &str) -> Vec<(String, bool)> {
+    let mut tokens: Vec<(String, bool)> = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                word.push(c);
+                if c == q {
+                    quote = None;
+                } else if c == '\\'
+                    && q == '"'
+                    && let Some(next) = chars.next()
+                {
+                    word.push(next);
+                }
+            }
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                word.push(c);
+            }
+            None if c == '\\' => {
+                word.push(c);
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                }
+            }
+            None if c.is_whitespace() || ";&|(){}".contains(c) => {
+                if !word.is_empty() {
+                    tokens.push((std::mem::take(&mut word), false));
+                }
+                if c.is_whitespace() {
+                    continue;
+                }
+                match tokens.last_mut() {
+                    Some((last, true)) if (c == '|' || c == '&') && *last == c.to_string() => {
+                        last.push(c)
+                    }
+                    _ => tokens.push((c.to_string(), true)),
+                }
+            }
+            None => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        tokens.push((word, false));
+    }
+    tokens
 }
 
 /// A path with each run of slashes as one: `//etc/x` and `/etc//x` are
@@ -7599,7 +7817,13 @@ fn dangerous(base: &str, args: &[String]) -> Option<&'static str> {
         {
             Some("truncate discards file contents")
         }
-        "dd" if args.iter().any(|a| a.starts_with("of=")) => Some("dd overwrites data in place"),
+        "dd" if args
+            .iter()
+            .filter_map(|a| a.strip_prefix("of="))
+            .any(|target| !writes_no_file(target)) =>
+        {
+            Some("dd overwrites data in place")
+        }
         // `-n` and `--dry-run` only say what would go.
         "rsync" if has_option(args, &RSYNC_DELETES, "") && !rsync_dry_run(args) => {
             let elsewhere = plain_words(args).any(|word| {

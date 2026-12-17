@@ -59,6 +59,23 @@ impl Handler for Tools {
     }
 }
 
+/// A command a guard refused before it ran (`ls ~/.oscar`).
+struct Refused;
+
+#[async_trait]
+impl Handler for Refused {
+    async fn respond(
+        &self,
+        _inbound: &Inbound,
+        progress: &Progress,
+    ) -> Result<String, GatewayError> {
+        progress.step_started("bash", "ls ~/.oscar").await;
+        progress.step_finished("bash", false).await;
+        progress.step_refused("bash").await;
+        Ok("the answer".into())
+    }
+}
+
 fn run(detailed: bool) -> Vec<String> {
     run_with(detailed, &Tools)
 }
@@ -127,6 +144,20 @@ fn one_status_message_is_kept_current_and_comes_before_the_reply() {
     assert!(
         !log.iter().any(|l| l.contains("send · ")),
         "no separate notices when editing: {log:?}"
+    );
+}
+
+#[test]
+fn a_command_a_guard_refused_reads_refused_not_failed() {
+    let log = run_with(false, &Refused);
+    let last_edit = log
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("edit $status "))
+        .expect("final state written");
+    assert!(
+        last_edit.contains("× refused") && !last_edit.contains("✗ failed"),
+        "{last_edit}"
     );
 }
 

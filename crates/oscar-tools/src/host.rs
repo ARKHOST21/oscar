@@ -281,7 +281,12 @@ impl HostShell {
                 let mut from = 0;
                 while let Some(at) = command[from..].find(form.as_str()) {
                     let end = from + at + form.len();
-                    if !self.readable_mention(p, &command[end..]) {
+                    // Another name that starts the same (`~/.oscar-old`).
+                    let longer = command[end..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric() || "-_.".contains(c));
+                    if !longer && !self.readable_mention(p, &command[end..]) {
                         return Some(p.clone());
                     }
                     from = end;
@@ -392,8 +397,8 @@ impl HostShell {
         let pid = child.id();
         // Read as it comes, so what it printed is there also when it is
         // stopped at its time limit.
-        let (stdout, mut stdout_read) = collect(child.stdout.take());
-        let (stderr, mut stderr_read) = collect(child.stderr.take());
+        let (stdout, stdout_read) = collect(child.stdout.take());
+        let (stderr, stderr_read) = collect(child.stderr.take());
         let printed = || {
             let mut text = String::from_utf8_lossy(&taken(&stdout)).into_owned();
             let errors = taken(&stderr);
@@ -406,11 +411,18 @@ impl HostShell {
             }
             text
         };
+        // One future for both readers: when the time is up it is taken up
+        // where it was, so a reader that had finished is not awaited again
+        // (a background child holding one pipe open lets the other finish).
+        let reading = async {
+            let _ = stdout_read.await;
+            let _ = stderr_read.await;
+        };
+        tokio::pin!(reading);
         // Its exit and the end of its output, as `wait_with_output` waits.
         let finished = tokio::time::timeout(timeout, async {
             let status = child.wait().await;
-            let _ = (&mut stdout_read).await;
-            let _ = (&mut stderr_read).await;
+            reading.as_mut().await;
             status
         })
         .await;
@@ -428,11 +440,7 @@ impl HostShell {
                         .status();
                 }
                 // The rest of what it wrote before it was stopped.
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                    let _ = stdout_read.await;
-                    let _ = stderr_read.await;
-                })
-                .await;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reading).await;
                 Ok(Ran::TimedOut(printed()))
             }
         };
@@ -591,7 +599,8 @@ pub(crate) fn audit(
             options.mode(0o600);
         }
         if let Ok(mut f) = options.open(path) {
-            let _ = writeln!(f, "{line}");
+            // One write for the whole line, so writers never splice lines.
+            let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
 }

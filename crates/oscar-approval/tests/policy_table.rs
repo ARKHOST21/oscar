@@ -180,8 +180,40 @@ fn approval_table() {
     check("sudo rm -rf /", Tier::Deny);
     check("su -", Tier::Ask);
     check("doas sh", Tier::Ask);
-    check(":(){ :|:& };:", Tier::Ask);
+    check(":(){ :|:& };:", Tier::Deny);
+    check("bomb() { bomb | bomb & }; bomb", Tier::Deny);
+    check("a() { echo hi; }; b() { a | a & }; b", Tier::Ask);
+    check("cd /tmp\n:(){ :|:& };:", Tier::Deny);
+    check("set -e\nbomb() { bomb | bomb & }\nbomb", Tier::Deny);
+    check("if true; then :(){ :|:& };:; fi", Tier::Deny);
+    check("bash -c ':(){ :|:& };:'", Tier::Deny);
+    check("f() { cat buf | f && echo ok; }; f", Tier::Ask);
+    check(
+        "git commit -m 'refuse the fork bomb (:(){ :|:& };:)'",
+        Tier::Ask,
+    );
     check("kill -9 1", Tier::Ask);
+    check("kill -9 -1", Tier::Deny);
+    check("kill -s KILL -- -1", Tier::Deny);
+    check("kill -1 1234", Tier::Ask);
+    check("kill -9 -1234", Tier::Ask);
+    check("kill -0 -1", Tier::Ask);
+    check("systemctl reboot", Tier::Deny);
+    check("systemctl -i poweroff", Tier::Deny);
+    check("sudo systemctl --no-wall halt", Tier::Deny);
+    check("systemctl -H host status sshd", Tier::Ask);
+    check("systemctl status reboot.target", Tier::Ask);
+    check("systemctl --dry-run reboot", Tier::Ask);
+    check("systemctl reboot --when=cancel", Tier::Ask);
+    check("mkfs.btrfs /dev/sdb1", Tier::Deny);
+    check("mke2fs -t ext4 /dev/sdb1", Tier::Deny);
+    check("dd if=/dev/zero of=/dev/null bs=1M count=100", Tier::Ask);
+    check("dd if=/dev/zero of=//dev/sda", Tier::Deny);
+    check("dd if=/dev/zero of=/dev/zram0", Tier::Deny);
+    check("dd if=disk.img of=/dev/vg0/root", Tier::Deny);
+    check("dd if=disk.img of=/dev/./sda", Tier::Deny);
+    check("dd if=disk.img of=/dev/bcache0", Tier::Deny);
+    check("./mkfs.sh", Tier::Ask);
     check("systemctl disable firewalld", Tier::Ask);
     check("crontab -r", Tier::Confirm);
     check("useradd attacker", Tier::Ask);

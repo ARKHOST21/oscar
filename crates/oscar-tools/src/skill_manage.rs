@@ -106,7 +106,15 @@ fn inside(file: &str) -> Result<PathBuf, ToolError> {
 }
 
 /// Lint failures and warnings of a SKILL.md text, and the parsed skill.
-fn lint_text(name: &str, text: &str, path: &Path) -> Result<Vec<String>, ToolError> {
+/// `before`: the text it replaces. A skill someone else wrote keeps its
+/// author and is judged as an installed skill: the rules that Oscar signs
+/// as `Oscar` and writes short descriptions are for what it writes.
+fn lint_text(
+    name: &str,
+    text: &str,
+    path: &Path,
+    before: Option<&str>,
+) -> Result<Vec<String>, ToolError> {
     let skill = oscar_skills::parse(text, path, Origin::User).map_err(|e| {
         ToolError::Failed(format!(
             "SKILL.md: {e}. It starts with frontmatter:\n---\nname: {name}\ndescription: One \
@@ -122,7 +130,18 @@ fn lint_text(name: &str, text: &str, path: &Path) -> Result<Vec<String>, ToolErr
     }
     let mut skill = skill;
     skill.name = name.to_string();
-    let lints = oscar_skills::lint(&skill);
+    // Someone else's skill, changed with its author kept: judged as an
+    // installed skill is (the house rules on the author and the
+    // description are for what Oscar writes).
+    let theirs = skill.author != "Oscar"
+        && before
+            .and_then(|b| oscar_skills::parse(b, path, Origin::User).ok())
+            .is_some_and(|b| b.author == skill.author);
+    let lints = if theirs {
+        oscar_skills::lint_installed(&skill)
+    } else {
+        oscar_skills::lint(&skill)
+    };
     let fails: Vec<String> = lints
         .iter()
         .filter(|l| l.severity == Severity::Fail)
@@ -264,7 +283,7 @@ impl SkillManage {
                 dir.display()
             )));
         }
-        let warnings = lint_text(name, content, &dir.join("SKILL.md"))?;
+        let warnings = lint_text(name, content, &dir.join("SKILL.md"), None)?;
         self.no_near_duplicate(name, content, &dir)?;
         screen("SKILL.md", content)?;
         write(&dir.join("SKILL.md"), content)?;
@@ -400,7 +419,8 @@ impl SkillManage {
 
     fn edit(&self, name: &str, content: &str) -> Result<String, ToolError> {
         let dir = self.owned(name)?;
-        let warnings = lint_text(name, content, &dir.join("SKILL.md"))?;
+        let before = std::fs::read_to_string(dir.join("SKILL.md")).ok();
+        let warnings = lint_text(name, content, &dir.join("SKILL.md"), before.as_deref())?;
         screen("SKILL.md", content)?;
         write(&dir.join("SKILL.md"), content)?;
         Ok(with_warnings(format!("rewrote skill `{name}`"), &warnings))
@@ -436,7 +456,7 @@ impl SkillManage {
         }
         let updated = text.replacen(old, new, 1);
         let warnings = if shown == "SKILL.md" {
-            lint_text(name, &updated, &path)?
+            lint_text(name, &updated, &path, Some(&text))?
         } else {
             Vec::new()
         };

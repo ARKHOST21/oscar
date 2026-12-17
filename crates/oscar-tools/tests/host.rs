@@ -83,10 +83,22 @@ async fn commands_naming_oscars_home_are_refused() {
     for cmd in [
         format!("cat {}/credentials.env", home.display()),
         "cat $OSCAR_HOME/credentials.env".to_string(),
+        format!("ls {}* {}", home.display(), home.display()),
     ] {
         let err = shell.exec(&cmd, Duration::from_secs(5)).await.unwrap_err();
         assert!(err.contains("Oscar's own data"), "{cmd}: {err}");
     }
+    // A folder whose name only starts the same is another folder.
+    let older = format!("{}-old", home.display());
+    std::fs::create_dir_all(&older).unwrap();
+    let (out, code) = shell
+        .exec(
+            &format!("ls -d {older} {}.bak", home.display()),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert!(out.contains("-old"), "{code}: {out}");
 }
 
 #[tokio::test]
@@ -109,6 +121,19 @@ async fn a_timeout_stops_the_whole_process_group() {
         !marker.exists(),
         "the background child survived the timeout"
     );
+}
+
+#[tokio::test]
+async fn a_timeout_with_one_pipe_still_open_is_a_timeout() {
+    // The command exits at once, but a child it left holds stderr open:
+    // the time runs out after stdout's reader has finished.
+    let (_root, ws, home, _) = dirs("held-pipe");
+    let shell = HostShell::new(&ws, vec![home], None);
+    let err = shell
+        .exec("sleep 30 >/dev/null & echo printed", Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
 }
 
 #[test]

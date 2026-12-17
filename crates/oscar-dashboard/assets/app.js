@@ -75,6 +75,7 @@
 
   function toLogin() {
     leaving = true;
+    if (chatPane) chatPane.keepDraft();
     location.href = '/login';
     return new ApiError('signed out', 401);
   }
@@ -188,6 +189,7 @@
       if (on) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
+    showActiveTab();
     document.body.classList.toggle('chat-mode', name === 'chat');
     const view = $('view');
     view.className = 'view-' + name;
@@ -202,6 +204,17 @@
         showError(e);
         page.append(el('p', { class: 'bad' }, e && e.message ? e.message : str(e)));
       });
+  }
+
+  // On a phone the tabs are one row that scrolls sideways: bring the current
+  // one into view. Only the row scrolls, never the page.
+  function showActiveTab() {
+    const nav = $('nav');
+    const a = nav && nav.querySelector('a.active');
+    if (!a || nav.scrollWidth <= nav.clientWidth) return;
+    const n = nav.getBoundingClientRect();
+    const r = a.getBoundingClientRect();
+    if (r.left < n.left || r.right > n.right) nav.scrollLeft += r.left - n.left - (n.width - r.width) / 2;
   }
 
   // ---- status -----------------------------------------------------------------
@@ -333,6 +346,27 @@
 
   // ---- chat -------------------------------------------------------------------
 
+  // Text left in the chat box when the sign-in expired: kept in this tab only
+  // and put back in the box after signing in again.
+  const DRAFT = 'oscar-chat-draft';
+  function takeDraft() {
+    try {
+      const d = JSON.parse(sessionStorage.getItem(DRAFT));
+      sessionStorage.removeItem(DRAFT);
+      return d && typeof d.text === 'string' ? d : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  const hasDraft = () => {
+    try { return Boolean(sessionStorage.getItem(DRAFT)); } catch (_) { return false; }
+  };
+
+  // Phone keyboards have no Shift+Enter: on a touch screen Enter makes a new
+  // line and the Send button sends (or Ctrl/Cmd+Enter on a keyboard).
+  const touchFirst = () => window.matchMedia('(pointer: coarse)').matches;
+
   function viewChat(page, arg) {
     if (chatPane && arg && arg !== chatPane.session) {
       if (chatPane.busy) {
@@ -341,7 +375,13 @@
         chatPane = null;
       }
     }
-    if (!chatPane) chatPane = createChatPane(arg);
+    if (!chatPane) {
+      // A kept draft goes back only into the chat it was written in.
+      let draft = takeDraft();
+      if (draft && arg && arg !== str(draft.session)) draft = null;
+      chatPane = createChatPane(arg || (draft && str(draft.session)) || null);
+      if (draft) chatPane.restore(draft.text);
+    }
     const want = chatPane.session ? '#chat/' + encodeURIComponent(chatPane.session) : '#chat';
     if (location.hash !== want) history.replaceState(null, '', want);
     page.append(chatPane.node);
@@ -361,7 +401,10 @@
     const stop = el('button', { class: 'danger', hidden: true, onclick: () => p.controller && p.controller.abort() }, 'Stop');
     const fresh = el('button', { onclick: newChat }, 'New chat');
     const log = el('div', { class: 'transcript', 'aria-live': 'polite' });
-    const input = el('textarea', { rows: 3, placeholder: 'Message Oscar (Enter sends, Shift+Enter for a new line)', 'aria-label': 'Message' });
+    const input = el('textarea', {
+      rows: 3, 'aria-label': 'Message',
+      placeholder: touchFirst() ? 'Message Oscar (tap Send to send)' : 'Message Oscar (Enter sends, Shift+Enter for a new line)',
+    });
     const send = el('button', { class: 'primary', onclick: submit }, 'Send');
     p.node = el('section', { class: 'chat' },
       el('div', { class: 'chat-head' }, title, grow(), stop, fresh),
@@ -369,7 +412,9 @@
       el('div', { class: 'composer' }, input, send));
 
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      // isComposing, or 229 in Safari: this Enter confirms an input method's word.
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229
+          && (!touchFirst() || e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         submit();
       }
@@ -382,6 +427,15 @@
     p.attached = () => {
       log.scrollTop = p.follow ? log.scrollHeight : p.scrollPos;
       if (!p.busy) input.focus();
+    };
+    // A message that did not go out goes back in the box (unless something
+    // new was typed there meanwhile).
+    p.restore = (words) => { if (!input.value) input.value = words; };
+    p.keepDraft = () => {
+      if (!input.value.trim()) return;
+      try {
+        sessionStorage.setItem(DRAFT, JSON.stringify({ session: p.session, text: input.value }));
+      } catch (_) { /* no storage: the text is lost with the page */ }
     };
 
     const scroll = () => { if (p.follow) log.scrollTop = log.scrollHeight; };
@@ -438,23 +492,31 @@
       p.controller = new AbortController();
       const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
       if (S.csrf) headers['X-CSRF-Token'] = S.csrf;
+      let accepted = false; // the server took the message: no retry from the box
       try {
         const res = await fetch('/api/chat', {
           method: 'POST', credentials: 'same-origin', headers,
           body: JSON.stringify({ session: p.session, text: words }),
           signal: p.controller.signal,
         });
-        if (res.status === 401) return void toLogin();
+        if (res.status === 401) {
+          p.restore(words); // kept for after signing in again
+          return void toLogin();
+        }
         if (!res.ok) {
           show(errLine(errorText(await res.json().catch(() => null), res.status)));
-          if (!input.value) input.value = words; // to try again
+          p.restore(words); // to try again
           return undefined;
         }
+        accepted = true;
         await readEvents(res, turn.handle);
         if (!turn.ended) show(errLine('The connection closed before the reply finished.'));
       } catch (e) {
         if (e && e.name === 'AbortError') show(notice('Stopped.'));
-        else show(errLine(e && e.message ? e.message : str(e)));
+        else {
+          show(errLine(e && e.message ? e.message : str(e)));
+          if (!accepted) p.restore(words); // to try again
+        }
       } finally {
         p.controller = null;
         for (const card of p.cards.values()) card.close('Closed: the turn ended.');
@@ -623,10 +685,24 @@
       const card = el('div', { class: 'card' }, el('div', { class: 'card-title' }, 'Oscar asks'));
       const entry = registerCard(id, card, status);
       const sendAnswers = () => entry.answer({ id, answers: getters.map((g) => g()) }, 'Answers sent.');
-      const getters = list(d.questions).map((q) => {
+      const fields = [];
+      // Enter in an answer: on to the next question still open, or send the
+      // answers when no other is.
+      const next = (i) => {
+        const open = getters.map((_, j) => j).filter((j) => j !== i && getters[j]() === null);
+        const j = open.find((k) => k > i);
+        if (!open.length) sendAnswers();
+        else fields[j === undefined ? open[0] : j].focus();
+      };
+      const getters = list(d.questions).map((q, i) => {
         const choices = list(q.choices).map(str);
         const free = el('input', { type: 'text', placeholder: choices.length ? 'or type an answer' : 'your answer' });
-        free.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendAnswers(); } });
+        fields.push(free);
+        free.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+          e.preventDefault();
+          next(i);
+        });
         const block = el('div', { class: 'question' }, el('div', null, str(q.question)));
         card.append(block);
         if (q.multi_select) {
@@ -719,7 +795,20 @@
   // the unread count (checked every minute); a new result can raise a
   // browser notification once the owner allowed them.
 
-  const INBOX = { unread: null, newest: 0, timer: null };
+  const INBOX = { unread: null, newest: 0, timer: null, popups: true };
+
+  // Shows a notification made by the page. Chrome on Android (and the
+  // browsers built on it) allows only a service worker's: there the
+  // constructor throws and this returns false.
+  function popup(title, options, onclick) {
+    try {
+      const n = new Notification(title, options);
+      if (onclick) n.onclick = () => { onclick(); n.close(); };
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
 
   function setBadge(unread) {
     const badge = $('inbox-badge');
@@ -742,11 +831,13 @@
     const items = list(r.items);
     const newest = items.reduce((m, i) => Math.max(m, Number(i.id) || 0), 0);
     // Announce only results that came after the page opened.
-    if (INBOX.unread !== null && newest > INBOX.newest && 'Notification' in window
+    if (INBOX.unread !== null && INBOX.popups && newest > INBOX.newest && 'Notification' in window
         && Notification.permission === 'granted') {
       for (const i of items.filter((x) => Number(x.id) > INBOX.newest).slice(0, 3)) {
-        const n = new Notification(`Oscar: ${str(i.title)}`, { body: `${str(i.status_text)} · ${str(i.preview)}`, tag: 'oscar-inbox-' + i.id });
-        n.onclick = () => { window.focus(); location.hash = '#inbox/' + i.id; n.close(); };
+        const shown = popup(`Oscar: ${str(i.title)}`,
+          { body: `${str(i.status_text)} · ${str(i.preview)}`, tag: 'oscar-inbox-' + i.id },
+          () => { window.focus(); location.hash = '#inbox/' + i.id; });
+        if (!shown) { INBOX.popups = false; break; }
       }
     }
     INBOX.newest = Math.max(INBOX.newest, newest);
@@ -767,7 +858,12 @@
         onclick: async (ev) => {
           const answer = await Notification.requestPermission();
           ev.target.remove();
-          showOk(answer === 'granted' ? 'New results will raise a notification.' : 'Notifications stay off.');
+          if (answer !== 'granted') showOk('Notifications stay off.');
+          else if (popup('Oscar', { body: 'Notifications are on.' })) showOk('New results will raise a notification.');
+          else {
+            INBOX.popups = false;
+            showOk('This browser does not let a web page show notifications; the Inbox tab still counts new results.');
+          }
         },
       }, 'Turn on notifications')
       : null;
@@ -856,8 +952,8 @@
     if (t.title) title.textContent = str(t.title);
     const act = (label, action, done) => el('button', { class: 'quiet', onclick: (e) => busy(e.target, async () => {
       await api('POST', `/api/sessions/${enc}/${action}`, {});
+      render(); // hides the banner: the message comes after
       showOk(done);
-      route();
     }) }, label);
     actions.append(
       t.archived ? act('Unarchive', 'unarchive', 'Back in the list.') : act('Archive', 'archive', 'Archived: it leaves the list and stays searchable.'),
@@ -2000,6 +2096,8 @@
       if (!leaving) showError(e);
     }
     if (leaving) return;
+    // Back from signing in with a message the chat kept: to the chat.
+    if (!location.hash && hasDraft()) history.replaceState(null, '', '#chat');
     window.addEventListener('hashchange', render);
     render();
     watchInbox();

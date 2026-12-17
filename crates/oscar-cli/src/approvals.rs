@@ -86,7 +86,10 @@ pub(crate) fn record(
     let mut file = options
         .open(audit)
         .map_err(|e| format!("{}: {e}", audit.display()))?;
-    writeln!(file, "{entry}").map_err(|e| format!("{}: {e}", audit.display()))?;
+    // One write for the whole line: with several writers (processes, or
+    // chats in one gateway) a line written in pieces could be spliced.
+    file.write_all(format!("{entry}\n").as_bytes())
+        .map_err(|e| format!("{}: {e}", audit.display()))?;
     file.flush()
         .map_err(|e| format!("{}: {e}", audit.display()))
 }

@@ -7,6 +7,60 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.72] - 2026-12-17
+
+### Changed
+- On a touch screen, Enter in the dashboard's chat starts a new line and
+  the Send button sends, as phone keyboards have no Shift+Enter.
+
+### Fixed
+- A command that ran out of time while a process it started in the
+  background still held its output could end the turn with an internal
+  error.
+- Memory no longer stays locked when Oscar is stopped in the middle of
+  writing it. Before, every later memory change failed until the lock
+  file was removed by hand.
+- Several `oscar` processes starting at once after an update no longer
+  leave a bundled skill marked as edited, which kept it from being
+  updated. A bundled skill that is exactly what ships counts as
+  unchanged again.
+- Each line of the audit logs is written in one piece, so two writers at
+  the same moment no longer break each other's lines.
+- Every `mkfs.*`, `systemctl reboot`, `poweroff` and `halt`, a signal
+  to every process (`kill -9 -1`) and the classic fork bomb
+  (`:(){ :|:& };:`) are refused in every mode, as `mkfs` and `reboot`
+  already were. A `dd` that writes to a disk named with a double slash is
+  refused too. `dd` to `/dev/null` or to its own output is no longer
+  refused.
+- In a chat, a command refused before it ran, such as one that names
+  Oscar's own folder, reads "refused" instead of "failed".
+- A folder whose name only starts like Oscar's own, such as
+  `~/.oscar-old`, is no longer refused as Oscar's folder.
+- Oscar can change a skill someone else wrote, and the skill keeps its
+  author. Skills Oscar writes itself are still signed `Oscar`.
+- The `himalaya` skill's guide to writing messages uses version 2's
+  commands, as the skill itself does, and no longer suggests
+  `message export`, which version 2 does not have.
+- The web dashboard on a phone:
+  - the chat box stays above the browser's bottom bar;
+  - text fields no longer make an iPhone zoom in;
+  - wide tables scroll sideways instead of squeezing their columns;
+  - buttons and checkboxes are big enough to tap;
+  - the top bar no longer fills a third of the screen.
+- In the dashboard:
+  - a message after an action shows where you are on the page;
+  - every tab fits at 1024 pixels wide and more;
+  - a sign-in link opened in a tab already on the sign-in page signs in;
+  - Archive and Pin update the page at once;
+  - a chat message that could not be sent goes back in the box, also
+    when the sign-in had expired;
+  - Enter in one of several questions moves on to the next one instead
+    of sending the answers with the others left empty.
+- In browsers that let only installed apps show notifications, such as
+  Chrome on Android, turning on the dashboard's notifications no longer
+  stops the Inbox count; the page says notifications are not available
+  there.
+
 ## [0.1.71] - 2026-12-16
 
 ### Fixed
@@ -2935,7 +2989,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.71...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.72...main
+[0.1.72]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.71...v0.1.72
 [0.1.71]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.70...v0.1.71
 [0.1.70]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.69...v0.1.70
 [0.1.69]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.68...v0.1.69

@@ -60,7 +60,10 @@ store keys. It is built to keep that to you.
   this machine, put it behind a reverse proxy that terminates TLS (Caddy,
   nginx, a tunnel) and reach it only through that; otherwise the key,
   passwords and session cookies cross the network readable. The dashboard
-  says so when it starts with `--public`.
+  says so when it starts with `--public`. It compares `Origin` with
+  `Host`, so the proxy must pass on the original `Host` header (Caddy
+  does by default; in nginx add `proxy_set_header Host $host;`), or every
+  sign-in is refused.
 - **A token for every request.** Only the sign-in page and its stylesheet,
   script and icon are served without it. Signing in sets a session cookie
   (a separate random value, `HttpOnly`, `SameSite=Strict`, 12 hours) — the
@@ -137,7 +140,9 @@ the Inbox link in the menu shows how many are unread, checked every minute.
 Open a result to read it (that marks it read), continue its run's
 conversation on the Chat page, mark it unread again or remove it; *Mark all
 read* clears the count. *Turn on notifications* lets the browser raise a
-notification for each new result while the page is open.
+notification for each new result while the page is open. Browsers that
+let only installed apps notify (Chrome on Android) show none; the page
+says so, and the Inbox count still goes up.
 
 **Jobs** — scheduled jobs with their schedule, state, next run, last result
 and where results go. *Run now* makes a job due at once (the gateway's

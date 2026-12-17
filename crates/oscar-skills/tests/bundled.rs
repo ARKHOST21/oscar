@@ -203,3 +203,49 @@ fn byte_code_caches_from_running_scripts_are_not_edits() {
         "v2"
     );
 }
+
+#[test]
+fn processes_starting_together_after_an_update_leave_no_skill_marked_edited() {
+    let d = dest("together");
+    let names: Vec<String> = (0..12).map(|i| format!("skill{i}")).collect();
+    let v1: Vec<Shipped> = names.iter().map(|n| skill(n, b"v1")).collect();
+    sync_from(&v1, &d).unwrap();
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                let v2: Vec<Shipped> = names.iter().map(|n| skill(n, b"v2")).collect();
+                sync_from(&v2, &d).unwrap();
+            });
+        }
+    });
+    let v2: Vec<Shipped> = names.iter().map(|n| skill(n, b"v2")).collect();
+    let r = sync_from(&v2, &d).unwrap();
+    assert!(r.kept_user_changes.is_empty(), "{:?}", r.kept_user_changes);
+    let v3: Vec<Shipped> = names.iter().map(|n| skill(n, b"v3")).collect();
+    assert_eq!(sync_from(&v3, &d).unwrap().updated.len(), names.len());
+}
+
+#[test]
+fn a_copy_that_is_what_ships_is_not_an_edit_whatever_the_record_says() {
+    let d = dest("stale-record");
+    sync_from(&[skill("alpha", b"v1")], &d).unwrap();
+    // A record that does not match the untouched copy (an interrupted sync).
+    let manifest = d.join(MANIFEST);
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!("{}:0000\n", text.split(':').next().unwrap()),
+    )
+    .unwrap();
+    let r = sync_from(&[skill("alpha", b"v1")], &d).unwrap();
+    assert!(r.kept_user_changes.is_empty(), "{:?}", r.kept_user_changes);
+    let r = sync_from(&[skill("alpha", b"v2")], &d).unwrap();
+    assert_eq!(r.updated, vec!["alpha"]);
+
+    // No record at all (the first sync stopped before writing it).
+    std::fs::remove_file(&manifest).unwrap();
+    let r = sync_from(&[skill("alpha", b"v2")], &d).unwrap();
+    assert!(r.kept_user_changes.is_empty(), "{:?}", r.kept_user_changes);
+    let r = sync_from(&[skill("alpha", b"v3")], &d).unwrap();
+    assert_eq!(r.updated, vec!["alpha"]);
+}

@@ -257,6 +257,13 @@ impl MemoryStore {
         self.root.join(scope.file_name())
     }
 
+    /// The file locked while `scope`'s file changes (`MEMORY.md.lock`). Not
+    /// the `MEMORY.lock` of 0.1.71 and before, which a process of those
+    /// versions still running would take as held for as long as it exists.
+    fn lock_path(&self, scope: Scope) -> PathBuf {
+        self.root.join(format!("{}.lock", scope.file_name()))
+    }
+
     pub fn load(&self, scope: Scope) -> Result<Vec<String>, ToolError> {
         let path = self.path(scope);
         let text = match std::fs::read_to_string(&path) {
@@ -746,8 +753,8 @@ impl MemoryStore {
 
     /// Both files locked, always in the same order.
     fn with_both_locks<T>(&self, f: impl FnOnce() -> Result<T, ToolError>) -> Result<T, ToolError> {
-        let _memory = LockGuard::acquire(&self.path(Scope::Memory).with_extension("lock"))?;
-        let _user = LockGuard::acquire(&self.path(Scope::User).with_extension("lock"))?;
+        let _memory = LockGuard::acquire(&self.lock_path(Scope::Memory))?;
+        let _user = LockGuard::acquire(&self.lock_path(Scope::User))?;
         f()
     }
 }
@@ -999,40 +1006,38 @@ pub fn screen(entry: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
-struct LockGuard(PathBuf);
+/// A lock on the lock file beside a memory file, held while it is open:
+/// the system lets go of it when the process ends, also when it is killed
+/// halfway, so a lock is never left behind. The file itself stays.
+struct LockGuard {
+    _file: std::fs::File,
+}
 
 impl LockGuard {
     fn acquire(path: &Path) -> Result<Self, ToolError> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        let failed =
+            |e: std::io::Error| ToolError::Failed(format!("memory lock {}: {e}", path.display()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(failed)?;
         for _ in 0..100 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
-                Ok(_) => return Ok(Self(path.to_path_buf())),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(e) => {
-                    return Err(ToolError::Failed(format!(
-                        "memory lock {}: {e}",
-                        path.display()
-                    )));
-                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
             }
         }
         Err(ToolError::Failed(
             "memory is locked by another process".into(),
         ))
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -1069,6 +1074,20 @@ mod tests {
             s.load(Scope::Memory).unwrap()[0],
             "deploy with ./release.sh"
         );
+    }
+
+    #[test]
+    fn a_lock_file_left_by_a_killed_process_does_not_block_writes() {
+        let (s, _dir) = store("stale-lock");
+        for lock in [
+            s.lock_path(Scope::Memory),
+            s.path(Scope::Memory).with_extension("lock"),
+        ] {
+            std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+            std::fs::write(&lock, "").unwrap();
+        }
+        s.add(Scope::Memory, "deploy with ./ship.sh").unwrap();
+        assert_eq!(s.load(Scope::Memory).unwrap(), ["deploy with ./ship.sh"]);
     }
 
     #[test]

@@ -155,10 +155,27 @@ Defines a message part.
 
 ## Composing Through Oscar
 
-Oscar's shell has no terminal, so commands that open `$EDITOR`
-(`himalaya message write`, `message reply`, `message forward` without piped
-input) would hang. Write the message as a file, show it to the user, and
-send it from the file after approval:
+Oscar's shell has no terminal, so a command that opens `$EDITOR` would hang
+(in version 1, `message write`, `reply` and `forward` without piped input).
+Write the message as a file, show it to the user, and send it from the file
+after approval.
+
+Version 2 builds a plain message from flags and sends a finished file:
+
+```bash
+himalaya message reply 42 --body-file drafts/reply-42.txt > drafts/reply-42.eml
+himalaya message compose --to recipient@example.com --subject "Quick message" \
+  --body-file drafts/new.txt > drafts/new.eml
+# show the draft, get approval, then:
+himalaya message send < drafts/reply-42.eml
+```
+
+Version 2 does not read MML itself: for HTML parts or inline images, a
+standalone composer such as `mml` turns the MML file into the message that
+`himalaya message send` reads. Check that it is installed and see its
+`--help`.
+
+Version 1 compiles MML in its templates:
 
 ```bash
 himalaya template write > drafts/new.eml          # empty template with your From header
@@ -168,18 +185,21 @@ himalaya template forward 42 > drafts/fwd-42.eml
 himalaya template send < drafts/reply-42.eml
 ```
 
-Headers can also be prefilled (flags vary by version; see `himalaya template write --help`):
+In version 1, headers can also be prefilled (see `himalaya template write --help`):
 
 ```bash
 himalaya template write -H "To:recipient@example.com" -H "Subject:Quick Message"
 ```
 
-The interactive commands (`himalaya message write`, `message reply 42 --all`,
-`message forward 42`) remain available to the user in their own terminal.
+In version 1, the interactive commands (`himalaya message write`, `message
+reply 42 --all`, `message forward 42`) remain available to the user in their
+own terminal.
 
 ## Tips
 
 - Attachments use absolute paths (`<#part filename=/home/me/report.pdf>`);
   check that each file exists before sending.
-- MML parts are compiled to proper MIME when sending.
-- Use `himalaya message export --full` to inspect the raw MIME structure of received emails.
+- Version 1 compiles MML parts to MIME when sending; version 2 needs the
+  composer above.
+- In version 2, `himalaya message read --raw <id>` shows the raw MIME
+  structure of a received email (there is no `message export`).

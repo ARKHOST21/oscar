@@ -437,3 +437,47 @@ async fn note_proposes_notes_on_a_read_only_skill_and_never_on_ones_own() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn a_skill_someone_else_wrote_can_be_changed_and_keeps_its_author() {
+    let s = setup("author");
+    let dir = s.root.join("user/deploy-notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Its description is longer than Oscar writes its own.
+    let theirs = skill_md(
+        "deploy-notes",
+        "Deploy steps for the web app, with the checks before and after each step and what to do when one fails.",
+    )
+    .replace("author: Oscar", "author: Ana");
+    std::fs::write(dir.join("SKILL.md"), &theirs).unwrap();
+
+    let out = manage(
+        &s,
+        json!({"action": "patch", "name": "deploy-notes", "old": "When it helps.", "new": "Before a deploy."}),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("patched SKILL.md"), "{out}");
+    let text = std::fs::read_to_string(dir.join("SKILL.md")).unwrap();
+    assert!(
+        text.contains("author: Ana") && text.contains("Before a deploy."),
+        "{text}"
+    );
+
+    // Another name than the one it had, or a new skill signed by anyone
+    // but Oscar, is still refused.
+    let err = manage(
+        &s,
+        json!({"action": "patch", "name": "deploy-notes", "old": "author: Ana", "new": "author: Bo"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("author"), "{err}");
+    let err = manage(
+        &s,
+        json!({"action": "create", "name": "other-notes", "content": skill_md("other-notes", "Other notes.").replace("author: Oscar", "author: Ana")}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("author"), "{err}");
+}

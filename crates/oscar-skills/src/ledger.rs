@@ -188,7 +188,8 @@ impl Ledger {
             .append(true)
             .open(self.file())
             .map_err(io)?;
-        writeln!(file, "{line}").map_err(io)?;
+        // One write for the whole line, so writers never splice lines.
+        file.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
         self.prune();
         Ok(())
     }

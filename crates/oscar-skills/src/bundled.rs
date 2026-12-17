@@ -25,6 +25,8 @@ include!(concat!(env!("OUT_DIR"), "/bundled_files.rs"));
 pub const ESSENTIAL: &[&str] = &["oscar-agent"];
 
 pub const MANIFEST: &str = ".bundled_manifest";
+/// Held while a process syncs the folder.
+const LOCK: &str = ".bundled_manifest.lock";
 
 /// One shipped skill: its name and files relative to the skill directory.
 #[derive(Debug, Clone)]
@@ -100,6 +102,15 @@ pub fn sync(dest: &Path) -> std::io::Result<Report> {
 
 pub fn sync_from(skills: &[Shipped<'_>], dest: &Path) -> std::io::Result<Report> {
     std::fs::create_dir_all(dest)?;
+    // One process at a time (several start at once after an update): the
+    // manifest is read, the folders changed and the manifest written under
+    // the lock, released when this returns, or when the process dies.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dest.join(LOCK))?;
+    lock.lock()?;
     let mut manifest = read_manifest(dest);
     let mut report = Report::default();
     for skill in skills {
@@ -121,7 +132,10 @@ pub fn sync_from(skills: &[Shipped<'_>], dest: &Path) -> std::io::Result<Report>
             (false, Some(_)) => report.left_deleted.push(skill.name.clone()),
             (true, Some(recorded)) => {
                 let current = fingerprint_dir(&dir)?;
-                if current != recorded {
+                if current == shipped {
+                    // Already what ships (a record left behind): not an edit.
+                    manifest.insert(skill.name.clone(), shipped);
+                } else if current != recorded {
                     report.kept_user_changes.push(skill.name.clone());
                 } else if recorded != shipped {
                     std::fs::remove_dir_all(&dir)?;
@@ -129,6 +143,11 @@ pub fn sync_from(skills: &[Shipped<'_>], dest: &Path) -> std::io::Result<Report>
                     manifest.insert(skill.name.clone(), shipped);
                     report.updated.push(skill.name.clone());
                 }
+            }
+            // Exactly what ships, with no record of it (a first sync that
+            // stopped before it wrote the manifest): Oscar's own copy.
+            (true, None) if fingerprint_dir(&dir)? == shipped => {
+                manifest.insert(skill.name.clone(), shipped);
             }
             // A directory Oscar never installed: someone else's; leave it.
             (true, None) => report.kept_user_changes.push(skill.name.clone()),

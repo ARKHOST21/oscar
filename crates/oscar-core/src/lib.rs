@@ -39,7 +39,7 @@ pub use agent::{
     CompressPreview, CompressReport, ContextParts, DEFAULT_HELPER_MAX_TURNS, DEFAULT_MAX_TURNS,
     DEFAULT_PARALLEL_TOOLS, Decision, INTERRUPTED_RESULT, LoopPolicy, MAX_CONTINUATIONS,
     MAX_RECOVERY_WAIT, NO_TURN_LIMIT, Recorder, RunOutcome, STOPPED_RESULT, TurnRecord, not_run,
-    recovery_waits,
+    recovery_waits, refused_before_running,
 };
 pub use background::{
     HelperBoard, HelperEvent, HelperEventKind, HelperInfo, HelperState, HelpersTool,

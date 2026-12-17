@@ -7,7 +7,7 @@ One signed Rust binary. No Python, no Node, no account. Bring any model.
 ![Oscar asks before a recursive delete, then runs it](docs/assets/demo.gif)
 <sub>Real oscar TUI, real commands and approval gate; model replies scripted for the recording.</sub>
 
-- **Talks where you already are:** Matrix (end-to-end encrypted), Telegram, Discord, Slack, a terminal UI and an HTTP API.
+- **Talks where you already are, phone included:** Telegram, Discord, Slack and Matrix (end-to-end encrypted), and you approve commands right in the chat. Plus a web dashboard that also works on a phone, a terminal UI and an HTTP API.
 - **A real approval gate:** read-only commands just run, and destructive ones (`rm -r`, force push, `dd`) wait for a person, also in the default `auto` mode. Writing over a disk is refused. Only yolo, which you turn on yourself, lets destructive commands through, and each one is logged.
 - **An optional sandbox:** with `sandbox = "workspace"`, tools run in an unshare + chroot jail with no network and `.git` mounted read-only.
 - **Your model, your bill:** OpenCode Go, OpenRouter, Anthropic, or any OpenAI-compatible endpoint, local ones included.

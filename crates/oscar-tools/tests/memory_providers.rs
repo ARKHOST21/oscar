@@ -147,7 +147,7 @@ fn requests(log: &Arc<Mutex<Vec<Seen>>>, method: &str, path: &str) -> Vec<Seen> 
 
 mod mnemosyne {
     use super::*;
-    use oscar_tools::mnemosyne::{AGENT_HOME_DIR, AGENT_HOME_VAR, Mnemosyne, MnemosyneConfig};
+    use oscar_tools::mnemosyne::{Mnemosyne, MnemosyneConfig};
 
     /// A home with the fake server installed as `<dir>/bin/mnemosyne` and a
     /// config pointing at it.
@@ -204,10 +204,20 @@ mod mnemosyne {
         .unwrap();
         assert_eq!(cfg.command, "mnemosyne");
         assert_eq!(cfg.args, vec!["mcp"]);
-        // Mnemosyne's own default, where its agent integration keeps memories.
-        let default_dir = dir.join(AGENT_HOME_DIR).join("mnemosyne/data");
+        // In Oscar's home, and the server is told so: its data and its
+        // local model, nowhere it would choose by itself.
+        let default_dir = dir.join("home/mnemosyne/data");
         assert_eq!(cfg.data_dir, default_dir);
+        assert!(!cfg.data_dir_explicit);
         assert_eq!(cfg.database(), default_dir.join("mnemosyne.db"));
+        assert_eq!(
+            cfg.env["MNEMOSYNE_DATA_DIR"],
+            default_dir.display().to_string()
+        );
+        assert_eq!(
+            cfg.env["MNEMOSYNE_MODEL_CACHE_DIR"],
+            dir.join("home/mnemosyne/models").display().to_string()
+        );
         assert_eq!(cfg.default_scope, "global");
         assert_eq!(cfg.sync_roles, vec!["user"]);
         assert!(cfg.tools.contains(&"mnemosyne_recall".to_string()));
@@ -219,20 +229,33 @@ mod mnemosyne {
         );
         assert!(hint.contains("mnemosyne-memory[mcp"), "{hint}");
 
-        // The agent home variable moves the default, as it does for mnemosyne.
+        // A memory kept elsewhere: named, it is used where it is; a model
+        // cache named is kept.
         let cfg = MnemosyneConfig::load(
             &dir.join("home"),
             Some(&dir),
-            &env_from(&[(AGENT_HOME_VAR, "/srv/agent"), ("MNEMOSYNE_BANK", "work")]),
+            &env_from(&[
+                ("MNEMOSYNE_DATA_DIR", "~/agent/mnemosyne/data"),
+                ("MNEMOSYNE_BANK", "work"),
+            ]),
         )
         .unwrap();
-        assert_eq!(cfg.data_dir, PathBuf::from("/srv/agent/mnemosyne/data"));
-        assert_eq!(
-            cfg.database(),
-            PathBuf::from("/srv/agent/mnemosyne/data/banks/work/mnemosyne.db")
-        );
+        let named = dir.join("agent/mnemosyne/data");
+        assert_eq!(cfg.data_dir, named);
+        assert!(cfg.data_dir_explicit);
+        assert_eq!(cfg.database(), named.join("banks/work/mnemosyne.db"));
         assert_eq!(cfg.env["MNEMOSYNE_MCP_BANK"], "work");
-        assert_eq!(cfg.env[AGENT_HOME_VAR], "/srv/agent");
+        assert_eq!(cfg.env["MNEMOSYNE_DATA_DIR"], named.display().to_string());
+        write_json(
+            &dir.join("home/mnemosyne/config.json"),
+            json!({"env": {"MNEMOSYNE_MODEL_CACHE_DIR": "/srv/models", "MNEMOSYNE_DATA_DIR": "/srv/mem"}}),
+        );
+        let cfg = MnemosyneConfig::load(&dir.join("home"), Some(&dir), &env_from(&[])).unwrap();
+        assert_eq!(cfg.env["MNEMOSYNE_MODEL_CACHE_DIR"], "/srv/models");
+        // A data folder in the server's environment there is the one used.
+        assert_eq!(cfg.data_dir, PathBuf::from("/srv/mem"));
+        assert!(cfg.data_dir_explicit);
+        assert_eq!(cfg.env["MNEMOSYNE_DATA_DIR"], "/srv/mem");
     }
 
     #[test]

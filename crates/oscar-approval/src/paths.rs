@@ -335,9 +335,11 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Forget what was found for the last command (see `RESOLVED`).
+/// Forget what was found for the last command (see `RESOLVED`, and the
+/// folders listed for it, `LISTED`).
 pub(crate) fn forget() {
     RESOLVED.with(|known| known.borrow_mut().clear());
+    LISTED.with(|listed| listed.borrow_mut().clear());
 }
 
 /// Each folder as it is written (`.` and `..` removed) and as it really
@@ -1184,6 +1186,9 @@ impl PathGuard {
                 made.absolute
                     .extend(rooted(&forms.list, CLAUDE_SETTINGS_STORES));
             }
+            // The key files of any program's hidden folder: last, so a
+            // store of its own names what a path is first.
+            made.absolute.extend(rooted(&homes.list, HIDDEN_STORES));
             // What the Claude Code provider hands on, in its private
             // folder among the temporary files.
             let mut temps = Unique::default();
@@ -1202,6 +1207,8 @@ impl PathGuard {
             }
             made.home_relative
                 .extend(rooted(&oscar_in_home, OSCAR_STORES));
+            made.home_relative
+                .extend(rooted(&[Vec::new()], HIDDEN_STORES));
             made.oscar_relative
                 .extend(rooted(&[Vec::new()], OSCAR_STORES));
         }
@@ -1259,6 +1266,9 @@ fn claude_in_home() -> &'static [Pattern] {
 /// What reading a secret store gives away, in plain words (approval
 /// prompts and refusals name it).
 const AGENT_KEYS: &str = "another agent's keys";
+/// The kind of the key files in [`HIDDEN_STORES`]. A folder that holds
+/// them and a store of a kind of its own is a folder of that kind.
+const APP_KEYS: &str = "a program's keys";
 const SSH_KEY: &str = "an SSH private key";
 const OSCAR_KEYS: &str = "Oscar's own keys";
 const OSCAR_SIGN_INS: &str = "Oscar's sign-ins";
@@ -1483,6 +1493,8 @@ enum S {
     N(&'static str),
     /// Any one name (a profile, an agent).
     Any,
+    /// Any one hidden name (`.<name>`): a program's folder in a home.
+    Hidden,
     /// Everything below: one name or more.
     Below,
     /// A private key's name in `~/.ssh`: anything but public keys
@@ -1503,6 +1515,7 @@ impl S {
         match *self {
             S::N(name) => Part::name(name),
             S::Any => Part::Any,
+            S::Hidden => Part::Hidden,
             S::Below => Part::Below,
             S::SshKey => Part::SshKey,
             S::EnvName => Part::EnvName,
@@ -1512,26 +1525,14 @@ impl S {
     }
 }
 
-use S::{Any as AnyName, Below, ClaudeCodeDir, EnvName, N, SecretName, SshKey};
+use S::{Any as AnyName, Below, ClaudeCodeDir, EnvName, Hidden, N, SecretName, SshKey};
 
 /// Secret stores in a home folder (`~`, `/root`, `/home/<user>`,
 /// `/Users/<user>`): files whose contents are keys, so reading one hands
 /// them over. The one list both the shell check and the file tools use.
 const HOME_STORES: &[(&[S], &str)] = &[
-    // Other agents' homes.
-    (&[N(".hermes"), N(".env")], AGENT_KEYS),
-    (&[N(".hermes"), N("auth.json")], AGENT_KEYS),
-    (&[N(".hermes"), N("auth.lock")], AGENT_KEYS),
-    (&[N(".hermes"), N(".anthropic_oauth.json")], AGENT_KEYS),
-    (&[N(".hermes"), N("credentials"), Below], AGENT_KEYS),
-    (
-        &[N(".hermes"), N("profiles"), AnyName, N(".env")],
-        AGENT_KEYS,
-    ),
-    (
-        &[N(".hermes"), N("profiles"), AnyName, N("auth.json")],
-        AGENT_KEYS,
-    ),
+    // Other agents' homes (and, in `HIDDEN_STORES`, the key files any
+    // program keeps in a hidden folder of its own).
     (&[N(".claude"), N(".credentials.json")], AGENT_KEYS),
     (&[N(".claude.json")], AGENT_KEYS),
     (&[N(".codex"), N("auth.json")], AGENT_KEYS),
@@ -1597,6 +1598,21 @@ const HOME_STORES: &[(&[S], &str)] = &[
     (&[N(".gnupg"), N("secring.gpg")], "GnuPG private keys"),
 ];
 
+/// The key files a program keeps in a hidden folder of its own in a home
+/// folder (`~/.<program>/.env`, `auth.json`, `credentials/…`, and the
+/// same in its `profiles/<name>/`), whatever the program. Looked at after
+/// every other store, so a file or folder a store of its own names (one
+/// of Oscar's, another agent's) is that store's.
+const HIDDEN_STORES: &[(&[S], &str)] = &[
+    (&[Hidden, N(".env")], APP_KEYS),
+    (&[Hidden, N("auth.json")], APP_KEYS),
+    (&[Hidden, N("auth.lock")], APP_KEYS),
+    (&[Hidden, N(".anthropic_oauth.json")], APP_KEYS),
+    (&[Hidden, N("credentials"), Below], APP_KEYS),
+    (&[Hidden, N("profiles"), AnyName, N(".env")], APP_KEYS),
+    (&[Hidden, N("profiles"), AnyName, N("auth.json")], APP_KEYS),
+];
+
 /// Claude Code's settings files in its configuration folder: secret
 /// stores (and write-protected, see [`PathGuard::credential`]). Matched
 /// under a home folder's `.claude` and under `CLAUDE_CONFIG_DIR`; a
@@ -1649,6 +1665,8 @@ const OSCAR_STORES: &[(&[S], &str)] = &[
 pub enum Part {
     Name(String),
     Any,
+    /// Any one name that starts with a dot (not `.` or `..`).
+    Hidden,
     Below,
     SshKey,
     EnvName,
@@ -1673,6 +1691,19 @@ pub enum StoreHit {
     /// of one kind.
     Folder(Option<&'static str>),
 }
+
+/// Where a path's names are on this machine: from the root, from the
+/// home folder, or nowhere to look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Disk {
+    Root,
+    Home,
+    Nowhere,
+}
+
+/// At most this many entries of one folder are looked at for the key
+/// files of [`HIDDEN_STORES`].
+const LOOKED_AT: usize = 512;
 
 /// How a path fits a pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1732,6 +1763,9 @@ impl Found {
                 self.folder = Some(match self.folder {
                     None => Some(kind),
                     Some(Some(k)) if k == kind => Some(k),
+                    // A program's keys give way to a store of its own kind.
+                    Some(Some(k)) if kind == APP_KEYS => Some(k),
+                    Some(Some(APP_KEYS)) => Some(kind),
                     Some(Some(k)) if is_oscars_own(k) && is_oscars_own(kind) => Some(OSCAR_KEYS),
                     Some(_) => None,
                 })
@@ -1742,10 +1776,44 @@ impl Found {
     }
 
     /// [`see`](Self::see) for each of `patterns`, to the first file.
-    fn among(&mut self, stores: &Stores, patterns: &[Pattern], names: &[String]) -> bool {
-        patterns
-            .iter()
-            .any(|(pattern, kind)| self.see(stores.fit(names, pattern), kind))
+    /// `disk`: where the names are on this machine, for the folders of
+    /// [`HIDDEN_STORES`].
+    fn among(
+        &mut self,
+        stores: &Stores,
+        patterns: &[Pattern],
+        names: &[String],
+        disk: Disk,
+    ) -> bool {
+        patterns.iter().any(|(pattern, kind)| {
+            let mut fit = stores.fit(names, pattern);
+            // Any program's hidden folder is a folder of keys, and a glob
+            // in it (`~/.local/*`, what an unpacking writes) one of its
+            // key files, only where it holds them: a cache or a project's
+            // `.venv` holds none. A key file named as it is (`~/.x/.env`)
+            // is one wherever it is. Where a store of another kind
+            // already says what a folder is, a program's keys would not
+            // change it.
+            if *kind == APP_KEYS
+                && (stores.inside_a_workspace(names, pattern, disk)
+                    || match fit {
+                        Fit::Above => {
+                            self.folder.is_some() || !stores.keys_on_disk(names, pattern, disk)
+                        }
+                        // From the home a relative path may not start at (a
+                        // project's `.devcontainer/.env`): only a key file that
+                        // is there.
+                        Fit::Exact => {
+                            (disk == Disk::Home || stores.has_globs(names))
+                                && !stores.keys_on_disk(names, pattern, disk)
+                        }
+                        Fit::No => false,
+                    })
+            {
+                fit = Fit::No;
+            }
+            self.see(fit, kind)
+        })
     }
 
     fn hit(self) -> Option<StoreHit> {
@@ -1806,10 +1874,10 @@ impl Stores {
             return hit;
         }
         let mut found = Found::default();
-        let _ = found.among(self, &self.patterns.absolute, &names)
+        let _ = found.among(self, &self.patterns.absolute, &names, Disk::Root)
             || self.in_a_users_home(&names, &mut found)
             || self.among_temporary_files(&names, &mut found)
-            || found.among(self, &self.patterns.protected, &names);
+            || found.among(self, &self.patterns.protected, &names, Disk::Nowhere);
         found.hit()
     }
 
@@ -1859,21 +1927,152 @@ impl Stores {
 
     /// What a path relative to a home folder is (`.ssh/id_rsa`).
     pub fn home_relative(&self, names: &[String]) -> Option<StoreHit> {
-        self.best(&self.patterns.home_relative, names)
+        self.best(&self.patterns.home_relative, names, Disk::Home)
     }
 
     /// What a path relative to Oscar's home is (`$OSCAR_HOME/…`).
     pub fn oscar_relative(&self, names: &[String]) -> Option<StoreHit> {
-        self.best(&self.patterns.oscar_relative, names)
+        self.best(&self.patterns.oscar_relative, names, Disk::Nowhere)
     }
 
-    fn best(&self, patterns: &[Pattern], names: &[String]) -> Option<StoreHit> {
+    fn best(&self, patterns: &[Pattern], names: &[String], disk: Disk) -> Option<StoreHit> {
         let names = self.tidied(names);
         let mut found = Found::default();
-        found.among(self, patterns, &names);
+        found.among(self, patterns, &names, disk);
         found.hit()
     }
 
+    /// Whether `names` lie in a workspace that is itself in (or is) the
+    /// hidden folder `pattern` names: its files are the project's (a
+    /// `~/.dotfiles` worked in), not a program's keys. A workspace that is
+    /// the home, or holds the folder, makes no difference.
+    fn inside_a_workspace(&self, names: &[String], pattern: &[Part], disk: Disk) -> bool {
+        let Some(hidden) = pattern.iter().position(|part| *part == Part::Hidden) else {
+            return false;
+        };
+        disk == Disk::Root
+            && self
+                .patterns
+                .workspaces
+                .iter()
+                .any(|w| w.len() > hidden && names.len() >= w.len() && names[..w.len()] == w[..])
+    }
+
+    /// Whether a name in `names` is a glob.
+    fn has_globs(&self, names: &[String]) -> bool {
+        !self.literal && names.iter().any(|name| has_glob(name))
+    }
+
+    /// Whether what `names` stands for holds a file of `pattern` on this
+    /// machine: a hidden folder of a program, judged by what is in it.
+    /// A name with a glob is followed among the entries it matches there
+    /// (and as it is written, in case it is a name with a bracket in it).
+    /// Where the home is not known, it may.
+    fn keys_on_disk(&self, names: &[String], pattern: &[Part], disk: Disk) -> bool {
+        let dir = match disk {
+            Disk::Root => PathBuf::from("/"),
+            Disk::Home => match &self.patterns.home {
+                Some(home) => home.iter().fold(PathBuf::from("/"), |dir, n| dir.join(n)),
+                None => return true,
+            },
+            Disk::Nowhere => return false,
+        };
+        self.on_disk(dir, names, pattern)
+    }
+
+    /// [`keys_on_disk`](Self::keys_on_disk) from `dir`, `names` and
+    /// `pattern` side by side: a name for each part, until the names end
+    /// (the rest of the pattern is then looked up in the folder they name)
+    /// or the pattern reaches a folder all of whose files are keys. Its
+    /// depth is the pattern's.
+    fn on_disk(&self, dir: PathBuf, names: &[String], pattern: &[Part]) -> bool {
+        let Some((name, rest)) = names.split_first() else {
+            return holds(&dir, pattern);
+        };
+        let Some((part, after)) = pattern.split_first() else {
+            return false;
+        };
+        // Below `credentials/`: whatever lies there is a key, where it is.
+        if *part == Part::Below {
+            return self.there(dir, names);
+        }
+        let glob = !self.literal && has_glob(name);
+        if name.is_empty() || name == "." || name == ".." {
+            return true;
+        }
+        // Any depth: the folder must hold a file of the rest of the
+        // pattern somewhere below; it is looked for where the pattern
+        // says.
+        if glob && name.contains("**") {
+            return holds(&dir, pattern);
+        }
+        if !glob {
+            return self.on_disk(dir.join(name), rest, after);
+        }
+        // A name with a bracket in it, as it is written.
+        if exists(&dir.join(name)) && self.on_disk(dir.join(name), rest, after) {
+            return true;
+        }
+        match listed(&dir, |entry| {
+            self.glob(name, entry) && self.part_fits(entry, part)
+        }) {
+            Some(found) => found
+                .iter()
+                .any(|entry| self.on_disk(dir.join(entry), rest, after)),
+            None => true,
+        }
+    }
+
+    /// Whether what `names` (from `dir`, at any depth) stands for is on
+    /// disk: the names without a glob in one go, a name with one followed
+    /// among the entries it matches (and as it is written). A path longer
+    /// than any path can be is on no disk.
+    fn there(&self, mut dir: PathBuf, names: &[String]) -> bool {
+        let mut names = names;
+        loop {
+            // The run of names without a glob, in one go.
+            let plain = names
+                .iter()
+                .position(|name| !self.literal && has_glob(name))
+                .unwrap_or(names.len());
+            for name in &names[..plain] {
+                if name.is_empty() || name == "." || name == ".." {
+                    return true;
+                }
+                dir.push(name);
+                if dir.as_os_str().len() > crate::FOLDER_BYTES {
+                    return false;
+                }
+            }
+            let Some((name, rest)) = names[plain..].split_first() else {
+                return exists(&dir);
+            };
+            if name.contains("**") {
+                return match std::fs::read_dir(&dir) {
+                    Ok(mut list) => list.next().is_some(),
+                    Err(e) => !absent(&e),
+                };
+            }
+            if exists(&dir.join(name)) && rest.is_empty() {
+                return true;
+            }
+            let found = match listed(&dir, |entry| self.glob(name, entry)) {
+                Some(found) => found,
+                None => return true,
+            };
+            // One entry: on in the same loop; more: each its own way.
+            match found.as_slice() {
+                [] => return false,
+                [entry] => {
+                    dir.push(entry);
+                    names = rest;
+                }
+                _ => {
+                    return found.iter().any(|entry| self.there(dir.join(entry), rest));
+                }
+            }
+        }
+    }
     /// `**/**` is `**`; past a few, another `**` is taken as `*` (each
     /// one multiplies the ways to match).
     fn tidied<'a>(&self, names: &'a [String]) -> Cow<'a, [String]> {
@@ -1986,7 +2185,7 @@ impl Stores {
         for depth in &homes.depths {
             if names.len() > *depth
                 && homes.names.contains(&names[..*depth])
-                && found.among(self, claude_in_home(), &names[*depth..])
+                && found.among(self, claude_in_home(), &names[*depth..], Disk::Nowhere)
             {
                 return true;
             }
@@ -2078,6 +2277,11 @@ impl Stores {
         match part {
             Part::Name(n) => self.glob(name, n),
             Part::Any | Part::Below => !name.is_empty(),
+            Part::Hidden => self.could_be(
+                name,
+                |n| n.len() > 1 && n.starts_with('.') && n != "..",
+                &[".program"],
+            ),
             Part::SshKey => self.could_be(name, ssh_private_key, &["id_rsa", "id_ed25519"]),
             Part::EnvName => self.could_be(
                 name,
@@ -2454,6 +2658,100 @@ fn folder_in_home(rest: &Path) -> Option<&'static str> {
     }
 }
 
+/// At most this many entries of a folder are read for the key files of
+/// [`HIDDEN_STORES`]; a folder with more is taken to hold them.
+const READ_AT_MOST: usize = 20_000;
+
+/// The steps of work reading one entry of a folder costs (see
+/// `crate::work_for`).
+const ENTRY_STEPS: usize = 40;
+
+thread_local! {
+    /// The folders listed for the command being judged (see [`listed`]):
+    /// a name in a command, judged against each of a program's patterns,
+    /// lists a folder once.
+    static LISTED: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<Arc<Vec<String>>>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Whether an error says the path is not there (as against one Oscar
+/// may not look at, which may hold anything).
+fn absent(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
+/// Whether `path` is there (or may be: Oscar may not look).
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).map_or_else(|e| !absent(&e), |_| true)
+}
+
+/// The names in `dir`, read once for the command being judged; `None`
+/// where they are not known (a folder Oscar may not read, one with too
+/// many entries, or more work than the command may take).
+fn names_in(dir: &Path) -> Option<Arc<Vec<String>>> {
+    let judging = crate::judging();
+    if judging && let Some(known) = LISTED.with(|listed| listed.borrow().get(dir).cloned()) {
+        return known;
+    }
+    let read = || -> Option<Arc<Vec<String>>> {
+        let list = match std::fs::read_dir(dir) {
+            Ok(list) => list,
+            Err(e) if absent(&e) => return Some(Arc::new(Vec::new())),
+            Err(_) => return None,
+        };
+        let mut names = Vec::new();
+        for entry in list {
+            crate::work(ENTRY_STEPS);
+            if names.len() == READ_AT_MOST || crate::out_of_work() {
+                return None;
+            }
+            names.push(entry.ok()?.file_name().to_string_lossy().into_owned());
+        }
+        Some(Arc::new(names))
+    };
+    let names = read();
+    if judging {
+        LISTED.with(|listed| listed.borrow_mut().insert(dir.to_path_buf(), names.clone()));
+    }
+    names
+}
+
+/// The names in `dir` that `keep` accepts; `None` where that is not
+/// known (see [`names_in`]), or more than [`LOOKED_AT`] are.
+fn listed(dir: &Path, keep: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    let names = names_in(dir)?;
+    let kept: Vec<String> = names.iter().filter(|name| keep(name)).cloned().collect();
+    (kept.len() <= LOOKED_AT).then_some(kept)
+}
+
+/// Whether `dir` holds a file of the rest of a pattern (`.env`,
+/// `credentials/<any>`, `profiles/<name>/auth.json`): looked up on disk,
+/// a link counted as what it is. What Oscar may not look at may hold one.
+/// Its depth is the pattern's.
+fn holds(dir: &Path, rest: &[Part]) -> bool {
+    let any = |keep: fn(&str) -> bool, after: &[Part]| match listed(dir, keep) {
+        Some(found) => found.iter().any(|entry| holds(&dir.join(entry), after)),
+        None => true,
+    };
+    match rest.split_first() {
+        None => exists(dir),
+        Some((Part::Name(name), after)) => holds(&dir.join(name), after),
+        Some((Part::Below, _)) => match names_in(dir) {
+            Some(names) => !names.is_empty(),
+            None => true,
+        },
+        Some((Part::Any, after)) => any(|name| !name.is_empty(), after),
+        Some((Part::Hidden, after)) => any(
+            |name| name.len() > 1 && name.starts_with('.') && name != "..",
+            after,
+        ),
+        // Not among the patterns of a program's folder: taken as held.
+        Some(_) => true,
+    }
+}
 /// `.env`, `.envrc` and `.env.<name>` files, except templates
 /// (`.env.example`, `.env.sample` …).
 pub fn is_env_file(path: &Path) -> bool {
@@ -2769,11 +3067,214 @@ mod tests {
     }
 
     #[test]
+    fn a_programs_hidden_folder_holds_keys_and_a_store_of_its_own_comes_first() {
+        let stores = PathGuard::for_home("/fake/home").stores(false);
+        let at = |p: &str| stores.absolute(&path_segments(p));
+        // Any program's hidden folder in a home: its key files, and the
+        // folder as one that holds them.
+        for file in [
+            "/fake/home/.someapp/.env",
+            "/fake/home/.npm/auth.json",
+            "/fake/home/.tool/auth.lock",
+            "/fake/home/.tool/.anthropic_oauth.json",
+            "/fake/home/.tool/credentials/openai.json",
+            "/fake/home/.tool/profiles/work/.env",
+            "/fake/home/.tool/profiles/work/auth.json",
+            "/root/.someapp/.env",
+            "/home/ann/.someapp/auth.json",
+        ] {
+            assert_eq!(at(file), Some(StoreHit::File(APP_KEYS)), "{file}");
+        }
+        // A glob over the hidden folders: a key file (the first store it
+        // could be says which kind).
+        assert!(matches!(at("/fake/home/.*/.env"), Some(StoreHit::File(_))));
+        // What lies deeper in such a folder, and the folder's other files,
+        // are no keys; nor is a hidden folder outside a home, nor a
+        // hidden folder that is not on disk (it holds nothing).
+        for path in [
+            "/fake/home/.cache",
+            "/fake/home/.someapp",
+            "/fake/home/.env",
+            "/fake/home/.cache/pip/http/x",
+            "/fake/home/.someapp/config.yaml",
+            "/fake/home/.someapp/.env.example",
+            "/fake/home/project/.env.d/x",
+            "/srv/.someapp/auth.json",
+            "/fake/home/*/.env",
+        ] {
+            assert_eq!(at(path), None, "{path}");
+        }
+        // A store of its own kind says what a path is: Oscar's own home
+        // stays Oscar's (a glob in it too), another agent's stays theirs.
+        assert_eq!(
+            at("/fake/home/.oscar"),
+            Some(StoreHit::Folder(Some(OSCAR_KEYS)))
+        );
+        assert_eq!(at("/fake/home/.oscar/*"), Some(StoreHit::File(OSCAR_KEYS)));
+        assert_eq!(
+            at("/fake/home/.oscar/profiles/work"),
+            Some(StoreHit::Folder(Some(OSCAR_KEYS)))
+        );
+        assert_eq!(
+            at("/fake/home/.codex"),
+            Some(StoreHit::Folder(Some(AGENT_KEYS)))
+        );
+        assert_eq!(
+            at("/fake/home/.codex/auth.json"),
+            Some(StoreHit::File(AGENT_KEYS))
+        );
+        assert_eq!(
+            at("/fake/home/.openclaw/.env"),
+            Some(StoreHit::File(AGENT_KEYS))
+        );
+        // Relative to a home it may not start at: a key file where the home
+        // holds it (not on disk here), Oscar's own wherever.
+        let relative = |p: &str| stores.home_relative(&path_segments(p));
+        assert_eq!(relative(".someapp/.env"), None);
+        assert_eq!(relative(".oscar/*"), Some(StoreHit::File(OSCAR_KEYS)));
+    }
+
+    /// What the disk is asked stays bounded and exact: a path as long as a
+    /// command may be is answered at once, `**` and a name with a bracket
+    /// in it are looked up, a workspace in a program's folder is the
+    /// project's, and with no home known a relative key file may be one.
+    #[test]
+    fn the_disk_is_asked_within_bounds() {
+        let base = std::env::temp_dir().join(format!("oscar-disk-bounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let Ok(base) = std::fs::create_dir_all(&base).and_then(|()| base.canonicalize()) else {
+            return;
+        };
+        let home = base.join("home");
+        for (file, text) in [
+            (".oldagent/.env", "KEY=x"),
+            (".signed/credentials/key[1].json", "{}"),
+            (".cache/pip/x.log", "x"),
+            (".dotfiles/.env", "A=1"),
+        ] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let stores = PathGuard::for_home(&home).stores(false);
+        let at = |rest: &str| stores.absolute(&path_segments(&home.join(rest).to_string_lossy()));
+        let key = Some(StoreHit::File(APP_KEYS));
+        // Deep below `credentials/`, with and without a glob: no such file.
+        let deep = "a/".repeat(50_000);
+        assert_eq!(at(&format!(".signed/credentials/{deep}*")), None);
+        assert_eq!(
+            stores.home_relative(&path_segments(&format!(".signed/credentials/{deep}x"))),
+            None
+        );
+        // `**`: where the folder holds a key file.
+        assert_eq!(at(".cache/**"), None);
+        assert_eq!(at(".cache/**/*.log"), None);
+        assert_eq!(at(".oldagent/**"), key);
+        // A name with a bracket in it, as it is written.
+        assert_eq!(at(".signed/credentials/key[1].json"), key);
+        // A workspace in a program's folder: the project's own files. A
+        // workspace that is the home changes nothing.
+        let in_dotfiles = PathGuard::for_home(&home)
+            .with_workspace(home.join(".dotfiles"))
+            .stores(false);
+        let names = |rest: &str| path_segments(&home.join(rest).to_string_lossy());
+        assert_eq!(in_dotfiles.absolute(&names(".dotfiles/.env")), None);
+        assert_eq!(in_dotfiles.absolute(&names(".oldagent/.env")), key);
+        let in_home = PathGuard::for_home(&home)
+            .with_workspace(&home)
+            .stores(false);
+        assert_eq!(in_home.absolute(&names(".dotfiles/.env")), key);
+        // No home known: a relative key file may be one.
+        let homeless = PathGuard {
+            homes: Vec::new(),
+            ..PathGuard::for_home(&home)
+        }
+        .stores(false);
+        assert_eq!(homeless.home_relative(&path_segments(".someapp/.env")), key);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A hidden folder of a program is a folder of keys where it holds a
+    /// key file on disk: a reading or a copy of the whole folder would
+    /// take them along. A cache, an empty `credentials`, a project's
+    /// `.venv` hold none.
+    #[test]
+    fn a_hidden_folder_is_a_folder_of_keys_where_it_holds_them() {
+        let base = std::env::temp_dir().join(format!("oscar-hidden-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let Ok(base) = std::fs::create_dir_all(&base).and_then(|()| base.canonicalize()) else {
+            return;
+        };
+        let home = base.join("home");
+        for (file, text) in [
+            (".oldagent/.env", "KEY=x"),
+            (".oldagent/config.yaml", "a: b"),
+            (".profiled/profiles/work/auth.json", "{}"),
+            (".signed/credentials/openai.json", "{}"),
+            (".cache/pip/x", "x"),
+            (".venv/bin/python", "x"),
+        ] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        std::fs::create_dir_all(home.join(".empty/credentials")).unwrap();
+        std::fs::write(home.join(".env"), "KEY=x").unwrap();
+        let stores = PathGuard::for_home(&home).stores(false);
+        let at = |rest: &str| stores.absolute(&path_segments(&home.join(rest).to_string_lossy()));
+        let folder = Some(StoreHit::Folder(Some(APP_KEYS)));
+        assert_eq!(at(".oldagent"), folder);
+        assert_eq!(at(".profiled"), folder);
+        assert_eq!(at(".profiled/profiles"), folder);
+        assert_eq!(at(".profiled/profiles/work"), folder);
+        assert_eq!(at(".signed"), folder);
+        assert_eq!(at(".signed/credentials"), folder);
+        assert_eq!(at(".oldagent/.env"), Some(StoreHit::File(APP_KEYS)));
+        assert_eq!(at(".oldagent/config.yaml"), None);
+        for rest in [
+            ".cache",
+            ".venv",
+            ".empty",
+            ".empty/credentials",
+            ".env",
+            ".nothing",
+        ] {
+            assert_eq!(at(rest), None, "{rest}");
+        }
+        // A glob: a key file where the folder holds one.
+        assert_eq!(at(".oldagent/*"), None, "`*` does not match `.env`");
+        assert_eq!(at(".oldagent/.*"), Some(StoreHit::File(APP_KEYS)));
+        assert!(matches!(at(".*/.env"), Some(StoreHit::File(_))));
+        assert_eq!(
+            at(".profiled/profiles/*/auth.json"),
+            Some(StoreHit::File(APP_KEYS))
+        );
+        assert_eq!(at(".signed/credentials/*"), Some(StoreHit::File(APP_KEYS)));
+        assert_eq!(at(".local/*"), None);
+        assert_eq!(at(".cache/*"), None);
+        assert_eq!(at(".empty/credentials/*"), None);
+        assert_eq!(at(".signed/credentials/*/x.json"), None);
+        assert_eq!(
+            at(".signed/credentials/open*.json"),
+            Some(StoreHit::File(APP_KEYS))
+        );
+        // Relative to the home: the same.
+        let relative = |p: &str| stores.home_relative(&path_segments(p));
+        assert_eq!(relative(".oldagent"), folder);
+        assert_eq!(relative(".git"), None);
+        assert_eq!(relative(".venv"), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn store_patterns_and_dotfiles() {
         let stores = PathGuard::for_home("/fake/home").stores(false);
         let names = |p: &str| path_segments(p);
+        // A glob in a program's hidden folder: a key file where the folder
+        // holds one (not on disk here: none).
+        assert_eq!(stores.absolute(&names("/fake/home/.someapp/*")), None);
         assert_eq!(
-            stores.absolute(&names("/fake/home/.hermes/*")),
+            stores.absolute(&names("/fake/home/.codex/*")),
             Some(StoreHit::File(AGENT_KEYS))
         );
         // `*` does not match a leading dot.

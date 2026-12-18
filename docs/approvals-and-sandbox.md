@@ -247,13 +247,28 @@ contents.
 
 The secret stores, in your home folder and any other (`/root`,
 `/home/<user>`, `/Users/<user>`):
-- **Other agents' key files**: the `.env`, `auth.json` and credential files
-  in another agent's home folder (for the agents Oscar can import from),
-  `~/.claude/.credentials.json` and `~/.claude.json` (in
+- **Other agents' key files**: `~/.claude/.credentials.json` and
+  `~/.claude.json` (in
   `CLAUDE_CONFIG_DIR` too, when that is set), `~/.codex/auth.json`,
   OpenClaw's (`~/.openclaw/credentials/`, `.env`, `openclaw.json`,
   `auth-profiles.json`), the GitHub CLI's `~/.config/gh/hosts.yml`, and
   Anthropic profiles' saved sign-ins (`~/.config/anthropic/credentials/`).
+- **Any program's key files in its hidden folder** of a home folder
+  (`~/.<program>/`, as agents keep theirs): `.env`, `auth.json`,
+  everything in `credentials/`, the sign-in files some agents keep beside
+  them, and `.env` and `auth.json` in `profiles/<name>/`. The prompt calls
+  them "a program's keys". A glob there (`cat ~/.<program>/*`, or what an
+  unpacking writes into it) counts where it can match such a file on this
+  machine, and the whole folder (`grep -r`, `tar`, `cp -r`, `rm -rf`)
+  where it holds one, or where Oscar may not look into it: a cache or a
+  tool's `~/.local` that holds none is an ordinary folder, and so is a
+  workspace in a hidden folder (`~/.dotfiles`) for its own files. A path
+  relative to a folder that may be your home (`cat .docker/auth.json`) is
+  such a file where your home holds it, and the project's own otherwise.
+  With a sandbox that runs commands elsewhere (`ssh`, `docker`) the
+  folders are looked at on this machine, not where the command runs:
+  there, a key file named in the command is still one, but a whole folder
+  is not known to hold keys.
 - **Claude Code's settings**: `~/.claude/settings.json` and
   `settings.local.json` (and the same in `CLAUDE_CONFIG_DIR`), which can
   hold a key or a token in their `env` block and the command that prints

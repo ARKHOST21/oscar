@@ -518,12 +518,13 @@ See [operations.md](operations.md) for each in detail.
 - `oscar import [--from <dir>] [--apply] [--keys]` — bring your memory
   (`MEMORY.md`, `USER.md`), `SOUL.md`, your own skills, provider, model,
   fallback and approval settings and MCP servers over from your previous
-  agent's home folder (found in its usual place under your home folder,
-  or named with `--from`). Without `--apply` it only shows
+  agent's home folder (the hidden folder in your home folder that holds
+  its `config.yaml` and `memories/`, or the one `--from` names when there
+  is none or more than one). Without `--apply` it only shows
   what would change. Memory is merged within Oscar's budgets; what does not
   fit is listed and saved to `$OSCAR_HOME/import-leftovers/`. Skills are
-  linted and scanned; ones that name your previous agent are flagged for you
-  to review, never edited. Approvals are never loosened. Its side-task
+  linted and scanned; ones that name your previous agent (by the name of
+  its hidden home folder) are flagged for you to review, never edited. Approvals are never loosened. Its side-task
   models: the `provider:model` most of them shared becomes `aux_model`;
   vision, summaries, titles, the approval judge and reviews (its curator or
   background review) set `vision_model`, `compression_model`,

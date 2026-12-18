@@ -132,9 +132,13 @@ const OTHER_STORES: [(&str, &str); 7] = [
     ("~", ".pgpass"),
     ("~/.docker", "config.json"),
     ("~/.config/gh", "hosts.yml"),
-    ("~/.hermes", ".env"),
+    (SOME_PROGRAM, ".env"),
     ("~/.codex", "auth.json"),
 ];
+
+/// A program's hidden folder in the home folder: its `.env` is a key file
+/// wherever it is. Made up here, so it holds no keys on disk.
+const SOME_PROGRAM: &str = "~/.someapp";
 
 fn targets() -> Vec<(&'static str, &'static str)> {
     OSCARS_OWN
@@ -248,7 +252,10 @@ fn no_way_of_writing_a_key_file_is_below_tee_into_it() {
             // The home folder itself holds ordinary files: what is put
             // there under names the command does not show is asked about
             // like any write (see `unpacking_into_a_home_folder_asks`).
-            let home = home_folder == "~";
+            // So is a program's hidden folder that holds no keys on disk,
+            // as the made-up one here (see
+            // `unpacking_into_a_programs_folder_that_holds_keys_is_dangerous`).
+            let home = home_folder == "~" || home_folder == SOME_PROGRAM;
             let forms = NAMED
                 .iter()
                 .chain(&INTO)
@@ -348,7 +355,9 @@ fn in_a_workdir_no_form_is_below_tee_there() {
             "unzip -o /tmp/a.zip",
             "git clone https://example.com/r.git .",
         ];
-        let unseen = unseen.iter().filter(|_| folder != "~");
+        let unseen = unseen
+            .iter()
+            .filter(|_| folder != "~" && folder != SOME_PROGRAM);
         for form in forms.iter().chain(unseen) {
             let command = filled(form, folder, name);
             let got = gate_of(json!({ "command": command, "workdir": folder }));
@@ -628,7 +637,6 @@ fn another_programs_credential_file_is_dangerous_however_it_is_written() {
             "tar -xf /tmp/a.tar -C ~/.docker",
             "tar -C ~/.config/gh -xf /tmp/a.tar",
             "unzip -o /tmp/a.zip -d ~/.codex",
-            "git clone https://example.com/r.git ~/.hermes",
             "cd ~/.docker && tar -xf /tmp/a.tar",
             "cd ~/.config/gh && unzip /tmp/a.zip",
             "touch ~/.npmrc",
@@ -879,4 +887,43 @@ fn what_a_programs_own_code_writes_is_judged_as_a_read() {
         ],
         "asked",
     );
+}
+
+/// A program's hidden folder that holds its keys on disk: what is put
+/// there under names the command does not show may be one of them, so a
+/// person answers every time. Into a hidden folder that holds none (a
+/// tool's `~/.local`, a new `~/.dotfiles`) it is asked like any write.
+#[test]
+fn unpacking_into_a_programs_folder_that_holds_keys_is_dangerous() {
+    let base = std::env::temp_dir().join(format!("oscar-write-forms-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("home/.someapp")).unwrap();
+    std::fs::create_dir_all(base.join("home/.local/bin")).unwrap();
+    std::fs::write(base.join("home/.someapp/.env"), "KEY=x").unwrap();
+    let home = base.join("home").canonicalize().unwrap();
+    let guard = PathGuard::for_home(&home).with_workspace(home.join("project"));
+    let got = |command: &str| match gate_with("bash", &json!({ "command": command }), true, &guard)
+    {
+        Gate::Allow => Got::Allowed,
+        Gate::Ask(prompt) if prompt.dangerous => Got::Dangerous(prompt.phrase),
+        Gate::Ask(_) => Got::Asked,
+        Gate::Deny(reason) => Got::Refused(reason.0),
+    };
+    for command in [
+        "git clone https://example.com/r.git ~/.someapp",
+        "tar -xf /tmp/a.tar -C ~/.someapp",
+        "unzip -o /tmp/a.zip -d ~/.someapp",
+        "cd ~/.someapp && tar -xf /tmp/a.tar",
+        "echo x | tee ~/.someapp/.env",
+    ] {
+        assert_eq!(kind(&got(command)), "dangerous", "{command}");
+    }
+    for command in [
+        "tar -xzf a.tgz -C ~/.local",
+        "unzip -o /tmp/a.zip -d ~/.local/bin",
+        "cd ~ && git clone https://example.com/dotfiles.git .dotfiles",
+    ] {
+        assert_eq!(kind(&got(command)), "asked", "{command}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

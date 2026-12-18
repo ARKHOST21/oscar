@@ -505,8 +505,9 @@ answer go to the configured server, in cloud mode to Hindsight's hosted API.
 Oscar starts Mnemosyne's own MCP server (`mnemosyne mcp`) on first use, one
 process for the whole Oscar process, and keeps it running; Mnemosyne does its
 own embeddings, write policy and migrations. Oscar never opens its database
-directly. With no settings it uses Mnemosyne's default data folder, so an
-existing Mnemosyne memory is picked up as it is.
+directly. With no settings its memory lives in `$OSCAR_HOME/mnemosyne/data`
+and its local model in `$OSCAR_HOME/mnemosyne/models`; to use a memory
+Mnemosyne already keeps in another folder, set `data_dir` to it.
 
 ```toml
 memory_provider = "mnemosyne"
@@ -517,7 +518,7 @@ Optional `$OSCAR_HOME/mnemosyne/config.json`:
 | Field | Default | Meaning |
 |---|---|---|
 | `command`, `args` | `mnemosyne`, `["mcp"]` | how to start the server |
-| `data_dir` | Mnemosyne's default | where its database lives |
+| `data_dir` | `$OSCAR_HOME/mnemosyne/data` | where its database (and its `config.yaml`) lives |
 | `bank` | default | the memory bank |
 | `default_scope` | `global` | scope of saved memories |
 | `sync_roles` | `["user"]` | whose words are saved after a turn (`[]` saves nothing; add `"assistant"` for replies) |

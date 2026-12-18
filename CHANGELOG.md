@@ -7,6 +7,28 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.74] - 2026-12-18
+
+### Changed
+- The key files any program keeps in its hidden folder in your home folder
+  are protected like other agents' keys: `~/.<program>/.env`, `auth.json`
+  and `credentials/`, and `.env` and `auth.json` in its `profiles/<name>/`.
+  Reading or writing one asks a person every time, deleting one is
+  refused, and the file tools do not read them. A glob in such a folder
+  counts where it can match such a file there, and the whole folder
+  (`grep -r`, `tar`, `cp -r`, `rm -rf`) where it holds one. A cache or a
+  tool's `~/.local` holds none and stays an ordinary folder.
+- Mnemosyne keeps its memory in `~/.oscar/mnemosyne/data` and its local
+  model in `~/.oscar/mnemosyne/models`, unless you name other folders
+  (`data_dir`, `MNEMOSYNE_MODEL_CACHE_DIR`). If you used Mnemosyne with
+  Oscar before, its memory is in Mnemosyne's own default folder: set
+  `data_dir` in `~/.oscar/mnemosyne/config.json` (or `MNEMOSYNE_DATA_DIR`)
+  to it, or move the data over.
+- `oscar import` finds your previous agent's home folder by what is in it:
+  the hidden folder in your home folder with a `config.yaml` and a
+  `memories/` folder. Where there is none, or more than one, name it with
+  `--from <folder>`.
+
 ## [0.1.73] - 2026-12-17
 
 ### Fixed
@@ -3008,7 +3030,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.73...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.74...main
+[0.1.74]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.73...v0.1.74
 [0.1.73]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.72...v0.1.73
 [0.1.72]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.71...v0.1.72
 [0.1.71]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.70...v0.1.71

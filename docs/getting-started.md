@@ -100,7 +100,10 @@ oscar import                 # shows what would change
 oscar import --apply         # does it
 oscar import --apply --keys  # also copies its API keys (you confirm first)
 ```
-Nothing is written without `--apply`. Memory is merged within Oscar's
+Oscar finds your previous agent's home folder in your home folder (the
+hidden folder with its `config.yaml` and `memories/`); where it finds none
+or more than one, name it with `--from <folder>`. Nothing is written
+without `--apply`. Memory is merged within Oscar's
 budgets and anything that does not fit is saved to
 `~/.oscar/import-leftovers/` rather than dropped. Skills that mention your
 previous agent by name are flagged for you to review. The models it used

@@ -4,13 +4,13 @@ use oscar_skills::privacy_issue_in;
 
 #[test]
 fn a_skill_never_carries_this_machines_hostname_but_a_host_named_oscar_is_no_word_to_ban() {
-    let hermes = Some("hermes");
+    let atlas = Some("atlas");
     assert_eq!(
-        privacy_issue_in("rename hosts with care (e.g. hermes → oscar)", None, hermes).as_deref(),
+        privacy_issue_in("rename hosts with care (e.g. atlas → oscar)", None, atlas).as_deref(),
         Some("contains the machine hostname")
     );
     // Whole words only.
-    assert_eq!(privacy_issue_in("the hermeses of old", None, hermes), None);
+    assert_eq!(privacy_issue_in("the atlases of old", None, atlas), None);
     // A host named after Oscar: skills that name its commands are fine.
     let oscar = Some("oscar");
     assert_eq!(
@@ -40,7 +40,7 @@ fn a_skill_never_carries_this_machines_hostname_but_a_host_named_oscar_is_no_wor
             .is_some_and(|i| i.starts_with("contains what looks like a credential"))
     );
     assert_eq!(
-        privacy_issue_in("plain advice", Some("/home/yuri"), hermes),
+        privacy_issue_in("plain advice", Some("/home/yuri"), atlas),
         None
     );
 }

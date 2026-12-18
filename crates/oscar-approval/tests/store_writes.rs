@@ -103,7 +103,7 @@ const OSCARS_OWN: [&str; 9] = [
 
 /// Credential files of other programs that are a store to read.
 const OTHER_STORES: [&str; 8] = [
-    "~/.hermes/.env",
+    "~/.someapp/.env",
     "~/.codex/auth.json",
     "~/.config/gh/hosts.yml",
     "~/.docker/config.json",

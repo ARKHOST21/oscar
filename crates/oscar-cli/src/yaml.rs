@@ -464,7 +464,7 @@ mcp_servers:
     - "@modelcontextprotocol/server-github"
     env:
       GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_x#y"
-toolsets: [hermes-cli]
+toolsets: [agent-cli]
 note: |
   line one
   line two

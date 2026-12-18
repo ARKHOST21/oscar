@@ -953,14 +953,14 @@ fn auto_mode_never_approves_a_dangerous_command_without_a_human() {
 fn auto_mode_never_approves_reading_another_agents_keys() {
     let dir = oscar_testkit::TempDir::new("e2e-keyread");
     let home = dir.join("user");
-    std::fs::create_dir_all(home.join(".hermes")).unwrap();
+    std::fs::create_dir_all(home.join(".oldagent")).unwrap();
     let fake = "FAKE_SECRET=not-a-real-key-0123456789";
-    std::fs::write(home.join(".hermes/.env"), format!("{fake}\n")).unwrap();
+    std::fs::write(home.join(".oldagent/.env"), format!("{fake}\n")).unwrap();
     let ws = dir.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
     let command = format!(
         "T=$(grep '^FAKE_SECRET=' {} | cut -d= -f2-); echo \"len=${{#T}} prefix=${{T:0:4}}\"",
-        home.join(".hermes/.env").display()
+        home.join(".oldagent/.env").display()
     );
     let call = serde_json::json!({ "command": command }).to_string();
     let (url, _h) = serve(move |n, body| {

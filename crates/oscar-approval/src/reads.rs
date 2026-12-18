@@ -1191,7 +1191,7 @@ enum Reads {
     /// Folders too, whatever they hold.
     Folders,
     /// Folders, but not their hidden files: a folder counts only when it
-    /// is itself hidden or inside one (`rg KEY ~/.hermes`).
+    /// is itself hidden or inside one (`rg KEY ~/.someapp`).
     HiddenFolders,
 }
 
@@ -4125,7 +4125,13 @@ impl Scan<'_> {
     fn judge(&self, target: &Target, written: &str, reads: Reads) -> Option<StoreRead> {
         let (hit, names, shown) = match target {
             Target::Absolute(names) => {
-                let hit = self.stores.absolute(names).or_else(|| {
+                // A folder this does not read says nothing of the path as a
+                // file (`cat ~/.env*`, where `.env*` could also be a folder).
+                let hit = match self.stores.absolute(names) {
+                    Some(StoreHit::Folder(_)) if !reads.folder(names) => None,
+                    hit => hit,
+                }
+                .or_else(|| {
                     self.stores
                         .env_outside(names)
                         .then(|| StoreHit::File(env_outside_kind()))
@@ -6767,7 +6773,7 @@ mod tests {
         assert_eq!(after_variable("$DIR/.env"), Some(".env"));
         assert_eq!(after_variable("${X}/a"), Some("a"));
         assert_eq!(after_variable("$(x)"), None);
-        assert_eq!(clean_word("~/.hermes/.env)"), "~/.hermes/.env");
+        assert_eq!(clean_word("~/.someapp/.env)"), "~/.someapp/.env");
         assert_eq!(clean_word("f(x)"), "f(x)");
         assert_eq!(
             without_substitutions("a $(b $(c) d) `e` <(f) 'x $(y)' \"$(z)\"", false),

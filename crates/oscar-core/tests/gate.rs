@@ -127,7 +127,7 @@ async fn reading_a_secret_store_is_dangerous_the_workspace_env_is_not() {
         .unwrap();
     assert!(seen.0.lock().unwrap().is_empty(), "read-only, never asked");
     for command in [
-        "grep KEY /fake/home/.hermes/.env | cut -d= -f2-",
+        "grep KEY /fake/home/.someapp/.env | cut -d= -f2-",
         "cat /srv/app/.env",
         "head -c 4 ~/.codex/auth.json",
     ] {

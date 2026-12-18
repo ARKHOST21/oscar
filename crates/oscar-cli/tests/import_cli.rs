@@ -29,7 +29,8 @@ impl Env {
         let root = oscar_testkit::TempDir::new(&format!("import-{tag}"));
         std::fs::create_dir_all(root.join("user")).unwrap();
         std::fs::create_dir_all(root.join("bundled")).unwrap();
-        let prev = root.join("previous");
+        // As agents keep theirs: a hidden folder named after the agent.
+        let prev = root.join(".quill");
         let env = Self {
             home: root.join("oscar-home"),
             prev,
@@ -88,7 +89,7 @@ mcp_servers:
         );
         write(
             &p.join("SOUL.md"),
-            "You are Hermes Agent, built by Nous Research. Be helpful.\n",
+            "You are Quill Agent, built by Quill Labs. Be helpful.\n",
         );
         let long = "x".repeat(1500);
         write(
@@ -110,7 +111,7 @@ mcp_servers:
         );
         write(
             &p.join("skills/notes/my-notes/SKILL.md"),
-            "---\nname: my-notes\ndescription: Keep notes in the vault folder.\nauthor: Hermes Agent\n---\n## When to Use\nWhen notes are asked for.\n",
+            "---\nname: my-notes\ndescription: Keep notes in the vault folder.\nauthor: Quill Agent\n---\n## When to Use\nWhen notes are asked for.\n",
         );
         write(
             &p.join("skills/deploy/SKILL.md"),
@@ -197,8 +198,10 @@ fn clean(all: &str) {
     ] {
         assert!(!all.contains(secret), "a secret was printed: {all}");
     }
+    // Its folder's path is the only place its name may appear.
+    let all = all.replace("/.quill", "/<from>");
     assert!(
-        !all.to_ascii_lowercase().contains("hermes"),
+        !all.to_ascii_lowercase().contains("quill"),
         "the previous agent's name in user-facing output: {all}"
     );
 }
@@ -304,7 +307,7 @@ fn apply_merges_without_keys_and_never_loosens_approvals() {
     assert!(env.home.join("skills/my-notes/SKILL.md").exists());
     let notes = std::fs::read_to_string(env.home.join("skills/my-notes/SKILL.md")).unwrap();
     assert!(
-        notes.contains("author: Hermes Agent"),
+        notes.contains("author: Quill Agent"),
         "flagged, never edited"
     );
     assert!(env.home.join("skills/deploy-site/scripts/run.sh").exists());
@@ -444,15 +447,27 @@ fn the_default_folder_is_used_when_present() {
     let out = env.oscar().arg("import").output().unwrap();
     assert!(!out.status.success());
     assert!(text(&out).contains("--from DIR"), "{}", text(&out));
-    // A fake ~/.hermes under the test's own HOME (never the real one).
-    std::fs::rename(&env.prev, env.root.join("user/.hermes")).unwrap();
+    // A fake ~/.quill under the test's own HOME (never the real one): the
+    // one hidden folder laid out as an agent's home. Other hidden folders
+    // are no such home.
+    std::fs::create_dir_all(env.root.join("user/.cache/memories")).unwrap();
+    write(&env.root.join("user/.config/config.yaml"), "a: b\n");
+    std::fs::rename(&env.prev, env.root.join("user/.quill")).unwrap();
     let out = env.oscar().arg("import").output().unwrap();
     let all = text(&out);
     assert!(out.status.success(), "{all}");
     assert!(all.contains("Dry run"), "{all}");
-    // The folder's own path is the only place its name may appear.
-    let path = env.root.join("user/.hermes").canonicalize().unwrap();
-    clean(&all.replace(path.to_str().unwrap(), "<from>"));
+    clean(&all);
+    // Two such folders: the user chooses.
+    std::fs::create_dir_all(env.root.join("user/.other/memories")).unwrap();
+    write(&env.root.join("user/.other/config.yaml"), "a: b\n");
+    let out = env.oscar().arg("import").output().unwrap();
+    let all = text(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(
+        all.contains("more than one folder") && all.contains("--from DIR"),
+        "{all}"
+    );
 }
 
 // ---- Side-task models (the previous agent's `auxiliary:` section) ----------

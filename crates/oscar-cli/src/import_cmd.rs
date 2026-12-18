@@ -1,5 +1,6 @@
 //! `oscar import`: bring a user's data over from their previous agent's
-//! home folder (`~/.hermes` by default).
+//! home folder: the hidden folder in their home folder laid out as one
+//! (see [`default_source`]), or the one `--from` names.
 //!
 //! A dry run by default: the plan says exactly what would change. `--apply`
 //! does it. What is covered:
@@ -9,8 +10,9 @@
 //! - `SOUL.md`, when Oscar has none (otherwise, or when it names the
 //!   previous agent, it is set aside for review);
 //! - the user's own skills (not the previous agent's bundled ones), each
-//!   linted and scanned; skills that name the previous agent are flagged
-//!   for review, never edited;
+//!   linted and scanned; skills that name the previous agent (by the name
+//!   of its home folder, `~/.<name>`) are flagged for review, never
+//!   edited;
 //! - provider, model, fallback and approval settings, mapped to
 //!   `config.toml` where Oscar has none yet (approvals are never loosened);
 //! - the models of its side tasks (its `auxiliary:` section): the one most
@@ -44,9 +46,6 @@ pub const LEFTOVERS: &str = "import-leftovers";
 
 /// Files of the previous home that are never opened.
 const NEVER_READ: &[&str] = &["auth.json", "auth.lock", ".anthropic_oauth.json"];
-
-/// The previous agent's names, to flag text that speaks as it.
-const PREVIOUS_NAMES: &[&str] = &["hermes", "nous research", "nousresearch"];
 
 /// Key variables Oscar never takes over: subscription sign-in tokens
 /// (Oscar uses Anthropic API keys only) and providers Oscar does not offer.
@@ -86,6 +85,8 @@ const TOOL_KEYS: &[&str] = &[
 /// Reads the previous home, refusing the files it must never open.
 struct Previous {
     root: PathBuf,
+    /// Its name, to flag text that speaks as it (see [`previous_name`]).
+    name: Option<String>,
 }
 
 impl Previous {
@@ -176,23 +177,60 @@ pub(crate) fn uses_previous_files(text: &str, root: &Path) -> Option<String> {
     None
 }
 
-pub fn names_previous_agent(text: &str) -> bool {
+/// The previous agent's name, from the name of its home folder
+/// (`~/.<name>`, as agents keep theirs, and as Oscar finds it): its first
+/// word. `None` for a folder that is not hidden (a copy, a backup), whose
+/// name says nothing sure of the agent, and for a word of digits.
+pub fn previous_name(folder: &Path) -> Option<String> {
+    let name = folder.file_name()?.to_str()?.strip_prefix('.')?;
+    let word: String = name
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    (word.len() >= 3 && !word.chars().all(|c| c.is_ascii_digit())).then_some(word)
+}
+
+/// Whether `text` names the previous agent (`name`, as a whole word).
+pub fn names_previous_agent(text: &str, name: Option<&str>) -> bool {
+    let Some(name) = name else {
+        return false;
+    };
     let lower = text.to_ascii_lowercase();
-    PREVIOUS_NAMES.iter().any(|name| {
-        lower.match_indices(name).any(|(at, _)| {
-            let before = lower[..at].chars().next_back();
-            let after = lower[at + name.len()..].chars().next();
-            !before.is_some_and(|c| c.is_ascii_alphanumeric())
-                && !after.is_some_and(|c| c.is_ascii_alphanumeric())
-        })
+    lower.match_indices(name).any(|(at, _)| {
+        let before = lower[..at].chars().next_back();
+        let after = lower[at + name.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric())
     })
 }
 
-/// The default source: `~/.hermes`, when it exists.
-pub fn default_source() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let dir = home.join(".hermes");
-    dir.is_dir().then_some(dir)
+/// The default source: the one hidden folder in the home folder laid out
+/// as a previous agent's home this import reads (`config.yaml` beside a
+/// `memories` folder). `Err` with what was found when that is not one
+/// folder (none, or more than one to choose from).
+pub fn default_source() -> Result<PathBuf, Vec<PathBuf>> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Err(Vec::new());
+    };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&home)
+        .map(|list| {
+            list.filter_map(Result::ok)
+                .filter(|e| {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    name.len() > 1 && name.starts_with('.')
+                })
+                .map(|e| e.path())
+                .filter(|dir| dir.join("config.yaml").is_file() && dir.join("memories").is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        _ => Err(found),
+    }
 }
 
 fn preview(text: &str) -> String {
@@ -477,10 +515,9 @@ fn plan_skill(previous: &Previous, lib: &oscar_skills::Library, rel: &str) -> Sk
         Ok(prepared)
     });
     let review = match &outcome {
-        Ok(prepared) => prepared
-            .files
-            .iter()
-            .any(|f| names_previous_agent(&String::from_utf8_lossy(&f.bytes))),
+        Ok(prepared) => prepared.files.iter().any(|f| {
+            names_previous_agent(&String::from_utf8_lossy(&f.bytes), previous.name.as_deref())
+        }),
         Err(_) => false,
     };
     let old_files = match &outcome {
@@ -1340,7 +1377,7 @@ fn build_plan(previous: &Previous, home: &Path, with_keys: bool) -> Result<Plan>
         Some(text) if text.trim().is_empty() => None,
         Some(text) => {
             let ours = std::fs::read_to_string(home.join("SOUL.md")).ok();
-            Some(if names_previous_agent(&text) {
+            Some(if names_previous_agent(&text, previous.name.as_deref()) {
                 Err("it introduces your previous agent by name".to_string())
             } else {
                 match ours {
@@ -1793,10 +1830,24 @@ fn apply_plan(
 pub fn run(home: &Path, from: Option<PathBuf>, apply: bool, keys: bool) -> Result<()> {
     let root = match from {
         Some(dir) => dir,
-        None => default_source().ok_or_else(|| {
-            anyhow!("no previous agent home folder at ~/.hermes; point to it with --from DIR")
+        None => default_source().map_err(|found| match found.as_slice() {
+            [] => anyhow!(
+                "no previous agent home folder found (a hidden folder in your home folder \
+                 with config.yaml and memories/); point to it with --from DIR"
+            ),
+            several => anyhow!(
+                "more than one folder looks like a previous agent's home folder ({}); \
+                 choose one with --from DIR",
+                several
+                    .iter()
+                    .map(|dir| dir.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         })?,
     };
+    // Its name as the user knows the folder, before links are followed.
+    let name = previous_name(&root);
     let root = root
         .canonicalize()
         .map_err(|e| anyhow!("{}: {e}", root.display()))?;
@@ -1816,7 +1867,7 @@ pub fn run(home: &Path, from: Option<PathBuf>, apply: bool, keys: bool) -> Resul
             root.display()
         );
     }
-    let previous = Previous { root };
+    let previous = Previous { root, name };
     let mut plan = build_plan(&previous, home, keys)?;
     show(&plan, home, apply);
     if !apply {
@@ -1896,6 +1947,7 @@ mod tests {
         let tmp = oscar_testkit::TempDir::new("import-previous");
         let previous = Previous {
             root: tmp.to_path_buf(),
+            name: None,
         };
         assert!(
             previous
@@ -1911,6 +1963,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("auth.json"), dir.join("memories/MEMORY.md")).unwrap();
         let previous = Previous {
             root: dir.to_path_buf(),
+            name: None,
         };
         assert!(
             previous
@@ -1929,10 +1982,28 @@ mod tests {
 
     #[test]
     fn the_previous_name_is_found_as_a_word() {
-        assert!(names_previous_agent("You are Hermes Agent."));
-        assert!(names_previous_agent("built by Nous Research"));
-        assert!(!names_previous_agent("Hermeslike text"));
-        assert!(!names_previous_agent("a skill about PDFs"));
+        let name = previous_name(Path::new("/home/ann/.quill"));
+        assert_eq!(name.as_deref(), Some("quill"));
+        let name = name.as_deref();
+        assert!(names_previous_agent("You are Quill Agent.", name));
+        assert!(names_previous_agent("author: quill", name));
+        assert!(!names_previous_agent("Quillish text", name));
+        assert!(!names_previous_agent("a skill about PDFs", name));
+        // Its first word; a folder that is not hidden, or a word of
+        // digits, names no agent.
+        assert_eq!(
+            previous_name(Path::new("/home/ann/.quill-agent")).as_deref(),
+            Some("quill")
+        );
+        for folder in [
+            "/backups/quill-final-2026",
+            "/backups/2026-12-01",
+            "/home/ann/.2026",
+            "/home/ann/.ab",
+        ] {
+            assert_eq!(previous_name(Path::new(folder)), None, "{folder}");
+        }
+        assert!(!names_previous_agent("You are Quill Agent.", None));
     }
 
     #[test]

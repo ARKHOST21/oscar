@@ -5,12 +5,11 @@
 //! consolidation and a temporal knowledge graph. It is Python; Oscar does not
 //! embed it. Instead Oscar starts the documented `mnemosyne mcp` server (MCP
 //! over stdio) once per process and talks JSON-RPC to it. That server opens
-//! the database mnemosyne defaults to (`$MNEMOSYNE_DATA_DIR`, else the data
-//! directory under the agent home it was first built for, see
-//! [`AGENT_HOME_VAR`]), which is where its agent integration keeps memories.
-//! It computes embeddings with the same model, applies the same write policy
-//! and keeps sync events consistent, so memories written by another agent stay
-//! usable here and the other way round. Oscar never opens the database itself.
+//! the database in its data directory: `data_dir` (`MNEMOSYNE_DATA_DIR`), by
+//! default `$OSCAR_HOME/mnemosyne/data`, and keeps its local model in
+//! `$OSCAR_HOME/mnemosyne/models` unless `MNEMOSYNE_MODEL_CACHE_DIR` says
+//! otherwise. A memory another agent keeps with mnemosyne stays usable here
+//! when `data_dir` names its folder. Oscar never opens the database itself.
 //!
 //! Active only when `memory_provider = "mnemosyne"`. Settings come from
 //! `$OSCAR_HOME/mnemosyne/config.json` (optional; key names follow the
@@ -42,13 +41,8 @@ use std::time::Duration;
 
 pub const DEFAULT_COMMAND: &str = "mnemosyne";
 
-/// The variable mnemosyne reads for its default home: without
-/// `MNEMOSYNE_DATA_DIR` its data lives in `<that home>/mnemosyne/data`.
-/// Mnemosyne's own name for it, kept verbatim for compatibility.
-pub const AGENT_HOME_VAR: &str = "HERMES_HOME";
-/// The home directory (under `$HOME`) mnemosyne uses when that variable is
-/// unset; mnemosyne's own default, kept verbatim.
-pub const AGENT_HOME_DIR: &str = ".hermes";
+/// The variable mnemosyne reads for where it keeps its local model.
+const MODEL_CACHE_VAR: &str = "MNEMOSYNE_MODEL_CACHE_DIR";
 
 /// Tools reachable only inside the other agent's in-process plugin; the MCP
 /// server answers "Unknown tool" for them.
@@ -83,7 +77,6 @@ const NOT_OFFERED: &[&str] = &[
 /// `MNEMOSYNE_*` variable of Oscar's own environment). PATH, HOME, LANG,
 /// LC_ALL and TMPDIR always pass. Provider keys of the agent never do.
 const PASS_ENV: &[&str] = &[
-    AGENT_HOME_VAR,
     "XDG_CACHE_HOME",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -177,20 +170,23 @@ impl MnemosyneConfig {
             .unwrap_or_else(|| DEFAULT_COMMAND.into());
         let args = s.list("args").unwrap_or_else(|| vec!["mcp".into()]);
 
+        // Named in the settings, the environment, or the server's own
+        // environment in the settings (`env`).
         let explicit_dir = s
             .str(&["data_dir"])
             .or_else(|| env("MNEMOSYNE_DATA_DIR"))
+            .or_else(|| {
+                s.object("env")
+                    .and_then(|extra| extra.get("MNEMOSYNE_DATA_DIR"))
+                    .and_then(|dir| dir.as_str())
+                    .filter(|dir| !dir.trim().is_empty())
+                    .map(String::from)
+            })
             .map(|d| expand_home(&d, user_home));
-        // Mnemosyne's own default: <agent home>/mnemosyne/data.
-        let agent_home = env(AGENT_HOME_VAR).map(|h| expand_home(&h, user_home));
-        let data_dir = explicit_dir.clone().unwrap_or_else(|| {
-            agent_home
-                .clone()
-                .or_else(|| user_home.map(|h| h.join(AGENT_HOME_DIR)))
-                .unwrap_or_else(|| PathBuf::from(AGENT_HOME_DIR))
-                .join("mnemosyne")
-                .join("data")
-        });
+        // Oscar's own folder for it, unless one is named.
+        let data_dir = explicit_dir
+            .clone()
+            .unwrap_or_else(|| oscar_home.join("mnemosyne").join("data"));
         let bank = s
             .str(&["bank"])
             .or_else(|| env("MNEMOSYNE_BANK"))
@@ -263,11 +259,16 @@ impl MnemosyneConfig {
                 }
             }
         }
-        if let Some(dir) = &explicit_dir {
-            child_env.insert("MNEMOSYNE_DATA_DIR".into(), dir.display().to_string());
-        }
-        if let Some(home) = &agent_home {
-            child_env.insert(AGENT_HOME_VAR.into(), home.display().to_string());
+        // Always named: mnemosyne's own defaults are another agent's
+        // folders. Its settings file (`config.yaml`) lives in the data
+        // directory too.
+        child_env.insert("MNEMOSYNE_DATA_DIR".into(), data_dir.display().to_string());
+        if child_env
+            .get(MODEL_CACHE_VAR)
+            .is_none_or(|dir| dir.trim().is_empty())
+        {
+            let models = oscar_home.join("mnemosyne").join("models");
+            child_env.insert(MODEL_CACHE_VAR.into(), models.display().to_string());
         }
         match &bank {
             Some(b) => {

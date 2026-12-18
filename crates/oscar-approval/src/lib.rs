@@ -12593,6 +12593,11 @@ pub(crate) fn as_written() -> bool {
 }
 
 /// How many steps are left for the command being evaluated.
+/// Whether a command is being judged (see [`budget`]).
+pub(crate) fn judging() -> bool {
+    WORK_LIMIT.with(std::cell::Cell::get) != u64::MAX
+}
+
 pub(crate) fn work_left() -> u64 {
     WORK_LIMIT
         .with(std::cell::Cell::get)

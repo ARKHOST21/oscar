@@ -290,7 +290,6 @@ fn catalog_add_list_and_remove_keep_other_entries() {
     let listing = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(listing.contains("66 of 66 servers"), "{listing}");
     assert!(listing.contains("linear") && listing.contains("context7"));
-    assert!(!listing.to_lowercase().contains("hermes"));
 
     let out = oscar(&dir, &["mcp", "catalog", "notion"]);
     let found = String::from_utf8_lossy(&out.stdout).to_string();

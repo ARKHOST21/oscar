@@ -147,14 +147,6 @@ fn every_shipped_skill_passes_the_lint() {
             .map(|l| format!("{}: {}", l.field, l.message))
             .collect();
         assert!(failures.is_empty(), "{}: {failures:?}", s.name);
-        for (path, bytes) in &s.files {
-            let lower = String::from_utf8_lossy(bytes).to_lowercase();
-            assert!(
-                !lower.contains("hermes"),
-                "{}/{path} mentions another agent",
-                s.name
-            );
-        }
     }
 }
 

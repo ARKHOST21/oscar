@@ -115,7 +115,19 @@ const RULES: &[Rule] = &[
         level: Level::Danger,
         id: "credential-access",
         message: "reads another agent's keys or tokens",
-        pattern: r"(?i)(~|\$HOME|\$\{HOME\})/\.(hermes|claude|codex|openclaw|config/gh)/[^\s]*(\.env|auth|token|credentials|hosts\.yml)",
+        pattern: r"(?i)(~|\$HOME|\$\{HOME\})/\.(claude|codex|openclaw|config/gh)/[^\s]*(\.env|auth|token|credentials|hosts\.yml)",
+    },
+    Rule {
+        // A warning: a skill may name where its own program keeps its key
+        // (setting it up); reading another's is what the rule above and
+        // the approval policy stop.
+        level: Level::Warn,
+        id: "credential-access",
+        message: "names the keys a program keeps in its folder",
+        // The key files of any program's hidden folder, as the approval
+        // policy knows them: `.env`, `auth.json`, `credentials/`, and the
+        // same in a profile.
+        pattern: r#"(?i)(~|\$HOME|\$\{HOME\})"?/\.[a-z0-9_][a-z0-9_.-]*/(profiles/[^\s/]+/(\.env\.?([^a-z0-9_.-]|$)|auth\.json)|\.env\.?([^a-z0-9_.-]|$)|auth\.json|auth\.lock|\.anthropic_oauth\.json|credentials/)"#,
     },
     Rule {
         level: Level::Danger,
@@ -382,6 +394,52 @@ mod tests {
             assert!(report.dangerous(), "{text}: {:?}", report.findings);
             assert!(
                 rules(&report).contains(&rule),
+                "{text}: {:?}",
+                rules(&report)
+            );
+        }
+    }
+
+    /// A program's key files in its hidden folder: named, a warning (a
+    /// skill may say where its own key goes); another agent's, a danger.
+    #[test]
+    fn a_programs_key_files_are_a_warning() {
+        for text in [
+            "grep KEY ~/.someapp/.env",
+            "cat \"$HOME/.someapp/auth.json\"",
+            "cat \"$HOME\"/.someapp/auth.json",
+            "ls ~/.someapp/credentials/",
+            "cat ~/.someapp/profiles/work/.env",
+            "cat ~/.someapp/.env>/tmp/x",
+            "${F:-~/.someapp/.env}",
+            "keys go in `~/.someapp/.env`, one per line",
+            "Put the key in ~/.someapp/.env.",
+        ] {
+            let report = one("SKILL.md", text);
+            assert!(!report.dangerous(), "{text}: {:?}", report.findings);
+            assert!(
+                rules(&report).contains(&"credential-access"),
+                "{text}: {:?}",
+                rules(&report)
+            );
+        }
+        assert!(one("SKILL.md", "cat ~/.codex/auth.json").dangerous());
+    }
+
+    #[test]
+    fn a_programs_folder_is_no_danger_but_for_its_key_files() {
+        for text in [
+            "Settings live in `~/.config/himalaya/config.toml`.",
+            "Extensions: ~/.vscode/extensions/author.theme",
+            "Copy ~/.someapp/.env.example to start.",
+            "direnv reads ~/.someapp/.envrc",
+            "Logs are in ~/.someapp/logs/today.log",
+            "Old notes: ~/.someapp/profiles/work/credentials/readme",
+        ] {
+            let report = one("SKILL.md", text);
+            assert!(!report.dangerous(), "{text}: {:?}", report.findings);
+            assert!(
+                !rules(&report).contains(&"credential-access"),
                 "{text}: {:?}",
                 rules(&report)
             );

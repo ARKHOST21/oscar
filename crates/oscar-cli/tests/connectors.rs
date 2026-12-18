@@ -507,11 +507,9 @@ fn mnemosyne_recalls_into_the_turn_and_saves_it_over_mcp() {
         "one server for recall and save"
     );
 
-    // The database is mnemosyne's default one under $HOME (the test's dir).
+    // The database is in Oscar's home unless one is named.
     let doctor = stdout(&oscar(&dir, &url, &env, &["doctor", "--probe"]));
-    let default_db = dir
-        .join(oscar_tools::mnemosyne::AGENT_HOME_DIR)
-        .join("mnemosyne/data/mnemosyne.db");
+    let default_db = dir.join("home/mnemosyne/data/mnemosyne.db");
     assert!(
         doctor.contains("memory      mnemosyne: `mnemosyne mcp` (MCP over stdio)")
             && doctor.contains(&default_db.display().to_string()),

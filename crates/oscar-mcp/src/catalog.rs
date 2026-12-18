@@ -122,14 +122,6 @@ mod tests {
                 let optional = e.optional_headers.values().any(|h| h.contains(&var));
                 assert!(e.vars.contains(&var) || optional, "{}: {var}", e.name);
             }
-            assert!(!e.description.to_lowercase().contains("hermes"));
-            assert!(
-                !e.note
-                    .clone()
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .contains("hermes")
-            );
         }
     }
 

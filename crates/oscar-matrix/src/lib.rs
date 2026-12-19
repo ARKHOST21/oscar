@@ -1001,6 +1001,17 @@ pub fn parse_sync(value: &serde_json::Value) -> SyncBatch {
                     // file name is given and differs; otherwise it is the
                     // file name.
                     let text = match &media {
+                        // A reply is the person's own words: without the
+                        // message it answers, which a client may have put
+                        // in front (that message comes as the reply's
+                        // quote), so a command sent as a reply is one.
+                        None if event
+                            .content
+                            .pointer("/m.relates_to/m.in_reply_to")
+                            .is_some() =>
+                        {
+                            strip_reply_fallback(body)
+                        }
                         None => body,
                         Some(_) => match event.content.get("filename").and_then(|v| v.as_str()) {
                             Some(name) if name != body => body,
@@ -1205,16 +1216,48 @@ pub fn quote_text(content: &serde_json::Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// `body` without the quote older clients put in front of a reply
-/// (`> <@alice:server> what she said` lines, then an empty line).
-fn strip_reply_fallback(body: &str) -> &str {
+/// `body` split into the quote older clients put in front of a reply
+/// (`> <@alice:server> what she said` lines, then an empty line) and the
+/// rest; no quote, and the whole body, when it has none.
+fn split_reply_fallback(body: &str) -> (Option<&str>, &str) {
     if !body.starts_with("> <") {
-        return body;
+        return (None, body);
     }
     match body.find("\n\n") {
-        Some(end) if body[..end].lines().all(|l| l.starts_with('>')) => &body[end + 2..],
-        _ => body,
+        Some(end) if body[..end].lines().all(|l| l.starts_with('>')) => {
+            (Some(&body[..end]), &body[end + 2..])
+        }
+        _ => (None, body),
     }
+}
+
+/// `body` without the quote older clients put in front of a reply.
+fn strip_reply_fallback(body: &str) -> &str {
+    split_reply_fallback(body).1
+}
+
+/// What the quote an older client put in front of a reply says: its lines
+/// without their `> ` and without the `<sender>` it opens with (the
+/// client wrote that, so it says nothing sure about who wrote the words).
+/// `None` when there is no quote, or nothing in it.
+pub fn reply_fallback_text(body: &str) -> Option<String> {
+    let quote = split_reply_fallback(body).0?;
+    let mut lines = quote.lines().map(|line| {
+        let line = line.strip_prefix('>').unwrap_or(line);
+        line.strip_prefix(' ').unwrap_or(line)
+    });
+    let first = lines.next().unwrap_or_default();
+    let first = first
+        .strip_prefix('<')
+        .and_then(|f| f.split_once('>'))
+        .map(|(_, words)| words.strip_prefix(' ').unwrap_or(words))
+        .unwrap_or(first);
+    let text = std::iter::once(first)
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// The media of an `m.image` / `m.audio` / `m.video` / `m.file` event: plain

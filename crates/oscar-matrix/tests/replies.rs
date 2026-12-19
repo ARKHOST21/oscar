@@ -3,7 +3,9 @@
 //! streamed reply as last edited, another person's message with their
 //! name, decrypted in an encrypted room; a thread's fallback for clients
 //! without threads is no reply, and a message that cannot be fetched
-//! leaves the reply as it is.
+//! leaves the reply without a quote, unless the client put one in front
+//! of it. A reply is the person's own words, without that copy, so a
+//! command sent as a reply is a command.
 
 mod fake_homeserver;
 
@@ -183,6 +185,100 @@ async fn a_threads_fallback_is_no_reply_and_a_lost_message_leaves_the_reply_alon
     let lost = find("about that");
     assert_eq!(lost.meta.reply_quote, None);
     assert_eq!(lost.meta.reply_to.as_deref(), Some("$gone"));
+
+    // Where the client put a copy in front, the copy stands in: as an
+    // earlier message of no one known, since the client named the sender.
+    hs.inject(
+        DM,
+        YURI,
+        "m.room.message",
+        reply(
+            "> <@oscar:test> The tests pass.\n> \n> Ship it?\n\nyes, ship it",
+            "$gone-too",
+        ),
+    );
+    let incoming = platform.next(None).await.unwrap();
+    let copied = &incoming.messages[0].inbound;
+    assert_eq!(copied.text, "yes, ship it");
+    assert_eq!(
+        copied.meta.reply_quote,
+        Some(ReplyQuote {
+            text: "The tests pass.\n\nShip it?".into(),
+            sender: None,
+            name: None,
+            own: false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_reply_is_the_persons_words_without_the_copy_a_client_put_in_front() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(DM, &[OSCAR, YURI], false);
+    let token = hs.login(OSCAR, "OSCARDEV");
+    let transport = Arc::new(MatrixTransport::new(MatrixClient::new(&hs.url, &token)));
+    let platform = MatrixPlatform::new(
+        MatrixClient::new(&hs.url, &token),
+        OSCAR,
+        access(),
+        None,
+        false,
+        transport.clone(),
+    );
+    let asked = transport
+        .send(DM, "Built.\n\nSay go when you're around.")
+        .await
+        .unwrap();
+    // The copy as clients write it: naming the sender, or with `<>`.
+    let copy = "> <@oscar:test> Built.\n> \n> Say go when you're around.";
+    hs.inject(
+        DM,
+        YURI,
+        "m.room.message",
+        reply(&format!("{copy}\n\n!queue and then this"), &asked),
+    );
+    hs.inject(
+        DM,
+        YURI,
+        "m.room.message",
+        reply(
+            "> <> Built.\n> \n> Say go when you're around.\n\nyes",
+            &asked,
+        ),
+    );
+    // Quoted lines in a message that replies to nothing are its own words.
+    let own = "> <@anna:test> the build is red\n\nwhat do you make of it?";
+    hs.inject(
+        DM,
+        YURI,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": own}),
+    );
+    let incoming = platform.next(None).await.unwrap();
+    let texts: Vec<&str> = incoming
+        .messages
+        .iter()
+        .map(|r| r.inbound.text.as_str())
+        .collect();
+    assert_eq!(texts, ["!queue and then this", "yes", own]);
+    assert_eq!(
+        oscar_gateway::commands::parse(texts[0]),
+        Some(oscar_gateway::commands::RoomCommand::QueueAdd(
+            "and then this".into()
+        ))
+    );
+    assert_eq!(
+        oscar_gateway::bare_answer(texts[1]),
+        Some(oscar_gateway::Choice::Once)
+    );
+    // The message answered comes once, as the reply's quote.
+    for message in &incoming.messages[..2] {
+        let quote = message.inbound.meta.reply_quote.clone().unwrap();
+        assert_eq!(
+            (quote.text.as_str(), quote.own),
+            ("Built.\n\nSay go when you're around.", true)
+        );
+    }
 }
 
 #[tokio::test]

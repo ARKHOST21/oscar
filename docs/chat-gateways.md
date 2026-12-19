@@ -260,14 +260,17 @@ at once, even while a turn runs:
   Oscar's own answers, your own earlier message, or someone else's in a
   group (by name). Telegram (only the part you selected, when you quote a
   part) and Discord send the message along with the reply; on Matrix,
-  where clients no longer copy it into the reply, Oscar fetches it, decrypts
-  it in an encrypted room, and takes its latest edit (Oscar's own answers
-  stream as edits). A long message is quoted by its start and end (2,000
-  characters in all). A reply to a scheduled job's result quotes the result
-  instead ([scheduling](scheduling.md#replying-to-a-result)). Slack's
-  threads are conversations, not replies. A reply's quote counts as
-  someone else's words for the background reviews when it is not yours or
-  Oscar's.
+  where most clients no longer copy it into the reply, Oscar fetches it,
+  decrypts it in an encrypted room, and takes its latest edit (Oscar's own
+  answers stream as edits). A copy a Matrix client still puts in front of
+  your words is not part of them, so a command or a bare "yes" sent as a
+  reply works as one; where the message cannot be fetched, that copy is
+  the quote, as someone else's words. A long message is quoted by its
+  start and end (2,000 characters in all). A reply to a scheduled job's
+  result quotes the result instead
+  ([scheduling](scheduling.md#replying-to-a-result)). Slack's threads are
+  conversations, not replies. A reply's quote counts as someone else's
+  words for the background reviews when it is not yours or Oscar's.
 - **A bare "yes" or "no"** while an approval waits answers it: "yes", "y",
   "ok", "okay", "go", "sure", "approve" allow once; "no", "n", "nope",
   "deny" refuse (any case, trailing punctuation allowed). It counts from the

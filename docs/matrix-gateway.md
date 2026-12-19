@@ -35,8 +35,9 @@ room's name, and may stay silent there (see
 [chat-gateways.md](chat-gateways.md#in-a-chat)). Edits (`m.replace`) are
 never answered as new messages. A reply brings the message it answers
 along: Oscar fetches it from the homeserver (and decrypts it), since
-clients no longer copy it into the reply (see
-[replies](chat-gateways.md#in-a-chat)).
+most clients no longer copy it into the reply. A copy a client still puts
+in front of the reply is left out of its words, so a command sent as a
+reply works (see [replies](chat-gateways.md#in-a-chat)).
 
 | Variable (config key) | Meaning |
 |---|---|

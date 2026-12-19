@@ -7,6 +7,17 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.75] - 2026-12-19
+
+### Fixed
+- On Matrix, a command (`!queue …`, `!stop`) or a bare "yes" or "no" sent
+  as a reply works as one. Some clients put a copy of the message you
+  reply to in front of your words; Oscar now leaves it out of them. Before,
+  such a reply counted as a new message, which could redirect a running
+  turn and refuse an approval that was waiting. The model also no longer
+  gets the message you replied to twice. Where that message cannot be
+  fetched, the copy is the reply's quote.
+
 ## [0.1.74] - 2026-12-18
 
 ### Changed
@@ -3030,7 +3041,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.74...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.75...main
+[0.1.75]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.74...v0.1.75
 [0.1.74]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.73...v0.1.74
 [0.1.73]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.72...v0.1.73
 [0.1.72]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.71...v0.1.72

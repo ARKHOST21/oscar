@@ -505,7 +505,21 @@ impl Platform for MatrixPlatform {
                 .as_deref()
                 .filter(|_| !signals.falling_back)
             {
-                inbound.meta.reply_quote = self.replied(&m.room, target, &state.names).await;
+                inbound.meta.reply_quote = match self.replied(&m.room, target, &state.names).await {
+                    Some(quote) => Some(quote),
+                    // It cannot be fetched: the copy the person's client
+                    // put in front of the reply, if any, as an earlier
+                    // message of no one known (the copy names its sender,
+                    // but the client wrote that).
+                    None => crate::reply_fallback_text(&signals.body).map(|text| {
+                        oscar_gateway::ReplyQuote {
+                            text,
+                            sender: None,
+                            name: None,
+                            own: false,
+                        }
+                    }),
+                };
             }
             if !direct {
                 inbound.meta.group = true;

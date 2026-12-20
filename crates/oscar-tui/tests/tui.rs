@@ -2,7 +2,7 @@
 
 use oscar_tui::ratatui::Terminal;
 use oscar_tui::ratatui::backend::TestBackend;
-use oscar_tui::ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use oscar_tui::ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use oscar_tui::{
     Action, App, ApprovalView, Completer, Depth, Entry, Pet, PetMode, Status, Theme, ToolState,
 };
@@ -1074,7 +1074,7 @@ fn sessions_picker() -> oscar_tui::PickerView {
         label: label.into(),
         detail: detail.into(),
     };
-    oscar_tui::PickerView::new(
+    let mut view = oscar_tui::PickerView::new(
         "Continue a session",
         "resume",
         vec![
@@ -1086,7 +1086,10 @@ fn sessions_picker() -> oscar_tui::PickerView {
                 "3d ago · 8 msg · terminal",
             ),
         ],
-    )
+    );
+    view.allow_delete = true;
+    view.delete_prompt = "Delete? - Y / N".into();
+    view
 }
 
 #[test]
@@ -1134,6 +1137,132 @@ fn the_picker_moves_filters_and_hands_back_the_choice() {
     assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
     assert!(a.picker.is_none());
     assert!(a.editor.is_empty());
+}
+
+#[test]
+fn ctrl_d_asks_y_n_and_any_other_key_cancels() {
+    let mut a = app();
+    a.open_picker(sessions_picker());
+    // Ctrl+D asks on the selected row, instead of showing its details.
+    assert_eq!(ctrl(&mut a, 'd'), Action::None);
+    let shown = screen(&a, 100, 30);
+    assert!(shown.contains("Delete? - Y / N"), "{shown}");
+    assert!(
+        !shown.contains("2h ago"),
+        "the selected row's details are replaced"
+    );
+    assert!(shown.contains("1d ago"), "other rows keep theirs");
+    assert!(
+        shown.contains("Ctrl+D deletes"),
+        "the keys line mentions it"
+    );
+
+    // A fresh "Y" deletes the highlighted item.
+    assert_eq!(
+        key(&mut a, KeyCode::Char('y')),
+        Action::DeletePicked {
+            purpose: "resume".into(),
+            id: "s-3".into()
+        }
+    );
+    assert!(
+        !screen(&a, 100, 30).contains("Delete? - Y / N"),
+        "the question is cleared; the CLI closes the picker on success"
+    );
+
+    // "N" cancels and leaves the picker open; a second Ctrl+D does not confirm.
+    a.open_picker(sessions_picker());
+    assert_eq!(ctrl(&mut a, 'd'), Action::None);
+    assert_eq!(ctrl(&mut a, 'd'), Action::None, "Ctrl+D again cancels");
+    assert!(!screen(&a, 100, 30).contains("Delete? - Y / N"));
+    assert_eq!(key(&mut a, KeyCode::Char('y')), Action::None);
+    assert_eq!(
+        a.picker.as_ref().unwrap().filter,
+        "y",
+        "after cancel y filters, it does not delete"
+    );
+
+    a.open_picker(sessions_picker());
+    assert_eq!(ctrl(&mut a, 'd'), Action::None);
+    assert_eq!(key(&mut a, KeyCode::Char('n')), Action::None);
+    assert!(!screen(&a, 100, 30).contains("Delete? - Y / N"));
+    assert_eq!(a.picker.as_ref().unwrap().filter, "", "N is consumed");
+
+    // Any other key drops the question; here Down moves on, with no delete.
+    a.open_picker(sessions_picker());
+    assert_eq!(ctrl(&mut a, 'd'), Action::None);
+    assert_eq!(key(&mut a, KeyCode::Down), Action::None);
+    let shown = screen(&a, 100, 30);
+    assert!(!shown.contains("Delete? - Y / N"), "{shown}");
+    assert_eq!(ctrl(&mut a, 'd'), Action::None);
+    assert_eq!(
+        key(&mut a, KeyCode::Char('Y')),
+        Action::DeletePicked {
+            purpose: "resume".into(),
+            id: "s-2".into()
+        }
+    );
+
+    // A held (repeated) key neither asks, confirms nor types.
+    a.open_picker(sessions_picker());
+    let repeat_d = |a: &mut App| {
+        a.on_key(KeyEvent::new_with_kind(
+            KeyCode::Char('d'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Repeat,
+        ))
+    };
+    let repeat_y = |a: &mut App| {
+        a.on_key(KeyEvent::new_with_kind(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        ))
+    };
+    assert_eq!(repeat_d(&mut a), Action::None);
+    assert!(!screen(&a, 100, 30).contains("Delete? - Y / N"));
+    assert_eq!(ctrl(&mut a, 'd'), Action::None);
+    assert!(screen(&a, 100, 30).contains("Delete? - Y / N"));
+    assert_eq!(repeat_d(&mut a), Action::None, "repeat does not cancel");
+    assert_eq!(repeat_y(&mut a), Action::None, "repeat does not confirm");
+    assert!(
+        screen(&a, 100, 30).contains("Delete? - Y / N"),
+        "still asking"
+    );
+    assert_eq!(
+        key(&mut a, KeyCode::Char('y')),
+        Action::DeletePicked {
+            purpose: "resume".into(),
+            id: "s-3".into()
+        }
+    );
+
+    // Esc cancels the question and closes the modal.
+    a.open_picker(sessions_picker());
+    assert_eq!(ctrl(&mut a, 'd'), Action::None);
+    assert_eq!(key(&mut a, KeyCode::Esc), Action::None);
+    assert!(a.picker.is_none());
+
+    // A picker that does not allow deletion ignores Ctrl+D.
+    let mut other = oscar_tui::PickerView::new(
+        "Inbox",
+        "inbox",
+        vec![oscar_tui::PickerItem {
+            id: "1".into(),
+            label: "a result".into(),
+            detail: "today".into(),
+        }],
+    );
+    other.allow_delete = false;
+    a.open_picker(other);
+    assert_eq!(ctrl(&mut a, 'd'), Action::None);
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::Picked {
+            purpose: "inbox".into(),
+            id: "1".into(),
+        }
+    );
 }
 
 #[test]

@@ -1837,7 +1837,17 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     }
     for (i, item) in visible.iter().enumerate().skip(first).take(rows) {
         let label = crate::app::sanitize(&item.label).replace('\n', " ");
-        let detail = crate::app::sanitize(&item.detail).replace('\n', " ");
+        let confirming = view.confirm_delete && i == selected;
+        let detail = if confirming {
+            crate::app::sanitize(&view.delete_prompt).replace('\n', " ")
+        } else {
+            crate::app::sanitize(&item.detail).replace('\n', " ")
+        };
+        let detail_style = if confirming {
+            theme.bad()
+        } else {
+            theme.muted()
+        };
         let room = inner_width
             .saturating_sub(display_width(&detail) + 4)
             .max(10);
@@ -1862,7 +1872,7 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled(marker.to_string(), theme.ask()),
             Span::styled(label, style),
-            Span::styled(format!("  {detail}"), theme.muted()),
+            Span::styled(format!("  {detail}"), detail_style),
         ]));
     }
     if !preview.is_empty() {
@@ -1870,14 +1880,15 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         lines.extend(preview);
     }
     lines.push(Line::default());
+    let keys = if view.allow_delete {
+        "↑↓ move · type to filter · Enter opens · Ctrl+D deletes · Esc closes"
+    } else {
+        "↑↓ move · type to filter · Enter opens · Esc closes"
+    };
     push_wrapped(
         &mut lines,
         vec![Span::styled(
-            format!(
-                "{} of {} · ↑↓ move · type to filter · Enter opens · Esc closes",
-                visible.len(),
-                view.items.len()
-            ),
+            format!("{} of {} · {keys}", visible.len(), view.items.len()),
             theme.muted(),
         )],
         inner_width,

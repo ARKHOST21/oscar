@@ -556,6 +556,34 @@ pub fn plan_prune_keep(
     Ok(plan)
 }
 
+/// Delete session `id` from the TUI's session picker: the session in use is
+/// refused, as are pinned ones. Returns a one-line summary and what referred
+/// to it (the caller shows the notes).
+pub fn delete_from_picker(store: &Store, id: &str, current: &str) -> Result<(String, Vec<String>)> {
+    if id == current {
+        bail!("Cannot delete the current session.");
+    }
+    let info = store
+        .session_info(id)?
+        .ok_or_else(|| anyhow!("no session {}", visible_inline(id)))?;
+    if info.pinned {
+        bail!(
+            "{} is pinned; `oscar sessions unpin {}` first",
+            visible_inline(&info.id),
+            visible_inline(&info.id)
+        );
+    }
+    let refs = references(store, &info.id, &room_conversations(store)?)?;
+    store.delete_session(&info.id)?;
+    let summary = format!(
+        "{} \"{}\" ({} messages)",
+        info.id,
+        visible_inline(&info.label(50)),
+        info.messages
+    );
+    Ok((summary, refs))
+}
+
 /// The one session `name` names, or an error listing the candidates.
 pub fn resolve_one(store: &Store, name: &str) -> Result<SessionInfo> {
     match store.resolve_session(name, &SessionQuery::default())? {
@@ -1207,6 +1235,27 @@ pub fn terminal_list(store: &Store, limit: usize) -> Result<Vec<SessionInfo>> {
 mod tests {
     use super::*;
     use oscar_core::Message;
+
+    #[test]
+    fn the_pickers_delete_refuses_the_session_in_use_and_pinned_ones() {
+        let store = Store::in_memory().unwrap();
+        for id in ["s-keep", "s-delete", "s-pinned"] {
+            store.create_session_with_id(id, "m", "/w").unwrap();
+            store.append(id, &Message::user("hello")).unwrap();
+        }
+        store.set_session_pinned("s-pinned", true).unwrap();
+        assert!(delete_from_picker(&store, "s-keep", "s-keep").is_err());
+        let pinned = delete_from_picker(&store, "s-pinned", "s-keep")
+            .unwrap_err()
+            .to_string();
+        assert!(pinned.contains("pinned"), "{pinned}");
+        assert!(store.session_info("s-pinned").unwrap().is_some());
+        let (summary, refs) = delete_from_picker(&store, "s-delete", "s-keep").unwrap();
+        assert!(summary.contains("s-delete"), "{summary}");
+        assert!(refs.is_empty(), "{refs:?}");
+        assert!(store.session_info("s-delete").unwrap().is_none());
+        assert!(store.session_info("s-keep").unwrap().is_some());
+    }
 
     #[test]
     fn each_persons_current_conversation_in_a_group_room_is_kept() {

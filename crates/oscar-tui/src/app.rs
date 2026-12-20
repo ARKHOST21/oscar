@@ -73,6 +73,12 @@ pub enum Action {
         purpose: String,
         id: String,
     },
+    /// "Y" was pressed on an item's delete question in the picker opened for
+    /// `purpose`: delete it.
+    DeletePicked {
+        purpose: String,
+        id: String,
+    },
     /// Esc twice on an empty prompt: go back to an earlier message. The CLI
     /// opens the transcript browser ([`App::open_transcript`]); nothing is
     /// taken back by it.
@@ -267,6 +273,14 @@ pub struct PickerView {
     /// Typing matches letters in order, not only whole words (`cmprs`
     /// finds `/compress`), best matches first.
     pub fuzzy: bool,
+    /// Ctrl+D asks to delete the highlighted item (the session picker).
+    pub allow_delete: bool,
+    /// Ctrl+D was pressed: the highlighted row shows the delete question,
+    /// waiting for Y (N or any other key cancels).
+    pub confirm_delete: bool,
+    /// The question the highlighted row shows while confirming deletion, in
+    /// place of its detail.
+    pub delete_prompt: String,
 }
 
 impl PickerView {
@@ -282,6 +296,9 @@ impl PickerView {
             filter: String::new(),
             selected: 0,
             fuzzy: false,
+            allow_delete: false,
+            confirm_delete: false,
+            delete_prompt: "Delete? - Y / N".into(),
         }
     }
 
@@ -1783,6 +1800,7 @@ impl App {
             }
             Event::Paste(text) if self.picker.is_some() => {
                 if let Some(view) = self.picker.as_mut() {
+                    view.confirm_delete = false;
                     view.filter.push_str(&sanitize(&text).replace('\n', " "));
                     view.clamp();
                 }
@@ -2263,6 +2281,44 @@ impl App {
         // The picker takes every key: arrows move, typing filters, Enter
         // picks, Esc closes.
         if let Some(view) = self.picker.as_mut() {
+            // Ctrl+D on a deletable item shows a Y/N question; only a fresh
+            // Y press deletes. Holding Ctrl+D (Repeat), or pressing it again,
+            // never confirms.
+            if ctrl
+                && matches!(key.code, KeyCode::Char('d') | KeyCode::Char('D'))
+                && view.allow_delete
+            {
+                if key.kind != KeyEventKind::Press {
+                    return Action::None;
+                }
+                view.confirm_delete = !view.confirm_delete;
+                return Action::None;
+            }
+            if view.confirm_delete {
+                if key.kind == KeyEventKind::Repeat {
+                    return Action::None;
+                }
+                if key.kind == KeyEventKind::Press
+                    && !ctrl
+                    && !alt
+                    && matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y'))
+                {
+                    let chosen = view.visible().get(view.selected).map(|i| i.id.clone());
+                    view.confirm_delete = false;
+                    return match chosen {
+                        Some(id) => Action::DeletePicked {
+                            purpose: view.purpose.clone(),
+                            id,
+                        },
+                        None => Action::None,
+                    };
+                }
+                // N, Esc or any other key cancels the question.
+                view.confirm_delete = false;
+                if matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N')) && !ctrl && !alt {
+                    return Action::None;
+                }
+            }
             return match key.code {
                 KeyCode::Esc => {
                     self.picker = None;

@@ -897,7 +897,10 @@ impl Chat<'_> {
                 ),
             })
             .collect();
-        PickerView::new(title, "resume", items)
+        let mut view = PickerView::new(title, "resume", items);
+        view.allow_delete = true;
+        view.delete_prompt = "Delete? - Y / N".into();
+        view
     }
 }
 
@@ -1635,6 +1638,32 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                             app.error(&e.to_string());
                         }
                     }
+                    Action::DeletePicked { purpose, id } if purpose == "resume" => {
+                        let deleted = chat
+                            .store
+                            .lock()
+                            .map_err(|_| anyhow!("session store poisoned"))
+                            .and_then(|store| {
+                                crate::sessions_cmd::delete_from_picker(&store, &id, &chat.session)
+                            });
+                        match deleted {
+                            Ok((summary, refs)) => {
+                                app.picker = None;
+                                chat.refresh_sessions(&mut app.completer);
+                                if refs.is_empty() {
+                                    app.notice(&format!("Deleted {summary}"));
+                                } else {
+                                    app.notice(&format!(
+                                        "Deleted {summary} (note: {})",
+                                        refs.join("; ")
+                                    ));
+                                }
+                            }
+                            // The picker stays open, so another can be picked.
+                            Err(e) => app.error(&e.to_string()),
+                        }
+                    }
+                    Action::DeletePicked { .. } => {}
                     Action::Picked { purpose, id } if purpose == "model" => {
                         if agent.is_none() {
                             app.notice("Wait for the current turn to finish, or stop it with Ctrl-C.");

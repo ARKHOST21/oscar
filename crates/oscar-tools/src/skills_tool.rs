@@ -226,7 +226,7 @@ impl Tool for SkillCreate {
                  without this machine's names, paths or keys"
             )));
         }
-        // One proposal waits per skill: a new skill on the subject of one
+        // One proposal waits per skill: a new skill under the name of one
         // already waiting is added to that one.
         match self.proposals.offer(&proposal) {
             Ok(Offered::New) => Ok(ToolOutput::ok(format!(
@@ -236,9 +236,10 @@ impl Tool for SkillCreate {
                 id = proposal.id
             ))),
             Ok(Offered::Joined { id, lessons }) => Ok(ToolOutput::ok(format!(
-                "a new skill on this subject already waits as proposal {id}: this text was added \
+                "a new skill named `{}` already waits as proposal {id}: this text was added \
                  to it ({lessons} lessons now); a human must accept it with `oscar proposals \
-                 accept {id}`"
+                 accept {id}`",
+                proposal.name
             ))),
             Ok(Offered::Already { id }) => Ok(ToolOutput::ok(format!(
                 "proposal {id}, waiting for a human's yes, already says this: nothing new was \

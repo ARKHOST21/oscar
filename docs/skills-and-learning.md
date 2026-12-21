@@ -385,7 +385,9 @@ never slows a turn down:
   recent conversation and saves what is worth keeping to `MEMORY.md` or
   `USER.md`, or nothing.
   Recalled memories from a memory provider are left out, so they are never
-  copied back.
+  copied back. With a memory provider in use (`memory_provider`), the
+  review does not run: the provider gets every exchange and is the
+  long-term memory, so nothing is copied into the files.
 - **Skill review**, at the end of a turn once 10 tool-calling steps passed
   since the last skill review or the last time `skill_manage` was used
   (`creation_nudge_interval`; 0 turns it off; chat, the full-screen chat,
@@ -530,7 +532,7 @@ never slows a turn down:
 
   | Key | Default | Means |
   |---|---|---|
-  | `review_memory_every` | 10 | user turns between memory reviews (0: never) |
+  | `review_memory_every` | 10 | user turns between memory reviews (0: never; none while a memory provider is in use) |
   | `creation_nudge_interval` | 10 | tool-calling steps since the last skill review or `skill_manage` call before the next skill review (0: never). `review_skill_after` is its older name and still works; when both are set, `creation_nudge_interval` wins (Oscar warns once, and `oscar doctor` says so) |
   | `review_max_tokens` | 3000 | tokens of conversation one review reads at most (the recent part) |
   | `review_model` | `aux_model`, else the provider's cheaper model, else the chat model | the model reviews run on: `model`, `provider:model` (another provider's key from credentials.env; a custom provider works) or an alias |
@@ -776,7 +778,9 @@ left waiting. An approved change is checked again
 against memory as it is then. The default, `off`, saves at once.
 
 For long-term memory beyond this, add an external memory provider
-([connectors](connectors.md)).
+([connectors](connectors.md)). While one is in use, the background memory
+review does not run, and the model is told to keep what it learns in the
+provider and to change these files only when you ask.
 
 ## Persona and project files
 `SOUL.md` in `$OSCAR_HOME` is the persona (`oscar soul --init` writes the

@@ -9,6 +9,9 @@ pub struct MemoryTool {
     store: MemoryStore,
     /// Changes wait for the user's approval (`memory_write_approval = ask`).
     approval: bool,
+    /// The memory provider in use (`memory_provider`), by name: it is the
+    /// long-term memory, and these files change only when the user asks.
+    provider: Option<String>,
 }
 
 impl MemoryTool {
@@ -16,7 +19,15 @@ impl MemoryTool {
         Self {
             store,
             approval: false,
+            provider: None,
         }
+    }
+
+    /// A memory provider is in use: the model keeps what it learns there and
+    /// changes these files only when the user asks.
+    pub fn with_provider(mut self, name: impl Into<String>) -> Self {
+        self.provider = Some(name.into());
+        self
     }
 
     /// Save changes as pending until the user approves them.
@@ -127,6 +138,15 @@ impl Tool for MemoryTool {
         } else {
             ""
         };
+        let provider = match &self.provider {
+            Some(name) => format!(
+                " A memory provider, {name}, is in use and is your long-term memory: facts, \
+                 lessons and details go there (its own tools), never here. Change these files \
+                 only when the user asks you to: a standing rule to have before you in every \
+                 conversation, a correction, a removal."
+            ),
+            None => String::new(),
+        };
         let op_schema = json!({
             "type": "object",
             "properties": {
@@ -150,7 +170,7 @@ impl Tool for MemoryTool {
                  old_text). remove names an entry by `index` or by `old_text`, a piece of its \
                  text only that entry has. `operations` applies several adds, patches and \
                  removes together, all or nothing (e.g. remove two stale entries and add one). \
-                 When a file is full, {}{approval}",
+                 When a file is full, {}{approval}{provider}",
                 files.join(" or "),
                 crate::memory::MAKING_ROOM
             ),

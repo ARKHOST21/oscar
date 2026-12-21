@@ -4,7 +4,9 @@
 //!
 //! - **memory review** every 10 user turns: a short helper run that has only
 //!   the `memory` tool reads the recent conversation and saves what is worth
-//!   keeping to `MEMORY.md` / `USER.md` (or nothing);
+//!   keeping to `MEMORY.md` / `USER.md` (or nothing). Not with a memory
+//!   provider in use (`memory_provider`): that gets every exchange and is
+//!   the long-term memory then, so nothing is copied into the files;
 //! - **skill review** at the end of a turn once 10 tool-calling steps
 //!   (`creation_nudge_interval`) passed since the last skill review or the
 //!   last `skill_manage` call, counted only where `skill_manage` is offered:
@@ -576,6 +578,9 @@ pub struct MemoryOutcome {
     /// it then saved nothing (making room would have lost something that
     /// matters): the person is told, as nothing else would say so.
     pub full: Vec<&'static str>,
+    /// The memory provider in use (`memory_provider`), by name: the review
+    /// did not run, as that provider keeps the long-term memory.
+    pub kept_by: Option<String>,
 }
 
 /// What the skill review came to.
@@ -1073,6 +1078,16 @@ impl Reviewer {
         Some(said.join("\n"))
     }
 
+    /// The memory provider in use (`memory_provider`, set up), by name; as
+    /// the settings say now, so a change needs no restart.
+    fn memory_provider(&self) -> Option<String> {
+        let lookup = crate::connectors::Lookup::load(&self.home);
+        match crate::connectors::memory(&self.home, &lookup) {
+            crate::connectors::Memory::Ready(provider) => Some(provider.name().to_string()),
+            _ => None,
+        }
+    }
+
     /// Run the memory review now; returns a note when something was saved.
     #[cfg(test)]
     pub async fn memory_review(&self, messages: &[Message]) -> Option<Note> {
@@ -1166,6 +1181,14 @@ impl Reviewer {
         );
         if transcript.trim().is_empty() {
             return None;
+        }
+        // A memory provider gets every exchange and is the long-term
+        // memory: nothing from the conversation is copied into the files.
+        if let Some(name) = self.memory_provider() {
+            return Some(MemoryOutcome {
+                kept_by: Some(name),
+                ..Default::default()
+            });
         }
         let untrusted = self.hold_back(&window, noted);
         // The memory tool as configured (budgets, switches, approval); none
@@ -1262,6 +1285,7 @@ impl Reviewer {
             pending_ids,
             untrusted,
             full,
+            kept_by: None,
         })
     }
 
@@ -1872,7 +1896,12 @@ pub fn refine_report(
         return "Nothing to refine yet: this conversation has no turns to review.".into();
     };
     let mut out = String::from("Refined this conversation.\n");
-    if memory.pending > 0 && memory.added.is_empty() && memory.removed.is_empty() {
+    if let Some(name) = &memory.kept_by {
+        out.push_str(&format!(
+            "Memory: {name} (memory_provider) is the long-term memory; the review does not \
+             write MEMORY.md or USER.md while it is in use.\n"
+        ));
+    } else if memory.pending > 0 && memory.added.is_empty() && memory.removed.is_empty() {
         out.push_str(&format!(
             "Memory: {} change(s) wait for your approval{} ({prefix}memory pending).\n",
             memory.pending,
@@ -4113,6 +4142,62 @@ mod tests {
         assert!(
             outcome.full.is_empty() && outcome.added.len() == 1,
             "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn with_a_memory_provider_the_review_leaves_the_memory_files_alone() {
+        let home = oscar_testkit::TempDir::new("memory-provider");
+        let mut reviewer = reviewer_at(&home, FREEZE);
+        reviewer.provider = Arc::new(SavesAFact);
+        std::fs::create_dir_all(home.join("hindsight")).unwrap();
+        std::fs::write(
+            home.join("hindsight/config.json"),
+            r#"{"mode": "local_external", "api_url": "http://127.0.0.1:9", "bank_id": "t"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "memory_provider = \"hindsight\"\n",
+        )
+        .unwrap();
+        let store = crate::memory_cmd::store(&home);
+        let outcome = reviewer
+            .memory_review_outcome(&conversation())
+            .await
+            .unwrap();
+        assert_eq!(outcome.kept_by.as_deref(), Some("hindsight"), "{outcome:?}");
+        assert!(
+            outcome.added.is_empty() && outcome.pending == 0,
+            "{outcome:?}"
+        );
+        assert!(reviewer.memory_review(&conversation()).await.is_none());
+        for scope in [
+            oscar_tools::memory::Scope::User,
+            oscar_tools::memory::Scope::Memory,
+        ] {
+            assert!(store.load(scope).unwrap().is_empty());
+        }
+        assert!(store.pending().is_empty());
+        let report = refine_report(Some(outcome), Some(SkillOutcome::Failed("x".into())), "!");
+        assert!(
+            report.contains(
+                "Memory: hindsight (memory_provider) is the long-term memory; the review \
+                 does not write MEMORY.md or USER.md while it is in use."
+            ),
+            "{report}"
+        );
+
+        // Without one, the review writes the files as before.
+        std::fs::write(home.join("config.toml"), "memory_provider = \"off\"\n").unwrap();
+        let outcome = reviewer
+            .memory_review_outcome(&conversation())
+            .await
+            .unwrap();
+        assert_eq!(outcome.kept_by, None);
+        assert_eq!(
+            store.load(oscar_tools::memory::Scope::User).unwrap(),
+            ["Deploys on Fridays are banned."]
         );
     }
 

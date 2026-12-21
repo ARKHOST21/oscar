@@ -381,3 +381,22 @@ async fn a_patch_changes_only_its_text_and_replace_is_refused() {
     );
     assert_eq!(store.load(Scope::Memory).unwrap().len(), 2);
 }
+
+#[test]
+fn with_a_memory_provider_the_files_change_only_when_the_user_asks() {
+    let dir = root("provider");
+    let plain = MemoryTool::new(MemoryStore::new(&dir)).spec().description;
+    assert!(!plain.contains("memory provider"), "{plain}");
+    let kept = MemoryTool::new(MemoryStore::new(&dir))
+        .with_provider("hindsight")
+        .spec()
+        .description;
+    assert!(
+        kept.contains(
+            "A memory provider, hindsight, is in use and is your long-term memory: facts, \
+             lessons and details go there (its own tools), never here. Change these files \
+             only when the user asks you to"
+        ),
+        "{kept}"
+    );
+}

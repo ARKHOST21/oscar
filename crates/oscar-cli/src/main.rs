@@ -1798,9 +1798,16 @@ fn builtin_registry(
         .with(CheckpointTool::new(
             oscar_tools::checkpoint::CheckpointStore::new(cfg.home.join("checkpoints")),
         ));
-    // Built-in memory, as configured (none when both files are off).
+    // Built-in memory, as configured (none when both files are off). With a
+    // memory provider in use, the model keeps what it learns there and
+    // changes the files only when the user asks.
+    let lookup = connectors::Lookup::load(&cfg.home);
+    let memory_provider = connectors::memory(&cfg.home, &lookup);
     if let Some(memory) = memory_cmd::tool(&cfg.home) {
-        registry = registry.with(memory);
+        registry = registry.with(match &memory_provider {
+            connectors::Memory::Ready(provider) => memory.with_provider(provider.name()),
+            _ => memory,
+        });
     }
 
     if let Some(sources) = oscar_tools::sources::Sources::from_home(&cfg.home) {
@@ -1808,7 +1815,6 @@ fn builtin_registry(
     }
 
     // Optional components: registered only when configured and usable.
-    let lookup = connectors::Lookup::load(&cfg.home);
     let search = connectors::search_config(&lookup);
     if matches!(
         oscar_tools::search::plan(&search),
@@ -1820,7 +1826,7 @@ fn builtin_registry(
     if let Some(x_search) = oscar_tools::XSearch::from_lookup(&lookup.as_fn()) {
         registry = registry.with(x_search);
     }
-    if let connectors::Memory::Ready(provider) = connectors::memory(&cfg.home, &lookup) {
+    if let connectors::Memory::Ready(provider) = memory_provider {
         for tool in provider.clone().tools() {
             registry = registry.with_boxed(tool);
         }

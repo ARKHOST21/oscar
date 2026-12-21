@@ -311,6 +311,18 @@ fn hindsight_recalls_into_the_turn_and_saves_it() {
             "{tool} missing: {names:?}"
         );
     }
+    // The built-in memory is told Hindsight is the long-term memory.
+    let memory = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "memory")
+        .map(|t| t["function"]["description"].as_str().unwrap().to_string())
+        .expect("the memory tool is offered");
+    assert!(
+        memory.contains("A memory provider, hindsight, is in use and is your long-term memory"),
+        "{memory}"
+    );
     let messages = body["messages"].as_array().unwrap();
     let system = messages[0]["content"].as_str().unwrap();
     assert!(system.contains("# Hindsight Memory"), "{system}");

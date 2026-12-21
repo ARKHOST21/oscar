@@ -7,6 +7,16 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.77] - 2026-12-21
+
+### Changed
+- With a memory provider in use (`memory_provider`), conversations no
+  longer fill `MEMORY.md` and `USER.md`. The background memory review does
+  not run, as the provider gets every exchange itself, and the `memory`
+  tool tells the model to keep facts, lessons and details in the provider
+  and to change the two files only when you ask. Without a provider,
+  nothing changes.
+
 ## [0.1.76] - 2026-12-21
 
 ### Fixed
@@ -3065,7 +3075,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.76...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.77...main
+[0.1.77]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.76...v0.1.77
 [0.1.76]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.75...v0.1.76
 [0.1.75]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.74...v0.1.75
 [0.1.74]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.73...v0.1.74

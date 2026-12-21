@@ -4300,6 +4300,9 @@ fn proposal_in_full(p: &oscar_learn::Proposal) -> String {
     if !p.rationale.trim().is_empty() {
         out.push_str(&format!("Why: {}\n", visible_inline(&p.rationale)));
     }
+    if let Some(held) = oscar_learn::proposal::lessons_line(p) {
+        out.push_str(&format!("{held}\n"));
+    }
     // Proposals made by hand (`/learn`, the model's skill_create) carry none.
     let s = p.scores;
     if s != oscar_learn::Scores::default() {
@@ -4331,6 +4334,8 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
     let lib = library(cfg);
     match cmd {
         ProposalsCmd::List => {
+            // Proposals kept side by side for one skill are joined first.
+            store.tidy().map_err(|e| anyhow!(e))?;
             for p in store.list().map_err(|e| anyhow!(e))? {
                 let kind = match p.kind {
                     oscar_learn::Kind::Create => "new   ",
@@ -4369,15 +4374,14 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
                 {
                     println!("{id}: description fitted to the skill index: \"{fitted}\"");
                 }
-                let notes = store
-                    .load(&id)
-                    .ok()
-                    .and_then(|p| learning::notes_accepted(&p, "oscar "));
+                let before = store.load(&id).ok();
                 match store.accept(&id, &lib) {
-                    Ok(path) => match notes {
-                        Some(done) => println!("{id}: {done}"),
-                        None => println!("applied {}", path.display()),
-                    },
+                    Ok(path) => {
+                        match before.and_then(|p| learning::notes_accepted(&p, "oscar ", &lib)) {
+                            Some(done) => println!("{id}: {done}"),
+                            None => println!("applied {}", path.display()),
+                        }
+                    }
                     Err(e) => {
                         eprintln!("could not accept {id}: {e}");
                         failed += 1;

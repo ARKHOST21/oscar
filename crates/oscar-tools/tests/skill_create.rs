@@ -37,6 +37,59 @@ async fn skill_create_only_writes_a_proposal() {
 }
 
 #[tokio::test]
+async fn a_new_skill_proposed_twice_waits_as_one() {
+    let dir = oscar_testkit::TempDir::new("skillcreate-twice");
+    let skills = dir.join("home/skills");
+    let tool = SkillCreate::new(oscar_learn::ProposalStore::new(skills.join(".proposals")));
+    let ctx = ToolContext::new(&dir);
+    let create = |body: &'static str| {
+        let tool = &tool;
+        let ctx = &ctx;
+        async move {
+            let out = tool
+                .run(
+                    json!({"name":"demo-skill","description":"Demonstrate the skill format.","body":body}),
+                    ctx,
+                )
+                .await
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            out
+        }
+    };
+    let first = create("## When to Use\n- testing\n").await;
+    assert!(
+        first.content.starts_with("proposal p-"),
+        "{}",
+        first.content
+    );
+    let second = create("## Checks\n- run it twice\n").await;
+    assert!(
+        second.content.contains("already waits as proposal p-")
+            && second.content.contains("(2 lessons now)"),
+        "{}",
+        second.content
+    );
+    let again = create("## Checks\n- run it twice\n").await;
+    assert!(
+        again.content.contains("already says this"),
+        "{}",
+        again.content
+    );
+    let proposals = oscar_learn::ProposalStore::new(skills.join(".proposals"));
+    let list = proposals.list().unwrap();
+    assert_eq!(list.len(), 1);
+    proposals
+        .accept(&list[0].id, &oscar_skills::Library::new(&skills))
+        .unwrap();
+    let text = std::fs::read_to_string(skills.join("demo-skill/SKILL.md")).unwrap();
+    assert!(
+        text.contains("- testing") && text.contains("- run it twice"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn skill_view_reads_files_inside_the_skill_and_nowhere_else() {
     use oscar_core::Tool;
     let root = oscar_testkit::TempDir::new("skillfile");

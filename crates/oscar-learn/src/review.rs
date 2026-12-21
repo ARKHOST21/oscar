@@ -205,7 +205,8 @@ pub fn prompt_with(transcript: &str, existing_index: &str, in_play: &str) -> Vec
          Where the lesson goes, the first that fits:\n\
          1. A skill under \"Skills you may extend\" (it was in play): set \"extends\" to its \
          name. You see its current text (a long one only up to the line that says where it is \
-         cut); \"body\" is only the section it lacks, never a copy.\n\
+         cut) and what waits for the user's yes to be added to it, which counts as said; \
+         \"body\" is only the section both lack, never a copy.\n\
          2. Depth needed only sometimes (a decision table, a recipe, quirks): \"file\" = \
          {{\"path\":\"references/<topic>.md\",\"content\":\"...\"}} under that skill, named by \
          topic, with a one-line pointer to it in \"body\".\n\
@@ -579,5 +580,6 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
         files: file.into_iter().collect(),
         source: Some("review".into()),
         overlaps: overlaps.map(|s| s.name),
+        joined: Vec::new(),
     })
 }

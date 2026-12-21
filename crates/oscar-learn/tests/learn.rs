@@ -375,7 +375,7 @@ fn create_applies_only_through_accept_and_lands_in_the_queue() {
 }
 
 #[test]
-fn patch_refuses_when_the_skill_changed_since_review() {
+fn an_update_goes_at_the_end_of_the_text_when_the_skill_changed_since_review() {
     let dir = tmp("stale");
     let lib = Library::new(dir.join("skills"));
     lib.create(&skill(
@@ -402,12 +402,19 @@ fn patch_refuses_when_the_skill_changed_since_review() {
     )
     .unwrap();
 
-    let err = apply(&proposal, &lib).unwrap_err();
-    assert!(err.contains("changed since"), "{err}");
+    // The update adds at the end: it goes at the end of the text as it is
+    // now, and the edit stays (nothing of it is overwritten).
+    apply(&proposal, &lib).unwrap();
     let current = lib.get("deploy-runbook").unwrap();
     assert!(
-        !current.body.contains("Production"),
-        "stale patch was applied"
+        current.body.contains("- blue/green") && current.body.contains("## Production"),
+        "{}",
+        current.body
+    );
+    assert!(
+        current.body.trim_end().ends_with("- drain"),
+        "{}",
+        current.body
     );
 }
 

@@ -438,6 +438,59 @@ async fn note_proposes_notes_on_a_read_only_skill_and_never_on_ones_own() {
     );
 }
 
+/// Notes proposed while others wait for the same skill join them: one
+/// proposal waits per skill, and the same notes again add nothing.
+#[tokio::test]
+async fn notes_proposed_twice_for_a_skill_wait_as_one() {
+    let s = setup("note-twice");
+    let first = manage(
+        &s,
+        json!({"action": "note", "name": "shipped", "content": "## Fridays\n\n- the ship sails on Fridays"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        first.contains("proposed notes on the read-only skill `shipped` as p-"),
+        "{first}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let second = manage(
+        &s,
+        json!({"action": "note", "name": "shipped", "content": "## Harbour\n\n- the harbour closes at nine"}),
+    )
+    .await
+    .unwrap();
+    let store = oscar_learn::ProposalStore::new(s.root.join("user/.proposals"));
+    let waiting = store.list().unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    let id = &waiting[0].id;
+    assert!(
+        second.starts_with(&format!(
+            "added these notes to {id}, the notes already waiting for `shipped` (2 lessons now)"
+        )),
+        "{second}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let err = manage(
+        &s,
+        json!({"action": "note", "name": "shipped", "content": "- the harbour closes at nine"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains(&format!(
+            "the notes waiting for the user's yes on `shipped` ({id}) already say this"
+        )),
+        "{err}"
+    );
+    store.accept(id, &s.library).unwrap();
+    let kept = s.library.notes("shipped").unwrap().text;
+    assert!(
+        kept.contains("sails on Fridays") && kept.contains("closes at nine"),
+        "{kept}"
+    );
+}
+
 #[tokio::test]
 async fn a_skill_someone_else_wrote_can_be_changed_and_keeps_its_author() {
     let s = setup("author");

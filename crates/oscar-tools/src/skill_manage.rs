@@ -357,12 +357,28 @@ impl SkillManage {
             "agent",
         );
         let store = oscar_learn::ProposalStore::new(self.library.root().join(".proposals"));
-        store.save(&proposal).map_err(ToolError::Failed)?;
+        // One proposal waits per skill: notes already waiting for this one
+        // take these too.
+        let (id, joined) = match store.offer(&proposal).map_err(ToolError::Failed)? {
+            oscar_learn::Offered::New => (proposal.id.clone(), None),
+            oscar_learn::Offered::Joined { id, lessons } => (id, Some(lessons)),
+            oscar_learn::Offered::Already { id } => {
+                return Err(ToolError::Failed(format!(
+                    "the notes waiting for the user's yes on `{name}` ({id}) already say this, \
+                     word for word: nothing to propose"
+                )));
+            }
+        };
+        let how = match joined {
+            Some(lessons) => format!(
+                "added these notes to {id}, the notes already waiting for `{name}` ({lessons} \
+                 lessons now)"
+            ),
+            None => format!("proposed notes on the read-only skill `{name}` as {id}"),
+        };
         Ok(format!(
-            "proposed notes on the read-only skill `{name}` as {id}: once the user accepts them \
-             (`accept {id}` in the chats, `oscar proposals accept {id}` on a shell) they are \
-             kept beside the skill and load with it",
-            id = proposal.id
+            "{how}: once the user accepts them (`accept {id}` in the chats, `oscar proposals \
+             accept {id}` on a shell) they are kept beside the skill and load with it"
         ))
     }
 

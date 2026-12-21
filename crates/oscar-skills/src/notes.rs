@@ -525,8 +525,10 @@ impl Library {
     /// Replace the notes on `name`, which must still read `was`, with
     /// `text`: what of them still adds to the skill's text `base` (they
     /// count as checked against it); remove them when `text` is empty.
-    /// Notes that changed since (a lesson accepted meanwhile) are left as
-    /// they are and compared again later. In the ledger as a notes change
+    /// Notes added at their end since (a lesson accepted meanwhile) stay
+    /// after `text`, and the notes are compared again later, as that part
+    /// was not; notes that changed otherwise are left as they are and
+    /// compared again later. In the ledger as a notes change
     /// by `actor`: `oscar skills rollback <name>` brings the old ones back.
     /// The path of the notes (their folder when removed).
     pub fn revise_notes(
@@ -557,16 +559,28 @@ impl Library {
             return Err(SkillError::Lint(format!("{name} has no local notes")));
         };
         // Checked under the lock: nothing can land between this and the write.
-        if notes.text.trim() != was.trim() {
-            notes.compared.clear();
-            let _ = self.write_notes(name, &notes);
-            return Err(SkillError::Lint(format!(
-                "the notes on '{name}' changed since this proposal was made; `oscar skills notes \
-                 {name}` shows them as they are (they are compared again the next time the skill \
-                 is read)"
-            )));
-        }
-        let text = text.trim();
+        // Notes added at their end since (a lesson accepted meanwhile) stay
+        // after what the comparison keeps; any other change refuses it.
+        let now = notes.text.trim();
+        let was = was.trim();
+        let added = match now.strip_prefix(was) {
+            Some("") => None,
+            Some(rest) if rest.starts_with('\n') => Some(rest.trim().to_string()),
+            _ => {
+                notes.compared.clear();
+                let _ = self.write_notes(name, &notes);
+                return Err(SkillError::Lint(format!(
+                    "the notes on '{name}' changed since this proposal was made; `oscar skills \
+                     notes {name}` shows them as they are (they are compared again the next time \
+                     the skill is read)"
+                )));
+            }
+        };
+        let text = match (text.trim(), &added) {
+            (kept, None) => kept.to_string(),
+            ("", Some(added)) => added.clone(),
+            (kept, Some(added)) => format!("{kept}\n\n{added}"),
+        };
         let dir = self.notes_dir(name);
         let action = if text.is_empty() {
             "notes-clear"
@@ -578,8 +592,14 @@ impl Library {
         let done = if text.is_empty() {
             std::fs::remove_dir_all(&dir)
         } else {
-            notes.text = text.to_string();
-            notes.base = base.to_string();
+            notes.text = text.clone();
+            if added.is_none() {
+                notes.base = base.to_string();
+            } else {
+                // What was added since was not compared with this version:
+                // the notes are compared again the next time it is read.
+                notes.compared.clear();
+            }
             self.write_notes(name, &notes)
         };
         match done {

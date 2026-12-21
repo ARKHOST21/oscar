@@ -392,17 +392,35 @@ async fn run(
         let path = store.accept(&proposal.id, &library)?;
         out.push_str(&format!("\nApplied: {}", path.display()));
     } else {
-        store.save(&proposal)?;
-        let id = &proposal.id;
+        // One proposal waits per skill: one already waiting for this one
+        // takes what was learned.
+        let name = &proposal.name;
+        let (id, lead) = match store.offer(&proposal)? {
+            oscar_learn::Offered::New => {
+                (proposal.id.clone(), format!("Proposed as {}", proposal.id))
+            }
+            oscar_learn::Offered::Joined { id, lessons } => {
+                let lead = format!(
+                    "Added to {id}, the proposal already waiting for `{name}` ({lessons} lessons \
+                     now)"
+                );
+                (id, lead)
+            }
+            oscar_learn::Offered::Already { id } => {
+                let lead = format!(
+                    "Nothing new: {id}, the proposal already waiting for `{name}`, says all of it"
+                );
+                (id, lead)
+            }
+        };
         out.push_str(&if prefix.starts_with("oscar") {
             format!(
-                "\nProposed as {id}: `oscar proposals show {id}` shows it; `oscar proposals \
-                 accept {id}` or `oscar proposals reject {id}`."
+                "\n{lead}: `oscar proposals show {id}` shows it; `oscar proposals accept {id}` or \
+                 `oscar proposals reject {id}`."
             )
         } else {
             format!(
-                "\nProposed as {id}: {prefix}proposals shows it; {prefix}accept {id} or \
-                 {prefix}reject {id}."
+                "\n{lead}: {prefix}proposals shows it; {prefix}accept {id} or {prefix}reject {id}."
             )
         });
     }

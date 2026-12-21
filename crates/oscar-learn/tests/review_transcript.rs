@@ -297,7 +297,8 @@ fn the_reviewer_is_told_a_long_skill_is_shown_cut() {
     assert!(
         system.contains(
             "You see its current text (a long one only up to the line that says where it is \
-             cut); \"body\" is only the section it lacks, never a copy."
+             cut) and what waits for the user's yes to be added to it, which counts as said; \
+             \"body\" is only the section both lack, never a copy."
         ),
         "{system}"
     );

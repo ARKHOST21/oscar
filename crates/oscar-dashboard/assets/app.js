@@ -1228,7 +1228,7 @@
         propDetail.replaceChildren(
           panelHead(`${trims ? 'trim the notes on the read-only skill' : isNotes ? 'notes on the read-only skill' : isNew ? 'new skill' : 'update to'} ${str(pr.name)}`.trim() || id, grow(), closeBtn(propDetail)),
           pr.description ? el('p', null, str(pr.description)) : null,
-          kv([['id', pr.id || id], ['why', pr.rationale], ['scores', pr.scores]].filter(([, v]) => str(v))),
+          kv([['id', pr.id || id], ['why', pr.rationale], ['lessons', pr.lessons], ['scores', pr.scores]].filter(([, v]) => str(v))),
           (isNew || (isNotes && !trims)) ? el('pre', null, str(pr.body)) : (pr.diff ? diffView(pr.diff) : empty('No diff.')),
           ...files,
           el('div', { class: 'row' },

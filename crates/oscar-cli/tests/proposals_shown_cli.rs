@@ -47,6 +47,7 @@ fn proposal(home: &std::path::Path) -> oscar_learn::Proposal {
         }],
         source: Some("review".into()),
         overlaps: None,
+        joined: Vec::new(),
     };
     oscar_learn::ProposalStore::new(home.join("skills").join(".proposals"))
         .save(&p)

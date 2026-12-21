@@ -496,6 +496,7 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
         files: learned.references.clone(),
         source: Some("learn".into()),
         overlaps: neighbour.map(|s| s.name),
+        joined: Vec::new(),
     }
 }
 

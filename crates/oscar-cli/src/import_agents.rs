@@ -805,6 +805,7 @@ fn proposal(
         files,
         source: Some(format!("import:{}", agent.id())),
         overlaps: None,
+        joined: Vec::new(),
     }
 }
 
@@ -1135,8 +1136,12 @@ fn apply(plan: &Plan, agent: Agent, home: &Path, store: &ProposalStore) -> Resul
     let mut proposed = 0;
     for skill in &plan.skills {
         if let Ok(p) = &skill.outcome {
-            store.save(p).map_err(|e| anyhow!(e))?;
-            proposed += 1;
+            // One proposal waits per skill: an import run again adds
+            // nothing that already waits.
+            let offered = store.offer(p).map_err(|e| anyhow!(e))?;
+            if !matches!(offered, oscar_learn::Offered::Already { .. }) {
+                proposed += 1;
+            }
         }
     }
     if proposed > 0 {

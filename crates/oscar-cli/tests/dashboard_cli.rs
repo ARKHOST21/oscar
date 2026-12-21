@@ -592,6 +592,7 @@ async fn the_dashboard_reads_and_changes_oscars_state_without_leaking_secrets() 
         }],
         source: Some("review".into()),
         overlaps: Some("oscar-agent".into()),
+        joined: Vec::new(),
     };
     oscar_learn::ProposalStore::new(d.root.join("home/skills/.proposals"))
         .save(&waiting)

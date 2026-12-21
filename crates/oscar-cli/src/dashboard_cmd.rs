@@ -1249,7 +1249,9 @@ impl oscar_dashboard::Backend for DashBackend {
     }
 
     fn proposals(&self) -> ApiResult {
-        let list = proposals_store(&self.cfg).list().map_err(internal)?;
+        // Proposals kept side by side for one skill are joined first.
+        let store = proposals_store(&self.cfg);
+        let list = store.tidy().and_then(|_| store.list()).map_err(internal)?;
         Ok(json!({
             "proposals": list.iter().map(|p| json!({
                 "id": p.id,
@@ -1283,6 +1285,8 @@ impl oscar_dashboard::Backend for DashBackend {
                 "content": mask_text(&f.content),
             })).collect::<Vec<_>>(),
             "overlaps": p.overlaps,
+            // Several proposals for one skill joined into this one.
+            "lessons": oscar_learn::proposal::lessons_line(&p),
         }))
     }
 
@@ -1291,11 +1295,10 @@ impl oscar_dashboard::Backend for DashBackend {
         if accept {
             // A description only off in form is fitted, as in the chats.
             let fitted = crate::learning::fit_for_accept(&store, id);
-            let notes = store
-                .load(id)
-                .ok()
-                .and_then(|p| crate::learning::notes_accepted(&p, "oscar "));
-            let path = store.accept(id, &library(&self.cfg)).map_err(bad)?;
+            let before = store.load(id).ok();
+            let lib = library(&self.cfg);
+            let path = store.accept(id, &lib).map_err(bad)?;
+            let notes = before.and_then(|p| crate::learning::notes_accepted(&p, "oscar ", &lib));
             let message = match (notes, fitted) {
                 (Some(done), _) => format!("accepted: {done}"),
                 (None, Some(text)) => format!(

@@ -129,7 +129,8 @@ fn notes_that_changed_since_the_comparison_are_not_trimmed() {
     );
     store.save(&all).unwrap();
 
-    // Notes added after the comparison: the proposal no longer fits them.
+    // Notes added after the comparison: they stay, after what it keeps
+    // (here nothing), and are compared again the next time.
     lib.add_notes(
         "himalaya",
         "- `Sent Items` on work",
@@ -138,21 +139,40 @@ fn notes_that_changed_since_the_comparison_are_not_trimmed() {
         "",
     )
     .unwrap();
-    let err = store.accept(&all.id, &lib).unwrap_err();
+    store.accept(&all.id, &lib).unwrap();
+    assert_eq!(
+        lib.notes("himalaya").unwrap().text.trim(),
+        "- `Sent Items` on work"
+    );
+    assert!(lib.notes_overtaken(&v2), "compared again the next time");
+
+    // Notes that changed otherwise: the proposal no longer fits them.
+    let before = lib.notes("himalaya").unwrap().text;
+    let stale = to_proposal(&v2, &before, &check(&[1], "")).unwrap();
+    store.save(&stale).unwrap();
+    lib.clear_notes("himalaya", "test").unwrap();
+    lib.add_notes(
+        "himalaya",
+        "- `Archive` on home",
+        &fingerprint(&v2),
+        "accept",
+        "",
+    )
+    .unwrap();
+    let err = store.accept(&stale.id, &lib).unwrap_err();
     assert!(
         err.contains("changed since this proposal was made"),
         "{err}"
     );
     assert!(
-        lib.notes("himalaya").unwrap().text.contains("Sent Items"),
+        lib.notes("himalaya").unwrap().text.contains("Archive"),
         "untouched"
     );
-    assert!(lib.notes_overtaken(&v2), "compared again the next time");
 
     // A fresh comparison that drops them all: they go, and come back with
     // a rollback.
     let now = lib.notes("himalaya").unwrap().text;
-    let fresh = to_proposal(&v2, &now, &check(&[1, 2, 3], "")).unwrap();
+    let fresh = to_proposal(&v2, &now, &check(&[1], "")).unwrap();
     store.save(&fresh).unwrap();
     store.accept(&fresh.id, &lib).unwrap();
     assert_eq!(lib.notes("himalaya"), None);

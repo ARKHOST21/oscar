@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use oscar_core::{Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
-use oscar_learn::proposal::{Kind, Proposal, ProposalStore, Scores, new_id};
+use oscar_learn::proposal::{Kind, Offered, Proposal, ProposalStore, Scores, new_id};
 use oscar_skills::Library;
 use serde_json::json;
 use std::sync::Arc;
@@ -217,6 +217,7 @@ impl Tool for SkillCreate {
             files: Vec::new(),
             source: Some("agent".into()),
             overlaps: None,
+            joined: Vec::new(),
         };
         // Accepting it would be refused: not offered.
         if let Some(issue) = proposal.privacy_issue() {
@@ -225,11 +226,23 @@ impl Tool for SkillCreate {
                  without this machine's names, paths or keys"
             )));
         }
-        match self.proposals.save(&proposal) {
-            Ok(path) => Ok(ToolOutput::ok(format!(
-                "proposal {} saved to {}; a human must accept it with `oscar proposals accept`",
-                proposal.id,
-                path.display()
+        // One proposal waits per skill: a new skill on the subject of one
+        // already waiting is added to that one.
+        match self.proposals.offer(&proposal) {
+            Ok(Offered::New) => Ok(ToolOutput::ok(format!(
+                "proposal {id} saved to {}; a human must accept it with `oscar proposals accept \
+                 {id}`",
+                self.proposals.path(&proposal.id).display(),
+                id = proposal.id
+            ))),
+            Ok(Offered::Joined { id, lessons }) => Ok(ToolOutput::ok(format!(
+                "a new skill on this subject already waits as proposal {id}: this text was added \
+                 to it ({lessons} lessons now); a human must accept it with `oscar proposals \
+                 accept {id}`"
+            ))),
+            Ok(Offered::Already { id }) => Ok(ToolOutput::ok(format!(
+                "proposal {id}, waiting for a human's yes, already says this: nothing new was \
+                 proposed"
             ))),
             Err(e) => Ok(ToolOutput::error(e)),
         }

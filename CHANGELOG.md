@@ -7,6 +7,30 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.76] - 2026-12-21
+
+### Fixed
+- A skill lesson is no longer lost when several wait for the same skill.
+  Before, a second proposal for a skill was written against the skill as
+  it was, so accepting one made the other fail ("changed since this
+  proposal was written"). Now one proposal waits per skill: a later lesson
+  for it is added to the one waiting, so one yes takes them all, and the
+  notice says so. This holds for updates to your skills, notes on built-in
+  skills and new skills of the same name. Proposals that already wait side
+  by side are joined when you list them or accept `all`.
+- Accepting an update whose skill changed since (another change accepted
+  or written at once, your own edit) adds it at the end of the skill as
+  it is now, instead of refusing it; what the skill already says is not
+  added twice. Other kinds of change to a changed skill are still refused.
+  A new skill whose name was taken meanwhile is added to that skill, and a
+  supporting file the skill already has keeps its text.
+- The skill review is shown what already waits for your yes on a skill,
+  so it does not propose the same lesson twice.
+- Accepting a trim of a built-in skill's notes after an update no longer
+  fails when notes were accepted after the comparison: those stay, after
+  what the trim keeps, and are compared with the new version later.
+  `accept all` takes proposals in the order they were made.
+
 ## [0.1.75] - 2026-12-19
 
 ### Fixed
@@ -3041,7 +3065,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.75...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.76...main
+[0.1.76]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.75...v0.1.76
 [0.1.75]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.74...v0.1.75
 [0.1.74]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.73...v0.1.74
 [0.1.73]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.72...v0.1.73

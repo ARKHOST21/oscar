@@ -495,6 +495,34 @@ never slows a turn down:
   description you choose. `direct` (the default) brings the writes
   back; a value that is neither proposes. Accepting is always yours: Oscar can't accept its
   own proposals.
+- **One proposal waits per skill.** A lesson for a skill that already
+  has a proposal waiting is added to that proposal instead of waiting
+  beside it, so one yes takes them all and accepting one never refuses
+  another: "📚 another lesson for … was added to the proposal waiting
+  for it (p-…): … — 2 lessons now, one yes takes them all." This holds
+  for updates to your skills, notes on a built-in skill and new skills
+  of the same name, whoever proposes them (the review, `/learn`, the
+  model's `skill_manage` notes and `skill_create`, an import). What the
+  waiting proposal already says is not added again, and the review is
+  shown what waits on a skill it may extend, so it does not propose it
+  twice. `show <id>`, 📄 and the dashboard say how many lessons a
+  proposal holds; the id of one that was added to another says where
+  it went. Proposals kept side by side by an earlier version are joined
+  when you list them or accept `all`. Two updates that change the same
+  supporting file differently, or an update that is more than an
+  addition at the end, stay apart. A trim of the notes after an update
+  is a change of its own: a newer comparison takes the place of one
+  that waits.
+- **Nothing accepted is lost to what changed meanwhile.** An update the
+  review or `/learn` wrote adds at the end of the skill's text; when the
+  text changed after it was proposed (another change accepted or written
+  at once, your own edit), accepting it adds it at the end of the text
+  as it is now, and what the skill already says is not added again. Any
+  other change to a skill that changed since is refused, as before. A new
+  skill whose name a skill in your folder took meanwhile is added at the
+  end of that skill (in the ledger as an edit, so `oscar skills
+  rollback` undoes it). A supporting file the skill already has keeps
+  its text: the proposal's goes after it.
 - `oscar run` on a terminal gets the same skill review when its steps
   reach the interval (it waits for it and prints the notice); from a
   script it gets none.
@@ -541,7 +569,9 @@ kept as **notes beside it**:
   `skill_manage` (action `note`) only propose notes; nothing is kept until
   you accept them (✅ on the notice, `accept <id>`, `oscar proposals accept
   <id>`). Notes already kept word for word are not proposed again, and the
-  review reads the notes a skill already has before it adds any.
+  review reads the notes a skill already has, and those waiting for your
+  yes, before it adds any. Notes proposed while others wait for the
+  skill are added to those (one proposal waits per skill).
 - **Updates keep coming.** The skill itself still updates with every
   release. When it changes, its notes say they were written for an earlier
   version, to you (`oscar skills list` shows `[local notes: written for an
@@ -555,10 +585,14 @@ kept as **notes beside it**:
   stays; it waits for your yes." 📄 (or `skills diff <id>`) shows what
   goes among what stays; ✅ accepts; ❌ keeps them as they are, checked
   against the new version. When the new text covers none of them, they
-  are marked checked against it, and the chat is told. A proposal made
-  before the notes changed again is refused, and they are compared
-  afresh; a comparison that fails is tried again the next time the skill
-  is read. It is part of the skill review: with `creation_nudge_interval
+  are marked checked against it, and the chat is told. Notes accepted
+  after the comparison stay, after what it keeps, and are compared with
+  the new text the next time the skill is read; a proposal made before
+  the notes changed in another way is refused, and they are compared
+  afresh. A newer comparison takes the place of one that waits, and
+  `accept all` takes proposals in the order they were made (a trim before
+  notes proposed after it). A comparison that fails is tried again the
+  next time the skill is read. It is part of the skill review: with `creation_nudge_interval
   = 0` none runs (`/refine` still compares). You can always decide
   yourself: `oscar skills notes <skill> --checked` marks them checked
   against the new text, `--clear` removes them.

@@ -19,5 +19,8 @@ pub mod proposal;
 pub mod review;
 
 pub use consolidate::{Cluster, MERGE_THRESHOLD, plan as plan_consolidation};
-pub use proposal::{Kind, Proposal, ProposalFile, ProposalStore, Scores, apply, diff};
+pub use proposal::{
+    Kind, Offered, Proposal, ProposalFile, ProposalStore, Scores, appended, apply, diff,
+    notes_summary,
+};
 pub use review::{Review, THRESHOLDS, parse, prompt, render_transcript, to_proposal};

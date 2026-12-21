@@ -1123,8 +1123,12 @@ time, origin and id), Enter continues the chosen session, Esc closes.
 `/resume <id|title>` goes straight there (a unique id prefix or a part of a
 title works; when several match, the picker opens with them). In the line
 chat `/sessions` prints a numbered list and `/resume 2` (or an id, or a
-title) continues one. Resuming loads the stored conversation into the model's
-context; an archived session comes back to the lists when you write in it.
+title) continues one. Ctrl+D in the picker deletes the highlighted session
+after a Y/N question; the current session, pinned ones and ones something
+refers to (a chat's current conversation, a scheduled job, a kanban card) are
+refused with the reason. Resuming loads the stored conversation into the
+model's context; an archived session comes back to the lists when you
+write in it.
 
 **Where it worked.** `oscar -r <session>` (or `--session`) goes back to the
 folder the session worked in when that is not the current one: the chat asks

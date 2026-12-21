@@ -1647,17 +1647,10 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                                 crate::sessions_cmd::delete_from_picker(&store, &id, &chat.session)
                             });
                         match deleted {
-                            Ok((summary, refs)) => {
+                            Ok(summary) => {
                                 app.picker = None;
                                 chat.refresh_sessions(&mut app.completer);
-                                if refs.is_empty() {
-                                    app.notice(&format!("Deleted {summary}"));
-                                } else {
-                                    app.notice(&format!(
-                                        "Deleted {summary} (note: {})",
-                                        refs.join("; ")
-                                    ));
-                                }
+                                app.notice(&format!("Deleted {summary}"));
                             }
                             // The picker stays open, so another can be picked.
                             Err(e) => app.error(&e.to_string()),

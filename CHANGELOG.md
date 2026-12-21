@@ -7,6 +7,13 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+### Added
+- Ctrl+D in the full-screen chat's `/sessions` / `/resume` picker deletes
+  the highlighted session after a Y/N question. The current session, pinned
+  ones and ones something refers to (a chat's current conversation, a
+  scheduled job, a kanban card) are refused with the reason and the
+  `oscar sessions delete` command that deletes it anyway.
+
 ## [0.1.77] - 2026-12-21
 
 ### Changed

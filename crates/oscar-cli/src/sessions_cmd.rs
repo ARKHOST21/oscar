@@ -557,9 +557,9 @@ pub fn plan_prune_keep(
 }
 
 /// Delete session `id` from the TUI's session picker: the session in use is
-/// refused, as are pinned ones. Returns a one-line summary and what referred
-/// to it (the caller shows the notes).
-pub fn delete_from_picker(store: &Store, id: &str, current: &str) -> Result<(String, Vec<String>)> {
+/// refused, as are pinned ones and ones something refers to (a chat's current
+/// conversation, a scheduled job, a kanban card). Returns a one-line summary.
+pub fn delete_from_picker(store: &Store, id: &str, current: &str) -> Result<String> {
     if id == current {
         bail!("Cannot delete the current session.");
     }
@@ -574,14 +574,21 @@ pub fn delete_from_picker(store: &Store, id: &str, current: &str) -> Result<(Str
         );
     }
     let refs = references(store, &info.id, &room_conversations(store)?)?;
+    if !refs.is_empty() {
+        bail!(
+            "{} is {}; oscar sessions delete {} deletes it anyway",
+            visible_inline(&info.id),
+            refs.join("; "),
+            visible_inline(&info.id)
+        );
+    }
     store.delete_session(&info.id)?;
-    let summary = format!(
+    Ok(format!(
         "{} \"{}\" ({} messages)",
         info.id,
         visible_inline(&info.label(50)),
         info.messages
-    );
-    Ok((summary, refs))
+    ))
 }
 
 /// The one session `name` names, or an error listing the candidates.
@@ -1245,16 +1252,127 @@ mod tests {
         }
         store.set_session_pinned("s-pinned", true).unwrap();
         assert!(delete_from_picker(&store, "s-keep", "s-keep").is_err());
+        let current = delete_from_picker(&store, "s-keep", "s-keep")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(current, "Cannot delete the current session.");
         let pinned = delete_from_picker(&store, "s-pinned", "s-keep")
             .unwrap_err()
             .to_string();
         assert!(pinned.contains("pinned"), "{pinned}");
         assert!(store.session_info("s-pinned").unwrap().is_some());
-        let (summary, refs) = delete_from_picker(&store, "s-delete", "s-keep").unwrap();
+        let summary = delete_from_picker(&store, "s-delete", "s-keep").unwrap();
         assert!(summary.contains("s-delete"), "{summary}");
-        assert!(refs.is_empty(), "{refs:?}");
         assert!(store.session_info("s-delete").unwrap().is_none());
         assert!(store.session_info("s-keep").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_pickers_delete_refuses_a_session_something_refers_to() {
+        let store = Store::in_memory().unwrap();
+        for id in ["s-keep", "s-room", "s-card"] {
+            store.create_session_with_id(id, "m", "/w").unwrap();
+            store.append(id, &Message::user("hello")).unwrap();
+        }
+        store
+            .note_chat("matrix", "!room:example", "!room:example")
+            .unwrap();
+        store
+            .set_room_session("matrix", "!room:example", "s-room")
+            .unwrap();
+        let card = store
+            .create_kanban_card(&oscar_state::NewCard {
+                title: "c".into(),
+                created_by: "user".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .link_kanban_card(card.id, "session", "s-card", "user")
+            .unwrap();
+        let room = delete_from_picker(&store, "s-room", "s-keep")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            room.contains("current conversation of matrix room"),
+            "{room}"
+        );
+        assert!(room.contains("oscar sessions delete s-room"), "{room}");
+        assert!(store.session_info("s-room").unwrap().is_some());
+        let card_ref = delete_from_picker(&store, "s-card", "s-keep")
+            .unwrap_err()
+            .to_string();
+        assert!(card_ref.contains("kanban card #"), "{card_ref}");
+        assert!(store.session_info("s-card").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_pickers_delete_refuses_sessions_a_scheduled_job_refers_to() {
+        let store = Store::in_memory().unwrap();
+        for id in ["s-keep", "s-created", "s-ran"] {
+            store.create_session_with_id(id, "m", "/w").unwrap();
+            store.append(id, &Message::user("hello")).unwrap();
+        }
+        let job = |id: &str, name: &str, created_session: Option<&str>| oscar_state::NewJob {
+            id: id.into(),
+            name: name.into(),
+            prompt: "p".into(),
+            schedule: "every 1h".into(),
+            origin: None,
+            deliver: None,
+            next_run: Some(1000),
+            max_runs: None,
+            catch_up: true,
+            enabled: true,
+            created_session: created_session.map(Into::into),
+        };
+        store
+            .insert_job(&job("j-created", "daily-brief", Some("s-created")))
+            .unwrap();
+        store.insert_job(&job("j-run", "nightly", None)).unwrap();
+        store
+            .claim_job_run("j-run", 1000, Some(4600), 1000, "s-ran")
+            .unwrap()
+            .unwrap();
+        let created = delete_from_picker(&store, "s-created", "s-keep")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            created.contains("scheduled job \"daily-brief\" was created here"),
+            "{created}"
+        );
+        assert!(
+            created.contains("oscar sessions delete s-created"),
+            "{created}"
+        );
+        assert!(store.session_info("s-created").unwrap().is_some());
+        let ran = delete_from_picker(&store, "s-ran", "s-keep")
+            .unwrap_err()
+            .to_string();
+        assert!(ran.contains("a run of scheduled job \"nightly\""), "{ran}");
+        assert!(store.session_info("s-ran").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_pickers_delete_names_a_telegram_conversation_as_a_chat() {
+        let store = Store::in_memory().unwrap();
+        for id in ["s-keep", "s-telegram"] {
+            store.create_session_with_id(id, "m", "/w").unwrap();
+            store.append(id, &Message::user("hello")).unwrap();
+        }
+        store.note_chat("telegram", "-100", "-100").unwrap();
+        store
+            .set_room_session("telegram", "-100", "s-telegram")
+            .unwrap();
+        let refused = delete_from_picker(&store, "s-telegram", "s-keep")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("current conversation of telegram chat -100"),
+            "{refused}"
+        );
+        assert!(!refused.contains("telegram room"), "{refused}");
+        assert!(store.session_info("s-telegram").unwrap().is_some());
     }
 
     #[test]

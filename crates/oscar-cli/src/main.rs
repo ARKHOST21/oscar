@@ -1787,7 +1787,10 @@ fn builtin_registry(
             },
             None,
         ))
-        .with(oscar_tools::SkillCreate::new(proposals_store(cfg)))
+        .with(oscar_tools::SkillCreate::new(
+            proposals_store(cfg),
+            Arc::new(library(cfg)),
+        ))
         // Your own skills, changed directly (each change asks), and the list.
         .with(oscar_tools::skill_manage::SkillManage::new(Arc::new(
             library(cfg),
@@ -1805,7 +1808,11 @@ fn builtin_registry(
     let memory_provider = connectors::memory(&cfg.home, &lookup);
     if let Some(memory) = memory_cmd::tool(&cfg.home) {
         registry = registry.with(match &memory_provider {
-            connectors::Memory::Ready(provider) => memory.with_provider(provider.name()),
+            connectors::Memory::Ready(provider) => memory.with_provider(
+                provider.name(),
+                oscar_tools::memory_guard::stores_by_tool(provider),
+                provider.saves_exchanges(),
+            ),
             _ => memory,
         });
     }
@@ -4306,9 +4313,6 @@ fn proposal_in_full(p: &oscar_learn::Proposal) -> String {
     if !p.rationale.trim().is_empty() {
         out.push_str(&format!("Why: {}\n", visible_inline(&p.rationale)));
     }
-    if let Some(held) = oscar_learn::proposal::lessons_line(p) {
-        out.push_str(&format!("{held}\n"));
-    }
     // Proposals made by hand (`/learn`, the model's skill_create) carry none.
     let s = p.scores;
     if s != oscar_learn::Scores::default() {
@@ -4340,8 +4344,6 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
     let lib = library(cfg);
     match cmd {
         ProposalsCmd::List => {
-            // Proposals kept side by side for one skill are joined first.
-            store.tidy().map_err(|e| anyhow!(e))?;
             for p in store.list().map_err(|e| anyhow!(e))? {
                 let kind = match p.kind {
                     oscar_learn::Kind::Create => "new   ",
@@ -4353,7 +4355,7 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
                     "{}  {kind}  {}  {}",
                     p.id,
                     visible_inline(&p.name),
-                    visible_inline(&p.description)
+                    visible_inline(&p.about())
                 );
             }
         }
@@ -4362,7 +4364,8 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
             print!("{}", proposal_in_full(&p));
         }
         ProposalsCmd::Accept { ids, description } => {
-            let ids = learning::proposal_ids(&store, &ids.join(" ")).map_err(|e| anyhow!(e))?;
+            let (ids, left) =
+                learning::ids_to_accept(&store, &ids.join(" ")).map_err(|e| anyhow!(e))?;
             if let Some(text) = &description {
                 if ids.len() != 1 {
                     anyhow::bail!("--description goes with one proposal id");
@@ -4393,6 +4396,9 @@ fn proposals(cfg: &Cfg, cmd: ProposalsCmd) -> Result<()> {
                         failed += 1;
                     }
                 }
+            }
+            for line in left {
+                println!("{line}");
             }
             if failed > 0 {
                 anyhow::bail!("{failed} proposal(s) not accepted");

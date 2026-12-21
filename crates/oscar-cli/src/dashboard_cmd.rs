@@ -1249,9 +1249,7 @@ impl oscar_dashboard::Backend for DashBackend {
     }
 
     fn proposals(&self) -> ApiResult {
-        // Proposals kept side by side for one skill are joined first.
-        let store = proposals_store(&self.cfg);
-        let list = store.tidy().and_then(|_| store.list()).map_err(internal)?;
+        let list = proposals_store(&self.cfg).list().map_err(internal)?;
         Ok(json!({
             "proposals": list.iter().map(|p| json!({
                 "id": p.id,
@@ -1259,7 +1257,7 @@ impl oscar_dashboard::Backend for DashBackend {
                 // Notes an update overtook: accepting drops what it covers.
                 "trims": matches!(p.kind, oscar_learn::Kind::Notes { replaces: Some(_), .. }),
                 "name": p.name,
-                "description": mask_text(&p.description),
+                "description": mask_text(&p.about()),
                 "scores": scores_text(&p.scores),
             })).collect::<Vec<_>>()
         }))
@@ -1285,8 +1283,6 @@ impl oscar_dashboard::Backend for DashBackend {
                 "content": mask_text(&f.content),
             })).collect::<Vec<_>>(),
             "overlaps": p.overlaps,
-            // Several proposals for one skill joined into this one.
-            "lessons": oscar_learn::proposal::lessons_line(&p),
         }))
     }
 

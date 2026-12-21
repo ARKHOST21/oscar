@@ -537,8 +537,8 @@ carries the decision:
 
 ```text
 📚 new skill proposed: systemd-sandbox-debugging (p-20261127-141125-165): Debug
-systemd-sandboxed services failing on read-only /tmp. — this conversation read
-web/untrusted content (web_fetch), so the change waits for your yes.
+systemd-sandboxed services failing on read-only /tmp. — it waits for your yes;
+this conversation read web/untrusted content (web_fetch).
 ✅ accepts it · ❌ rejects it · 📄 shows it first (or type !accept p-20261127-141125-165 / !reject p-20261127-141125-165)
 ```
 

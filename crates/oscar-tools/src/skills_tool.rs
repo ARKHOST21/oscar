@@ -158,11 +158,12 @@ fn part(text: &str, offset: usize) -> ToolOutput {
 
 pub struct SkillCreate {
     proposals: ProposalStore,
+    library: Arc<Library>,
 }
 
 impl SkillCreate {
-    pub fn new(proposals: ProposalStore) -> Self {
-        Self { proposals }
+    pub fn new(proposals: ProposalStore, library: Arc<Library>) -> Self {
+        Self { proposals, library }
     }
 }
 
@@ -203,10 +204,19 @@ impl Tool for SkillCreate {
                 })
         };
         let body = get("body")?;
+        let name = get("name")?;
+        // Accepting it would be refused: not offered.
+        if let Ok(taken) = self.library.get(&name) {
+            return Ok(ToolOutput::error(format!(
+                "not proposed: `{name}` ({}) is already a skill; change that one, or give a \
+                 skill of its own another name",
+                taken.description
+            )));
+        }
         let proposal = Proposal {
             id: new_id(),
             kind: Kind::Create,
-            name: get("name")?,
+            name,
             description: get("description")?,
             body: body.clone(),
             diff: format!("+ {}\n", body.replace('\n', "\n+ ")),
@@ -226,20 +236,31 @@ impl Tool for SkillCreate {
                  without this machine's names, paths or keys"
             )));
         }
-        // One proposal waits per skill: a new skill under the name of one
-        // already waiting is added to that one.
+        // Another draft of it that waits: the user picks one of them.
+        let drafts: Vec<String> = self
+            .proposals
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| matches!(p.kind, Kind::Create) && p.name == proposal.name)
+            .map(|p| p.id)
+            .collect();
+        let beside = if drafts.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; another draft of `{}` waits too ({}), and only one of them can be accepted: \
+                 tell the user which one you mean",
+                proposal.name,
+                drafts.join(", ")
+            )
+        };
         match self.proposals.offer(&proposal) {
             Ok(Offered::New) => Ok(ToolOutput::ok(format!(
                 "proposal {id} saved to {}; a human must accept it with `oscar proposals accept \
-                 {id}`",
+                 {id}`{beside}",
                 self.proposals.path(&proposal.id).display(),
                 id = proposal.id
-            ))),
-            Ok(Offered::Joined { id, lessons }) => Ok(ToolOutput::ok(format!(
-                "a new skill named `{}` already waits as proposal {id}: this text was added \
-                 to it ({lessons} lessons now); a human must accept it with `oscar proposals \
-                 accept {id}`",
-                proposal.name
             ))),
             Ok(Offered::Already { id }) => Ok(ToolOutput::ok(format!(
                 "proposal {id}, waiting for a human's yes, already says this: nothing new was \

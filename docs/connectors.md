@@ -291,12 +291,14 @@ chosen with `memory_provider`. When one is active:
   exactly what you typed. Greetings, thanks and slash commands skip the
   recall. The full-screen chat shows "recalled N memories";
 - after the answer, the exchange is saved in the background. A one-shot
-  `oscar run` and the chat wait briefly for that save before exiting;
+  `oscar run` and the chat wait briefly for that save before exiting; one
+  that fails is noted in the log;
 - the provider's tools are offered to the model;
 - the provider is the long-term memory: the background memory review does
-  not run, and the `memory` tool tells the model to keep facts, lessons and
-  details in the provider and to change `MEMORY.md` and `USER.md` only when
-  you ask;
+  not run, and the `memory` tool tells the model to leave facts, lessons and
+  details to the provider and to change `MEMORY.md` and `USER.md` only when
+  you ask. With the provider's saving of exchanges turned off in its own
+  settings, the review runs as without a provider;
 - before compression summarises older messages away, the provider gets them
   first (in the background), so a provider that extracts memories can keep
   what lasts in them;

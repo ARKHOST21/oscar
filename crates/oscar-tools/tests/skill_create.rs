@@ -1,6 +1,15 @@
 use oscar_core::{Tool, ToolContext};
 use oscar_tools::SkillCreate;
 use serde_json::json;
+use std::path::Path;
+use std::sync::Arc;
+
+fn create_tool(skills: &Path) -> SkillCreate {
+    SkillCreate::new(
+        oscar_learn::ProposalStore::new(skills.join(".proposals")),
+        Arc::new(oscar_skills::Library::new(skills)),
+    )
+}
 
 #[tokio::test]
 async fn skill_create_only_writes_a_proposal() {
@@ -8,7 +17,7 @@ async fn skill_create_only_writes_a_proposal() {
     let home = dir.join("home");
     let skills = home.join("skills");
 
-    let tool = SkillCreate::new(oscar_learn::ProposalStore::new(skills.join(".proposals")));
+    let tool = create_tool(&skills);
     let ctx = ToolContext::new(&dir);
     let out = tool
         .run(
@@ -37,10 +46,10 @@ async fn skill_create_only_writes_a_proposal() {
 }
 
 #[tokio::test]
-async fn a_new_skill_proposed_twice_waits_as_one() {
+async fn drafts_of_a_new_skill_wait_apart_and_a_taken_name_is_refused() {
     let dir = oscar_testkit::TempDir::new("skillcreate-twice");
     let skills = dir.join("home/skills");
-    let tool = SkillCreate::new(oscar_learn::ProposalStore::new(skills.join(".proposals")));
+    let tool = create_tool(&skills);
     let ctx = ToolContext::new(&dir);
     let create = |body: &'static str| {
         let tool = &tool;
@@ -57,36 +66,52 @@ async fn a_new_skill_proposed_twice_waits_as_one() {
             out
         }
     };
-    let first = create("## When to Use\n- testing\n").await;
+    let first = create("## When to Use\n- testing, the wrong way\n").await;
     assert!(
-        first.content.starts_with("proposal p-"),
+        first.content.starts_with("proposal p-") && !first.content.contains("another draft"),
         "{}",
         first.content
     );
-    let second = create("## Checks\n- run it twice\n").await;
+    let proposals = oscar_learn::ProposalStore::new(skills.join(".proposals"));
+    let first_id = proposals.list().unwrap()[0].id.clone();
+    // Corrected: a proposal of its own, and the model hears of the other.
+    let second = create("## When to Use\n- testing, the right way\n").await;
     assert!(
-        second.content.contains("already waits as proposal p-")
-            && second.content.contains("(2 lessons now)"),
+        second.content.starts_with("proposal p-")
+            && second.content.contains(&format!(
+                "another draft of `demo-skill` waits too ({first_id}), and only one of them can \
+                 be accepted"
+            )),
         "{}",
         second.content
     );
-    let again = create("## Checks\n- run it twice\n").await;
+    let again = create("## When to Use\n- testing, the right way\n").await;
     assert!(
         again.content.contains("already says this"),
         "{}",
         again.content
     );
-    let proposals = oscar_learn::ProposalStore::new(skills.join(".proposals"));
     let list = proposals.list().unwrap();
-    assert_eq!(list.len(), 1);
+    assert_eq!(list.len(), 2);
     proposals
         .accept(&list[0].id, &oscar_skills::Library::new(&skills))
         .unwrap();
     let text = std::fs::read_to_string(skills.join("demo-skill/SKILL.md")).unwrap();
     assert!(
-        text.contains("- testing") && text.contains("- run it twice"),
+        text.contains("the right way") && !text.contains("the wrong way"),
         "{text}"
     );
+    // Now a skill: a new one of that name could not be accepted.
+    let taken = create("## When to Use\n- something else\n").await;
+    assert!(
+        taken.is_error
+            && taken.content.contains(
+                "not proposed: `demo-skill` (Demonstrate the skill format.) is already a skill"
+            ),
+        "{}",
+        taken.content
+    );
+    assert_eq!(proposals.list().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -183,7 +208,7 @@ async fn skill_view_names_the_folder_in_host_mode_only() {
 async fn skill_create_refuses_what_no_one_could_accept() {
     let dir = oscar_testkit::TempDir::new("skillcreate-private");
     let skills = dir.join("home/skills");
-    let tool = SkillCreate::new(oscar_learn::ProposalStore::new(skills.join(".proposals")));
+    let tool = create_tool(&skills);
     let out = tool
         .run(
             json!({

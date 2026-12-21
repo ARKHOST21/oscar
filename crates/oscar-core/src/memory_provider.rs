@@ -54,6 +54,13 @@ pub trait MemoryProvider: Send + Sync {
         session: Option<&str>,
     ) -> Result<(), String>;
 
+    /// Whether [`MemoryProvider::sync_turn`] keeps the exchanges it is
+    /// handed. False when the provider's settings turn that off: then
+    /// nothing said in a conversation reaches it by itself.
+    fn saves_exchanges(&self) -> bool {
+        true
+    }
+
     /// The conversation ends (`/new`, leaving a chat): a last look at the
     /// whole of it, for what is worth keeping. Default: nothing (providers
     /// that extract from each exchange already have it).

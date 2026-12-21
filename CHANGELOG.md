@@ -7,6 +7,41 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.78] - 2026-12-21
+
+### Added
+- Ctrl+D in the full-screen chat's `/sessions` / `/resume` picker deletes
+  the highlighted session after a Y/N question. The current session, pinned
+  ones and ones something refers to (a chat's current conversation, a
+  scheduled job, a kanban card) are refused with the reason. Contributed by
+  vtshly.
+
+### Changed
+- Every skill proposal waits on its own again, instead of being added to
+  one that already waits for the same skill. A yes takes exactly what the
+  proposal showed, and a no refuses only that one. Accepting a lesson
+  still never makes another fail. Proposals that 0.1.76 and 0.1.77 combined
+  are separated automatically; decide those from a new list (`proposals`),
+  as the buttons on their earlier notices no longer decide anything. Lists
+  and notices say what an update adds.
+- Of several drafts of one new skill you accept the one you want; they are
+  no longer put together, and `accept all` takes the newest. A new skill
+  whose name is already taken is refused, and never changes the skill that
+  has the name.
+
+### Fixed
+- When a skill review proposes a change, the notice always says if the
+  conversation read web pages, mail or other untrusted content.
+- A skill review that was shown a proposal still waiting for your yes no
+  longer writes its own change at once: it proposes it and says why.
+- A lesson is no longer taken for one that already waits, or is already
+  kept, when only the skill's own text or the start of a longer line
+  matched it.
+- The background memory review runs again when the memory provider is set
+  not to save conversations itself, and the `memory` tool no longer points
+  the model to provider tools that are not there.
+- An exchange a memory provider could not save is noted in the log.
+
 ## [0.1.77] - 2026-12-21
 
 ### Changed
@@ -3075,7 +3110,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.77...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.78...main
+[0.1.78]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.77...v0.1.78
 [0.1.77]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.76...v0.1.77
 [0.1.76]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.75...v0.1.76
 [0.1.75]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.74...v0.1.75

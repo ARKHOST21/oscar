@@ -338,7 +338,7 @@ impl SkillManage {
         if self
             .library
             .notes(name)
-            .is_some_and(|kept| kept.text.contains(content))
+            .is_some_and(|kept| oscar_skills::notes::holds(&kept.text, content))
         {
             return Err(ToolError::Failed(format!(
                 "the notes kept beside `{name}` already say this, word for word: nothing to \
@@ -357,11 +357,8 @@ impl SkillManage {
             "agent",
         );
         let store = oscar_learn::ProposalStore::new(self.library.root().join(".proposals"));
-        // One proposal waits per skill: notes already waiting for this one
-        // take these too.
-        let (id, joined) = match store.offer(&proposal).map_err(ToolError::Failed)? {
-            oscar_learn::Offered::New => (proposal.id.clone(), None),
-            oscar_learn::Offered::Joined { id, lessons } => (id, Some(lessons)),
+        let id = match store.offer(&proposal).map_err(ToolError::Failed)? {
+            oscar_learn::Offered::New => proposal.id,
             oscar_learn::Offered::Already { id } => {
                 return Err(ToolError::Failed(format!(
                     "the notes waiting for the user's yes on `{name}` ({id}) already say this, \
@@ -369,16 +366,10 @@ impl SkillManage {
                 )));
             }
         };
-        let how = match joined {
-            Some(lessons) => format!(
-                "added these notes to {id}, the notes already waiting for `{name}` ({lessons} \
-                 lessons now)"
-            ),
-            None => format!("proposed notes on the read-only skill `{name}` as {id}"),
-        };
         Ok(format!(
-            "{how}: once the user accepts them (`accept {id}` in the chats, `oscar proposals \
-             accept {id}` on a shell) they are kept beside the skill and load with it"
+            "proposed notes on the read-only skill `{name}` as {id}: once the user accepts them \
+             (`accept {id}` in the chats, `oscar proposals accept {id}` on a shell) they are \
+             kept beside the skill and load with it"
         ))
     }
 

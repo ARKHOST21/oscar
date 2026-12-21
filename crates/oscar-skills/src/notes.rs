@@ -249,6 +249,18 @@ pub fn keep_blocks(blocks: &[Block], drop: &[usize]) -> Vec<bool> {
     keep
 }
 
+/// Whether `text` already says `part` (trimmed), as whole lines: one that is
+/// only the start of a longer line there may say something else.
+pub fn holds(text: &str, part: &str) -> bool {
+    let part = part.trim();
+    part.is_empty()
+        || text.match_indices(part).any(|(at, _)| {
+            let before = text[..at].rsplit('\n').next().unwrap_or("");
+            let after = text[at + part.len()..].split('\n').next().unwrap_or("");
+            before.trim().is_empty() && after.trim().is_empty()
+        })
+}
+
 /// The blocks that stay, joined as they stood (a blank line where one
 /// stood before them or before a block that went between).
 pub fn join_blocks(blocks: &[Block], keep: &[bool]) -> String {
@@ -424,7 +436,7 @@ impl Library {
         let _lock = self.notes_lock(name)?;
         let kept = self.notes(name);
         // Already kept word for word: nothing to add.
-        if kept.as_ref().is_some_and(|k| k.text.contains(text)) {
+        if kept.as_ref().is_some_and(|k| holds(&k.text, text)) {
             return Ok(self.notes_dir(name).join(NOTES_FILE));
         }
         let ledger = Ledger::of(self);

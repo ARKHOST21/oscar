@@ -250,6 +250,10 @@ impl MemoryProvider for ByteRover {
         })
     }
 
+    fn saves_exchanges(&self) -> bool {
+        self.cfg.auto_extract
+    }
+
     async fn sync_turn(
         &self,
         user: &str,

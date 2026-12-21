@@ -897,7 +897,10 @@ impl Chat<'_> {
                 ),
             })
             .collect();
-        PickerView::new(title, "resume", items)
+        let mut view = PickerView::new(title, "resume", items);
+        view.allow_delete = true;
+        view.delete_prompt = "Delete? - Y / N".into();
+        view
     }
 }
 
@@ -1635,6 +1638,29 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                             app.error(&e.to_string());
                         }
                     }
+                    Action::DeletePicked { purpose, id } if purpose == "resume" => {
+                        let deleted = chat
+                            .store
+                            .lock()
+                            .map_err(|_| anyhow!("session store poisoned"))
+                            .and_then(|store| {
+                                crate::sessions_cmd::delete_from_picker(&store, &id, &chat.session)
+                            });
+                        match deleted {
+                            Ok(summary) => {
+                                app.picker = None;
+                                chat.refresh_sessions(&mut app.completer);
+                                app.notice(&format!("Deleted {summary}"));
+                            }
+                            // The picker stays open, so another can be
+                            // picked, and says why itself.
+                            Err(e) => match app.picker.as_mut() {
+                                Some(picker) => picker.refused = e.to_string(),
+                                None => app.error(&e.to_string()),
+                            },
+                        }
+                    }
+                    Action::DeletePicked { .. } => {}
                     Action::Picked { purpose, id } if purpose == "model" => {
                         if agent.is_none() {
                             app.notice("Wait for the current turn to finish, or stop it with Ctrl-C.");

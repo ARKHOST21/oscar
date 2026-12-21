@@ -63,6 +63,15 @@ pub const WRITE_TOOLS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Whether the model can store something with `provider` itself: it has one
+/// of the [`WRITE_TOOLS`] as it is set up now.
+pub fn stores_by_tool(provider: &Arc<dyn ExternalMemory>) -> bool {
+    provider.clone().tools().iter().any(|tool| {
+        let name = tool.spec().name;
+        WRITE_TOOLS.iter().any(|(write, _)| *write == name)
+    })
+}
+
 /// The texts of a write tool's call: every string under its stored
 /// arguments, one piece each (a card's facts, a batch's operations each
 /// their own).
@@ -160,6 +169,10 @@ impl MemoryProvider for Scrubbed {
 
     async fn prefetch(&self, query: &str, session: Option<&str>) -> Result<Recall, String> {
         self.inner.prefetch(&clean(query), session).await
+    }
+
+    fn saves_exchanges(&self) -> bool {
+        self.inner.saves_exchanges()
     }
 
     async fn sync_turn(

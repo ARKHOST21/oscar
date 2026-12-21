@@ -475,7 +475,7 @@ pub fn to_proposal(review: &Review, library: &Library) -> Option<Proposal> {
         if text.is_empty()
             || library
                 .notes(&other.name)
-                .is_some_and(|kept| kept.text.contains(&text))
+                .is_some_and(|kept| oscar_skills::notes::holds(&kept.text, &text))
         {
             return None;
         }

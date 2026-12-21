@@ -9,9 +9,9 @@ pub struct MemoryTool {
     store: MemoryStore,
     /// Changes wait for the user's approval (`memory_write_approval = ask`).
     approval: bool,
-    /// The memory provider in use (`memory_provider`), by name: it is the
-    /// long-term memory, and these files change only when the user asks.
-    provider: Option<String>,
+    /// What the model is told of the memory provider in use
+    /// (`memory_provider`); empty without one.
+    provider: String,
 }
 
 impl MemoryTool {
@@ -19,14 +19,29 @@ impl MemoryTool {
         Self {
             store,
             approval: false,
-            provider: None,
+            provider: String::new(),
         }
     }
 
-    /// A memory provider is in use: the model keeps what it learns there and
-    /// changes these files only when the user asks.
-    pub fn with_provider(mut self, name: impl Into<String>) -> Self {
-        self.provider = Some(name.into());
+    /// The memory provider `name` is in use. When the model can store with
+    /// its tools (`by_tool`), or it saves each exchange by itself
+    /// (`by_itself`), it is the long-term memory, and these files change
+    /// only when the user asks. One that does neither only recalls: these
+    /// files stay where the model keeps what it learns.
+    pub fn with_provider(mut self, name: &str, by_tool: bool, by_itself: bool) -> Self {
+        let how = match (by_tool, by_itself) {
+            (true, _) => "facts, lessons and details go there (its own tools), never here",
+            (false, true) => {
+                "it saves each exchange by itself, so facts, lessons and details are not \
+                 copied here"
+            }
+            (false, false) => return self,
+        };
+        self.provider = format!(
+            " A memory provider, {name}, is in use and is your long-term memory: {how}. Change \
+             these files only when the user asks you to: a standing rule to have before you in \
+             every conversation, a correction, a removal."
+        );
         self
     }
 
@@ -138,15 +153,7 @@ impl Tool for MemoryTool {
         } else {
             ""
         };
-        let provider = match &self.provider {
-            Some(name) => format!(
-                " A memory provider, {name}, is in use and is your long-term memory: facts, \
-                 lessons and details go there (its own tools), never here. Change these files \
-                 only when the user asks you to: a standing rule to have before you in every \
-                 conversation, a correction, a removal."
-            ),
-            None => String::new(),
-        };
+        let provider = &self.provider;
         let op_schema = json!({
             "type": "object",
             "properties": {

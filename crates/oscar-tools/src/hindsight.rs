@@ -608,6 +608,10 @@ impl MemoryProvider for Hindsight {
         })
     }
 
+    fn saves_exchanges(&self) -> bool {
+        self.cfg.auto_retain
+    }
+
     async fn sync_turn(
         &self,
         user: &str,

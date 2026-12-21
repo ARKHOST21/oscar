@@ -542,6 +542,10 @@ impl MemoryProvider for Supermemory {
         })
     }
 
+    fn saves_exchanges(&self) -> bool {
+        self.cfg.auto_capture
+    }
+
     async fn sync_turn(
         &self,
         user: &str,

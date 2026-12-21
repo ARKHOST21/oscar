@@ -387,16 +387,32 @@ fn with_a_memory_provider_the_files_change_only_when_the_user_asks() {
     let dir = root("provider");
     let plain = MemoryTool::new(MemoryStore::new(&dir)).spec().description;
     assert!(!plain.contains("memory provider"), "{plain}");
-    let kept = MemoryTool::new(MemoryStore::new(&dir))
-        .with_provider("hindsight")
-        .spec()
-        .description;
+    let told = |by_tool: bool, by_itself: bool| {
+        MemoryTool::new(MemoryStore::new(&dir))
+            .with_provider("hindsight", by_tool, by_itself)
+            .spec()
+            .description
+    };
+    for by_itself in [true, false] {
+        let kept = told(true, by_itself);
+        assert!(
+            kept.contains(
+                "A memory provider, hindsight, is in use and is your long-term memory: facts, \
+                 lessons and details go there (its own tools), never here. Change these files \
+                 only when the user asks you to"
+            ),
+            "{kept}"
+        );
+    }
+    // Without tools to store with, none are named.
+    let kept = told(false, true);
     assert!(
         kept.contains(
-            "A memory provider, hindsight, is in use and is your long-term memory: facts, \
-             lessons and details go there (its own tools), never here. Change these files \
-             only when the user asks you to"
-        ),
+            "is your long-term memory: it saves each exchange by itself, so facts, lessons and \
+             details are not copied here. Change these files only when the user asks you to"
+        ) && !kept.contains("its own tools"),
         "{kept}"
     );
+    // One that keeps nothing leaves the files as the memory.
+    assert_eq!(told(false, false), plain);
 }

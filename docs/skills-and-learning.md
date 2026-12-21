@@ -387,7 +387,9 @@ never slows a turn down:
   Recalled memories from a memory provider are left out, so they are never
   copied back. With a memory provider in use (`memory_provider`), the
   review does not run: the provider gets every exchange and is the
-  long-term memory, so nothing is copied into the files.
+  long-term memory, so nothing is copied into the files. A provider whose
+  settings turn that saving off keeps nothing by itself, so the review runs
+  as without one.
 - **Skill review**, at the end of a turn once 10 tool-calling steps passed
   since the last skill review or the last time `skill_manage` was used
   (`creation_nudge_interval`; 0 turns it off; chat, the full-screen chat,
@@ -439,9 +441,9 @@ never slows a turn down:
   content since its last review is a way for someone else to plant
   instructions in your later sessions, so by default (`review_untrusted =
   "propose"`) the review's change becomes a **proposal** instead of a
-  write, with a notice that says why: "📚 new skill proposed: … — this
-  conversation read web/untrusted content (web_fetch), so the change waits
-  for your yes", and how to decide: in a chat gateway ✅ / ❌ / 📄 on the
+  write, with a notice that says why: "📚 new skill proposed: … — it waits
+  for your yes; this conversation read web/untrusted content (web_fetch)",
+  and how to decide: in a chat gateway ✅ / ❌ / 📄 on the
   notice itself ([deciding in the chat](chat-gateways.md#deciding-in-the-chat)),
   in the terminal chats `/accept <id>`. The memory review does the same with memory:
   its changes go to the approval queue (`/memory pending`, `!memory
@@ -467,7 +469,10 @@ never slows a turn down:
   read with `read_file`) and Oscar's own tools are written at once as
   above. `review_untrusted = "direct"` (`oscar config set review_untrusted
   direct`, or `OSCAR_REVIEW_UNTRUSTED=direct`) writes after untrusted
-  content too; a value that is neither proposes. With
+  content too; a value that is neither proposes. What still waits for your
+  yes counts as well: a review that was shown it (it is shown what waits on
+  the skills a conversation used) writes nothing at once either, and its
+  proposal says so. With
   `skill_review_apply = "propose"` every change is a proposal anyway.
   `/refine` follows the same rule. See [persistence and
   poisoning](approvals-and-sandbox.md#persistence-and-poisoning) for what
@@ -497,34 +502,27 @@ never slows a turn down:
   description you choose. `direct` (the default) brings the writes
   back; a value that is neither proposes. Accepting is always yours: Oscar can't accept its
   own proposals.
-- **One proposal waits per skill.** A lesson for a skill that already
-  has a proposal waiting is added to that proposal instead of waiting
-  beside it, so one yes takes them all and accepting one never refuses
-  another: "📚 another lesson for … was added to the proposal waiting
-  for it (p-…): … — 2 lessons now, one yes takes them all." This holds
-  for updates to your skills, notes on a built-in skill and new skills
-  of the same name, whoever proposes them (the review, `/learn`, the
-  model's `skill_manage` notes and `skill_create`, an import). What the
-  waiting proposal already says is not added again, and the review is
-  shown what waits on a skill it may extend, so it does not propose it
-  twice. `show <id>`, 📄 and the dashboard say how many lessons a
-  proposal holds; the id of one that was added to another says where
-  it went. Proposals kept side by side by an earlier version are joined
-  when you list them or accept `all`. Two updates that change the same
-  supporting file differently, or an update that is more than an
-  addition at the end, stay apart. A trim of the notes after an update
-  is a change of its own: a newer comparison takes the place of one
-  that waits.
+- **Each proposal waits on its own.** A yes takes exactly what the
+  proposal showed, a no refuses only that one, and lessons proposed later
+  for the same skill are proposals of their own. Accepted, a lesson is
+  added after what the skill says by then, so accepting one never refuses
+  another. What a waiting proposal already says is not proposed again, and
+  the review is shown what waits on a skill it may extend, so it does not
+  propose it twice. Of several drafts of one new skill you accept the one
+  you want: the others can then only be rejected. A newer comparison of a
+  skill's notes after an update takes the place of one that waits.
+  Proposals an earlier version combined into one wait on their own again;
+  ✅ or ❌ on a notice from before that decides nothing (`proposals` lists
+  them).
 - **Nothing accepted is lost to what changed meanwhile.** An update the
   review or `/learn` wrote adds at the end of the skill's text; when the
   text changed after it was proposed (another change accepted or written
   at once, your own edit), accepting it adds it at the end of the text
   as it is now, and what the skill already says is not added again. Any
   other change to a skill that changed since is refused, as before. A new
-  skill whose name a skill in your folder took meanwhile is added at the
-  end of that skill (in the ledger as an edit, so `oscar skills
-  rollback` undoes it). A supporting file the skill already has keeps
-  its text: the proposal's goes after it.
+  skill whose name another skill took meanwhile is refused and still
+  waits: it never changes the skill that has the name. A supporting file
+  the skill already has keeps its text: the proposal's goes after it.
 - `oscar run` on a terminal gets the same skill review when its steps
   reach the interval (it waits for it and prints the notice); from a
   script it gets none.
@@ -532,13 +530,13 @@ never slows a turn down:
 
   | Key | Default | Means |
   |---|---|---|
-  | `review_memory_every` | 10 | user turns between memory reviews (0: never; none while a memory provider is in use) |
+  | `review_memory_every` | 10 | user turns between memory reviews (0: never; none while a memory provider in use saves the exchanges) |
   | `creation_nudge_interval` | 10 | tool-calling steps since the last skill review or `skill_manage` call before the next skill review (0: never). `review_skill_after` is its older name and still works; when both are set, `creation_nudge_interval` wins (Oscar warns once, and `oscar doctor` says so) |
   | `review_max_tokens` | 3000 | tokens of conversation one review reads at most (the recent part) |
   | `review_model` | `aux_model`, else the provider's cheaper model, else the chat model | the model reviews run on: `model`, `provider:model` (another provider's key from credentials.env; a custom provider works) or an alias |
   | `review_notice` | brief | what the chat is told: `off` (nothing; the reviews still run), `brief` ("memory updated"), `verbose` (the entries saved, the skill's description, why no skill) |
   | `skill_review_apply` | direct | `direct`: the skill review and `/learn` change your skills at once (in the ledger); `propose`: they write proposals for you to accept |
-  | `review_untrusted` | propose | after a conversation that read untrusted content (web pages, search results, browser pages, untrusted MCP servers, mail, other people's messages): `propose`: the skill review's change is a proposal and the memory review's changes wait in `memory pending`, each with a notice saying why; `direct`: written like any other |
+  | `review_untrusted` | propose | after a conversation that read untrusted content (web pages, search results, browser pages, untrusted MCP servers, mail, other people's messages): `propose`: the skill review's change is a proposal and the memory review's changes wait in `memory pending`, each with a notice saying why, and a skill review that was shown a proposal still waiting proposes its change too; `direct`: written like any other |
 
   `OSCAR_REVIEW=0` turns the automatic reviews off; `aux_model` (`OSCAR_AUX_MODEL`)
   still picks the model when `review_model` is not set. The chat waits for a
@@ -572,8 +570,7 @@ kept as **notes beside it**:
   you accept them (✅ on the notice, `accept <id>`, `oscar proposals accept
   <id>`). Notes already kept word for word are not proposed again, and the
   review reads the notes a skill already has, and those waiting for your
-  yes, before it adds any. Notes proposed while others wait for the
-  skill are added to those (one proposal waits per skill).
+  yes, before it adds any. Accepted notes go under those kept already.
 - **Updates keep coming.** The skill itself still updates with every
   release. When it changes, its notes say they were written for an earlier
   version, to you (`oscar skills list` shows `[local notes: written for an
@@ -593,8 +590,9 @@ kept as **notes beside it**:
   the notes changed in another way is refused, and they are compared
   afresh. A newer comparison takes the place of one that waits, and
   `accept all` takes proposals in the order they were made (a trim before
-  notes proposed after it). A comparison that fails is tried again the
-  next time the skill is read. It is part of the skill review: with `creation_nudge_interval
+  notes proposed after it; of several drafts of one new skill only the newest, and
+  it says which it left).
+  A comparison that fails is tried again the next time the skill is read. It is part of the skill review: with `creation_nudge_interval
   = 0` none runs (`/refine` still compares). You can always decide
   yourself: `oscar skills notes <skill> --checked` marks them checked
   against the new text, `--clear` removes them.
@@ -778,9 +776,10 @@ left waiting. An approved change is checked again
 against memory as it is then. The default, `off`, saves at once.
 
 For long-term memory beyond this, add an external memory provider
-([connectors](connectors.md)). While one is in use, the background memory
-review does not run, and the model is told to keep what it learns in the
-provider and to change these files only when you ask.
+([connectors](connectors.md)). While one that saves the exchanges is in use,
+the background memory review does not run, and the model is told that the
+provider is the long-term memory and to change these files only when you
+ask.
 
 ## Persona and project files
 `SOUL.md` in `$OSCAR_HOME` is the persona (`oscar soul --init` writes the

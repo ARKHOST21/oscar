@@ -1230,7 +1230,11 @@ impl Library {
         }
         std::fs::create_dir_all(&dir).map_err(|e| SkillError::Io(e.to_string()))?;
         let file = dir.join("SKILL.md");
-        std::fs::write(&file, render(skill)).map_err(|e| SkillError::Io(e.to_string()))?;
+        if let Err(e) = std::fs::write(&file, render(skill)) {
+            // Nothing of a half-written skill keeps its name taken.
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(SkillError::Io(e.to_string()));
+        }
         Ok(file)
     }
 

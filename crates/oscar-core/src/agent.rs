@@ -1455,9 +1455,16 @@ where
                     let session = self.conversation.clone();
                     self.memory_saves.retain(|save| !save.is_finished());
                     self.memory_saves.push(tokio::spawn(async move {
-                        let _ = memory
+                        if let Err(e) = memory
                             .sync_turn(&user, &assistant, session.as_deref())
-                            .await;
+                            .await
+                        {
+                            tracing::warn!(
+                                "memory provider {}: an exchange was not saved: {}",
+                                memory.name(),
+                                crate::redact(&e)
+                            );
+                        }
                     }));
                 }
                 // The agent keeps its history: a chat reuses it for the next

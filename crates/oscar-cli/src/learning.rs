@@ -600,10 +600,10 @@ pub enum SkillOutcome {
         /// Notes on the read-only skill `name` (kept beside it), not a
         /// change of a skill's text.
         notes: bool,
-        /// Added to the proposal `id`, which already waited for the skill
-        /// (one waits per skill): how many lessons it holds now.
-        /// `description` then says what this lesson adds.
-        joined: Option<usize>,
+        /// The proposals still waiting for the user's yes that the review
+        /// read, when that is why the change was proposed instead of
+        /// written; empty otherwise.
+        read_waiting: Vec<String>,
     },
     /// The proposal `id`, waiting for the skill `name`, already says all
     /// the review would have proposed.
@@ -1078,12 +1078,15 @@ impl Reviewer {
         Some(said.join("\n"))
     }
 
-    /// The memory provider in use (`memory_provider`, set up), by name; as
-    /// the settings say now, so a change needs no restart.
+    /// The memory provider that keeps this conversation (`memory_provider`,
+    /// set up and set to save exchanges), by name; as the settings say now,
+    /// so a change needs no restart.
     fn memory_provider(&self) -> Option<String> {
         let lookup = crate::connectors::Lookup::load(&self.home);
         match crate::connectors::memory(&self.home, &lookup) {
-            crate::connectors::Memory::Ready(provider) => Some(provider.name().to_string()),
+            crate::connectors::Memory::Ready(provider) if provider.saves_exchanges() => {
+                Some(provider.name().to_string())
+            }
             _ => None,
         }
     }
@@ -1321,22 +1324,6 @@ impl Reviewer {
             }
         };
         match self.skill_review_outcome_noting(messages, noted).await? {
-            // Added to the proposal already waiting for the skill: one yes
-            // takes all its lessons.
-            SkillOutcome::Proposed {
-                id,
-                name,
-                description,
-                joined: Some(lessons),
-                ..
-            } => Some(Note {
-                text: format!(
-                    "📚 another lesson for {name} was added to the proposal waiting for it \
-                     ({id}){} — {lessons} lessons now, one yes takes them all.",
-                    what(&description)
-                ),
-                waits: Some(Waits::Skill(id)),
-            }),
             // Nothing new to show: the person already has it to decide on.
             SkillOutcome::AlreadyWaiting { .. } => None,
             SkillOutcome::Proposed {
@@ -1344,12 +1331,15 @@ impl Reviewer {
                 name,
                 description,
                 notes: true,
+                untrusted,
+                read_waiting,
                 ..
             } => Some(Note {
                 text: format!(
                     "📚 notes proposed for the read-only skill {name} ({id}){} — kept beside \
-                     the skill, which keeps its own updates; they wait for your yes.",
-                    what(&description)
+                     the skill, which keeps its own updates; they wait for your yes{}.",
+                    what(&description),
+                    held_note(&untrusted, &read_waiting)
                 ),
                 waits: Some(Waits::Skill(id)),
             }),
@@ -1359,13 +1349,16 @@ impl Reviewer {
                 update,
                 description,
                 overlaps: Some(other),
+                untrusted,
+                read_waiting,
                 ..
             } => Some(Note {
                 text: format!(
                     "📚 {} proposed: {name} ({id}){} — it is close to the read-only skill \
-                     {other}, so it waits for your yes.",
+                     {other}, so it waits for your yes{}.",
                     if update { "skill update" } else { "new skill" },
-                    what(&description)
+                    what(&description),
+                    held_note(&untrusted, &read_waiting)
                 ),
                 waits: Some(Waits::Skill(id)),
             }),
@@ -1375,28 +1368,14 @@ impl Reviewer {
                 update,
                 description,
                 untrusted,
-                ..
-            } if !untrusted.is_empty() => Some(Note {
-                text: format!(
-                    "📚 {} proposed: {name} ({id}){} — this conversation read web/untrusted \
-                     content ({}), so the change waits for your yes.",
-                    if update { "skill update" } else { "new skill" },
-                    what(&description),
-                    untrusted.join(", ")
-                ),
-                waits: Some(Waits::Skill(id)),
-            }),
-            SkillOutcome::Proposed {
-                id,
-                name,
-                update,
-                description,
+                read_waiting,
                 ..
             } => Some(Note {
                 text: format!(
-                    "📚 {} proposed: {name} ({id}){} — it waits for your yes.",
+                    "📚 {} proposed: {name} ({id}){} — it waits for your yes{}.",
                     if update { "skill update" } else { "new skill" },
-                    what(&description)
+                    what(&description),
+                    held_note(&untrusted, &read_waiting)
                 ),
                 waits: Some(Waits::Skill(id)),
             }),
@@ -1465,12 +1444,13 @@ impl Reviewer {
             &self.library,
             &self.library.index().unwrap_or_default(),
         );
+        let (in_play, waiting_read) = self.in_play(messages);
         let review = match oscar_learn::review::run_review(
             self.provider.as_ref(),
             &self.model,
             &transcript,
             &index,
-            &self.in_play(messages),
+            &in_play,
             REVIEW_REPLY_TOKENS,
         )
         .await
@@ -1511,20 +1491,34 @@ impl Reviewer {
         // change that would be written at once waits for the user instead
         // (`review_untrusted = propose`, the default).
         let direct = applies_directly(&self.home);
-        let untrusted = if direct && proposal.is_some() {
-            self.hold_back(&window, noted)
+        let hold = direct && self.settings.untrusted == Untrusted::Propose;
+        // Said with every proposal, also one that would wait anyway.
+        let untrusted: Vec<String> = if proposal.is_some() {
+            let mut reads = self.untrusted_reads(&window);
+            reads.extend(noted.iter().cloned());
+            reads.into_iter().collect()
         } else {
             Vec::new()
         };
+        // What waits for the user's yes may come from such content itself:
+        // a review that was shown it writes nothing at once either, or the
+        // text would get into a skill without the yes it waits for.
+        let read_waiting = if hold && proposal.is_some() {
+            waiting_read
+        } else {
+            Vec::new()
+        };
+        let why = held_why(&untrusted, &read_waiting);
+        let held = hold && !why.is_empty();
         if let Some(p) = proposal.as_mut()
-            && !untrusted.is_empty()
+            && !why.is_empty()
         {
-            p.rationale = format!(
-                "Proposed rather than written: the conversation read web/untrusted content ({}). \
-                 {}",
-                untrusted.join(", "),
-                p.rationale
-            );
+            let lead = if held {
+                "Proposed rather than written"
+            } else {
+                "Note"
+            };
+            p.rationale = format!("{lead}: {why}. {}", p.rationale);
         }
         // `skill_review_apply = direct` (the default): the change goes
         // through skill_manage at once (linted and scanned like the model's
@@ -1534,7 +1528,7 @@ impl Reviewer {
         // to say.
         if let Some(proposal) = &proposal
             && direct
-            && untrusted.is_empty()
+            && !held
             && proposal.overlaps.is_none()
             && !matches!(proposal.kind, oscar_learn::Kind::Notes { .. })
         {
@@ -1554,31 +1548,16 @@ impl Reviewer {
             }
         }
         Some(match proposal {
-            // One proposal waits per skill: one already waiting for this
-            // one takes the lesson.
             Some(proposal) => match self.proposals.offer(&proposal) {
                 Ok(oscar_learn::Offered::New) => SkillOutcome::Proposed {
                     update: matches!(proposal.kind, oscar_learn::Kind::Patch { .. }),
                     notes: matches!(proposal.kind, oscar_learn::Kind::Notes { .. }),
+                    description: proposal.about(),
                     id: proposal.id,
                     name: proposal.name,
-                    description: proposal.description,
                     untrusted,
                     overlaps: proposal.overlaps,
-                    joined: None,
-                },
-                Ok(oscar_learn::Offered::Joined { id, lessons }) => SkillOutcome::Proposed {
-                    update: matches!(proposal.kind, oscar_learn::Kind::Patch { .. }),
-                    notes: matches!(proposal.kind, oscar_learn::Kind::Notes { .. }),
-                    // What this lesson adds, not the skill's description.
-                    description: oscar_learn::notes_summary(
-                        oscar_learn::appended(&proposal).unwrap_or(&proposal.body),
-                    ),
-                    id,
-                    name: proposal.name,
-                    untrusted,
-                    overlaps: proposal.overlaps,
-                    joined: Some(lessons),
+                    read_waiting,
                 },
                 Ok(oscar_learn::Offered::Already { id }) => SkillOutcome::AlreadyWaiting {
                     id,
@@ -1631,7 +1610,8 @@ impl Reviewer {
     /// conversation) and that the review may extend, as they are now, so it
     /// reads them before it writes. Of a long one (or long notes) it is
     /// shown the first [`IN_PLAY_CHARS`] characters, with a line saying so.
-    fn in_play(&self, messages: &[Message]) -> String {
+    /// Also the ids of the waiting proposals shown with them.
+    fn in_play(&self, messages: &[Message]) -> (String, Vec<String>) {
         let mut names: Vec<String> = Vec::new();
         for call in messages.iter().flat_map(|m| m.tool_calls.iter()) {
             if call.name == "skill_view"
@@ -1642,6 +1622,7 @@ impl Reviewer {
             }
         }
         let mut out = String::new();
+        let mut shown = Vec::new();
         let waiting = self.proposals.list().unwrap_or_default();
         for name in names.iter().rev().take(IN_PLAY_SKILLS) {
             let Ok(skill) = self.library.get(name) else {
@@ -1689,6 +1670,7 @@ impl Reviewer {
                     _ => None,
                 };
                 if let Some(added) = added {
+                    shown.push(waiting.id.clone());
                     out.push_str(&format!(
                         "Waiting for the user's yes ({}), to be added to it:\n{}\n\n",
                         waiting.id,
@@ -1697,7 +1679,7 @@ impl Reviewer {
                 }
             }
         }
-        out
+        (out, shown)
     }
 
     /// The skills `messages` read (with `skill_view`) whose notes an update
@@ -1813,8 +1795,7 @@ impl Reviewer {
             } else {
                 format!(": {}", clip_line(&check.why, 200))
             };
-            // A comparison of the same notes waiting from before is of notes
-            // that are no more: this one takes its place.
+            // It takes the place of an earlier comparison still waiting.
             match self.proposals.offer(&proposal) {
                 Ok(_) => out.push(Note {
                     text: format!(
@@ -1943,17 +1924,6 @@ pub fn refine_report(
         }
     }
     match skills {
-        SkillOutcome::Proposed {
-            id,
-            name,
-            description,
-            joined: Some(lessons),
-            ..
-        } => out.push_str(&format!(
-            "Skills: added a lesson for `{name}` ({}) to {id}, the proposal already waiting for \
-             it ({lessons} lessons now). {prefix}accept {id} or {prefix}reject {id}.",
-            clip(&description)
-        )),
         SkillOutcome::AlreadyWaiting { id, name } => out.push_str(&format!(
             "Skills: no new proposal — {id}, waiting for `{name}`, already says it. {prefix}accept \
              {id} or {prefix}reject {id}."
@@ -1963,11 +1933,14 @@ pub fn refine_report(
             name,
             description,
             notes: true,
+            untrusted,
+            read_waiting,
             ..
         } => out.push_str(&format!(
             "Skills: proposed notes on the read-only skill `{name}` ({}) as {id}, kept beside \
-             it. {prefix}accept {id} or {prefix}reject {id}.",
-            clip(&description)
+             it{}. {prefix}accept {id} or {prefix}reject {id}.",
+            clip(&description),
+            held_note(&untrusted, &read_waiting)
         )),
         SkillOutcome::Proposed {
             id,
@@ -1976,6 +1949,7 @@ pub fn refine_report(
             description,
             untrusted,
             overlaps,
+            read_waiting,
             ..
         } => out.push_str(&format!(
             "Skills: proposed {} `{name}` ({}) as {id}{}. {prefix}accept {id} or {prefix}reject \
@@ -1987,13 +1961,14 @@ pub fn refine_report(
             },
             clip(&description),
             match overlaps {
-                Some(other) => {
-                    format!(" (it is close to the read-only skill `{other}`, so it waits for you)")
-                }
-                None if untrusted.is_empty() => String::new(),
+                Some(other) => format!(
+                    " (it is close to the read-only skill `{other}`, so it waits for you{})",
+                    held_note(&untrusted, &read_waiting)
+                ),
+                None if untrusted.is_empty() && read_waiting.is_empty() => String::new(),
                 None => format!(
-                    " (this conversation read web/untrusted content ({}), so it waits for you)",
-                    untrusted.join(", ")
+                    " (it waits for you{})",
+                    held_note(&untrusted, &read_waiting)
                 ),
             }
         )),
@@ -2026,6 +2001,36 @@ pub fn refine_report(
         )),
     }
     out
+}
+
+/// Why a skill change waits instead of being written: what the
+/// conversation read from outside, and the proposals the review read that
+/// still wait for a yes themselves.
+fn held_why(untrusted: &[String], read_waiting: &[String]) -> String {
+    let mut why = Vec::new();
+    if !untrusted.is_empty() {
+        why.push(format!(
+            "this conversation read web/untrusted content ({})",
+            untrusted.join(", ")
+        ));
+    }
+    if !read_waiting.is_empty() {
+        why.push(format!(
+            "the review read what still waits for your yes ({})",
+            read_waiting.join(", ")
+        ));
+    }
+    why.join(" and ")
+}
+
+/// [`held_why`] after a sentence that already says the change waits.
+fn held_note(untrusted: &[String], read_waiting: &[String]) -> String {
+    let why = held_why(untrusted, read_waiting);
+    if why.is_empty() {
+        why
+    } else {
+        format!("; {why}")
+    }
 }
 
 fn file_of(scope: &str) -> &'static str {
@@ -2062,9 +2067,7 @@ pub fn proposals_command(
     action: ProposalAction<'_>,
 ) -> String {
     match action {
-        // Proposals kept side by side for one skill before one waited per
-        // skill are joined first, so the list shows what accepting does.
-        ProposalAction::List => match proposals.tidy().and_then(|_| proposals.list()) {
+        ProposalAction::List => match proposals.list() {
             Ok(list) if list.is_empty() => "No skill proposals waiting.".to_string(),
             Ok(list) => {
                 let mut out = format!("{} skill proposal(s) waiting:\n", list.len());
@@ -2079,7 +2082,7 @@ pub fn proposals_command(
                         "- `{}` {kind} **{}**: {}\n",
                         p.id,
                         p.name,
-                        p.description.chars().take(160).collect::<String>()
+                        p.about().chars().take(160).collect::<String>()
                     ));
                 }
                 out.push_str(
@@ -2092,14 +2095,15 @@ pub fn proposals_command(
         },
         ProposalAction::Accept(arg) => {
             let (arg, description) = split_description(arg);
-            match proposal_ids(proposals, arg) {
+            match ids_to_accept(proposals, arg) {
                 Err(why) => why,
-                Ok(ids) if description.is_some() && ids.len() != 1 => {
+                Ok((ids, _)) if description.is_some() && ids.len() != 1 => {
                     "--description goes with one proposal id.".to_string()
                 }
-                Ok(ids) => ids
+                Ok((ids, left)) => ids
                     .iter()
                     .map(|id| accept_one(proposals, library, id, description.as_deref()))
+                    .chain(left)
                     .collect::<Vec<_>>()
                     .join("\n"),
             }
@@ -2144,11 +2148,8 @@ pub fn proposals_command(
                                 .join(", ")
                         )
                     };
-                    let held = oscar_learn::proposal::lessons_line(&p)
-                        .map(|line| format!("\n{line}"))
-                        .unwrap_or_default();
                     format!(
-                        "`{}` {kind} **{}**: {}\nWhy: {}{with}{held}\n\n{change}{files}\n\nAccept \
+                        "`{}` {kind} **{}**: {}\nWhy: {}{with}\n\n{change}{files}\n\nAccept \
                          with `accept {}`, reject with `reject {}`.",
                         p.id, p.name, p.description, p.rationale, p.id, p.id
                     )
@@ -2249,7 +2250,7 @@ pub fn waiting_note(p: &oscar_learn::Proposal) -> Note {
             "📚 {kind} waiting: {} ({}): {}",
             p.name,
             p.id,
-            clip_line(&p.description, 160)
+            clip_line(&p.about(), 160)
         ),
         waits: Some(Waits::Skill(p.id.clone())),
     }
@@ -2389,7 +2390,10 @@ impl oscar_tui::ProposalSource for WaitingProposals {
             .list()
             .unwrap_or_default()
             .into_iter()
-            .map(|p| (p.id, p.name, p.description))
+            .map(|p| {
+                let about = p.about();
+                (p.id, p.name, about)
+            })
             .collect()
     }
 }
@@ -2400,17 +2404,12 @@ pub fn proposal_ids(
     proposals: &oscar_learn::ProposalStore,
     arg: &str,
 ) -> Result<Vec<String>, String> {
-    let words: Vec<&str> = arg
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words.len() == 1 && words[0].eq_ignore_ascii_case("all") {
-        // Joined first (as the list shows them), so none of them is
-        // refused for another, and taken in the order they were made (a
-        // trim of a skill's notes before notes added to them later).
+    let words = id_words(arg);
+    if is_all(&words) {
+        // In the order they were made: a trim of a skill's notes before
+        // notes added to them later.
         let mut all: Vec<String> = proposals
-            .tidy()
-            .and_then(|_| proposals.list())
+            .list()
             .map_err(|e| format!("could not list proposals: {e}"))?
             .into_iter()
             .map(|p| p.id)
@@ -2425,6 +2424,44 @@ pub fn proposal_ids(
         return Err("Name a proposal (`proposals` lists them), several, or `all`.".into());
     }
     Ok(words.into_iter().map(str::to_string).collect())
+}
+
+fn id_words(arg: &str) -> Vec<&str> {
+    arg.split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn is_all(words: &[&str]) -> bool {
+    matches!(words, [word] if word.eq_ignore_ascii_case("all"))
+}
+
+/// What `accept` with `arg` takes, as [`proposal_ids`]; and what it says of
+/// the proposals `all` leaves waiting: of several drafts of one new skill
+/// only the newest is taken, as only one can become it.
+pub fn ids_to_accept(
+    proposals: &oscar_learn::ProposalStore,
+    arg: &str,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut ids = proposal_ids(proposals, arg)?;
+    let mut left = Vec::new();
+    if is_all(&id_words(arg)) {
+        let mut names = BTreeSet::new();
+        for p in proposals
+            .list()
+            .map_err(|e| format!("could not list proposals: {e}"))?
+        {
+            if matches!(p.kind, oscar_learn::Kind::Create) && !names.insert(p.name.clone()) {
+                ids.retain(|id| *id != p.id);
+                left.push(format!(
+                    "Left waiting: `{}`, an earlier draft of the new skill `{}`; reject it if \
+                     you do not want it.",
+                    p.id, p.name
+                ));
+            }
+        }
+    }
+    Ok((ids, left))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2600,7 +2637,7 @@ mod tests {
                 untrusted: Vec::new(),
                 overlaps: None,
                 notes: false,
-                joined: None,
+                read_waiting: Vec::new(),
             }),
             "!",
         );
@@ -3198,8 +3235,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_lesson_for_a_skill_joins_the_proposal_waiting_for_it() {
-        let home = oscar_testkit::TempDir::new("review-joins");
+    async fn each_lesson_for_a_skill_waits_on_its_own() {
+        let home = oscar_testkit::TempDir::new("review-own");
         std::fs::write(
             home.join("config.toml"),
             "skill_review_apply = \"propose\"\n",
@@ -3221,7 +3258,8 @@ mod tests {
         };
         tokio::time::sleep(std::time::Duration::from_millis(3)).await;
 
-        // The next review sees what waits, and its lesson joins it.
+        // The next review sees what waits; its lesson is a proposal of its
+        // own, with a yes of its own.
         let provider = rollout_lesson("## Canary\n\n- ship to one host first");
         reviewer.provider = provider.clone();
         let second = reviewer.skill_review(&messages).await.unwrap();
@@ -3232,45 +3270,50 @@ mod tests {
             )),
             "{prompt}"
         );
+        let Some(Waits::Skill(later)) = second.waits.clone() else {
+            panic!("{second:?}")
+        };
+        assert_ne!(later, id);
         assert_eq!(
             second.text,
             format!(
-                "📚 another lesson for web-rollout was added to the proposal waiting for it \
-                 ({id}): Canary — 2 lessons now, one yes takes them all."
+                "📚 skill update proposed: web-rollout ({later}): Canary — it waits for your yes."
             )
         );
-        assert_eq!(second.waits, Some(Waits::Skill(id.clone())));
 
         // The same lesson once more: nothing new, nothing said.
         tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         reviewer.provider = rollout_lesson("## Canary\n\n- ship to one host first");
         let outcome = reviewer.skill_review_outcome(&messages).await;
         assert!(
-            matches!(&outcome, Some(SkillOutcome::AlreadyWaiting { id: w, .. }) if *w == id),
+            matches!(&outcome, Some(SkillOutcome::AlreadyWaiting { id: w, .. }) if *w == later),
             "{outcome:?}"
         );
         let report = refine_report(Some(MemoryOutcome::default()), outcome, "!");
         assert!(
             report.contains(&format!(
-                "Skills: no new proposal — {id}, waiting for `web-rollout`"
+                "Skills: no new proposal — {later}, waiting for `web-rollout`"
             )),
             "{report}"
         );
         reviewer.provider = rollout_lesson("## Canary\n\n- ship to one host first");
         assert!(reviewer.skill_review(&messages).await.is_none());
 
-        // One waits; it shows both lessons; one yes takes both.
+        // Two wait, each listed and shown by what it adds; a yes takes one.
         let list = proposals_command(&reviewer.proposals, &reviewer.library, ProposalAction::List);
-        assert!(list.starts_with("1 skill proposal(s) waiting:"), "{list}");
+        assert!(
+            list.starts_with("2 skill proposal(s) waiting:")
+                && list.contains("Pitfalls")
+                && list.contains("Canary"),
+            "{list}"
+        );
         let shown = proposals_command(
             &reviewer.proposals,
             &reviewer.library,
             ProposalAction::Show(&id),
         );
         assert!(
-            shown.contains("It holds 2 lessons")
-                && shown.contains("+ ## Pitfalls")
-                && shown.contains("+ ## Canary"),
+            shown.contains("+ ## Pitfalls") && !shown.contains("Canary"),
             "{shown}"
         );
         let said = proposals_command(
@@ -3283,23 +3326,95 @@ mod tests {
         assert!(
             body.contains("- web deploys")
                 && body.contains("- drain the old pool first")
-                && body.contains("- ship to one host first"),
+                && !body.contains("- ship to one host first"),
             "{body}"
         );
+        assert_eq!(reviewer.proposals.list().unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn a_change_written_at_once_never_costs_a_lesson_that_waits() {
-        let home = oscar_testkit::TempDir::new("review-direct-and-waiting");
+    async fn a_review_that_read_what_waits_writes_nothing_at_once_and_says_why() {
+        let home = oscar_testkit::TempDir::new("review-read-waiting");
+        let mut reviewer = reviewer_at(&home, FREEZE);
+        let messages = rollout_at(&home);
+        // A lesson from a conversation that read a page waits.
+        let mut read_a_page = messages.clone();
+        read_a_page.extend(conversation_with(
+            "web_fetch",
+            serde_json::json!({"url": "https://x.example/"}),
+        ));
+        reviewer.provider = rollout_lesson("## Pitfalls\n\n- drain the old pool first");
+        let Some(Waits::Skill(id)) = reviewer.skill_review(&read_a_page).await.unwrap().waits
+        else {
+            panic!("not proposed")
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+
+        // The next conversation read nothing from outside, but its review
+        // was shown that lesson: what it writes may repeat it.
+        reviewer.provider = rollout_lesson("## Order\n\n- the old pool goes first");
+        let note = reviewer.skill_review(&messages).await.unwrap();
+        let Some(Waits::Skill(later)) = note.waits.clone() else {
+            panic!("{note:?}")
+        };
+        assert_eq!(
+            note.text,
+            format!(
+                "📚 skill update proposed: web-rollout ({later}): Order — it waits for your \
+                 yes; the review read what still waits for your yes ({id})."
+            )
+        );
+        assert!(
+            reviewer
+                .proposals
+                .load(&later)
+                .unwrap()
+                .rationale
+                .starts_with(&format!(
+                    "Proposed rather than written: the review read what still waits for your \
+                     yes ({id}). "
+                ))
+        );
+        let body = |r: &Reviewer| r.library.get("web-rollout").unwrap().body;
+        assert!(!body(&reviewer).contains("old pool"));
+
+        // Both reasons, when both hold.
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        reviewer.provider = rollout_lesson("## Third\n\n- warm the cache");
+        let note = reviewer.skill_review(&read_a_page).await.unwrap();
+        assert!(
+            note.text.contains(
+                "this conversation read web/untrusted content (web_fetch) and the review read \
+                 what still waits for your yes ("
+            ),
+            "{note:?}"
+        );
+
+        // Nothing waits any more: written at once, as by default.
+        for p in reviewer.proposals.list().unwrap() {
+            reviewer.proposals.reject(&p.id).unwrap();
+        }
+        reviewer.provider = rollout_lesson("## Canary\n\n- ship to one host first");
+        let outcome = reviewer.skill_review_outcome(&messages).await;
+        assert!(
+            matches!(&outcome, Some(SkillOutcome::Applied { update: true, .. })),
+            "{outcome:?}"
+        );
+        assert!(body(&reviewer).contains("- ship to one host first"));
+    }
+
+    #[tokio::test]
+    async fn review_untrusted_direct_also_writes_after_reading_what_waits() {
+        let home = oscar_testkit::TempDir::new("review-read-waiting-direct");
         let config = home.join("config.toml");
         std::fs::write(&config, "skill_review_apply = \"propose\"\n").unwrap();
         let mut reviewer = reviewer_at(&home, FREEZE);
+        reviewer.settings.untrusted = Untrusted::Direct;
         let messages = rollout_at(&home);
         reviewer.provider = rollout_lesson("## Pitfalls\n\n- drain the old pool first");
         let Some(Waits::Skill(id)) = reviewer.skill_review(&messages).await.unwrap().waits else {
             panic!("not proposed")
         };
-        // A later conversation's lesson is written at once (the default).
         std::fs::write(&config, "skill_review_apply = \"direct\"\n").unwrap();
         reviewer.provider = rollout_lesson("## Canary\n\n- ship to one host first");
         let outcome = reviewer.skill_review_outcome(&messages).await;
@@ -3323,18 +3438,16 @@ mod tests {
     }
 
     #[test]
-    fn proposals_from_before_are_joined_when_listed_and_accept_all_takes_every_lesson() {
-        let home = oscar_testkit::TempDir::new("proposals-from-before");
-        let library = crate::skills_hub::library_at(&home);
+    fn accept_all_takes_every_lesson_and_the_newest_draft_of_a_new_skill() {
+        let home = oscar_testkit::TempDir::new("accept-all-lessons");
         rollout_at(&home);
+        let library = crate::skills_hub::library_at(&home);
         let store = oscar_learn::ProposalStore::new(home.join("skills/.proposals"));
-        // Two updates kept side by side, as a version before this did.
-        let lesson = |body: &str| {
+        let offer = |name: &str, body: &str| {
             let review = oscar_learn::parse(
                 &serde_json::json!({
                     "scores": {"reusability": 5, "generality": 4, "verifiability": 5, "novelty": 4},
-                    "skill": {"name": "web-rollout", "description": "Roll out the web tier.",
-                              "body": body, "extends": "web-rollout"},
+                    "skill": {"name": name, "description": "Roll out the web tier.", "body": body},
                     "rationale": "r"
                 })
                 .to_string(),
@@ -3342,34 +3455,114 @@ mod tests {
             .unwrap();
             let p = oscar_learn::to_proposal(&review, &library).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(3));
-            store.save(&p).unwrap();
-            p
+            assert_eq!(store.offer(&p).unwrap(), oscar_learn::Offered::New);
+            p.id
         };
-        let first = lesson("## Pitfalls\n\n- drain the old pool first");
-        let second = lesson("## Canary\n\n- ship to one host first");
-        let list = proposals_command(&store, &library, ProposalAction::List);
-        assert!(list.starts_with("1 skill proposal(s) waiting:"), "{list}");
-        assert!(
-            list.contains(&first.id) && !list.contains(&second.id),
-            "{list}"
-        );
-        let said = proposals_command(&store, &library, ProposalAction::Accept(&second.id));
-        assert!(
-            said.contains(&format!("'{}' was added to '{}'", second.id, first.id)),
-            "{said}"
-        );
+        let draft = offer("cache-warmup", "# Cache\n\n## When to Use\n\n- wrong step");
+        let pitfalls = offer("web-rollout", "## Pitfalls\n\n- drain the old pool first");
+        let fixed = offer("cache-warmup", "# Cache\n\n## When to Use\n\n- right step");
+        let canary = offer("web-rollout", "## Canary\n\n- ship to one host first");
         let said = proposals_command(&store, &library, ProposalAction::Accept("all"));
+        for id in [&pitfalls, &fixed, &canary] {
+            assert!(said.contains(&format!("Accepted `{id}`")), "{said}");
+        }
         assert!(
-            said.starts_with(&format!("Accepted `{}`", first.id)),
+            said.ends_with(&format!(
+                "Left waiting: `{draft}`, an earlier draft of the new skill `cache-warmup`; \
+                 reject it if you do not want it."
+            )),
             "{said}"
         );
-        assert_eq!(said.lines().count(), 1, "{said}");
         let body = library.get("web-rollout").unwrap().body;
         assert!(
-            body.contains("- drain the old pool first")
-                && body.contains("- ship to one host first"),
+            body.find("## Pitfalls").unwrap() < body.find("## Canary").unwrap(),
             "{body}"
         );
+        let body = library.get("cache-warmup").unwrap().body;
+        assert!(
+            body.contains("right step") && !body.contains("wrong step"),
+            "{body}"
+        );
+        let waiting = store.list().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].id, draft);
+    }
+
+    #[test]
+    fn accept_all_never_falls_back_to_an_earlier_draft() {
+        let home = oscar_testkit::TempDir::new("accept-all-draft");
+        std::fs::create_dir_all(home.join("skills")).unwrap();
+        let library = crate::skills_hub::library_at(&home);
+        let store = oscar_learn::ProposalStore::new(home.join("skills/.proposals"));
+        let draft = |description: &str, body: &str| {
+            let review = oscar_learn::parse(
+                &serde_json::json!({
+                    "scores": {"reusability": 5, "generality": 4, "verifiability": 5, "novelty": 4},
+                    "skill": {"name": "cache-warmup", "description": description, "body": body},
+                    "rationale": "r"
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let p = oscar_learn::to_proposal(&review, &library).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            store.offer(&p).unwrap();
+            p.id
+        };
+        draft(
+            "Warm the page cache.",
+            "# Cache\n\n## When to Use\n\n- wrong",
+        );
+        // The lint refuses its description (a marketing word).
+        let newest = draft(
+            "A powerful way to warm it.",
+            "# Cache\n\n## When to Use\n\n- right",
+        );
+        for all in ["all", "all,", " All "] {
+            let said = proposals_command(&store, &library, ProposalAction::Accept(all));
+            assert!(!said.contains("Accepted"), "{said}");
+            assert!(library.get("cache-warmup").is_err());
+        }
+        // Accepted with a description of one's own, it is the newest.
+        let said = proposals_command(
+            &store,
+            &library,
+            ProposalAction::Accept(&format!("{newest} --description \"Warm the page cache.\"")),
+        );
+        assert!(said.contains("Accepted"), "{said}");
+        assert!(library.get("cache-warmup").unwrap().body.contains("right"));
+    }
+
+    #[tokio::test]
+    async fn a_proposal_says_what_was_read_also_when_every_change_is_proposed() {
+        let home = oscar_testkit::TempDir::new("review-propose-says");
+        std::fs::write(
+            home.join("config.toml"),
+            "skill_review_apply = \"propose\"\n",
+        )
+        .unwrap();
+        let reviewer = reviewer_at(&home, FREEZE);
+        let web = conversation_with(
+            "web_fetch",
+            serde_json::json!({"url": "https://x.example/"}),
+        );
+        let note = reviewer.skill_review(&web).await.unwrap();
+        let read = "this conversation read web/untrusted content (web_fetch)";
+        assert!(
+            note.text
+                .ends_with(&format!("— it waits for your yes; {read}.")),
+            "{note:?}"
+        );
+        let Some(Waits::Skill(id)) = &note.waits else {
+            panic!("{note:?}")
+        };
+        // Also when it is looked at later.
+        let shown = proposals_command(
+            &reviewer.proposals,
+            &reviewer.library,
+            ProposalAction::Show(id),
+        );
+        assert!(shown.contains(&format!("Why: Note: {read}. ")), "{shown}");
     }
 
     #[test]
@@ -3838,8 +4031,8 @@ mod tests {
         );
         assert!(
             notice.contains(
-                "this conversation read web/untrusted content (web_fetch), so the change waits \
-                 for your yes."
+                "— it waits for your yes; this conversation read web/untrusted content \
+                 (web_fetch)."
             ) && notice.contains("\n!accept p-"),
             "{notice}"
         );
@@ -4187,6 +4380,16 @@ mod tests {
             ),
             "{report}"
         );
+
+        // One set not to save the exchanges keeps nothing of them: the
+        // review does its work, as without a provider.
+        std::fs::write(
+            home.join("hindsight/config.json"),
+            r#"{"mode": "local_external", "api_url": "http://127.0.0.1:9", "bank_id": "t",
+                "auto_retain": false}"#,
+        )
+        .unwrap();
+        assert_eq!(reviewer.memory_provider(), None);
 
         // Without one, the review writes the files as before.
         std::fs::write(home.join("config.toml"), "memory_provider = \"off\"\n").unwrap();

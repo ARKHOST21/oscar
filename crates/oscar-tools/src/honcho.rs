@@ -800,6 +800,10 @@ impl MemoryProvider for HonchoProvider {
         self.0.recall(query, session).await
     }
 
+    fn saves_exchanges(&self) -> bool {
+        self.0.cfg.save_messages
+    }
+
     async fn sync_turn(
         &self,
         user: &str,

@@ -438,10 +438,10 @@ async fn note_proposes_notes_on_a_read_only_skill_and_never_on_ones_own() {
     );
 }
 
-/// Notes proposed while others wait for the same skill join them: one
-/// proposal waits per skill, and the same notes again add nothing.
+/// Notes proposed while others wait for the same skill are a proposal of
+/// their own; the same notes again add nothing.
 #[tokio::test]
-async fn notes_proposed_twice_for_a_skill_wait_as_one() {
+async fn each_set_of_notes_proposed_for_a_skill_waits_on_its_own() {
     let s = setup("note-twice");
     let first = manage(
         &s,
@@ -462,11 +462,11 @@ async fn notes_proposed_twice_for_a_skill_wait_as_one() {
     .unwrap();
     let store = oscar_learn::ProposalStore::new(s.root.join("user/.proposals"));
     let waiting = store.list().unwrap();
-    assert_eq!(waiting.len(), 1, "{waiting:?}");
-    let id = &waiting[0].id;
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    let (id, earlier) = (&waiting[0].id, &waiting[1].id);
     assert!(
         second.starts_with(&format!(
-            "added these notes to {id}, the notes already waiting for `shipped` (2 lessons now)"
+            "proposed notes on the read-only skill `shipped` as {id}"
         )),
         "{second}"
     );
@@ -486,7 +486,13 @@ async fn notes_proposed_twice_for_a_skill_wait_as_one() {
     store.accept(id, &s.library).unwrap();
     let kept = s.library.notes("shipped").unwrap().text;
     assert!(
-        kept.contains("sails on Fridays") && kept.contains("closes at nine"),
+        kept.contains("closes at nine") && !kept.contains("sails on Fridays"),
+        "{kept}"
+    );
+    store.accept(earlier, &s.library).unwrap();
+    let kept = s.library.notes("shipped").unwrap().text;
+    assert!(
+        kept.contains("closes at nine") && kept.contains("sails on Fridays"),
         "{kept}"
     );
 }

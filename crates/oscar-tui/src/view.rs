@@ -1815,9 +1815,34 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let keep = visible.len().clamp(1, 5);
     let room = (max_height as usize).saturating_sub(6 + keep + 1);
     let preview = crate::pet::picker_preview(app, view, theme, inner_width, room);
+    let mut refused: Vec<Line<'static>> = Vec::new();
+    if !view.refused.is_empty() {
+        refused.push(Line::default());
+        let why = crate::app::sanitize(&view.refused).replace('\n', " ");
+        let why = vec![Span::styled(why, theme.bad())];
+        push_wrapped(&mut refused, why, inner_width, 0);
+    }
+    // The keys, on as many rows as they need.
+    let keys = if view.allow_delete {
+        "↑↓ move · type to filter · Enter opens · Ctrl+D deletes · Esc closes"
+    } else {
+        "↑↓ move · type to filter · Enter opens · Esc closes"
+    };
+    let mut foot: Vec<Line<'static>> = Vec::new();
+    push_wrapped(
+        &mut foot,
+        vec![Span::styled(
+            format!("{} of {} · {keys}", visible.len(), view.items.len()),
+            theme.muted(),
+        )],
+        inner_width,
+        0,
+    );
     // Filter line, blank, items, blank, keys; plus the border.
     let rows = (max_height as usize)
-        .saturating_sub(6 + preview.len() + usize::from(!preview.is_empty()))
+        .saturating_sub(
+            5 + foot.len() + preview.len() + usize::from(!preview.is_empty()) + refused.len(),
+        )
         .max(1);
     let selected = view.selected.min(visible.len().saturating_sub(1));
     let first = selected.saturating_sub(rows.saturating_sub(1));
@@ -1837,7 +1862,17 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     }
     for (i, item) in visible.iter().enumerate().skip(first).take(rows) {
         let label = crate::app::sanitize(&item.label).replace('\n', " ");
-        let detail = crate::app::sanitize(&item.detail).replace('\n', " ");
+        let confirming = view.confirm_delete && i == selected;
+        let detail = if confirming {
+            crate::app::sanitize(&view.delete_prompt).replace('\n', " ")
+        } else {
+            crate::app::sanitize(&item.detail).replace('\n', " ")
+        };
+        let detail_style = if confirming {
+            theme.bad()
+        } else {
+            theme.muted()
+        };
         let room = inner_width
             .saturating_sub(display_width(&detail) + 4)
             .max(10);
@@ -1862,27 +1897,16 @@ fn render_picker(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled(marker.to_string(), theme.ask()),
             Span::styled(label, style),
-            Span::styled(format!("  {detail}"), theme.muted()),
+            Span::styled(format!("  {detail}"), detail_style),
         ]));
     }
     if !preview.is_empty() {
         lines.push(Line::default());
         lines.extend(preview);
     }
+    lines.extend(refused);
     lines.push(Line::default());
-    push_wrapped(
-        &mut lines,
-        vec![Span::styled(
-            format!(
-                "{} of {} · ↑↓ move · type to filter · Enter opens · Esc closes",
-                visible.len(),
-                view.items.len()
-            ),
-            theme.muted(),
-        )],
-        inner_width,
-        0,
-    );
+    lines.extend(foot);
     let height = (lines.len() as u16 + 2).min(max_height);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,

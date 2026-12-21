@@ -1,6 +1,7 @@
 //! Proposals: durable, reviewable, never applied implicitly.
 
 use chrono::{DateTime, Utc};
+use oscar_skills::notes::holds;
 use oscar_skills::{Library, Origin, Severity, Skill};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -59,57 +60,35 @@ pub struct Proposal {
     /// user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlaps: Option<String>,
-    /// Later proposals for the same skill whose lessons were added to this
-    /// one ([`ProposalStore::offer`]): one proposal waits per skill, so one
-    /// yes takes them all, and none of them is refused for the others.
+    /// Only in files Oscar 0.1.76 and 0.1.77 wrote: later proposals for the
+    /// same skill whose lessons were added to this one. They wait on their
+    /// own again as soon as the proposals are read
+    /// ([`ProposalStore::list`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joined: Vec<String>,
 }
 
 impl Proposal {
-    /// How many lessons it holds: its own and those added to it.
-    pub fn lessons(&self) -> usize {
-        1 + self.joined.len()
+    /// What accepting it adds, in a line: of an update or notes the lesson
+    /// (its skill's description would read the same for every update of
+    /// that skill), else its description.
+    pub fn about(&self) -> String {
+        match (&self.kind, appended(self)) {
+            (_, Some(added)) => notes_summary(added),
+            (Kind::Notes { replaces: None, .. }, _) => notes_summary(&self.body),
+            _ => self.description.clone(),
+        }
     }
-}
-
-/// For one that holds the lessons of several proposals: how many, and
-/// that one yes takes them all; `None` for one of a single lesson.
-pub fn lessons_line(proposal: &Proposal) -> Option<String> {
-    (!proposal.joined.is_empty()).then(|| {
-        format!(
-            "It holds {} lessons (with {}, added to it as they waited for the same skill): one \
-             yes takes them all.",
-            proposal.lessons(),
-            proposal.joined.join(", ")
-        )
-    })
 }
 
 /// What [`ProposalStore::offer`] did with a proposal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Offered {
-    /// Nothing waited for its skill: it waits on its own.
+    /// It waits for the user, on its own.
     New,
-    /// Its lesson was added to the proposal `id`, which waited for the same
-    /// skill and now holds `lessons` lessons.
-    Joined { id: String, lessons: usize },
     /// The proposal `id`, waiting for the same skill, already says all of
-    /// it: nothing was added.
+    /// it: nothing was kept.
     Already { id: String },
-}
-
-/// What a later proposal does to an earlier one waiting for the same
-/// skill ([`join`]).
-#[derive(Debug, Clone)]
-enum Join {
-    /// The earlier one already says all of it.
-    Same,
-    /// The earlier one with the later one's lesson added.
-    Into(Box<Proposal>),
-    /// The later one takes the earlier one's place: a newer comparison of
-    /// the same notes after an update.
-    Replaces,
 }
 
 /// What an update adds at the end of the text it was written against: its
@@ -131,24 +110,9 @@ pub fn appended(proposal: &Proposal) -> Option<&str> {
     (!added.is_empty()).then_some(added)
 }
 
-/// Whether `text` already holds `part` (both trimmed).
-fn holds(text: &str, part: &str) -> bool {
-    let part = part.trim();
-    part.is_empty() || text.contains(part)
-}
-
-/// `a`'s supporting files with `b`'s added; `None` when both have a file of
-/// the same name with different contents (neither may replace the other).
-fn files_joined(a: &[ProposalFile], b: &[ProposalFile]) -> Option<Vec<ProposalFile>> {
-    let mut out = a.to_vec();
-    for file in b {
-        match out.iter().find(|f| f.path == file.path) {
-            Some(same) if same.content == file.content => {}
-            Some(_) => return None,
-            None => out.push(file.clone()),
-        }
-    }
-    Some(out)
+/// Whether each of `files` is among `held`, word for word.
+fn files_held(held: &[ProposalFile], files: &[ProposalFile]) -> bool {
+    files.iter().all(|f| held.contains(f))
 }
 
 /// The lines of a change for review: what the text gains, then each
@@ -164,99 +128,54 @@ fn files_diff(mut diff: String, files: &[ProposalFile]) -> String {
     diff
 }
 
-/// `older` with what is said about `newer` added: the higher of each
-/// score, both reasons, and `newer` (with what it held) among the lessons.
-fn joined_meta(older: &Proposal, newer: &Proposal) -> Proposal {
-    let mut out = older.clone();
-    out.scores = Scores {
-        reusability: older.scores.reusability.max(newer.scores.reusability),
-        generality: older.scores.generality.max(newer.scores.generality),
-        verifiability: older.scores.verifiability.max(newer.scores.verifiability),
-        novelty: older.scores.novelty.max(newer.scores.novelty),
-    };
-    out.rationale = format!(
-        "{} Added from {}: {}",
-        older.rationale.trim_end(),
-        newer.id,
-        newer.rationale.trim()
-    );
-    out.joined.push(newer.id.clone());
-    out.joined.extend(newer.joined.iter().cloned());
-    out.overlaps = older.overlaps.clone().or_else(|| newer.overlaps.clone());
-    out
-}
-
-/// What the later proposal `newer` does to `older`, waiting for the same
-/// skill; `None` when they are for different skills or cannot be one:
-/// an update that is more than an addition at the end, supporting files
-/// of the same name that differ, notes added next to notes trimmed after
-/// an update (different changes, each accepted on its own).
-fn join(older: &Proposal, newer: &Proposal) -> Option<Join> {
-    if older.id == newer.id {
-        return None;
+/// Whether `older`, waiting for the same skill, already says all that
+/// `newer` would add. Only its own lesson counts, not the skill's text it
+/// was written against: that may have changed since.
+fn says_all(older: &Proposal, newer: &Proposal) -> bool {
+    if older.name != newer.name || !files_held(&older.files, &newer.files) {
+        return false;
     }
     match (&older.kind, &newer.kind) {
-        (Kind::Patch { base_body }, Kind::Patch { .. }) if older.name == newer.name => {
-            appended(older)?;
-            let added = appended(newer)?;
-            let files = files_joined(&older.files, &newer.files)?;
-            let new_text = !holds(&older.body, added);
-            if !new_text && files.len() == older.files.len() {
-                return Some(Join::Same);
-            }
-            let mut out = joined_meta(older, newer);
-            if new_text {
-                out.body = format!("{}\n\n{added}", older.body.trim_end());
-            }
-            out.files = files;
-            out.diff = files_diff(diff(base_body, &out.body), &out.files);
-            Some(Join::Into(Box::new(out)))
+        (Kind::Patch { .. }, Kind::Patch { .. }) => match (appended(older), appended(newer)) {
+            (Some(had), Some(added)) => holds(had, added),
+            _ => false,
+        },
+        (Kind::Notes { replaces: None, .. }, Kind::Notes { replaces: None, .. }) => {
+            holds(&older.body, &newer.body)
         }
-        (Kind::Notes { replaces: None, .. }, Kind::Notes { replaces: None, .. })
-            if older.name == newer.name =>
-        {
-            if holds(&older.body, &newer.body) {
-                return Some(Join::Same);
-            }
-            let mut out = joined_meta(older, newer);
-            out.body = format!("{}\n\n{}", older.body.trim_end(), newer.body.trim());
-            Some(Join::Into(Box::new(out)))
+        (Kind::Create, Kind::Create) => {
+            older.description == newer.description && holds(&older.body, &newer.body)
         }
-        (
-            Kind::Notes {
-                replaces: Some(_), ..
-            },
-            Kind::Notes {
-                replaces: Some(_), ..
-            },
-        ) if older.name == newer.name => Some(Join::Replaces),
-        // A new skill is the same skill when it has the same name.
-        (Kind::Create, Kind::Create) if older.name == newer.name => {
-            let files = files_joined(&older.files, &newer.files)?;
-            let new_text = !holds(&older.body, &newer.body);
-            if !new_text && files.len() == older.files.len() {
-                return Some(Join::Same);
-            }
-            let mut out = joined_meta(older, newer);
-            if new_text {
-                out.body = format!("{}\n\n{}", older.body.trim_end(), newer.body.trim());
-            }
-            out.files = files;
-            out.diff = files_diff("+ (new skill)\n".to_string(), &out.files);
-            Some(Join::Into(Box::new(out)))
-        }
-        _ => None,
+        _ => false,
     }
 }
 
-/// A proposal that no longer waits on its own, kept in `combined/` with
-/// the one that holds it now.
+/// Whether both are comparisons of the same skill's notes after an update:
+/// the newer one takes the older one's place, as that one is of notes, or
+/// of a version, that are no more.
+fn newer_comparison(older: &Proposal, newer: &Proposal) -> bool {
+    let compares = |p: &Proposal| {
+        matches!(
+            p.kind,
+            Kind::Notes {
+                replaces: Some(_),
+                ..
+            }
+        )
+    };
+    older.name == newer.name && older.id != newer.id && compares(older) && compares(newer)
+}
+
+/// A proposal that does not wait on its own, kept in `combined/` with the
+/// one waiting in its place.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SetAside {
     /// The proposal waiting in its place.
     into: String,
-    /// `joined` (its lesson was added to `into`) or `replaced` (`into` is
-    /// a newer comparison of the same notes).
+    /// `replaced` (`into` is a newer comparison of the same notes), `parted`
+    /// (it held several lessons, which wait on their own again; `into` holds
+    /// its own) or, from Oscar 0.1.76 and 0.1.77, `joined` (its lesson was
+    /// added to `into`).
     how: String,
     proposal: Proposal,
 }
@@ -309,7 +228,22 @@ impl ProposalStore {
         Ok(path)
     }
 
+    /// The proposals that wait, the newest first. Ones an earlier version
+    /// joined wait on their own again first.
     pub fn list(&self) -> Result<Vec<Proposal>> {
+        let waiting = self.read_all()?;
+        if waiting.iter().all(|p| p.joined.is_empty()) {
+            return Ok(waiting);
+        }
+        // One that cannot be parted now (a read-only folder) is still shown.
+        let parted = self.lock().and_then(|_lock| self.part_locked());
+        if parted.is_err() {
+            return Ok(waiting);
+        }
+        self.read_all()
+    }
+
+    fn read_all(&self) -> Result<Vec<Proposal>> {
         let mut out = Vec::new();
         let entries = match std::fs::read_dir(&self.root) {
             Ok(e) => e,
@@ -330,7 +264,13 @@ impl ProposalStore {
         Ok(out)
     }
 
+    /// The proposal `id`, waiting on its own (as [`ProposalStore::list`]).
     pub fn load(&self, id: &str) -> Result<Proposal> {
+        self.list()?;
+        self.read(id)
+    }
+
+    fn read(&self, id: &str) -> Result<Proposal> {
         // A plain name only: an id never reaches outside the folder (accept
         // and reject load first, then move the file).
         let plain = !id.is_empty()
@@ -342,18 +282,24 @@ impl ProposalStore {
             return Err(format!("no proposal '{id}'"));
         }
         let Ok(text) = std::fs::read_to_string(self.path(id)) else {
-            // One that waits inside another now says where.
-            if let Ok(text) = std::fs::read_to_string(self.set_aside_path(id))
-                && let Ok(aside) = serde_json::from_str::<SetAside>(&text)
-            {
-                let into = &aside.into;
+            // One another took the place of says which.
+            if let Some(aside) = self.read_aside(id) {
+                // What held it may have a new id since.
+                let into = match self.read_aside(&aside.into) {
+                    Some(held) if held.how == "parted" => held.into,
+                    _ => aside.into,
+                };
                 return Err(if aside.how == "replaced" {
                     format!("'{id}' was replaced by '{into}', a newer comparison of the same notes")
-                } else {
+                } else if aside.how == "parted" {
                     format!(
-                        "'{id}' was added to '{into}', the proposal waiting for the same skill: \
-                         '{into}' holds it now"
+                        "'{id}' held several lessons, and each waits on its own now: nothing \
+                         was decided; list the proposals to see them ('{into}' is one)"
                     )
+                } else if self.path(&into).exists() {
+                    format!("'{id}' was added to '{into}', which holds it now")
+                } else {
+                    format!("'{id}' was added to '{into}' and decided with it")
                 });
             }
             return Err(format!("no proposal '{id}'"));
@@ -365,13 +311,14 @@ impl ProposalStore {
     /// accepting it (one the review wrote may not pass the lint).
     pub fn set_description(&self, id: &str, text: &str) -> Result<()> {
         let _lock = self.lock()?;
-        let mut proposal = self.load(id)?;
+        self.part_locked()?;
+        let mut proposal = self.read(id)?;
         proposal.description = text.trim().to_string();
         self.save(&proposal).map(|_| ())
     }
 
     /// The proposals are changed by one process at a time (the gateway,
-    /// a chat, the dashboard): an offer never adds to one being accepted.
+    /// a chat, the dashboard).
     fn lock(&self) -> Result<std::fs::File> {
         std::fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
         let file = std::fs::OpenOptions::new()
@@ -386,6 +333,11 @@ impl ProposalStore {
 
     fn set_aside_path(&self, id: &str) -> PathBuf {
         self.root.join("combined").join(format!("{id}.json"))
+    }
+
+    fn read_aside(&self, id: &str) -> Option<SetAside> {
+        let text = std::fs::read_to_string(self.set_aside_path(id)).ok()?;
+        serde_json::from_str(&text).ok()
     }
 
     /// `proposal` no longer waits on its own: kept in `combined/`, with the
@@ -408,92 +360,104 @@ impl ProposalStore {
         }
     }
 
-    /// Keep `proposal` for the user: one proposal waits per skill, so when
-    /// one already waits for its skill, its lesson is added to that one
-    /// (what it already says is not added again) and it does not wait on
-    /// its own. Updates join when each adds at the end of the skill's
-    /// text, as the review and `/learn` write them; new skills when they
-    /// have the same name; notes with notes. A newer comparison of the
-    /// notes after an update takes the place of a waiting one. Proposals that waited side
-    /// by side from before are joined first ([`ProposalStore::tidy`]).
+    /// Keep `proposal` for the user. Each waits on its own, so a yes takes
+    /// exactly what was shown for it, whatever was proposed since, and one
+    /// can be refused without the others; accepting one never refuses
+    /// another (see [`apply`]). One that a waiting proposal for the same
+    /// skill already says is not kept again, and a newer comparison of a
+    /// skill's notes after an update takes the place of a waiting one.
     pub fn offer(&self, proposal: &Proposal) -> Result<Offered> {
         let _lock = self.lock()?;
-        self.tidy_locked()?;
-        let mut waiting = self.list()?;
+        self.part_locked()?;
+        let mut waiting = self.read_all()?;
         waiting.sort_by_key(|p| p.created_at);
-        for older in &waiting {
-            match join(older, proposal) {
-                None => continue,
-                Some(Join::Same) => {
-                    return Ok(Offered::Already {
-                        id: older.id.clone(),
-                    });
-                }
-                Some(Join::Into(joined)) => {
-                    self.save(&joined)?;
-                    // Its id is among the lessons the joined one names: it
-                    // says where it went.
-                    self.set_aside(proposal, &joined.id, "joined")?;
-                    return Ok(Offered::Joined {
-                        lessons: joined.lessons(),
-                        id: joined.id,
-                    });
-                }
-                Some(Join::Replaces) => {
-                    self.save(proposal)?;
-                    self.set_aside(older, &proposal.id, "replaced")?;
-                    return Ok(Offered::New);
-                }
-            }
+        if let Some(older) = waiting.iter().find(|older| says_all(older, proposal)) {
+            return Ok(Offered::Already {
+                id: older.id.clone(),
+            });
         }
         self.save(proposal)?;
+        for older in waiting.iter().filter(|p| newer_comparison(p, proposal)) {
+            self.set_aside(older, &proposal.id, "replaced")?;
+        }
         Ok(Offered::New)
     }
 
-    /// Join proposals that wait side by side for the same skill, the later
-    /// into the earlier, as [`ProposalStore::offer`] would have (they were
-    /// kept before it did). What was joined: `(id, into)`.
-    pub fn tidy(&self) -> Result<Vec<(String, String)>> {
-        let _lock = self.lock()?;
-        self.tidy_locked()
-    }
-
-    fn tidy_locked(&self) -> Result<Vec<(String, String)>> {
-        let mut waiting = self.list()?;
-        waiting.sort_by_key(|p| p.created_at);
-        let mut gone = vec![false; waiting.len()];
-        let mut out = Vec::new();
-        for i in 0..waiting.len() {
-            for j in i + 1..waiting.len() {
-                if gone[i] {
-                    break;
-                }
-                if gone[j] {
-                    continue;
-                }
-                match join(&waiting[i], &waiting[j]) {
-                    None => {}
-                    Some(Join::Same) => {
-                        self.set_aside(&waiting[j], &waiting[i].id, "joined")?;
-                        out.push((waiting[j].id.clone(), waiting[i].id.clone()));
-                        gone[j] = true;
-                    }
-                    Some(Join::Into(joined)) => {
-                        self.save(&joined)?;
-                        self.set_aside(&waiting[j], &joined.id, "joined")?;
-                        out.push((waiting[j].id.clone(), joined.id.clone()));
-                        waiting[i] = *joined;
-                        gone[j] = true;
-                    }
-                    Some(Join::Replaces) => {
-                        self.set_aside(&waiting[i], &waiting[j].id, "replaced")?;
-                        out.push((waiting[i].id.clone(), waiting[j].id.clone()));
-                        gone[i] = true;
-                    }
-                }
+    /// Proposals Oscar 0.1.76 and 0.1.77 joined wait on their own again:
+    /// each lesson added to another goes back to the proposal it came in
+    /// (kept in `combined/`), and the other keeps its own, under a new id:
+    /// a yes or no still given to the old one (a button on an earlier
+    /// notice) was for all of them, or for one of the others, and decides
+    /// nothing. One whose parts can no longer be told apart stays as it is.
+    fn part_locked(&self) -> Result<()> {
+        loop {
+            let waiting = self.read_all()?;
+            let Some((joined, own, parts)) = waiting
+                .iter()
+                .filter(|p| !p.joined.is_empty())
+                .find_map(|p| self.parted(p).map(|(own, parts)| (p, own, parts)))
+            else {
+                return Ok(());
+            };
+            // The parts first: stopped halfway, this is done again, and
+            // nothing is lost.
+            for part in &parts {
+                self.save(part)?;
+            }
+            self.save(&own)?;
+            self.set_aside(joined, &own.id, "parted")?;
+            for part in &parts {
+                let _ = std::fs::remove_file(self.set_aside_path(&part.id));
             }
         }
-        Ok(out)
+    }
+
+    /// `joined` as it was before other proposals were added to it, and
+    /// those; `None` when that cannot be told.
+    fn parted(&self, joined: &Proposal) -> Option<(Proposal, Vec<Proposal>)> {
+        let mut own = joined.clone();
+        let mut parts = Vec::new();
+        // The last one added is at the end of the text.
+        for id in joined.joined.iter().rev() {
+            let aside = self.read_aside(id)?;
+            if aside.into != joined.id {
+                // It came inside another of them, and is parted from that.
+                continue;
+            }
+            let part = aside.proposal;
+            let added = match &part.kind {
+                Kind::Patch { .. } => appended(&part)?,
+                _ => part.body.trim(),
+            };
+            match own.body.trim_end().strip_suffix(added) {
+                Some(rest) if rest.ends_with("\n\n") => own.body = rest.trim_end().to_string(),
+                // Only its files were added: the text had it already.
+                _ if holds(&own.body, added) => {}
+                _ => return None,
+            }
+            let why = format!(" Added from {}: {}", part.id, part.rationale.trim());
+            if let Some(rest) = own.rationale.strip_suffix(&why) {
+                own.rationale = rest.to_string();
+            }
+            parts.push(part);
+        }
+        // A file it and another both brought was kept once: it stays here
+        // too when its own lesson names it.
+        let lesson = appended(&own).unwrap_or(&own.body).to_string();
+        own.files.retain(|f| {
+            lesson.contains(&f.path) || !parts.iter().any(|part: &Proposal| part.files.contains(f))
+        });
+        own.joined.clear();
+        own.id = format!("{}-own", joined.id);
+        match &own.kind {
+            Kind::Patch { base_body } => {
+                appended(&own)?;
+                own.diff = files_diff(diff(base_body, &own.body), &own.files);
+            }
+            Kind::Create => own.diff = files_diff("+ (new skill)\n".to_string(), &own.files),
+            Kind::Notes { .. } => {}
+        }
+        Some((own, parts))
     }
 
     /// Rejections are the tuning signal for the rubric; keep them.
@@ -530,7 +494,8 @@ impl ProposalStore {
     /// `rejected.jsonl`: the rejection log is how the rubric gets tuned.
     pub fn reject(&self, id: &str) -> Result<()> {
         let _lock = self.lock()?;
-        let proposal = self.load(id)?;
+        self.part_locked()?;
+        let proposal = self.read(id)?;
         self.log_rejection(proposal.scores, &proposal.rationale)?;
         self.move_to(id, "rejected")?;
         Ok(())
@@ -538,7 +503,8 @@ impl ProposalStore {
 
     pub fn accept(&self, id: &str, library: &Library) -> Result<PathBuf> {
         let _lock = self.lock()?;
-        let proposal = self.load(id)?;
+        self.part_locked()?;
+        let proposal = self.read(id)?;
         let path = apply(&proposal, library)?;
         // Applied proposals are kept forever, not deleted.
         self.move_to(id, "applied")?;
@@ -577,8 +543,6 @@ pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
         return Err(issue);
     }
     let action = match proposal.kind {
-        // A skill took the name meanwhile: the new text is added to it.
-        Kind::Create if library.get(&proposal.name).is_ok() => "edit",
         Kind::Create => "create",
         Kind::Patch { .. } => "edit",
         Kind::Notes { .. } => "notes",
@@ -588,28 +552,41 @@ pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
     ledger.track(library, &proposal.name, action, "accept", &note, || {
         let path = apply_unlogged(proposal, library)?;
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        for file in &proposal.files {
-            let target = dir.join(&file.path);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if let Err(e) = write_files(&proposal.files, &dir) {
+            // Half of a new skill is taken back, so accepting it again
+            // finds its name free. All of its folder is from just now: a
+            // skill is only created where there was none.
+            if matches!(proposal.kind, Kind::Create) {
+                let _ = std::fs::remove_dir_all(&dir);
             }
-            // A file of that name the skill got meanwhile keeps what it
-            // says: this one's text goes after it (unless it is there).
-            let content = match std::fs::read_to_string(&target) {
-                Ok(had) if holds(&had, &file.content) => continue,
-                Ok(had) => format!("{}\n\n{}\n", had.trim_end(), file.content.trim()),
-                Err(_) => file.content.clone(),
-            };
-            std::fs::write(&target, content).map_err(|e| e.to_string())?;
+            return Err(e.to_string());
         }
         Ok(path)
     })
 }
 
+/// Write a proposal's supporting files into the skill's folder `dir`.
+fn write_files(files: &[ProposalFile], dir: &Path) -> std::io::Result<()> {
+    for file in files {
+        let target = dir.join(&file.path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // A file of that name the skill got meanwhile keeps what it says:
+        // this one's text goes after it (unless it is there).
+        let content = match std::fs::read_to_string(&target) {
+            Ok(had) if holds(&had, &file.content) => continue,
+            Ok(had) => format!("{}\n\n{}\n", had.trim_end(), file.content.trim()),
+            Err(_) => file.content.clone(),
+        };
+        std::fs::write(&target, content)?;
+    }
+    Ok(())
+}
+
 /// Add `added` at the end of the skill `name` of the user's folder as it is
 /// now (nothing of it is overwritten; what it already says is not added
-/// again): an update written against an earlier text of it, or a new skill
-/// whose name a skill took meanwhile.
+/// again): an update written against an earlier text of it.
 fn add_at_end(library: &Library, name: &str, added: &str) -> Result<PathBuf> {
     let current = library.get(name).map_err(|e| e.to_string())?;
     if holds(&current.body, added) {
@@ -630,18 +607,16 @@ fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
                     proposal.name
                 ));
             }
-            // A skill of the user's folder took the name meanwhile (written
-            // at once, or by hand): the new text goes at its end, nothing of
-            // it is overwritten. One from elsewhere is not Oscar's to change.
-            if let Ok(current) = library.get(&proposal.name) {
-                if !matches!(current.origin, Origin::Agent | Origin::User) {
-                    return Err(format!(
-                        "'{}' is taken by a skill that is not in your skill folder (origin {:?}); \
-                         a proposal cannot add to it",
-                        proposal.name, current.origin
-                    ));
-                }
-                return add_at_end(library, &proposal.name, &proposal.body);
+            // A whole new skill is never put into one that exists: it was
+            // shown as new, and two texts in one skill may say opposite
+            // things (a draft and its correction).
+            if library.get(&proposal.name).is_ok() {
+                return Err(format!(
+                    "'{0}' is already a skill, and this proposal is a whole new skill of that \
+                     name, so it was not accepted and still waits; reject it, or ask Oscar to \
+                     update '{0}' with what it lacks",
+                    proposal.name
+                ));
             }
             let skill = Skill {
                 name: proposal.name.clone(),
@@ -887,13 +862,18 @@ fn apply_notes(
         .map_err(|e| e.to_string())
 }
 
-/// What notes are about, in a line: their first heading or line (a skill's
-/// stock "When to Use" heading says nothing, and is passed over).
+/// What notes are about, in a line: their first heading or line (a stock
+/// heading, "When to Use" or "Notes", says nothing, and is passed over).
 pub fn notes_summary(text: &str) -> String {
     let line = text
         .lines()
         .map(|l| l.trim().trim_start_matches(['#', '-', '*', '>']).trim())
-        .find(|l| !l.is_empty() && !l.eq_ignore_ascii_case("when to use"))
+        .find(|l| {
+            !l.is_empty()
+                && !["when to use", "notes"]
+                    .iter()
+                    .any(|stock| l.eq_ignore_ascii_case(stock))
+        })
         .unwrap_or("notes");
     let mut out: String = line.chars().take(100).collect();
     if line.chars().count() > 100 {

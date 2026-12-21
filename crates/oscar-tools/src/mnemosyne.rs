@@ -746,6 +746,10 @@ impl MemoryProvider for Mnemosyne {
         })
     }
 
+    fn saves_exchanges(&self) -> bool {
+        !self.cfg.sync_roles.is_empty()
+    }
+
     async fn sync_turn(
         &self,
         user: &str,

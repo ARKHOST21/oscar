@@ -5,8 +5,9 @@
 //!   long, calls of that kind then run without asking (the room is told
 //!   each time), another kind still asks, and the grant ends when its
 //!   time is up or with the conversation.
-//! - Every prompt says how long there is to answer, and when nobody does
-//!   the room is told that the command was not run.
+//! - Every prompt says how long there is to answer. When nobody does, the
+//!   command is not run and its question stays open: a late yes runs
+//!   exactly it, once, after a restart too.
 //! - In the yolo mode (`!yolo`) a dangerous command runs without a prompt:
 //!   the room is told, and it is on record. A change to Oscar's own
 //!   settings still asks, and `!yolo off` brings the prompts back.
@@ -425,45 +426,130 @@ fn a_session_grant_for_a_dangerous_command_runs_out() {
     assert!(build.exists());
 }
 
+/// The question a prompt nobody answered leaves open.
+fn open_questions(hs: &FakeHomeserver) -> Vec<(String, String)> {
+    hs.timeline(ROOM)
+        .iter()
+        .filter(|e| e["sender"] == OSCAR && e["type"] == "m.room.message")
+        .filter(|e| !e["content"]["m.new_content"].is_object())
+        .filter_map(|e| {
+            let text = e["content"]["body"].as_str()?;
+            text.starts_with("⌛ No answer within").then(|| {
+                (
+                    e["event_id"].as_str().unwrap().to_string(),
+                    text.to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Ask for `what`, let the prompt run out, and wait for the turn's end:
+/// the open question's event.
+fn runs_out(hs: &FakeHomeserver, gw: &Proc, what: &str) -> String {
+    let (before, done) = (open_questions(hs).len(), answers(hs));
+    says(hs, what);
+    wait_for("the open question", gw, hs, || {
+        open_questions(hs).len() == before + 1
+    });
+    wait_for("the turn goes on", gw, hs, || answers(hs) == done + 1);
+    open_questions(hs).pop().unwrap().0
+}
+
+const FIVE: (&str, &str) = ("OSCAR_APPROVAL_TIMEOUT", "5");
+
 #[test]
-fn a_prompt_says_its_time_limit_and_the_room_hears_when_it_ran_out() {
+fn a_question_nobody_answered_stays_open_and_a_late_yes_runs_exactly_it() {
     let hs = FakeHomeserver::start();
     hs.create_room(ROOM, &[OSCAR, YURI], false);
-    let dir = fresh_dir("approval-timeout");
+    let dir = fresh_dir("approval-late");
     // Five seconds to answer (the shortest there is; five minutes unless
     // set).
-    let gw = gateway(&hs, &dir, &[("OSCAR_APPROVAL_TIMEOUT", "5".to_string())]);
+    let five = [(FIVE.0, FIVE.1.to_string())];
+    let gw = gateway(&hs, &dir, &five);
     let build = folder(&dir, "build");
-    says(&hs, "clean the build");
-    wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
+    let question = runs_out(&hs, &gw, "clean the build");
     let prompt = prompts(&hs).remove(0);
     assert!(
-        prompt.contains("\n⏳ 5 s to answer, then it counts as denied.\n"),
+        prompt.contains(
+            "\n⏳ 5 s to answer, then I go on without it, and you can still answer later.\n"
+        ),
         "{prompt}"
     );
-    // Nobody answers.
-    wait_for("the room is told", &gw, &hs, || {
-        said(&hs)
-            .iter()
-            .any(|text| text == "⌛ No answer within 5 s: bash was not run.")
-    });
-    wait_for("the turn answers", &gw, &hs, || answers(&hs) == 1);
+    let (_, text) = open_questions(&hs).remove(0);
     assert!(
-        said(&hs)
-            .iter()
-            .any(|text| text.starts_with("tool said:") && text.contains("approval timed out")),
+        text.starts_with("⌛ No answer within 5 s: bash was not run.\n⚠️ dangerous: recursive"),
+        "{text}"
+    );
+    assert!(text.contains("rm -rf build"), "{text}");
+    assert!(
+        text.contains("You can still answer for 24 h. A yes runs exactly this, once."),
+        "{text}"
+    );
+    assert!(
+        said(&hs).iter().any(|text| text.starts_with("tool said:")
+            && text.contains("approval timed out")
+            && text.contains("The question stays open")),
         "{:#?}",
         said(&hs)
     );
     assert!(build.exists(), "it was not run");
-    // Too late now: nothing waits.
-    says(&hs, "!approve");
-    wait_for("nothing waits", &gw, &hs, || {
-        said(&hs)
-            .iter()
-            .any(|text| text.contains("Nothing is waiting for approval"))
-    });
+    assert_eq!(pills(&hs, &question), ["✅", "❌"]);
+
+    // The gateway restarts in between; the answer still counts.
+    drop(gw);
+    let gw = gateway(&hs, &dir, &five);
+    reacts(&hs, &question, "✅");
+    wait_for("the late run", &gw, &hs, || answers(&hs) == 2);
+    assert!(!build.exists(), "it ran");
+    assert_eq!(prompts(&hs).len(), 1, "without another prompt");
+
+    // Once: the same command asks again.
+    let build = folder(&dir, "build");
+    reacts(&hs, &question, "👍");
+    says(&hs, "clean the build again");
+    wait_for("another prompt", &gw, &hs, || prompts(&hs).len() == 2);
     assert!(build.exists());
+    says(&hs, "!deny");
+    wait_for("the denial", &gw, &hs, || answers(&hs) == 3);
+    assert!(build.exists());
+}
+
+#[test]
+fn a_late_question_is_answered_by_typing_and_ends_with_the_conversation() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = fresh_dir("approval-late-typed");
+    let gw = gateway(&hs, &dir, &[(FIVE.0, FIVE.1.to_string())]);
+    let heard = |what: &str, text: &str| {
+        wait_for(what, &gw, &hs, || {
+            said(&hs).iter().any(|t| t.contains(text))
+        })
+    };
+
+    // Two are open: a typed answer does not guess.
+    let (build, dist) = (folder(&dir, "build"), folder(&dir, "dist"));
+    runs_out(&hs, &gw, "clean the build");
+    let second = runs_out(&hs, &gw, "clean the dist");
+    says(&hs, "!approve");
+    heard("which one", "2 questions are open");
+    // ❌ on one of them, then `!approve` means the other.
+    reacts(&hs, &second, "❌");
+    std::thread::sleep(Duration::from_millis(1500));
+    says(&hs, "!approve");
+    wait_for("the late run", &gw, &hs, || answers(&hs) == 3);
+    assert!(!build.exists() && dist.exists());
+    says(&hs, "!approve");
+    heard("nothing is left", "Nothing is waiting for approval");
+
+    // A new conversation: the old question runs nothing.
+    let question = runs_out(&hs, &gw, "clean the dist");
+    says(&hs, "!new");
+    std::thread::sleep(Duration::from_millis(1500));
+    reacts(&hs, &question, "✅");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(answers(&hs), 4);
+    assert!(dist.exists());
 }
 
 #[test]
@@ -477,7 +563,9 @@ fn the_default_time_limit_is_five_minutes_and_is_in_the_prompt() {
     wait_for("the prompt", &gw, &hs, || prompts(&hs).len() == 1);
     let prompt = prompts(&hs).remove(0);
     assert!(
-        prompt.contains("\n⏳ 5 min to answer, then it counts as denied.\n"),
+        prompt.contains(
+            "\n⏳ 5 min to answer, then I go on without it, and you can still answer later.\n"
+        ),
         "{prompt}"
     );
     says(&hs, "!deny");

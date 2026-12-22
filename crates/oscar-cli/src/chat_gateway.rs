@@ -340,6 +340,9 @@ pub(crate) struct ChatApprover {
     session: String,
     /// Where "allow always" saves its rule.
     rules: Arc<crate::approvals::RuleBook>,
+    /// Keeps a question nobody answered in time open (see [`crate::late`]);
+    /// `None`: it is a denial and no more.
+    late: Option<crate::late::LateAnswers>,
 }
 
 impl ChatApprover {
@@ -359,7 +362,14 @@ impl ChatApprover {
             audit: cfg.home.join("audit").join("approvals.jsonl"),
             session: session.to_string(),
             rules: crate::approvals::RuleBook::shared(&cfg.home),
+            late: None,
         }
+    }
+
+    /// With questions nobody answers in time kept open.
+    fn with_late(mut self, late: Option<crate::late::LateAnswers>) -> Self {
+        self.late = late;
+        self
     }
 
     /// With the rules and (in smart mode) the reviewer in front, as on every
@@ -403,8 +413,17 @@ impl Approver for ChatApprover {
         if self.allows.covers(prompt) {
             return Decision::Allow;
         }
-        match self.mode.get() {
-            ApproveMode::Never => return Decision::Deny("approval mode is 'never'".into()),
+        let mode = self.mode.get();
+        if mode == ApproveMode::Never {
+            return Decision::Deny("approval mode is 'never'".into());
+        }
+        // A question nobody answered in time, answered since.
+        if let Some(late) = &self.late
+            && late.allowed(prompt)
+        {
+            return Decision::Allow;
+        }
+        match mode {
             // The room is a human, so dangerous commands still go there
             // (in yolo: the ones the guard in front left to a person).
             ApproveMode::Auto | ApproveMode::Yolo if !prompt.dangerous => {
@@ -441,18 +460,33 @@ impl Approver for ChatApprover {
             Some((id, _)) => format!("{} (helper {id})", prompt.tool),
             None => prompt.tool.clone(),
         };
+        // What is asked about every time is not kept open: by the time the
+        // answer comes, the same words may stand for something else.
+        let late = self.late.as_ref().filter(|_| scope.is_some());
+        if let Some(late) = late {
+            late.asked_again(prompt);
+        }
         match self
             .approvals
-            .request_with_reason(
+            .request_keeping(
                 &self.room,
                 &name,
                 reason.as_deref(),
                 &prompt.detail,
                 scope.as_deref(),
                 always.as_deref(),
+                late.is_some(),
             )
             .await
         {
+            oscar_gateway::Answered::RanOut(asked) => Decision::Deny(match late {
+                Some(late) => {
+                    let wait = self.approvals.answer_within();
+                    late.keep(prompt, &name, reason.as_deref(), wait, &asked)
+                        .await
+                }
+                None => oscar_gateway::RAN_OUT.into(),
+            }),
             oscar_gateway::Answered::Always => {
                 if let Some(rule) = always
                     && let Err(e) = self.rules.add(&rule, false)
@@ -1372,6 +1406,87 @@ impl ChatHandler {
         Ok((session, provider, model))
     }
 
+    /// What keeps this conversation's unanswered questions open: a yes
+    /// starts a turn for the person whose conversation it is.
+    fn late_answers(
+        &self,
+        platform: &str,
+        lane: &Lane,
+        session: &str,
+    ) -> Option<crate::late::LateAnswers> {
+        let sender = match &lane.user {
+            Some(user) => user.clone(),
+            None => {
+                let rooms = self.rooms.of_session.lock().ok()?;
+                rooms.get(session)?.sender.clone()
+            }
+        };
+        Some(crate::late::LateAnswers {
+            ledger: self.ledger.clone(),
+            transport: self.notifier.clone(),
+            platform: platform.to_string(),
+            room: lane.room.clone(),
+            session: session.to_string(),
+            sender,
+        })
+    }
+
+    /// The conversation a lane is in now.
+    fn current_session(&self, platform: &str, lane: &Lane) -> String {
+        self.shared
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.room_settings(platform, &lane.key).ok())
+            .and_then(|(session, _)| session)
+            .unwrap_or_else(|| session_for(platform, &lane.key))
+    }
+
+    /// The late question `call` answered by `by` (who may answer
+    /// approvals): what the chat is told, and the message a yes starts a
+    /// turn with.
+    fn answer_late(
+        &self,
+        call: &oscar_gateway::LateCall,
+        allow: bool,
+        by: &str,
+        roles: &[String],
+    ) -> Result<(&'static str, Option<Inbound>), &'static str> {
+        // In a conversation the room shares, whoever answers; else the
+        // person whose conversation it is.
+        let lane = self.lane(&call.platform, &call.room, &call.sender);
+        if self.current_session(&call.platform, &lane) != call.session {
+            self.ledger.drop_late_call(&call.id);
+            return Err("That conversation is over, so this runs nothing. Ask for it again.");
+        }
+        let sender = lane.user.clone().unwrap_or_else(|| by.to_string());
+        match crate::late::answer(&self.ledger, call, allow) {
+            Err(()) => Err(NOT_WAITING),
+            Ok(None) => Ok(("❌ Not run.", None)),
+            Ok(Some(text)) => {
+                tracing::info!("{}: {by} allowed a call late", call.platform);
+                Ok((
+                    "✅ Allowed once.",
+                    Some(Inbound {
+                        platform: call.platform.clone(),
+                        room: call.room.clone(),
+                        sender,
+                        text,
+                        thread: None,
+                        mentioned: true,
+                        event_id: Some(format!("late-{}", call.id)),
+                        media: None,
+                        meta: oscar_gateway::Meta {
+                            group: !self.room_state.is_direct(&call.platform, &call.room),
+                            roles: roles.to_vec(),
+                            ..Default::default()
+                        },
+                    }),
+                ))
+            }
+        }
+    }
+
     /// An agent for `session` in this chat: the chat's tools, approvals
     /// asked here in `mode`, its browser, `clarify` asked here.
     #[allow(clippy::too_many_arguments)]
@@ -1414,6 +1529,7 @@ impl ChatHandler {
             .clone();
         let approver: Arc<dyn Approver> =
             ChatApprover::new(cfg, self.approvals.clone(), room, session, allows, mode)
+                .with_late(self.late_answers(platform, lane, session))
                 .guarded(cfg);
         let browser = self.browser_for(session);
         // Saved logins fill here, but a new one is never asked for: a typed
@@ -1893,7 +2009,30 @@ impl ChatHandler {
                         );
                         Now::Quiet
                     }
-                    None => Now::Reply("Nothing is waiting for approval.".into()),
+                    // Nothing waits, but a question may still be open.
+                    None => {
+                        let session = self.current_session(&inbound.platform, &lane);
+                        let mut open = self.ledger.late_calls(&session);
+                        open.retain(|call| call.platform == inbound.platform);
+                        if open.len() > 1 {
+                            return Ok(Now::Reply(format!(
+                                "{} questions are open: answer the one you mean on its message.",
+                                open.len()
+                            )));
+                        }
+                        let Some(call) = open.pop() else {
+                            return Ok(Now::Reply("Nothing is waiting for approval.".into()));
+                        };
+                        if !approver {
+                            return Ok(Now::Reply(NOT_APPROVER.into()));
+                        }
+                        let (by, roles) = (&inbound.sender, &inbound.meta.roles);
+                        match self.answer_late(&call, choice != Choice::Deny, by, roles) {
+                            Ok((note, Some(turn))) => Now::Queue(turn.text, Some(note.into())),
+                            Ok((note, None)) => Now::Reply(note.into()),
+                            Err(why) => Now::Reply(why.into()),
+                        }
+                    }
                 }
             }
             RoomCommand::Verbose => {
@@ -4343,6 +4482,39 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                     });
                     continue;
                 }
+                // A question nobody answered in time, answered now.
+                match crate::late::press(&ledger, name, press) {
+                    crate::late::Late::NotOurs => {}
+                    crate::late::Late::Ignored => continue,
+                    _ if !access.allows_as(&press.sender, &press.roles) => {
+                        answer_press(press, Ack::Refused(NOT_ALLOWED.into())).await;
+                        continue;
+                    }
+                    _ if !access.may_approve_as(&press.sender, &press.roles) => {
+                        tracing::info!(
+                            "{name}: {} answered a late question but is not an approver",
+                            press.sender
+                        );
+                        answer_press(press, Ack::Refused(NOT_APPROVER.into())).await;
+                        continue;
+                    }
+                    crate::late::Late::Gone => {
+                        answer_press(press, Ack::Refused(NOT_WAITING.into())).await;
+                        continue;
+                    }
+                    crate::late::Late::Answer { call, allow } => {
+                        let ack =
+                            match handler.answer_late(&call, allow, &press.sender, &press.roles) {
+                                Ok((note, turn)) => {
+                                    picked.extend(turn);
+                                    Ack::Applied(note.into())
+                                }
+                                Err(why) => Ack::Refused(why.into()),
+                            };
+                        answer_press(press, ack).await;
+                        continue;
+                    }
+                }
                 // A skill proposal or memory changes waiting on a notice:
                 // the press runs as the presser's own command (its admin
                 // rule included), like a typed `accept`.
@@ -5195,6 +5367,7 @@ mod tests {
             audit: home.join("audit").join("approvals.jsonl"),
             session: "s".into(),
             rules: crate::approvals::RuleBook::shared(&home),
+            late: None,
         };
         let prompt = |detail: &str, dangerous: bool| oscar_core::ApprovalPrompt {
             tool: "bash".into(),
@@ -5255,6 +5428,7 @@ mod tests {
             audit: home.join("audit").join("approvals.jsonl"),
             session: "s".into(),
             rules: crate::approvals::RuleBook::shared(&home),
+            late: None,
         };
         let prompt = |detail: &str, dangerous: bool| oscar_core::ApprovalPrompt {
             tool: "bash".into(),

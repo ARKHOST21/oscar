@@ -326,7 +326,7 @@ fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
         &[("OSCAR_APPROVAL_TIMEOUT", "5")],
     );
     live(&fake, &gw, 1);
-    let note = "⌛ Expired: no answer within 5 s, so it was denied.";
+    let note = "⌛ No answer within 5 s, so it was not run. You can still answer: see below.";
 
     say(&fake, DM, false, YURI, "write two files");
     let prompt = wait_posted(&fake, &gw, "approval prompt", |p| {
@@ -395,7 +395,9 @@ fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
     assert_eq!(
         fake.posted()
             .iter()
-            .filter(|p| p.content == "⌛ No answer within 5 s: write_file was not run.")
+            .filter(|p| p
+                .content
+                .starts_with("⌛ No answer within 5 s: write_file was not run.\n"))
             .count(),
         2
     );

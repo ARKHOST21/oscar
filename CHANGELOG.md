@@ -7,6 +7,15 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.79] - 2026-12-22
+
+### Changed
+- In the chats, an approval question nobody answers in time stays open for
+  24 hours. Oscar still goes on without running the command, and posts the
+  question again with "Run it" and "Leave it". A later yes runs exactly
+  that call, once. Questions Oscar asks every time, such as a payment card,
+  still count as denied when the time is up.
+
 ## [0.1.78] - 2026-12-21
 
 ### Added
@@ -3110,7 +3119,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.78...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.79...main
+[0.1.79]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.78...v0.1.79
 [0.1.78]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.77...v0.1.78
 [0.1.77]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.76...v0.1.77
 [0.1.76]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.75...v0.1.76

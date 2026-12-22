@@ -60,6 +60,7 @@ mod insights;
 mod journey_cmd;
 mod kanban_cmd;
 mod keep_warm;
+mod late;
 mod learn_cmd;
 mod learned_windows;
 mod learning;

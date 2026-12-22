@@ -134,11 +134,10 @@ every time. Press 🔁 or type `!approve session`, and calls with that
 danger run without a question until the conversation ends; each leaves a
 line in the room ("🔁 bash: allowed by your session approval"). Another
 danger asks again, with all three pills ([what covers
-what](approvals-and-sandbox.md#answers)). Every prompt says how long there is to answer ("⏳ 5 min to answer,
-then it counts as denied"), and when nobody does the room reads "⌛ No
-answer within 5 min: bash was not run." and the prompt is edited to end
-with "⌛ Expired: no answer within 5 min, so it was denied." (its pills
-stay, as reactions cannot be taken back, and answer nothing). With `approve = "auto"` ([approval modes](approvals-and-sandbox.md#approval-modes))
+what](approvals-and-sandbox.md#answers)). Every prompt says how long Oscar waits (five minutes, or `approval_timeout`).
+When nobody answers, the command does not run, and the question is posted
+again with ✅ and ❌ and stays open for 24 hours ([answering
+later](approvals-and-sandbox.md#answering-later)). With `approve = "auto"` ([approval modes](approvals-and-sandbox.md#approval-modes))
 only dangerous commands are asked; the rest run and are written to the audit
 log. A bare "yes" or "no" in the room answers the waiting approval too.
 While working, an activity message lists each tool call with a short

@@ -6,8 +6,9 @@ mod fake_slack;
 
 mod chat_support;
 
-use chat_support::{Proc, clarify_model, echo_model, fresh_dir, spawn, two_writes_model};
+use chat_support::{Proc, clarify_model, echo_model, fresh_dir, scripted, spawn, two_writes_model};
 use fake_slack::{BOT_USER, FakeSlack, Posted};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -561,8 +562,8 @@ fn someone_approved_by_pairing_while_running_is_named_at_once() {
 }
 
 /// A prompt nobody answers: when its time is up the buttons are gone and
-/// the prompt says it expired and was denied; a late press on what a
-/// client still shows approves nothing.
+/// the prompt says it was not run; a late press on what a client still
+/// shows approves nothing (the question posted below it does).
 #[test]
 fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
     let fake = FakeSlack::start(BOT, APP);
@@ -573,7 +574,7 @@ fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
         &two_writes_model(),
         &[("OSCAR_APPROVAL_TIMEOUT", "5")],
     );
-    let note = "⌛ Expired: no answer within 5 s, so it was denied.";
+    let note = "⌛ No answer within 5 s, so it was not run. You can still answer: see below.";
     fake.message(DM, YURI, "write two files", None);
     let prompt = wait_posted(&fake, &gw, "approval prompt", |p| {
         p.text.contains("Approval needed for write_file") && !p.buttons().is_empty()
@@ -612,6 +613,68 @@ fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
     for p in &prompts {
         assert!(p.buttons().is_empty() && p.text.ends_with(note), "{p:?}");
     }
+}
+
+/// The question stays open in the thread it was asked in: "Run it" later
+/// runs the call there, once, and the answer comes in that thread.
+/// Somebody not on the list runs nothing.
+#[test]
+fn a_late_press_in_a_thread_runs_the_call_there() {
+    let fake = FakeSlack::start(BOT, APP);
+    let dir = fresh_dir("sl-late");
+    let old = dir.join("ws/old-builds");
+    std::fs::create_dir_all(&old).unwrap();
+    let model = scripted(|body: &Value| {
+        if body["tools"].as_array().is_none_or(|t| t.is_empty()) {
+            return json!({"content": "Cleaning"});
+        }
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        if messages.last().is_some_and(|m| m["role"] == "tool") {
+            return json!({"content": "done"});
+        }
+        json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+            "function": {"name": "bash",
+                "arguments": json!({"command": "rm -rf old-builds"}).to_string()}}]})
+    });
+    let gw = start(&fake, &dir, &model, &[("OSCAR_APPROVAL_TIMEOUT", "5")]);
+    let mention = format!("<@{BOT_USER}> clean up old builds");
+    let root = fake.message(CHANNEL, YURI, &mention, None);
+    let here = |p: &Posted| p.channel == CHANNEL && p.thread_ts.as_deref() == Some(root.as_str());
+    let done = |f: &FakeSlack| {
+        f.posted()
+            .iter()
+            .filter(|p| here(p) && p.text == "done")
+            .count()
+    };
+    let question = wait_posted(&fake, &gw, "the open question", |p| {
+        here(p) && p.text.starts_with("⌛ No answer within 5 s: bash") && !p.buttons().is_empty()
+    });
+    fake.wait_until("the turn goes on", WAIT, &|| gw.log(), |f| done(f) == 1);
+    assert!(old.exists());
+    let run = question.buttons()[0].1.clone();
+
+    fake.press(MALLORY, &question, &run);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(old.exists(), "a stranger's press runs nothing");
+
+    fake.press(YURI, &question, &run);
+    fake.wait_until("the late run", WAIT, &|| gw.log(), |f| done(f) == 2);
+    assert!(!old.exists(), "it ran");
+    let closed = wait_posted(&fake, &gw, "the question closed", |p| {
+        p.ts == question.ts && p.buttons().is_empty()
+    });
+    assert!(closed.text.ends_with("✅ Allowed once."), "{}", closed.text);
+
+    // Used up: a second press on what a client still shows runs nothing.
+    std::fs::create_dir_all(&old).unwrap();
+    fake.press(YURI, &question, &run);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(old.exists() && done(&fake) == 2);
+    let prompts = fake.posted();
+    let prompts = prompts
+        .iter()
+        .filter(|p| p.text.contains("Approval needed"));
+    assert_eq!(prompts.count(), 1, "without another prompt");
 }
 
 /// A question nobody answers: when its time is up its buttons go and it

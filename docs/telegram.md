@@ -95,8 +95,8 @@ details (for example @RawDataBot) tell you a group's id.
 - Approvals and questions come with buttons; after a press the buttons go
   and the decision is added to the message. A press from someone not on the
   list gets a short "not on this bot's list" and changes nothing. An
-  approval nobody answered in time loses its buttons too and reads
-  "⌛ Expired: no answer within 5 min, so it was denied." under its text.
+  approval nobody answered in time is posted again and stays open for 24
+  hours ([answering later](approvals-and-sandbox.md#answering-later)).
 - While working, Oscar shows "typing…" and edits a quiet activity message
   with a line for each new tool and a short preview of what it does
   (`TELEGRAM_PROGRESS`: `off`, `new` (the default here), `all`, `verbose`;

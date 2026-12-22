@@ -141,19 +141,22 @@ pub enum Pressed {
     NotOurs,
 }
 
+/// Whether a press reported in `pressed` is in a notice's `room`: that
+/// room, or the room its thread is in.
+pub fn in_room(room: &str, pressed: &str) -> bool {
+    room == pressed
+        || room
+            .strip_prefix(pressed)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('~'))
+}
+
 /// What `press` decides, when it is on a decision notice of `platform`.
 /// `home`: Oscar's home, where the proposals and memory changes wait.
 pub fn press(ledger: &Ledger, platform: &str, press: &Press, home: &Path) -> Pressed {
     let Some(decision) = ledger.decision(platform, &press.message) else {
         return Pressed::NotOurs;
     };
-    // The notice's room, or the room its thread is in.
-    let in_room = decision.room == press.room
-        || decision
-            .room
-            .strip_prefix(&press.room)
-            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('~'));
-    if !in_room {
+    if !in_room(&decision.room, &press.room) {
         return Pressed::NotOurs;
     }
     let option = match &press.pick {

@@ -6,9 +6,9 @@ mod fake_bot_api;
 
 mod chat_support;
 
-use chat_support::{Proc, clarify_model, echo_model, fresh_dir, spawn, two_writes_model};
+use chat_support::{Proc, clarify_model, echo_model, fresh_dir, scripted, spawn, two_writes_model};
 use fake_bot_api::{FakeBotApi, Sent};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -590,7 +590,7 @@ fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
         &two_writes_model(),
         &[("OSCAR_APPROVAL_TIMEOUT", "5")],
     );
-    let note = "⌛ Expired: no answer within 5 s, so it was denied.";
+    let note = "⌛ No answer within 5 s, so it was not run. You can still answer: see below.";
 
     api.push_text(YURI, YURI, "write two files");
     let prompt = api.wait_sent("approval prompt", WAIT, &|| gw.log(), |s| {
@@ -660,10 +660,73 @@ fn an_approval_nobody_answered_loses_its_buttons_and_says_it_expired() {
     assert_eq!(
         api.sent()
             .iter()
-            .filter(|s| s.text == "⌛ No answer within 5 s: write_file was not run.")
+            .filter(|s| s
+                .text
+                .starts_with("⌛ No answer within 5 s: write_file was not run.\n"))
             .count(),
         2
     );
+}
+
+/// The question stays open with buttons of its own: ✅ hours later runs
+/// the call, once, and the buttons go. Somebody who may not answer
+/// approvals runs nothing.
+#[test]
+fn a_late_press_on_an_open_question_runs_the_call() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("tg-late");
+    let old = dir.join("ws/old-builds");
+    std::fs::create_dir_all(&old).unwrap();
+    let model = scripted(|body: &Value| {
+        if body["tools"].as_array().is_none_or(|t| t.is_empty()) {
+            return json!({"content": "Cleaning"});
+        }
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        if messages.last().is_some_and(|m| m["role"] == "tool") {
+            return json!({"content": "done"});
+        }
+        json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+            "function": {"name": "bash",
+                "arguments": json!({"command": "rm -rf old-builds"}).to_string()}}]})
+    });
+    let gw = start_with(
+        &api,
+        &dir,
+        &model,
+        &[("OSCAR_APPROVAL_TIMEOUT", "5"), ("OSCAR_APPROVE", "auto")],
+    );
+    api.push_text(YURI, YURI, "clean up old builds");
+    let question = api.wait_sent("the open question", WAIT, &|| gw.log(), |s| {
+        s.text.starts_with("⌛ No answer within 5 s: bash") && s.markup.is_some()
+    });
+    api.wait_sent("the turn goes on", WAIT, &|| gw.log(), |s| s.text == "done");
+    assert!(old.exists());
+    let (yes, no) = (question.buttons()[0].clone(), question.buttons()[1].clone());
+    assert_eq!(
+        (yes.0.as_str(), no.0.as_str()),
+        ("✅ Run it", "❌ Leave it")
+    );
+
+    api.press(MALLORY, &question, &yes.1);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(old.exists(), "a stranger's press runs nothing");
+
+    api.press(YURI, &question, &yes.1);
+    let closed = api.wait_sent("the question closed", WAIT, &|| gw.log(), |s| {
+        s.id == question.id && s.markup.is_none()
+    });
+    assert!(closed.text.ends_with("✅ Allowed once."), "{}", closed.text);
+    let deadline = Instant::now() + WAIT;
+    while old.exists() {
+        assert!(Instant::now() < deadline, "it did not run:\n{}", gw.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let prompts = api
+        .sent()
+        .into_iter()
+        .filter(|s| s.text.starts_with("Approval needed"))
+        .count();
+    assert_eq!(prompts, 1);
 }
 
 #[test]

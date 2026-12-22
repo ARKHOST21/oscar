@@ -705,6 +705,23 @@ pub struct Ledger {
     conn: Mutex<rusqlite::Connection>,
 }
 
+/// A call that was not run because nobody answered its approval in time,
+/// and that a later answer may still allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LateCall {
+    pub id: String,
+    pub platform: String,
+    pub room: String,
+    pub session: String,
+    /// Whose conversation it is: the turn a yes starts is theirs.
+    pub sender: String,
+    /// What names exactly this call (a digest: no argument is kept).
+    pub call: String,
+    pub tool: String,
+    /// The call as the question shows it, secrets masked.
+    pub shown: String,
+}
+
 /// A notice whose options decide on something that waits for a person: a
 /// skill proposal or memory changes ([`Ledger::remember_decision`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -791,6 +808,18 @@ impl Ledger {
                 items TEXT NOT NULL,
                 at TEXT NOT NULL,
                 PRIMARY KEY (platform, message)
+             );
+             CREATE TABLE IF NOT EXISTS late_calls (
+                id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                room TEXT NOT NULL,
+                session TEXT NOT NULL,
+                sender TEXT NOT NULL,
+                call TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                shown TEXT NOT NULL,
+                allowed INTEGER NOT NULL DEFAULT 0,
+                until INTEGER NOT NULL
              );",
         )
         .map_err(|e| GatewayError::Db(e.to_string()))?;
@@ -1455,6 +1484,119 @@ impl Ledger {
         let _ = self.db().execute(
             "DELETE FROM decisions WHERE platform = ?1 AND message = ?2",
             rusqlite::params![platform, message],
+        );
+    }
+
+    // ---- Calls whose approval may still come --------------------------------
+
+    /// Keep `late` open for an answer until `until` (Unix seconds). An
+    /// earlier question about the same call in that conversation, and
+    /// everything past its time, goes.
+    pub fn keep_late_call(&self, late: &LateCall, until: i64) -> Result<(), GatewayError> {
+        let db = |e: rusqlite::Error| GatewayError::Db(e.to_string());
+        self.immediate(|conn| {
+            conn.execute(
+                "DELETE FROM late_calls WHERE until <= ?1 OR (session = ?2 AND call = ?3)",
+                rusqlite::params![chrono::Utc::now().timestamp(), late.session, late.call],
+            )
+            .map_err(db)?;
+            conn.execute(
+                "INSERT INTO late_calls
+                    (id, platform, room, session, sender, call, tool, shown, until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![
+                    late.id,
+                    late.platform,
+                    late.room,
+                    late.session,
+                    late.sender,
+                    late.call,
+                    late.tool,
+                    late.shown,
+                    until
+                ],
+            )
+            .map_err(db)?;
+            Ok(())
+        })
+    }
+
+    /// The questions of `session` nobody answered yet, oldest first.
+    pub fn late_calls(&self, session: &str) -> Vec<LateCall> {
+        self.late_where("session = ?1", session)
+    }
+
+    /// The question `id`, while nobody answered it.
+    pub fn late_call(&self, id: &str) -> Option<LateCall> {
+        self.late_where("id = ?1", id).pop()
+    }
+
+    fn late_where(&self, which: &str, value: &str) -> Vec<LateCall> {
+        let db = self.db();
+        let Ok(mut stmt) = db.prepare(&format!(
+            "SELECT id, platform, room, session, sender, call, tool, shown FROM late_calls
+             WHERE {which} AND allowed = 0 AND until > ?2 ORDER BY rowid"
+        )) else {
+            return Vec::new();
+        };
+        stmt.query_map(
+            rusqlite::params![value, chrono::Utc::now().timestamp()],
+            |row| {
+                Ok(LateCall {
+                    id: row.get(0)?,
+                    platform: row.get(1)?,
+                    room: row.get(2)?,
+                    session: row.get(3)?,
+                    sender: row.get(4)?,
+                    call: row.get(5)?,
+                    tool: row.get(6)?,
+                    shown: row.get(7)?,
+                })
+            },
+        )
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Allow the call of question `id`, once, until `until` (Unix
+    /// seconds). `false`: it was answered already, or its time is up.
+    pub fn allow_late_call(&self, id: &str, until: i64) -> bool {
+        self.db()
+            .execute(
+                "UPDATE late_calls SET allowed = 1, until = ?2
+                 WHERE id = ?1 AND allowed = 0 AND until > ?3",
+                rusqlite::params![id, until, chrono::Utc::now().timestamp()],
+            )
+            .is_ok_and(|changed| changed == 1)
+    }
+
+    /// Forget the question `id`. `false`: it was not waiting any more.
+    pub fn drop_late_call(&self, id: &str) -> bool {
+        self.db()
+            .execute(
+                "DELETE FROM late_calls WHERE id = ?1 AND allowed = 0 AND until > ?2",
+                rusqlite::params![id, chrono::Utc::now().timestamp()],
+            )
+            .is_ok_and(|changed| changed == 1)
+    }
+
+    /// Use up the late yes for `call` in `session`: `true` once per yes.
+    pub fn take_late_yes(&self, session: &str, call: &str) -> bool {
+        self.db()
+            .execute(
+                "DELETE FROM late_calls
+                 WHERE session = ?1 AND call = ?2 AND allowed = 1 AND until > ?3",
+                rusqlite::params![session, call, chrono::Utc::now().timestamp()],
+            )
+            .is_ok_and(|changed| changed > 0)
+    }
+
+    /// `call` is asked about anew in `session`: an open question about it
+    /// answers nothing any more.
+    pub fn supersede_late_call(&self, session: &str, call: &str) {
+        let _ = self.db().execute(
+            "DELETE FROM late_calls WHERE session = ?1 AND call = ?2 AND allowed = 0",
+            rusqlite::params![session, call],
         );
     }
 
@@ -2252,6 +2394,9 @@ pub enum Answered {
     Approval(Approval),
     /// Allowed, and the human chose to save the rule shown.
     Always,
+    /// Nobody answered in time, and the caller keeps the question open
+    /// (see [`Approvals::request_keeping`]): the prompt's message.
+    RanOut(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2442,6 +2587,18 @@ pub fn expired_note(wait: Duration) -> String {
     )
 }
 
+/// What is added under a prompt nobody answered within `wait` whose
+/// question stays open ([`Approvals::request_keeping`]).
+pub fn kept_note(wait: Duration) -> String {
+    format!(
+        "⌛ No answer within {}, so it was not run. You can still answer: see below.",
+        spoken_wait(wait)
+    )
+}
+
+/// What a denial says when nobody answered in time.
+pub const RAN_OUT: &str = "approval timed out";
+
 /// What is added under a question (`clarify`) nobody answered within
 /// `wait`. Oscar is told nobody answered and to decide itself and say what
 /// it assumed: "⌛ Expired: no answer within 90 s, so Oscar goes on with
@@ -2614,6 +2771,7 @@ impl Approvals {
         {
             Answered::Approval(approval) => approval,
             Answered::Always => Approval::Allow,
+            Answered::RanOut(_) => Approval::Deny(RAN_OUT.into()),
         }
     }
 
@@ -2644,6 +2802,25 @@ impl Approvals {
         summary: &str,
         session_scope: Option<&str>,
         always: Option<&str>,
+    ) -> Answered {
+        self.request_keeping(room, name, reason, summary, session_scope, always, false)
+            .await
+    }
+
+    /// Like [`Self::request_with_reason`]. With `keeps`, the caller keeps
+    /// the question open once the time to answer is up: the prompt says so,
+    /// and [`Answered::RanOut`] comes back instead of a denial, without a
+    /// word in the chat (the caller says it with the question).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_keeping(
+        &self,
+        room: &str,
+        name: &str,
+        reason: Option<&str>,
+        summary: &str,
+        session_scope: Option<&str>,
+        always: Option<&str>,
+        keeps: bool,
     ) -> Answered {
         let offer_session = session_scope.is_some();
         let scope = session_scope.unwrap_or(SESSION_SCOPE);
@@ -2712,10 +2889,15 @@ impl Approvals {
         // How long there is to answer, and what no answer means, in every
         // prompt.
         let wait = spoken_wait(self.timeout);
+        let after = if keeps {
+            "then I go on without it, and you can still answer later"
+        } else {
+            "then it counts as denied"
+        };
         let compose = |fence: &str, shown: &str, cut: &str| {
             format!(
                 "Approval needed for {name}:\n{reason}{fence}\n{shown}\n{fence}\n{cut}⏳ {wait} to \
-                 answer, then it counts as denied.\n{options} (ref {id})"
+                 answer, {after}.\n{options} (ref {id})"
             )
         };
         let (fence, shown) = fenced(&summary);
@@ -2860,20 +3042,31 @@ impl Approvals {
             Ok(Err(_)) => Approval::Deny("approval channel closed".into()),
             Err(_) => {
                 self.pending.lock().unwrap().remove(&event_id);
+                let ran_out = event_id.clone();
                 // Said in the chat, beside the turn: a prompt never runs
-                // out without a word.
+                // out without a word (the caller's, when it keeps the
+                // question).
                 let (transport, room) = (self.transport.clone(), room.to_string());
                 let note = format!("⌛ No answer within {wait}: {name} was not run.");
                 // And on the prompt itself: its buttons go (a press on
                 // them would only be told it is too late) and it says
                 // what became of it, like a prompt someone answered.
-                let closing = expired_note(self.timeout);
+                let closing = if keeps {
+                    kept_note(self.timeout)
+                } else {
+                    expired_note(self.timeout)
+                };
                 tokio::spawn(async move {
-                    let said = transport.notice(&room, &note);
-                    if !matches!(
-                        tokio::time::timeout(POST_FAILURE_NOTE_WITHIN, said).await,
-                        Ok(Ok(()))
-                    ) {
+                    if !keeps
+                        && !matches!(
+                            tokio::time::timeout(
+                                POST_FAILURE_NOTE_WITHIN,
+                                transport.notice(&room, &note)
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        )
+                    {
                         eprintln!("approval {id}: the room could not be told that it ran out");
                     }
                     let closed = transport.close_choices(&room, &event_id, &text, &closing);
@@ -2884,9 +3077,17 @@ impl Approvals {
                         eprintln!("approval {id}: its prompt could not be marked as expired");
                     }
                 });
-                Approval::Deny("approval timed out".into())
+                if keeps {
+                    return Answered::RanOut(ran_out);
+                }
+                Approval::Deny(RAN_OUT.into())
             }
         })
+    }
+
+    /// How long a prompt waits for its answer.
+    pub fn answer_within(&self) -> Duration {
+        self.timeout
     }
 
     /// A reaction arrives as (room, sender, target event, allow).

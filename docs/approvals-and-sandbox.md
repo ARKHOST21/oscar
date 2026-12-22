@@ -1412,27 +1412,23 @@ If a task works somewhere you do not trust, answer "allow once".
   It is sent as an "allow once" kind of option, so an editor does not keep
   the answer on its side: the grant is Oscar's to hold and to end.
 
-**No answer in time is a deny, and every prompt says so.** Chats wait five
-minutes, the terminal chats (full-screen and line chat) half an hour:
-someone at a keyboard may step away without losing the turn, and a session
-nobody comes back to does not keep a prompt open all night.
-`approval_timeout` (seconds, 5 to 86400; `OSCAR_APPROVAL_TIMEOUT`) sets
-both. The prompt carries the limit ("⏳ 5 min to answer, then it counts as
-denied"), and when it runs out the chat or terminal says "⌛ No answer
-within 5 min: bash was not run." In the chats the prompt itself changes
-too: on Telegram, Discord and Slack its buttons go and it reads "⌛ Expired: no
-answer within 5 min, so it was denied." under its text, on Matrix the
-same line is added to it (the reaction pills stay, and a pill pressed
-later answers nothing). In the full-screen chat the time runs from when
-the box is on the screen: a question asked while another box is open
-waits its turn and then has all of its time. The API and editors (ACP)
-keep their clients' own limits. `oscar run` and `oscar rollback` wait
-until you answer, unless `approval_timeout` is set; with it set, a prompt
-that ran out is over: the run goes on, the next line you type goes to the
-next prompt, and the program ends without anyone pressing Enter. What you
-had typed at that prompt without pressing Enter is thrown away with it
-(and said: "What you had typed without Enter was discarded."), so half an
-answer cannot become the start of the next one.
+**Without an answer in time nothing runs, and every prompt says how long
+that is.** Chats wait five minutes, the terminal chats (full-screen and line
+chat) half an hour: someone at a keyboard may step away without losing the
+turn, and a session nobody comes back to does not keep a prompt open all
+night. `approval_timeout` (seconds, 5 to 86400; `OSCAR_APPROVAL_TIMEOUT`)
+sets both. The prompt carries the limit, and when it runs out the chat or
+terminal says "⌛ No answer within 5 min: bash was not run." In the terminal
+that is a deny; in a chat you can still [answer later](#answering-later). In
+the full-screen chat the time runs from when the box is on the screen: a
+question asked while another box is open waits its turn and then has all of
+its time. The API and editors (ACP) keep their clients' own limits. `oscar
+run` and `oscar rollback` wait until you answer, unless `approval_timeout`
+is set; with it set, a prompt that ran out is over: the run goes on, the
+next line you type goes to the next prompt, and the program ends without
+anyone pressing Enter. What you had typed at that prompt without pressing
+Enter is thrown away with it (and said: "What you had typed without Enter
+was discarded."), so half an answer cannot become the start of the next one.
 
 **Changing the mode in a conversation.** `/approvals
 [ask|auto|smart|never|yolo] [save]` (`!approvals` in chats) switches this
@@ -1445,6 +1441,21 @@ back to `auto`. In a chat gateway `!approvals` is for the admins, and
 choosing yolo there is for an admin who may also answer approvals. A line
 chat that reads its input from a pipe or a file refuses the switch to yolo
 (nobody is at a terminal to make it): start it with `--yolo` instead.
+
+## Answering later
+
+In the chats, a question nobody answered in time stays open for 24 hours,
+also over a restart of the gateway. Oscar does not run the command, goes on
+with what does not need it, and the chat shows the question again with ✅ run
+it and ❌ leave it (or type `!approve` or `!deny`; `/approve` and `/deny` on
+Telegram). A yes tells Oscar to make that call now. It covers exactly that
+call, with the same arguments in the same folder, once, and only within the
+next hour: anything else is asked about as always. Only approvers can give
+it, and it ends with the conversation (`!new`) or when Oscar asks for the
+same call again. While approvals are `never` it runs nothing. What is asked
+about every time (a payment card, a local file for an untrusted MCP server,
+a command that could not be read to the end) is not kept open: there, no
+answer in time is a deny, and the prompt says so.
 
 ## Unattended runs
 [Scheduled jobs](scheduling.md#what-a-run-can-do), the

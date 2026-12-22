@@ -878,7 +878,9 @@ fn auto_mode_runs_what_is_not_dangerous_and_asks_for_the_rest() {
     );
     assert!(!body.contains("📌"), "{body}");
     assert!(
-        body.contains("⏳ 5 min to answer, then it counts as denied."),
+        body.contains(
+            "⏳ 5 min to answer, then I go on without it, and you can still answer later."
+        ),
         "{body}"
     );
     assert!(

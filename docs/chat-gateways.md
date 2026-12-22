@@ -405,14 +405,15 @@ at once, even while a turn runs:
   `never`. A payment card and a local file for an untrusted MCP server
   get only ✅ and ❌ and say "I ask for this one every time" ([what covers
   what](approvals-and-sandbox.md#answers)).
-  Every prompt says how long there is to answer ("⏳ 5 min to answer, then
-  it counts as denied"): five minutes, or `approval_timeout`. When nobody
-  answers, the chat reads "⌛ No answer within 5 min: bash was not run."
-  and the prompt itself says what became of it: on Telegram, Discord and
-  Slack its buttons go and "⌛ Expired: no answer within 5 min, so it was
-  denied." is added under its text (as "✅ Allowed once." is after a
-  press); on Matrix the line is added and the pills, which cannot be taken
-  back, answer nothing any more.
+  Every prompt says how long Oscar waits for the answer: five minutes, or
+  `approval_timeout`. When nobody answers, the command does not run, Oscar
+  goes on with what does not need it, and the question stays open for 24
+  hours: it is posted again with ✅ run it and ❌ leave it
+  ([answering later](approvals-and-sandbox.md#answering-later)). The first
+  prompt says so too: on Telegram, Discord and Slack its buttons go and "⌛
+  No answer within 5 min, so it was not run. You can still answer: see
+  below." is added under its text (as "✅ Allowed once." is after a press);
+  on Matrix the line is added, and its pills answer the open question.
   A prompt the platform cannot take for a moment (it times out, or answers
   with a server error, as while it restarts) is posted again, with growing
   pauses, until the time to answer it is up; on Matrix it goes again as

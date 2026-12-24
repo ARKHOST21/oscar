@@ -3345,13 +3345,15 @@ impl Scan<'_> {
     /// Every folder the line names from the root or from a home, wherever
     /// in it: what a variable may hold that is set in a way this does not
     /// follow (`read d <<< ~/.ssh`, `printf -v d %s ~/.ssh`, `eval
-    /// 'd=~/.ssh'`). A few dozen at most.
+    /// 'd=~/.ssh'`). A few dozen at most. The files an `ssh` signs in with
+    /// are none of them (see [`without_ssh_files`]).
     fn named_anywhere(&self) -> Vec<Dir> {
         self.named.get_or_init(|| self.names_anywhere()).clone()
     }
 
     fn names_anywhere(&self) -> Vec<Dir> {
-        self.whole
+        // A key to sign in with is a file, and no folder to stand in.
+        without_ssh_files(&self.whole)
             .split(|c: char| {
                 c.is_whitespace()
                     || matches!(
@@ -4611,6 +4613,11 @@ impl Scan<'_> {
                     (&rest[..len], at + 1 + len)
                 }
             };
+            // `${key%/*}`: the folder of the file the variable holds.
+            let (name, above) = match name.strip_suffix("%/*") {
+                Some(name) => (name, true),
+                None => (name, false),
+            };
             if name.is_empty() || !self.var_names.contains(name) {
                 continue;
             }
@@ -4618,7 +4625,13 @@ impl Scan<'_> {
                 self.vars
                     .iter()
                     .filter(|(n, _)| n == name)
-                    .map(|(_, value)| format!("{}{value}{}", &text[..at], &text[end..]))
+                    .map(|(_, value)| {
+                        let value = match value.rfind('/') {
+                            Some(last) if above => &value[..last],
+                            _ => value.as_str(),
+                        };
+                        format!("{}{value}{}", &text[..at], &text[end..])
+                    })
                     .collect(),
             );
         }
@@ -5626,6 +5639,149 @@ pub(crate) fn spelled(command: &str, commands: &[Placed]) -> String {
         }
     }
     said
+}
+
+/// `text` (see [`spelled`]) without the files `ssh`, `scp` and `sftp` are
+/// told to use by an option: the key and the list of known hosts of `ssh -i
+/// ~/.ssh/key -o UserKnownHostsFile=~/.ssh/hosts host`. They are files, and
+/// say nothing about where a line stands: `cd "$(mktemp -d)"` in front of
+/// such a command does not lead to `~/.ssh`.
+///
+/// Also where the options are kept for later (`S="ssh -i …"`, `K="-i …"`),
+/// and for a key in a variable that is used for nothing else (`K=~/.ssh/key;
+/// ssh -i $K host`). Only the option's own value is left out: the same path
+/// anywhere else in the line counts, and so do the files a `scp` copies.
+fn without_ssh_files(text: &str) -> std::borrow::Cow<'_, str> {
+    if !["-i", "-o", "-F"]
+        .iter()
+        .any(|option| text.contains(option))
+    {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    crate::work(text.len() / 2);
+    // Options with a value: those all three programs share, and the
+    // others of `ssh` (`-p` and `-R` are other options of the others).
+    const SHARED: &str = "cFiJloPS";
+    const SSH: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+    // Behind which options the word stands, and whether it is the value
+    // of the one in front of it.
+    let mut options: Option<&str> = None;
+    let mut value = false;
+    let mut cut: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut keys: Vec<&str> = Vec::new();
+    let mut at = 0usize;
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let from = at;
+        at += piece.len();
+        let word = piece.trim_end();
+        if !word.is_empty() {
+            // Up to where the command ends (`-i key; cd x`).
+            let end = word.find([';', '|', '&', ')', '<', '>', '`']);
+            let own = &word[..end.unwrap_or(word.len())];
+            let mut starts = false;
+            if options.is_some() && value {
+                cut.push(from..from + own.len());
+                if let Some(name) = own.strip_prefix('$') {
+                    let name = name
+                        .strip_prefix('{')
+                        .and_then(|name| name.strip_suffix('}'))
+                        .unwrap_or(name);
+                    if is_name(name) && keys.len() < 8 && !keys.contains(&name) {
+                        keys.push(name);
+                    }
+                }
+                value = false;
+            } else {
+                // The first word of a command, or of a text that is kept
+                // (`x=$(ssh`, `S=ssh`, `S=(ssh`, `K=-i`).
+                let first = word
+                    .rfind(['=', '(', ';', '|', '&', '`'])
+                    .map_or(word, |start| &word[start + 1..]);
+                let program = first.rsplit('/').next().unwrap_or(first);
+                starts = matches!(program, "ssh" | "scp" | "sftp");
+                match program {
+                    "ssh" => options = Some(SSH),
+                    "scp" | "sftp" => options = Some(SHARED),
+                    _ => {
+                        let kept = assignment(word).is_some_and(|(_, value)| {
+                            ["-i", "-o", "-F"]
+                                .iter()
+                                .any(|option| value.trim_start_matches('(') == *option)
+                        });
+                        let letters = match kept {
+                            true => {
+                                options = Some(SHARED);
+                                first.strip_prefix('-')
+                            }
+                            false => own.strip_prefix('-'),
+                        };
+                        match (options, letters) {
+                            (Some(known), Some(letters)) => {
+                                // `-i key`, `-qi key`, `-ikey`,
+                                // `-oIdentityFile=key`.
+                                let taking = letters.find(|c| known.contains(c));
+                                value = taking.is_some_and(|taking| taking + 1 == letters.len());
+                                if !kept && taking.is_some() && !value {
+                                    cut.push(from..from + own.len());
+                                }
+                            }
+                            // The host, or what a `scp` copies.
+                            _ => options = None,
+                        }
+                    }
+                }
+            }
+            // Behind the end of the command stands another one, which has
+            // no options yet (`-i key;ls -i x`).
+            if end.is_some() && !starts {
+                options = None;
+                value = false;
+            }
+        }
+        if piece.ends_with('\n') {
+            options = None;
+            value = false;
+        }
+    }
+    if cut.is_empty() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    for range in cut {
+        out.push_str(&text[last..range.start]);
+        last = range.end;
+    }
+    out.push_str(&text[last..]);
+    // A key in a variable, where that was all it was used for.
+    for name in keys {
+        crate::work(out.len() / 2);
+        if names_variable(&out, name) {
+            continue;
+        }
+        let set = format!("{name}=");
+        let kept: String = out
+            .split_inclusive(char::is_whitespace)
+            .map(|piece| match piece.strip_prefix(set.as_str()) {
+                Some(rest) => {
+                    let end = rest
+                        .find(|c: char| c.is_whitespace() || ";|&()<>`".contains(c))
+                        .unwrap_or(rest.len());
+                    &rest[end..]
+                }
+                None => piece,
+            })
+            .collect();
+        out = kept;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Whether `word` is a name a variable may have.
+fn is_name(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with(|c: char| c.is_ascii_digit())
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether `word` is no name written out: the shell works out what it is

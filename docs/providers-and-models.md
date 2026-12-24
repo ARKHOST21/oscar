@@ -183,10 +183,13 @@ another agent's settings are imported without the ending, with
 
 ## Claude Code (your Claude subscription)
 With `claude-code`, the model is your own Claude Code: the `claude` program,
-signed in with your own Claude subscription (Pro, Max) through Anthropic's
-own sign-in. Oscar never sees, stores or forwards that sign-in, and does not
-present itself as Claude Code: it runs the real, unmodified program, the
-way Anthropic allows an end user to use their own subscription.
+signed in with your own Claude subscription (Pro, Max, Ultra) through
+Anthropic's own sign-in. Oscar never sees, stores or forwards that sign-in,
+and does not present itself as Claude Code: it runs the real, unmodified
+program. [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance)
+do not prevent an end user from signing in to that program with their own
+subscription. Oscar is not made, endorsed or approved by Anthropic, and
+those terms can change.
 
 ```bash
 claude                                # once: sign in with /login (Anthropic's sign-in)

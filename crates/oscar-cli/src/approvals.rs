@@ -1097,9 +1097,10 @@ pub(crate) fn report(cfg: &Cfg) -> Vec<(&'static str, String)> {
         "timeout",
         match (approval_timeout(&cfg.home), raw) {
             (Some(t), _) => format!(
-                "approvals wait {} in chats and the terminal, then count as denied (every \
-                 prompt says so)",
-                oscar_gateway::spoken_wait(t)
+                "approvals wait {} in chats and the terminal, then count as denied; most \
+                 chat questions can still be answered for {} (every prompt says so)",
+                oscar_gateway::spoken_wait(t),
+                oscar_gateway::spoken_wait(crate::late::OPEN_FOR)
             ),
             (None, Some(raw)) => format!(
                 "approval_timeout `{raw}` is not 5 to 86400 seconds; chats wait {}, the \
@@ -1109,9 +1110,11 @@ pub(crate) fn report(cfg: &Cfg) -> Vec<(&'static str, String)> {
             ),
             (None, None) => format!(
                 "approvals wait {} in chats and {} in the terminal chats, then count as denied; \
-                 `oscar run` waits until answered (approval_timeout)",
+                 most chat questions can still be answered for {}; `oscar run` waits until \
+                 answered (approval_timeout)",
                 oscar_gateway::spoken_wait(CHAT_WAIT),
-                oscar_gateway::spoken_wait(TERMINAL_WAIT)
+                oscar_gateway::spoken_wait(TERMINAL_WAIT),
+                oscar_gateway::spoken_wait(crate::late::OPEN_FOR)
             ),
         },
     ));

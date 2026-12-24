@@ -380,7 +380,8 @@ fn doctor_shows_the_unattended_policy_the_timeout_the_judge_and_the_rules() {
     );
     assert!(
         out.contains(
-            "timeout     approvals wait 90 s in chats and the terminal, then count as denied"
+            "timeout     approvals wait 90 s in chats and the terminal, then count as denied; \
+             most chat questions can still be answered for 24 h (every prompt says so)"
         ),
         "{out}"
     );
@@ -390,7 +391,8 @@ fn doctor_shows_the_unattended_policy_the_timeout_the_judge_and_the_rules() {
     assert!(
         out.contains(
             "timeout     approvals wait 5 min in chats and 30 min in the terminal chats, then \
-             count as denied; `oscar run` waits until answered (approval_timeout)"
+             count as denied; most chat questions can still be answered for 24 h; `oscar run` \
+             waits until answered (approval_timeout)"
         ),
         "{out}"
     );

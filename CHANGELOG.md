@@ -7,6 +7,19 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.80] - 2026-12-24
+
+### Changed
+- `oscar doctor` says that most questions in a chat can still be answered
+  after the waiting time.
+
+### Fixed
+- A command that works in a folder made on the way (`cd "$(mktemp -d)"`)
+  and also uses an SSH key (`ssh -i`) is no longer refused as writing to
+  the folder of that key.
+- A write to `~/.ssh` is also refused after `cd ${key%/*}`, the folder a
+  key lies in.
+
 ## [0.1.79] - 2026-12-22
 
 ### Changed
@@ -3119,7 +3132,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.79...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.80...main
+[0.1.80]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.79...v0.1.80
 [0.1.79]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.78...v0.1.79
 [0.1.78]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.77...v0.1.78
 [0.1.77]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.76...v0.1.77

@@ -701,11 +701,12 @@ fn a_late_press_on_an_open_question_runs_the_call() {
     });
     api.wait_sent("the turn goes on", WAIT, &|| gw.log(), |s| s.text == "done");
     assert!(old.exists());
-    let (yes, no) = (question.buttons()[0].clone(), question.buttons()[1].clone());
+    let labels: Vec<String> = question.buttons().iter().map(|b| b.0.clone()).collect();
     assert_eq!(
-        (yes.0.as_str(), no.0.as_str()),
-        ("✅ Run it", "❌ Leave it")
+        labels,
+        ["✅ Run it", "🔁 Allow for this session", "❌ Leave it"]
     );
+    let yes = question.buttons()[0].clone();
 
     api.press(MALLORY, &question, &yes.1);
     std::thread::sleep(Duration::from_secs(2));

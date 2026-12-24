@@ -1433,13 +1433,57 @@ impl ChatHandler {
 
     /// The conversation a lane is in now.
     fn current_session(&self, platform: &str, lane: &Lane) -> String {
+        self.session_of(platform, &lane.key)
+    }
+
+    fn session_of(&self, platform: &str, lane_key: &str) -> String {
         self.shared
             .store
             .lock()
             .ok()
-            .and_then(|store| store.room_settings(platform, &lane.key).ok())
+            .and_then(|store| store.room_settings(platform, lane_key).ok())
             .and_then(|(session, _)| session)
-            .unwrap_or_else(|| session_for(platform, &lane.key))
+            .unwrap_or_else(|| session_for(platform, lane_key))
+    }
+
+    /// The grants "for this session" of `session`, the conversation of
+    /// `lane`: they go on after a restart, as the conversation does.
+    fn allows_for(
+        &self,
+        platform: &str,
+        lane: &Lane,
+        session: &str,
+    ) -> Result<Arc<oscar_approval::SessionAllows>, GatewayError> {
+        Ok(self
+            .shared
+            .allows
+            .lock()
+            .map_err(|_| db_err("approvals poisoned"))?
+            .entry(session.to_string())
+            .or_insert_with(|| {
+                Arc::new(oscar_approval::SessionAllows::kept_by(Arc::new(
+                    crate::late::KeptGrants {
+                        ledger: self.ledger.clone(),
+                        platform: platform.to_string(),
+                        lane: lane.key.clone(),
+                        session: session.to_string(),
+                    },
+                )))
+            })
+            .clone())
+    }
+
+    /// Forget the grants of conversations that ended before this start, or
+    /// that are deleted.
+    fn forget_ended_grants(&self, platform: &str) {
+        crate::late::forget_ended(&self.ledger, platform, |lane| {
+            let session = self.session_of(platform, lane);
+            let store = self.shared.store.lock().ok()?;
+            store
+                .session_exists(&session)
+                .unwrap_or(false)
+                .then_some(session)
+        });
     }
 
     /// The late question `call` answered by `by` (who may answer
@@ -1448,7 +1492,7 @@ impl ChatHandler {
     fn answer_late(
         &self,
         call: &oscar_gateway::LateCall,
-        allow: bool,
+        choice: Choice,
         by: &str,
         roles: &[String],
     ) -> Result<(&'static str, Option<Inbound>), &'static str> {
@@ -1460,13 +1504,13 @@ impl ChatHandler {
             return Err("That conversation is over, so this runs nothing. Ask for it again.");
         }
         let sender = lane.user.clone().unwrap_or_else(|| by.to_string());
-        match crate::late::answer(&self.ledger, call, allow) {
+        match crate::late::answer(&self.ledger, &lane.key, call, choice) {
             Err(()) => Err(NOT_WAITING),
-            Ok(None) => Ok(("❌ Not run.", None)),
-            Ok(Some(text)) => {
+            Ok((note, None)) => Ok((note, None)),
+            Ok((note, Some(text))) => {
                 tracing::info!("{}: {by} allowed a call late", call.platform);
                 Ok((
-                    "✅ Allowed once.",
+                    note,
                     Some(Inbound {
                         platform: call.platform.clone(),
                         room: call.room.clone(),
@@ -1520,13 +1564,7 @@ impl ChatHandler {
             });
         }
         let cfg = &room_cfg;
-        let allows = shared
-            .allows
-            .lock()
-            .map_err(|_| db_err("approvals poisoned"))?
-            .entry(session.to_string())
-            .or_default()
-            .clone();
+        let allows = self.allows_for(platform, lane, session)?;
         let approver: Arc<dyn Approver> =
             ChatApprover::new(cfg, self.approvals.clone(), room, session, allows, mode)
                 .with_late(self.late_answers(platform, lane, session))
@@ -2027,7 +2065,7 @@ impl ChatHandler {
                             return Ok(Now::Reply(NOT_APPROVER.into()));
                         }
                         let (by, roles) = (&inbound.sender, &inbound.meta.roles);
-                        match self.answer_late(&call, choice != Choice::Deny, by, roles) {
+                        match self.answer_late(&call, choice, by, roles) {
                             Ok((note, Some(turn))) => Now::Queue(turn.text, Some(note.into())),
                             Ok((note, None)) => Now::Reply(note.into()),
                             Err(why) => Now::Reply(why.into()),
@@ -3180,14 +3218,7 @@ impl ChatHandler {
             // Restoring is a write: it asks in the room like the model's
             // writes do, with this conversation's grants.
             RoomCommand::Rollback(which) => {
-                let allows = self
-                    .shared
-                    .allows
-                    .lock()
-                    .map_err(|_| db_err("approvals poisoned"))?
-                    .entry(session.to_string())
-                    .or_default()
-                    .clone();
+                let allows = self.allows_for(&inbound.platform, &lane, session)?;
                 let approver = ChatApprover::new(
                     cfg,
                     self.approvals.clone(),
@@ -4343,6 +4374,7 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
         pairing: pairing.clone(),
         options: options.clone(),
     });
+    handler.forget_ended_grants(name);
 
     let mut allowed: Vec<&str> = access.allowed_users.iter().map(String::as_str).collect();
     if access.allow_all_users {
@@ -4502,9 +4534,9 @@ pub(crate) async fn serve(shared: Arc<Shared>, outbox: Outbox, spec: ChatGateway
                         answer_press(press, Ack::Refused(NOT_WAITING.into())).await;
                         continue;
                     }
-                    crate::late::Late::Answer { call, allow } => {
+                    crate::late::Late::Answer { call, choice } => {
                         let ack =
-                            match handler.answer_late(&call, allow, &press.sender, &press.roles) {
+                            match handler.answer_late(&call, choice, &press.sender, &press.roles) {
                                 Ok((note, turn)) => {
                                     picked.extend(turn);
                                     Ack::Applied(note.into())

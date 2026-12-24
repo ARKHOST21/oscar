@@ -400,16 +400,17 @@ at once, even while a turn runs:
   danger wherever it works ([what it covers](approvals-and-sandbox.md#answers)). Calls it covers
   then run without a question, and each leaves a line in the chat: "🔁
   bash: allowed by your session approval". Another danger asks again
-  with all three answers, and so does the same one after a new
-  conversation or a restart. Nothing is allowed while approvals are
+  with all three answers, and so does the same one in a new
+  conversation; a restart of the gateway keeps what you allowed. Nothing is
+  allowed while approvals are
   `never`. A payment card and a local file for an untrusted MCP server
   get only ✅ and ❌ and say "I ask for this one every time" ([what covers
   what](approvals-and-sandbox.md#answers)).
   Every prompt says how long Oscar waits for the answer: five minutes, or
   `approval_timeout`. When nobody answers, the command does not run, Oscar
   goes on with what does not need it, and the question stays open for 24
-  hours: it is posted again with ✅ run it and ❌ leave it
-  ([answering later](approvals-and-sandbox.md#answering-later)). The first
+  hours: it is posted again with ✅ run it, 🔁 allow for this session and
+  ❌ leave it ([answering later](approvals-and-sandbox.md#answering-later)). The first
   prompt says so too: on Telegram, Discord and Slack its buttons go and "⌛
   No answer within 5 min, so it was not run. You can still answer: see
   below." is added under its text (as "✅ Allowed once." is after a press);

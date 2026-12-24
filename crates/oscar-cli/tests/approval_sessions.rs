@@ -7,7 +7,10 @@
 //!   time is up or with the conversation.
 //! - Every prompt says how long there is to answer. When nobody does, the
 //!   command is not run and its question stays open: a late yes runs
-//!   exactly it, once, after a restart too.
+//!   exactly it, once, after a restart too, and 🔁 also gives the session
+//!   approval the prompt offered.
+//! - A session approval goes on over a restart of the gateway, and ends
+//!   with the conversation.
 //! - In the yolo mode (`!yolo`) a dangerous command runs without a prompt:
 //!   the room is told, and it is on record. A change to Oscar's own
 //!   settings still asks, and `!yolo off` brings the prompts back.
@@ -46,7 +49,7 @@ fn cleaner() -> String {
         let command = match last_user(body) {
             asked if asked.contains("build") => "rm -rf build",
             asked if asked.contains("dist") => "rm -rf dist",
-            asked if asked.contains("permissions") => "chmod -R 755 .",
+            asked if asked.contains("permissions") || asked.contains("chmod") => "chmod -R 755 .",
             asked if asked.contains("image") => "dd if=a.img of=b.img",
             // Oscar's own approval mode (refused in the chat, or by the
             // oscar binary itself in a tool's shell).
@@ -483,7 +486,10 @@ fn a_question_nobody_answered_stays_open_and_a_late_yes_runs_exactly_it() {
     );
     assert!(text.contains("rm -rf build"), "{text}");
     assert!(
-        text.contains("You can still answer for 24 h. A yes runs exactly this, once."),
+        text.contains(
+            "You can still answer for 24 h. A yes runs exactly this, once. 🔁 also allows \
+             recursive delete for the rest of the session."
+        ),
         "{text}"
     );
     assert!(
@@ -494,7 +500,7 @@ fn a_question_nobody_answered_stays_open_and_a_late_yes_runs_exactly_it() {
         said(&hs)
     );
     assert!(build.exists(), "it was not run");
-    assert_eq!(pills(&hs, &question), ["✅", "❌"]);
+    assert_eq!(pills(&hs, &question), ["✅", "🔁", "❌"]);
 
     // The gateway restarts in between; the answer still counts.
     drop(gw);
@@ -550,6 +556,56 @@ fn a_late_question_is_answered_by_typing_and_ends_with_the_conversation() {
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(answers(&hs), 4);
     assert!(dist.exists());
+}
+
+/// 🔁 on a question whose time ran out allows what the prompt offered, as in
+/// time; a restart of the gateway keeps it, `!new` ends it.
+#[test]
+fn a_late_yes_for_the_session_holds_over_a_restart_until_the_conversation_ends() {
+    let hs = FakeHomeserver::start();
+    hs.create_room(ROOM, &[OSCAR, YURI], false);
+    let dir = fresh_dir("approval-late-session");
+    let five = [(FIVE.0, FIVE.1.to_string())];
+    let gw = gateway(&hs, &dir, &five);
+    let (build, dist) = (folder(&dir, "build"), folder(&dir, "dist"));
+    runs_out(&hs, &gw, "clean the build");
+    // On the prompt itself, whose pills stay on Matrix.
+    reacts(&hs, &prompt_event(&hs, 0), "🔁");
+    wait_for("the late run", &gw, &hs, || answers(&hs) == 2);
+    assert!(!build.exists(), "it ran");
+    says(&hs, "clean the dist");
+    wait_for("the same danger", &gw, &hs, || answers(&hs) == 3);
+    assert!(!dist.exists(), "without a question");
+
+    // After a restart the conversation goes on, and so does the yes.
+    drop(gw);
+    let gw = gateway(&hs, &dir, &five);
+    let build = folder(&dir, "build");
+    says(&hs, "clean the build once more");
+    wait_for("the run after the restart", &gw, &hs, || answers(&hs) == 4);
+    assert!(!build.exists());
+    assert_eq!(prompts(&hs).len(), 1, "{:#?}", said(&hs));
+    assert_eq!(grant_notes(&hs).len(), 3, "each is told: {:#?}", said(&hs));
+    // Another danger still asks; typed for the session, late as well.
+    runs_out(&hs, &gw, "fix the permissions");
+    says(&hs, "!approve session");
+    wait_for("the typed late yes", &gw, &hs, || answers(&hs) == 6);
+    says(&hs, "fix the permissions again");
+    wait_for("the second run", &gw, &hs, || answers(&hs) == 7);
+    assert_eq!(prompts(&hs).len(), 2, "{:#?}", said(&hs));
+
+    // A new conversation starts without it, after a restart too.
+    says(&hs, "!new");
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(gw);
+    let gw = gateway(&hs, &dir, &five);
+    let build = folder(&dir, "build");
+    says(&hs, "clean the build in the new one");
+    wait_for("the question", &gw, &hs, || prompts(&hs).len() == 3);
+    assert!(build.exists());
+    says(&hs, "!deny");
+    wait_for("the refusal", &gw, &hs, || answers(&hs) == 8);
+    assert!(build.exists());
 }
 
 #[test]

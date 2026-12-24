@@ -720,7 +720,24 @@ pub struct LateCall {
     pub tool: String,
     /// The call as the question shows it, secrets masked.
     pub shown: String,
+    /// What "for this session" would allow, where that is offered.
+    pub session_yes: Option<SessionYes>,
 }
+
+/// What a yes "for this session" to a late question allows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionYes {
+    /// What the grant is kept under (digests: no command is kept).
+    pub kinds: Vec<String>,
+    /// What it covers and for how long, as the question says it.
+    pub covers: String,
+    /// How long it lasts, in minutes; `None`: until the session ends.
+    pub minutes: Option<u64>,
+}
+
+/// A grant "for this session", when it was given and when it ends (Unix
+/// milliseconds; `None`: with the session).
+pub type GrantTimes = (i64, Option<i64>);
 
 /// A notice whose options decide on something that waits for a person: a
 /// skill proposal or memory changes ([`Ledger::remember_decision`]).
@@ -819,30 +836,34 @@ impl Ledger {
                 tool TEXT NOT NULL,
                 shown TEXT NOT NULL,
                 allowed INTEGER NOT NULL DEFAULT 0,
-                until INTEGER NOT NULL
+                until INTEGER NOT NULL,
+                session_yes TEXT
+             );
+             CREATE TABLE IF NOT EXISTS session_grants (
+                session TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                lane TEXT NOT NULL,
+                given INTEGER NOT NULL,
+                ends INTEGER,
+                PRIMARY KEY (session, kind)
              );",
         )
         .map_err(|e| GatewayError::Db(e.to_string()))?;
 
         // Forward-only migrations for databases created before these columns.
-        let mut columns = std::collections::BTreeSet::new();
-        if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(deliveries)")
-            && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1))
-        {
-            for name in rows.flatten() {
-                columns.insert(name);
-            }
-        }
-        for (name, kind) in [
-            ("reply", "TEXT"),
-            ("chunk_limit", "INTEGER"),
-            ("payload", "TEXT"),
+        for (table, name, kind) in [
+            ("deliveries", "reply", "TEXT"),
+            ("deliveries", "chunk_limit", "INTEGER"),
+            ("deliveries", "payload", "TEXT"),
+            ("late_calls", "session_yes", "TEXT"),
         ] {
-            if !columns.contains(name) {
-                let _ = conn.execute(
-                    &format!("ALTER TABLE deliveries ADD COLUMN {name} {kind}"),
-                    [],
-                );
+            let there = conn
+                .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")
+                .and_then(|mut stmt| stmt.exists([table, name]))
+                .unwrap_or(false);
+            if !there {
+                let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"), []);
             }
         }
         Ok(Self {
@@ -1502,8 +1523,8 @@ impl Ledger {
             .map_err(db)?;
             conn.execute(
                 "INSERT INTO late_calls
-                    (id, platform, room, session, sender, call, tool, shown, until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    (id, platform, room, session, sender, call, tool, shown, until, session_yes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 rusqlite::params![
                     late.id,
                     late.platform,
@@ -1513,7 +1534,10 @@ impl Ledger {
                     late.call,
                     late.tool,
                     late.shown,
-                    until
+                    until,
+                    late.session_yes
+                        .as_ref()
+                        .and_then(|yes| serde_json::to_string(yes).ok()),
                 ],
             )
             .map_err(db)?;
@@ -1534,7 +1558,8 @@ impl Ledger {
     fn late_where(&self, which: &str, value: &str) -> Vec<LateCall> {
         let db = self.db();
         let Ok(mut stmt) = db.prepare(&format!(
-            "SELECT id, platform, room, session, sender, call, tool, shown FROM late_calls
+            "SELECT id, platform, room, session, sender, call, tool, shown, session_yes
+             FROM late_calls
              WHERE {which} AND allowed = 0 AND until > ?2 ORDER BY rowid"
         )) else {
             return Vec::new();
@@ -1551,6 +1576,9 @@ impl Ledger {
                     call: row.get(5)?,
                     tool: row.get(6)?,
                     shown: row.get(7)?,
+                    session_yes: row
+                        .get::<_, Option<String>>(8)?
+                        .and_then(|yes| serde_json::from_str(&yes).ok()),
                 })
             },
         )
@@ -1598,6 +1626,74 @@ impl Ledger {
             "DELETE FROM late_calls WHERE session = ?1 AND call = ?2 AND allowed = 0",
             rusqlite::params![session, call],
         );
+    }
+
+    // ---- Grants "for this session" ------------------------------------------
+
+    /// Keep what was allowed "for this session" in `session`, the
+    /// conversation of `lane` on `platform`: `kinds` (digests), all of them
+    /// or none.
+    pub fn keep_grants(
+        &self,
+        platform: &str,
+        lane: &str,
+        session: &str,
+        kinds: &[String],
+        (given, ends): GrantTimes,
+    ) -> Result<(), GatewayError> {
+        self.immediate(|conn| {
+            for kind in kinds {
+                conn.execute(
+                    "INSERT OR REPLACE INTO session_grants
+                        (session, kind, platform, lane, given, ends)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![session, kind, platform, lane, given, ends],
+                )
+                .map_err(|e| GatewayError::Db(e.to_string()))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The grant kept for `kind` in `session`.
+    pub fn grant(&self, session: &str, kind: &str) -> Option<GrantTimes> {
+        self.db()
+            .query_row(
+                "SELECT given, ends FROM session_grants WHERE session = ?1 AND kind = ?2",
+                rusqlite::params![session, kind],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()
+    }
+
+    /// Forget the grants of `platform`'s conversations that are over:
+    /// `goes_on(lane, session)` says whether the lane is still in it.
+    pub fn retain_grants(
+        &self,
+        platform: &str,
+        goes_on: impl Fn(&str, &str) -> bool,
+    ) -> Result<(), GatewayError> {
+        let db = |e: rusqlite::Error| GatewayError::Db(e.to_string());
+        let kept: Vec<(String, String)> = {
+            let conn = self.db();
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT lane, session FROM session_grants WHERE platform = ?1")
+                .map_err(db)?;
+            stmt.query_map([platform], |row| Ok((row.get(0)?, row.get(1)?)))
+                .and_then(Iterator::collect)
+                .map_err(db)?
+        };
+        for (lane, session) in kept {
+            if !goes_on(&lane, &session) {
+                self.db()
+                    .execute(
+                        "DELETE FROM session_grants WHERE platform = ?1 AND session = ?2",
+                        [platform, session.as_str()],
+                    )
+                    .map_err(db)?;
+            }
+        }
+        Ok(())
     }
 
     // ---- Replies sent again later -------------------------------------------

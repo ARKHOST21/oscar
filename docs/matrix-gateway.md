@@ -136,7 +136,7 @@ line in the room ("🔁 bash: allowed by your session approval"). Another
 danger asks again, with all three pills ([what covers
 what](approvals-and-sandbox.md#answers)). Every prompt says how long Oscar waits (five minutes, or `approval_timeout`).
 When nobody answers, the command does not run, and the question is posted
-again with ✅ and ❌ and stays open for 24 hours ([answering
+again with ✅, 🔁 and ❌ and stays open for 24 hours ([answering
 later](approvals-and-sandbox.md#answering-later)). With `approve = "auto"` ([approval modes](approvals-and-sandbox.md#approval-modes))
 only dangerous commands are asked; the rest run and are written to the audit
 log. A bare "yes" or "no" in the room answers the waiting approval too.

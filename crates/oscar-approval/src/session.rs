@@ -27,10 +27,13 @@
 //! sets a limit for dangerous calls ([`configure`]).
 //!
 //! What the policy refuses is never asked about, so never granted.
+//!
+//! A surface whose conversations go on after a restart of the process
+//! (the chat gateways) keeps their grants with a [`KeepsGrants`].
 
 use crate::{EVERY_TIME, MUST_APPROVE, Prompt, UNREADABLE};
 use std::collections::BTreeMap;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 /// How long a grant for a dangerous call lasts unless set otherwise: until
@@ -67,6 +70,17 @@ impl std::fmt::Display for Offer {
     }
 }
 
+/// Keeps the grants of one conversation where a restart does not lose
+/// them. A grant is known by its kind ([`SessionAllows::kinds`]), which can
+/// hold a whole command: a keeper stores a digest of it, never the text.
+pub trait KeepsGrants: std::fmt::Debug + Send + Sync {
+    /// Keep the grant for `kind`, given at `given`, until `ends` (`None`:
+    /// until the session ends).
+    fn keep(&self, kind: &str, given: SystemTime, ends: Option<SystemTime>);
+    /// The grant kept for `kind`: when it was given, and when it ends.
+    fn kept(&self, kind: &str) -> Option<(SystemTime, Option<SystemTime>)>;
+}
+
 /// The grants of one conversation. See the module notes for what a grant
 /// covers.
 #[derive(Debug, Default)]
@@ -81,9 +95,22 @@ pub struct SessionAllows {
     /// How far this store's clock is ahead and behind (see
     /// [`Self::advance`] and [`Self::set_back`]).
     ahead: Mutex<(Duration, Duration)>,
+    /// Where the grants are kept as well, when a restart is not to lose
+    /// them.
+    keeper: Option<Arc<dyn KeepsGrants>>,
 }
 
 impl SessionAllows {
+    /// A store whose grants `keeper` keeps too: what it kept before counts
+    /// here, and so does what it is given later by another hand (a late
+    /// answer).
+    pub fn kept_by(keeper: Arc<dyn KeepsGrants>) -> Self {
+        Self {
+            keeper: Some(keeper),
+            ..Self::default()
+        }
+    }
+
     /// A store whose grants for dangerous calls last `limit` (`None`:
     /// until the session ends), whatever the process is set to.
     pub fn with_limit(limit: Option<Duration>) -> Self {
@@ -134,7 +161,26 @@ impl SessionAllows {
         // Over when its time is up, and when the clock stands before the
         // moment it was given: set back, it says nothing of how long ago
         // that was.
-        grants.retain(|_, times| times.is_none_or(|(given, ends)| given <= now && now < ends));
+        let holds = |times: &Option<(SystemTime, SystemTime)>| {
+            times.is_none_or(|(given, ends)| given <= now && now < ends)
+        };
+        grants.retain(|_, times| holds(times));
+        // Not known here: kept from before a restart, or given since by a
+        // late answer. A limit set in between counts for it too.
+        if let Some(keeper) = &self.keeper {
+            let limit = self.limit(prompt);
+            for key in &kind.keys {
+                if !grants.contains_key(key)
+                    && let Some((given, ends)) = keeper.kept(key)
+                {
+                    let ends = [ends, limit.map(|limit| given + limit)];
+                    let times = ends.into_iter().flatten().min().map(|ends| (given, ends));
+                    if holds(&times) {
+                        grants.insert(key.clone(), times);
+                    }
+                }
+            }
+        }
         // Every part granted; it lasts as long as the first to end.
         let left = |keys: &[String]| {
             let mut left: Option<Duration> = None;
@@ -160,12 +206,21 @@ impl SessionAllows {
         match (kind(prompt), self.grants.lock()) {
             (Some(kind), Ok(mut grants)) => {
                 for key in kind.keys {
+                    if let Some(keeper) = &self.keeper {
+                        keeper.keep(&key, now, times.map(|(_, ends)| ends));
+                    }
                     grants.insert(key, times);
                 }
                 true
             }
             _ => false,
         }
+    }
+
+    /// What a grant for `prompt` is kept under (every one of them); `None`
+    /// where none is offered.
+    pub fn kinds(prompt: &Prompt) -> Option<Vec<String>> {
+        Some(kind(prompt)?.keys)
     }
 
     /// What "allow for this session" would cover for `prompt` and for how

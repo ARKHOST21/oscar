@@ -1390,9 +1390,12 @@ If a task works somewhere you do not trust, answer "allow once".
   your session approval". It is also written to the audit log
   (`session_approved`, with the folder, like the person's own `approved`)
   and told to the `approval_decided` hooks (`"why": "session grant"`).
-- **Where it holds.** In memory only, per conversation: a new
-  conversation (`/new`, `!new`), another chat or room, a restart, a
-  scheduled job or a helper of another session start without it.
+- **Where it holds.** Per conversation: a new conversation (`/new`,
+  `!new`), another chat or room, a scheduled job or a helper of another
+  session start without it. In the chat gateways, where a conversation goes
+  on after a restart, so does what you allowed in it, until the
+  conversation ends; what is kept is a digest, never the command. The
+  terminal chats, the API and editors keep it in memory only.
 - **What it never does.** It does not count while approvals are `never`
   (the mode comes first; the refusal is told to the hooks with `"why":
   "approval mode is 'never'"`). It never reaches a command the check
@@ -1447,12 +1450,14 @@ chat that reads its input from a pipe or a file refuses the switch to yolo
 In the chats, a question nobody answered in time stays open for 24 hours,
 also over a restart of the gateway. Oscar does not run the command, goes on
 with what does not need it, and the chat shows the question again with ✅ run
-it and ❌ leave it (or type `!approve` or `!deny`; `/approve` and `/deny` on
-Telegram). A yes tells Oscar to make that call now. It covers exactly that
-call, with the same arguments in the same folder, once, and only within the
-next hour: anything else is asked about as always. Only approvers can give
-it, and it ends with the conversation (`!new`) or when Oscar asks for the
-same call again. While approvals are `never` it runs nothing. What is asked
+it, 🔁 allow for this session and ❌ leave it (or type `!approve`, `!approve
+session` or `!deny`; `/approve` and `/deny` on Telegram). A yes tells Oscar
+to make that call now. ✅ covers exactly that call, with the same arguments
+in the same folder, once, and only within the next hour: anything else is
+asked about as always. 🔁 also allows for the session what the question says,
+like an answer in time. Only approvers can answer, and the question ends
+with the conversation (`!new`) or when Oscar asks for the same call again.
+While approvals are `never` it runs nothing. What is asked
 about every time (a payment card, a local file for an untrusted MCP server,
 a command that could not be read to the end) is not kept open: there, no
 answer in time is a deny, and the prompt says so.

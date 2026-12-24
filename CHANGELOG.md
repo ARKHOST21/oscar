@@ -7,6 +7,17 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.81] - 2026-12-24
+
+### Changed
+- In the chats, what you allow for the session stays allowed after a
+  restart of the gateway, until the conversation ends.
+- A question answered after its time has "Allow for this session" as well.
+
+### Fixed
+- 🔁 on a question whose time had run out did nothing in Matrix, and did
+  not say so.
+
 ## [0.1.80] - 2026-12-24
 
 ### Changed
@@ -3132,7 +3143,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.80...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.81...main
+[0.1.81]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.80...v0.1.81
 [0.1.80]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.79...v0.1.80
 [0.1.79]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.78...v0.1.79
 [0.1.78]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.77...v0.1.78

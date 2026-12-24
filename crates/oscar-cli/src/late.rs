@@ -2,10 +2,11 @@
 //! the question stays open.
 //!
 //! When a prompt runs out (`approval_timeout`), the chat gets the question
-//! again with ✅ and ❌, and what it is about is kept in `gateway.db`, so it
+//! again with ✅, 🔁 and ❌, and what it is about is kept in `gateway.db`, so it
 //! still answers after a restart. A yes within [`OPEN_FOR`] starts a turn in
 //! that conversation that makes the call, and allows exactly that call,
-//! once:
+//! once (🔁 also allows what the prompt offered "for this session", as an
+//! answer in time does; see [`KeptGrants`]):
 //!
 //! - the same tool, arguments and folder (kept as a digest, never as text);
 //!   anything else asks as always;
@@ -21,10 +22,10 @@
 use crate::decisions::in_room;
 use oscar_core::ApprovalPrompt;
 use oscar_gateway::chat::{Offer, OfferStyle, Offers, Pick, Press, new_token};
-use oscar_gateway::{Choice, Decision, LateCall, Ledger, Transport};
+use oscar_gateway::{Choice, Decision, LateCall, Ledger, SessionYes, Transport};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long a question nobody answered in time stays open.
 pub const OPEN_FOR: Duration = Duration::from_secs(24 * 3600);
@@ -42,6 +43,7 @@ const SHOWN: usize = 600;
 /// The kind of decision a late question is kept as.
 const CALL: &str = "call";
 const YES: &str = "yes";
+const SESSION: &str = "session";
 const NO: &str = "no";
 
 /// Exactly this call: its tool, folder and arguments.
@@ -55,7 +57,65 @@ pub fn call_id(prompt: &ApprovalPrompt) -> String {
         hash.update((part.len() as u64).to_le_bytes());
         hash.update(part.as_bytes());
     }
+    hex(hash)
+}
+
+fn hex(hash: Sha256) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a grant's kind is kept as: it can hold a whole command.
+fn kind_id(kind: &str) -> String {
+    hex(Sha256::new().chain_update(kind))
+}
+
+fn millis(at: SystemTime) -> i64 {
+    at.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+fn time(millis: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(millis.max(0) as u64)
+}
+
+/// The grants "for this session" of one conversation, in `gateway.db`: a
+/// restart of the gateway does not end the conversation, so it does not end
+/// them either.
+pub struct KeptGrants {
+    pub ledger: Arc<Ledger>,
+    pub platform: String,
+    /// The lane the conversation belongs to ([`forget_ended`]).
+    pub lane: String,
+    pub session: String,
+}
+
+impl std::fmt::Debug for KeptGrants {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "KeptGrants({})", self.session)
+    }
+}
+
+impl oscar_approval::session::KeepsGrants for KeptGrants {
+    fn keep(&self, kind: &str, given: SystemTime, ends: Option<SystemTime>) {
+        let times = (millis(given), ends.map(millis));
+        if let Err(e) = self.ledger.keep_grants(
+            &self.platform,
+            &self.lane,
+            &self.session,
+            &[kind_id(kind)],
+            times,
+        ) {
+            tracing::warn!(
+                "{}: a session approval is not kept over a restart: {e}",
+                self.platform
+            );
+        }
+    }
+
+    fn kept(&self, kind: &str) -> Option<(SystemTime, Option<SystemTime>)> {
+        let (given, ends) = self.ledger.grant(&self.session, &kind_id(kind))?;
+        Some((time(given), ends.map(time)))
+    }
 }
 
 fn until(from_now: Duration) -> i64 {
@@ -108,6 +168,7 @@ impl LateAnswers {
             call: call_id(prompt),
             tool: prompt.tool.clone(),
             shown: shown(&prompt.detail),
+            session_yes: session_yes(prompt),
         };
         let kept = self.ledger.keep_late_call(&late, until(OPEN_FOR));
         let posted = match kept {
@@ -141,16 +202,28 @@ impl LateAnswers {
         reason: Option<&str>,
         asked: &str,
     ) -> Result<(), String> {
-        let offers = offers();
+        let session = late.session_yes.as_ref();
+        let offers = offers(session.is_some());
         let p = self.transport.command_prefix();
-        let how = if self.transport.has_buttons() {
-            format!("Press a button, or type {p}approve or {p}deny.")
-        } else {
-            format!("✅ run it · ❌ leave it (or type {p}approve or {p}deny)")
+        let typed = match session {
+            Some(_) => format!("type {p}approve, {p}approve session or {p}deny"),
+            None => format!("type {p}approve or {p}deny"),
         };
+        let how = match (self.transport.has_buttons(), session) {
+            (true, _) => format!("Press a button, or {typed}."),
+            (false, Some(_)) => {
+                format!(
+                    "✅ run it · 🔁 run it and allow it for the session · ❌ leave it (or {typed})"
+                )
+            }
+            (false, None) => format!("✅ run it · ❌ leave it (or {typed})"),
+        };
+        let more = session
+            .map(|yes| format!(" 🔁 also allows {}.", yes.covers))
+            .unwrap_or_default();
         let reason = reason.map(|r| format!("{r}\n")).unwrap_or_default();
         let text = format!(
-            "{not_run}\n{reason}{}\nYou can still answer for {}. A yes runs exactly this, once.\n\
+            "{not_run}\n{reason}{}\nYou can still answer for {}. A yes runs exactly this, once.{more}\n\
              {how}",
             fenced(&late.shown),
             oscar_gateway::spoken_wait(OPEN_FOR),
@@ -181,19 +254,38 @@ impl LateAnswers {
     }
 }
 
-fn offers() -> Offers {
+/// What "for this session" would allow for `prompt`; `None` where it is not
+/// offered.
+fn session_yes(prompt: &ApprovalPrompt) -> Option<SessionYes> {
+    let offer = oscar_approval::SessionAllows::default().offer(prompt)?;
+    let kinds = oscar_approval::SessionAllows::kinds(prompt)?;
+    Some(SessionYes {
+        kinds: kinds.iter().map(|kind| kind_id(kind)).collect(),
+        covers: offer.to_string(),
+        minutes: offer.minutes,
+    })
+}
+
+fn offers(session: bool) -> Offers {
     let offer = |id: &str, label: &str, emoji: &str, style| Offer {
         id: id.into(),
         label: label.into(),
         emoji: Some(emoji.into()),
         style,
     };
+    let mut options = vec![offer(YES, "✅ Run it", "✅", OfferStyle::Success)];
+    if session {
+        options.push(offer(
+            SESSION,
+            "🔁 Allow for this session",
+            "🔁",
+            OfferStyle::Primary,
+        ));
+    }
+    options.push(offer(NO, "❌ Leave it", "❌", OfferStyle::Danger));
     Offers {
         token: new_token('l'),
-        options: vec![
-            offer(YES, "✅ Run it", "✅", OfferStyle::Success),
-            offer(NO, "❌ Leave it", "❌", OfferStyle::Danger),
-        ],
+        options,
     }
 }
 
@@ -215,8 +307,8 @@ fn fenced(text: &str) -> String {
 /// What an answer to a late question comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Late {
-    /// Answer `call`: allow it, or leave it.
-    Answer { call: LateCall, allow: bool },
+    /// Answer `call`: allow it (once or for the session), or leave it.
+    Answer { call: Box<LateCall>, choice: Choice },
     /// It waits for no answer any more.
     Gone,
     /// A pill that is none of its choices.
@@ -233,33 +325,44 @@ pub fn press(ledger: &Ledger, platform: &str, press: &Press) -> Late {
     else {
         return Late::NotOurs;
     };
-    let allow = match &press.pick {
+    let choice = match &press.pick {
         Pick::Button { token, option } if *token == decision.token => match option.as_str() {
-            YES => true,
-            NO => false,
+            YES => Choice::Once,
+            SESSION => Choice::Session,
+            NO => Choice::Deny,
             _ => return Late::Ignored,
         },
         Pick::Button { .. } => return Late::NotOurs,
         Pick::Reaction { key } => match Choice::from_reaction(key) {
-            Some(Choice::Once) => true,
-            Some(Choice::Deny) => false,
-            // Only ever once: 🔁 and 📌 (pills of the prompt that ran out)
-            // say more than a late yes gives.
-            _ => return Late::Ignored,
+            Some(choice) => choice,
+            None => return Late::Ignored,
         },
     };
     match decision.items.first().and_then(|id| ledger.late_call(id)) {
-        Some(call) => Late::Answer { call, allow },
+        Some(call) => Late::Answer {
+            call: Box::new(call),
+            choice,
+        },
         None => Late::Gone,
     }
 }
 
-/// Answer `call`. `Ok`: what the turn a yes starts is told (`None` for a
-/// no). `Err`: it was answered already, or ran out of time.
-pub fn answer(ledger: &Ledger, call: &LateCall, allow: bool) -> Result<Option<String>, ()> {
-    if !allow {
+/// Answer `call` of the conversation of `lane`. `Ok`: what the chat is
+/// told, and what the turn a yes starts is told (`None` for a no). `Err`:
+/// it was answered already, or ran out of time.
+///
+/// "For this session" gives the grant the question offered. Where it
+/// offered none, and for "always" (📌, a pill of the prompt that ran out),
+/// a yes allows the call once, as in a prompt that did not offer them.
+pub fn answer(
+    ledger: &Ledger,
+    lane: &str,
+    call: &LateCall,
+    choice: Choice,
+) -> Result<(&'static str, Option<String>), ()> {
+    if choice == Choice::Deny {
         return if ledger.drop_late_call(&call.id) {
-            Ok(None)
+            Ok(("❌ Not run.", None))
         } else {
             Err(())
         };
@@ -267,14 +370,57 @@ pub fn answer(ledger: &Ledger, call: &LateCall, allow: bool) -> Result<Option<St
     if !ledger.allow_late_call(&call.id, until(RUN_WITHIN)) {
         return Err(());
     }
-    Ok(Some(format!(
-        "[The user's late answer to a call of yours in this conversation that nobody approved in \
-         time and that did not run. They now allow it, once: {}\n{}\nMake that call now, exactly \
-         as it was (a changed one asks them again), unless what happened since makes it wrong. \
-         Then tell them briefly what came of it.]",
-        call.tool,
-        fenced(&call.shown)
-    )))
+    let session = call.session_yes.as_ref().filter(|yes| {
+        choice == Choice::Session && {
+            let given = millis(SystemTime::now());
+            let ends = yes.minutes.map(|minutes| given + minutes as i64 * 60_000);
+            let kept = ledger.keep_grants(
+                &call.platform,
+                lane,
+                &call.session,
+                &yes.kinds,
+                (given, ends),
+            );
+            if let Err(e) = &kept {
+                tracing::warn!(
+                    "{}: a late yes for the session counts once only: {e}",
+                    call.platform
+                );
+            }
+            kept.is_ok()
+        }
+    });
+    let (note, how) = match session {
+        Some(yes) => {
+            // The grant covers the call: no second yes is left behind.
+            ledger.take_late_yes(&call.session, &call.call);
+            (
+                "🔁 Allowed for this session.",
+                format!("it, and {}", yes.covers),
+            )
+        }
+        None => ("✅ Allowed once.", "it, once".to_string()),
+    };
+    Ok((
+        note,
+        Some(format!(
+            "[The user's late answer to a call of yours in this conversation that nobody approved \
+             in time and that did not run. They now allow {how}: {}\n{}\nMake that call now, \
+             exactly as it was (a changed one may ask them again), unless what happened since \
+             makes it wrong. Then tell them briefly what came of it.]",
+            call.tool,
+            fenced(&call.shown)
+        )),
+    ))
+}
+
+/// Forget the grants of `platform`'s conversations that ended before this
+/// process: `current` is the one a lane is in now.
+pub fn forget_ended(ledger: &Ledger, platform: &str, current: impl Fn(&str) -> Option<String>) {
+    let goes_on = |lane: &str, session: &str| current(lane).as_deref() == Some(session);
+    if let Err(e) = ledger.retain_grants(platform, goes_on) {
+        tracing::warn!("{platform}: session approvals of ended conversations stay: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -368,7 +514,7 @@ mod tests {
         // question and on the prompt whose pills stay.
         let ledger = Ledger::open(dir.join("gateway.db")).unwrap();
         assert_eq!(
-            press(&ledger, "matrix", &pill("late-1", "🔁")),
+            press(&ledger, "matrix", &pill("late-1", "🎉")),
             Late::Ignored
         );
         assert_eq!(
@@ -383,16 +529,22 @@ mod tests {
             press(&ledger, "matrix", &pill("asked", "✅")),
             press(&ledger, "matrix", &pill("late-1", "✅"))
         );
-        let Late::Answer { call: found, allow } = press(&ledger, "matrix", &pill("late-1", "✅"))
+        let Late::Answer {
+            call: found,
+            choice,
+        } = press(&ledger, "matrix", &pill("late-1", "✅"))
         else {
             panic!("it answers");
         };
-        assert!(allow);
-        let turn = answer(&ledger, &found, true).unwrap().unwrap();
-        assert!(turn.contains("rm -rf old-builds"), "{turn}");
+        assert_eq!(choice, Choice::Once);
+        let (note, turn) = answer(&ledger, "!r", &found, choice).unwrap();
+        assert_eq!(note, "✅ Allowed once.");
+        assert!(turn.unwrap().contains("rm -rf old-builds"));
         // Answered once.
-        assert_eq!(answer(&ledger, &found, true), Err(()));
-        assert_eq!(answer(&ledger, &found, false), Err(()));
+        for again in [Choice::Once, Choice::Session, Choice::Deny] {
+            assert_eq!(answer(&ledger, "!r", &found, again), Err(()));
+        }
+        assert!(!grants(&dir, "s").covers(&call), "once is no grant");
         assert_eq!(press(&ledger, "matrix", &pill("late-1", "✅")), Late::Gone);
 
         // Exactly that call, there, once.
@@ -409,6 +561,176 @@ mod tests {
         assert!(!late.allowed(&call), "a second run asks again");
     }
 
+    /// The grants of `session`, as a gateway started now has them.
+    fn grants(dir: &std::path::Path, session: &str) -> oscar_approval::SessionAllows {
+        oscar_approval::SessionAllows::kept_by(Arc::new(KeptGrants {
+            ledger: Arc::new(Ledger::open(dir.join("gateway.db")).unwrap()),
+            platform: "matrix".into(),
+            lane: "!r".into(),
+            session: session.into(),
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_late_yes_for_the_session_gives_what_the_prompt_offered() {
+        let dir = oscar_testkit::TempDir::new("late-session");
+        let chat = Arc::new(Chat::default());
+        let late = keeper(&dir, chat.clone());
+        let (call, wait) = (prompt("rm -rf old-builds"), Duration::from_secs(300));
+        // The conversation runs already: the grant reaches it.
+        let running = grants(&dir, "s");
+        assert!(!running.covers(&call));
+        late.keep(&call, "bash", None, wait, "asked").await;
+        let said = chat.posted.lock().unwrap()[0].clone();
+        assert!(
+            said.contains(
+                "A yes runs exactly this, once. 🔁 also allows recursive delete for the rest of \
+                 the session.\n"
+            ),
+            "{said}"
+        );
+        // On the question, and on the pills of the prompt that ran out.
+        let found = press(&late.ledger, "matrix", &pill("late-1", "🔁"));
+        assert_eq!(found, press(&late.ledger, "matrix", &pill("asked", "🔁")));
+        let Late::Answer {
+            call: found,
+            choice,
+        } = found
+        else {
+            panic!("it answers");
+        };
+        let (note, turn) = answer(&late.ledger, "!r", &found, choice).unwrap();
+        assert_eq!(note, "🔁 Allowed for this session.");
+        let turn = turn.unwrap();
+        assert!(
+            turn.contains("allow it, and recursive delete for the rest of the session: bash"),
+            "{turn}"
+        );
+        // The danger, in that conversation, after a restart too.
+        let other = prompt("rm -rf dist");
+        assert!(running.covers(&call) && running.covers(&other));
+        assert!(grants(&dir, "s").covers(&other));
+        assert!(!grants(&dir, "another").covers(&other));
+        let mut another = other.clone();
+        another.phrase =
+            "dangerous: force push rewrites remote history — a human must approve".into();
+        assert!(!running.covers(&another));
+        assert!(!late.allowed(&call), "no second yes is left behind");
+
+        // 📌 on a prompt that ran out, and 🔁 on a question kept before it
+        // was offered: once.
+        for (command, choice, before) in [
+            ("rm -rf a", Choice::Always, false),
+            ("rm -rf b", Choice::Session, true),
+        ] {
+            let late = LateAnswers {
+                session: "once".into(),
+                ..keeper(&dir, chat.clone())
+            };
+            late.keep(&prompt(command), "bash", None, wait, "m").await;
+            let mut found = late.ledger.late_calls("once").remove(0);
+            if before {
+                found.session_yes = None;
+            }
+            let (note, _) = answer(&late.ledger, "!r", &found, choice).unwrap();
+            assert_eq!(note, "✅ Allowed once.");
+            assert!(!grants(&dir, "once").covers(&prompt(command)));
+            assert!(late.allowed(&prompt(command)));
+        }
+    }
+
+    /// A `gateway.db` from before 🔁 was offered: its open questions still
+    /// answer, once.
+    #[test]
+    fn an_older_database_goes_on() {
+        let dir = oscar_testkit::TempDir::new("late-older");
+        let path = dir.join("gateway.db");
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE late_calls (
+                id TEXT PRIMARY KEY, platform TEXT NOT NULL, room TEXT NOT NULL,
+                session TEXT NOT NULL, sender TEXT NOT NULL, call TEXT NOT NULL,
+                tool TEXT NOT NULL, shown TEXT NOT NULL,
+                allowed INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL
+             );
+             INSERT INTO late_calls VALUES
+                ('l1', 'matrix', '!r', 's', '@alice', 'c', 'bash', 'rm -rf a', 0, 99999999999);",
+        )
+        .unwrap();
+        drop(old);
+        let ledger = Ledger::open(&path).unwrap();
+        let mut call = ledger.late_call("l1").expect("still open");
+        assert_eq!(call.session_yes, None);
+        let (note, _) = answer(&ledger, "!r", &call, Choice::Session).unwrap();
+        assert_eq!(note, "✅ Allowed once.");
+        assert!(ledger.take_late_yes("s", "c"));
+        // And it keeps the new kind.
+        call.id = "l2".into();
+        call.session_yes = session_yes(&prompt("rm -rf a"));
+        assert!(call.session_yes.is_some());
+        ledger.keep_late_call(&call, until(OPEN_FOR)).unwrap();
+        assert_eq!(ledger.late_call("l2"), Some(call));
+    }
+
+    #[test]
+    fn grants_are_kept_until_their_conversation_or_their_time_ends() {
+        let dir = oscar_testkit::TempDir::new("kept-grants");
+        let call = prompt("rm -rf build");
+        assert!(grants(&dir, "s").remember(&call));
+        assert!(grants(&dir, "s").covers(&call), "after a restart");
+        // No command, and no danger, is in the file.
+        let mut routine = prompt("deploy --with a-made-up-secret");
+        routine.phrase = "shell command requires approval".into();
+        routine.dangerous = false;
+        assert!(grants(&dir, "s").remember(&routine));
+        assert!(grants(&dir, "s").covers(&routine));
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("made-up-secret") && !text.contains("recursive delete"));
+        }
+
+        // Its time: counted from the answer, also over a restart.
+        let ledger = Ledger::open(dir.join("gateway.db")).unwrap();
+        let kinds: Vec<String> = oscar_approval::SessionAllows::kinds(&call)
+            .unwrap()
+            .iter()
+            .map(|kind| kind_id(kind))
+            .collect();
+        let now = millis(SystemTime::now());
+        for (given, ends, holds) in [
+            (now - 60_000, Some(now + 60_000), true),
+            (now - 60_000, Some(now - 1), false),
+            (now - 60_000, None, true),
+            // The clock was set back since.
+            (now + 600_000, Some(now + 900_000), false),
+        ] {
+            ledger
+                .keep_grants("matrix", "!r", "s", &kinds, (given, ends))
+                .unwrap();
+            assert_eq!(grants(&dir, "s").covers(&call), holds, "{given} {ends:?}");
+        }
+
+        // The conversation: what its lane is no longer in is forgotten, on
+        // this platform.
+        for (platform, lane, session) in [
+            ("matrix", "!r", "old"),
+            ("matrix", "!r", "s"),
+            ("matrix", "!gone", "x"),
+            ("telegram", "5", "t"),
+        ] {
+            ledger
+                .keep_grants(platform, lane, session, &kinds, (now, None))
+                .unwrap();
+        }
+        forget_ended(&ledger, "matrix", |lane| {
+            (lane == "!r").then(|| "s".to_string())
+        });
+        for (session, stays) in [("old", false), ("s", true), ("x", false), ("t", true)] {
+            assert_eq!(grants(&dir, session).covers(&call), stays, "{session}");
+        }
+    }
+
     #[tokio::test]
     async fn a_no_a_newer_question_and_time_close_it() {
         let dir = oscar_testkit::TempDir::new("late-no");
@@ -417,14 +739,17 @@ mod tests {
         let open = || late.ledger.late_calls("s");
 
         late.keep(&call, "bash", None, wait, "m").await;
-        assert_eq!(answer(&late.ledger, &open()[0], false), Ok(None));
+        assert_eq!(
+            answer(&late.ledger, "!r", &open()[0], Choice::Deny),
+            Ok(("❌ Not run.", None))
+        );
         assert!(open().is_empty() && !late.allowed(&call));
 
         // Asked again: the older question is over.
         late.keep(&call, "bash", None, wait, "m").await;
         let first = open().remove(0);
         late.asked_again(&call);
-        assert_eq!(answer(&late.ledger, &first, true), Err(()));
+        assert_eq!(answer(&late.ledger, "!r", &first, Choice::Once), Err(()));
         late.keep(&call, "bash", None, wait, "m").await;
         late.keep(&call, "bash", None, wait, "m").await;
         assert_eq!(open().len(), 1, "one open question per call");
@@ -435,7 +760,7 @@ mod tests {
         old.id = "lold".into();
         late.ledger.keep_late_call(&old, now - 1).unwrap();
         assert!(open().is_empty());
-        assert_eq!(answer(&late.ledger, &old, true), Err(()));
+        assert_eq!(answer(&late.ledger, "!r", &old, Choice::Session), Err(()));
         late.ledger.keep_late_call(&old, now + 60).unwrap();
         assert!(late.ledger.allow_late_call("lold", now - 1));
         assert!(!late.allowed(&call));

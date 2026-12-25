@@ -93,7 +93,17 @@ say() {
 }
 call() {
   id=$((id+1)); tid="toolu_$id"
-  emit '{"type":"stream_event","event":{"type":"message_start"}}'
+  emit '{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-opus-5-6"}}}'
+  # Like Claude Code: reasoning comes without its text, what the model
+  # writes to the user before a call as a thinking block after it.
+  if [ -n "$3" ]; then
+    for thought in "" "$3"; do
+      emit '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking","thinking":""}}}'
+      emit '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"'"$thought"'"}}}'
+      emit '{"type":"stream_event","event":{"type":"content_block_stop"}}'
+    done
+  fi
+  emit '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"'"$tid"'"}}}'
   emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"'"$tid"'","name":"mcp__oscar__'"$1"'","input":'"$2"'}]}}'
   # Like Claude Code: the tool runs as soon as its call has streamed in,
   # before the step ends.
@@ -136,6 +146,11 @@ while read -r line; do
     *"write the file"*) call write_file '{"path":"b.txt","content":"x"}'; say "turn $turn, writing said: $got" ;;
     *"check the descriptor"*) call bash '{"command":"if [ -e /proc/self/fd/47 ]; then echo fd47-open; else echo fd47-closed; fi"}'; say "turn $turn, the shell said: $got" ;;
     *"run the slow command"*) call bash '{"command":"sleep 20; echo slow-done"}'; say "turn $turn, slow said: $got" ;;
+    *"build the tool"*)
+      call bash '{"command":"sleep 6; echo looked"}' "First a look around."
+      call bash '{"command":"echo wrote"}' "No, it needs none."
+      call bash '{"command":"echo checked"}' "Now the checks."
+      say "turn $turn, built" ;;
     *"hit the limit"*)
       emit '{"type":"assistant","message":{"content":[{"type":"text","text":"You have hit your limit · resets 5pm"}]},"error":"rate_limit"}'
       emit '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your limit · resets 5pm"}' ;;
@@ -1648,4 +1663,57 @@ fn a_steer_joins_the_running_turn_as_the_users_own_message() {
         "the steer reached Claude as a user message in the same turn: {reply}\ntrace:\n{}",
         log(&claude, "claude-trace.log")
     );
+}
+
+/// Claude writes the answer to a question asked while it works as a note
+/// before its next call, which arrives as a thinking block. The user gets
+/// it, with the activity display off too, and none of the other notes.
+#[test]
+fn an_answer_claude_writes_while_it_works_reaches_the_chat() {
+    for progress in ["new", "off"] {
+        let api = FakeBotApi::start(TOKEN);
+        let dir = fresh_dir(&format!("cc-note-{progress}"));
+        let claude = fake_claude(&dir);
+        let mut env = env_for(&claude);
+        env.extend([
+            ("TELEGRAM_BOT_TOKEN", TOKEN.to_string()),
+            ("TELEGRAM_API_URL", api.url.clone()),
+            ("TELEGRAM_ALLOWED_USERS", YURI.to_string()),
+            ("TELEGRAM_POLL_TIMEOUT", "1".to_string()),
+            ("TELEGRAM_PROGRESS", progress.to_string()),
+            ("OSCAR_APPROVE", "auto".to_string()),
+        ]);
+        let gw = spawn(
+            &dir,
+            "http://127.0.0.1:9/unused",
+            &env,
+            &["telegram", "serve"],
+        );
+        api.push_text(YURI, YURI, "build the tool");
+        std::thread::sleep(Duration::from_secs(3));
+        api.push_text(YURI, YURI, "/steer does it need a restart?");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let said = loop {
+            let said: Vec<String> = replies(&api, YURI).into_iter().map(|s| s.text).collect();
+            if said.iter().any(|t| t.contains("built")) {
+                break said;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no reply; log:\n{}\ntrace:\n{}",
+                gw.log(),
+                log(&claude, "claude-trace.log")
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let at = |what: &str| said.iter().position(|t| t.contains(what));
+        assert!(
+            at("No, it needs none.").is_some_and(|a| Some(a) < at("built")),
+            "{progress}: {said:#?}"
+        );
+        assert_eq!(at("First a look around."), None, "{said:#?}");
+        assert_eq!(at("Now the checks."), None, "{said:#?}");
+        let trace = log(&claude, "claude-trace.log");
+        assert!(!trace.contains("still waiting for an answer"), "{trace}");
+    }
 }

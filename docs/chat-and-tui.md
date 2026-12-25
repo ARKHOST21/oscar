@@ -479,6 +479,11 @@ process or helper keeps running.
 
 Whatever the mode, Tab queues the draft for after the turn, `/queue <text>`
 and `/steer <text>` do what they say, and Ctrl-C or `/stop` stops the turn.
+
+A question (with a question mark) that redirects or steers the turn is
+answered while the work goes on: when the model carries on without a reply,
+Oscar reminds it, twice at most.
+
 Several messages typed in quick succession are folded into one redirect or
 one queue entry, never several restarts or overlapping turns. A message
 Oscar could not take in time (it arrived as the answer was finished) runs as

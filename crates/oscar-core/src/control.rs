@@ -94,6 +94,10 @@ struct State {
     /// Folded redirect text, and when the newest part arrived.
     redirect: Option<(String, Instant)>,
     steers: Vec<String>,
+    /// The model went on without answering a question the user sent during
+    /// this turn: it is reminded at the next tool boundary, and a tool that
+    /// only waits ends its wait for it.
+    owed: bool,
     stop: bool,
     /// Notes for the model that did not come from the user (a background
     /// process finished): given to the running turn at its next tool
@@ -152,6 +156,7 @@ impl Drop for Running {
         let mut state = self.control.state();
         state.running = false;
         state.tool_loop = false;
+        state.owed = false;
         state.stop = false;
     }
 }
@@ -297,8 +302,9 @@ impl TurnControl {
 
     /// For tools that only wait (on a background process, on a helper):
     /// resolves when a message from the user waits for the turn, a
-    /// redirect or a steer (at once if one does), so the wait ends and the
-    /// model reads it now instead of after the wait. What was waited on
+    /// redirect or a steer (at once if one does) or a question of theirs
+    /// the model has not answered, so the wait ends and the model reads it
+    /// now instead of after the wait. What was waited on
     /// goes on; nothing is lost. Never resolves on a stop (the tool is cut
     /// off then).
     pub fn message_arrived(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
@@ -318,7 +324,7 @@ impl TurnControl {
 
     fn message_waiting(&self) -> bool {
         let state = self.state();
-        state.redirect.is_some() || !state.steers.is_empty()
+        state.redirect.is_some() || !state.steers.is_empty() || state.owed
     }
 
     // ---- the loop's side ----
@@ -329,6 +335,7 @@ impl TurnControl {
         let mut state = self.state();
         state.running = true;
         state.tool_loop = false;
+        state.owed = false;
         state.stop = false;
         Running {
             control: self.clone(),
@@ -337,6 +344,15 @@ impl TurnControl {
 
     pub(crate) fn set_tool_loop(&self) {
         self.state().tool_loop = true;
+    }
+
+    /// Whether the user waits for an answer the model has not given (see
+    /// [`Unanswered`]).
+    pub(crate) fn owe(&self, owed: bool) {
+        let before = std::mem::replace(&mut self.state().owed, owed);
+        if owed && !before {
+            self.inner.arrived.send_modify(|n| *n += 1);
+        }
     }
 
     pub(crate) fn stop_requested(&self) -> bool {
@@ -408,27 +424,181 @@ impl TurnControl {
 }
 
 /// What the model is told with a redirect: the user interrupted, and their
-/// message comes first.
-pub fn redirect_message(text: &str, cut_reply: bool) -> String {
+/// message comes first. `asks`: what it is told about a question in it.
+pub fn redirect_message(text: &str, cut_reply: bool, asks: Option<&str>) -> String {
     let cut = if cut_reply {
         " while you were replying (your unfinished reply was discarded)"
     } else {
         ""
     };
+    let asks = asks.map(|a| format!(" {a}")).unwrap_or_default();
     format!(
         "[The user interrupted you{cut}. Their message below takes priority over what you were \
          doing: follow it. Tool results above are real and still stand; calls marked as not \
-         run did not run.]\n\n{text}"
+         run did not run.{asks}]\n\n{text}"
     )
 }
 
 /// What the model is told with a steer: a message that arrived while it
 /// worked, to take into account without dropping the task.
 pub fn steer_message(text: &str) -> String {
+    steer_message_with(text, None)
+}
+
+/// [`steer_message`], with what it is told about a question in it.
+pub(crate) fn steer_message_with(text: &str, asks: Option<&str>) -> String {
+    let asks = asks.map(|a| format!(" {a}")).unwrap_or_default();
     format!(
         "[A message from the user arrived while you were working. Take it into account and \
-         carry on with the task; it changes the task only where it says so.]\n\n{text}"
+         carry on with the task; it changes the task only where it says so.{asks}]\n\n{text}"
     )
+}
+
+/// Whether the user's message asks something: a question mark that ends a
+/// word, outside quoted messages (`> …`), code and links. A question
+/// written without one is left to the model's own reading.
+pub fn asks(text: &str) -> bool {
+    let mut fenced = false;
+    text.lines().any(|line| {
+        let line = line.trim();
+        if line.starts_with("```") {
+            fenced = !fenced;
+            return false;
+        }
+        // The message a reply answers comes quoted before it.
+        if fenced || line.starts_with('>') {
+            return false;
+        }
+        // Outside `code`; a lone backtick opens none.
+        let parts: Vec<&str> = line.split('`').collect();
+        let last = parts.len() - 1;
+        parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 0 || (*i == last && last % 2 == 1))
+            .any(|(_, part)| part.split_whitespace().any(asking_word))
+    })
+}
+
+fn asking_word(word: &str) -> bool {
+    // Armenian puts its mark inside the word that asks.
+    if word.contains('\u{55e}') {
+        return true;
+    }
+    let end = word.trim_end_matches(|c: char| {
+        matches!(
+            c,
+            '!' | '.' | '…' | ',' | ')' | ']' | '"' | '\'' | '*' | '_' | '~' | '”' | '’' | '»'
+        ) || (!c.is_alphanumeric() && !c.is_ascii() && !matches!(c, '？' | '؟'))
+    });
+    // A link may end in one (`https://example.com/?`).
+    end.ends_with(['?', '？', '؟']) && !end.contains("://")
+        // Written without spaces around it, as Chinese and Japanese are.
+        || word.contains('？')
+}
+
+/// How often the model is reminded of a question it went on without
+/// answering, before it is left at that.
+const REMINDERS: u8 = 2;
+
+/// The questions the user sent while a turn ran, until the model writes
+/// something back. Models tend to take such a question into account and
+/// carry on without a word, so the user waits for an answer that never
+/// comes: the question is marked as one when it is handed over, and a step
+/// that only calls tools is followed by a reminder.
+#[derive(Debug, Default)]
+pub(crate) struct Unanswered {
+    questions: Vec<String>,
+    reminded: u8,
+}
+
+impl Unanswered {
+    /// A message of the user joined the turn; what the model is told with
+    /// it, when a question waits (this one, or an earlier one).
+    pub(crate) fn heard(&mut self, text: &str) -> Option<String> {
+        let earlier = self.quoted();
+        let asks = asks(text);
+        if asks {
+            self.questions.push(own_words(text));
+            self.reminded = 0;
+        }
+        let mut note = String::new();
+        if asks {
+            note.push_str("They ask something. ");
+        }
+        if !earlier.is_empty() {
+            note.push_str(&format!(
+                "They also still wait for an answer to {earlier}. "
+            ));
+        }
+        (!note.is_empty()).then(|| format!("{note}{ANSWER_FIRST}"))
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        !self.questions.is_empty()
+    }
+
+    /// The model's reply is in: any text to the user (`said`) settles what
+    /// was asked. Whether an answer is still owed.
+    pub(crate) fn replied(&mut self, said: bool) -> bool {
+        if said {
+            *self = Self::default();
+        }
+        self.waiting()
+    }
+
+    /// After a step that only called tools: the reminder, a few times at
+    /// most.
+    pub(crate) fn reminder(&mut self) -> Option<String> {
+        if self.questions.is_empty() {
+            return None;
+        }
+        if self.reminded >= REMINDERS {
+            tracing::warn!("the model did not answer a question sent during its turn");
+            *self = Self::default();
+            return None;
+        }
+        self.reminded += 1;
+        Some(format!(
+            "{REMINDER} {}. Nothing you wrote since has reached them. {ANSWER_FIRST}]",
+            self.quoted()
+        ))
+    }
+
+    fn quoted(&self) -> String {
+        let quoted: Vec<String> = self.questions.iter().map(|q| format!("\"{q}\"")).collect();
+        quoted.join(" and ")
+    }
+}
+
+/// How the reminder of an open question starts.
+const REMINDER: &str = "[Oscar: the user is still waiting for an answer to what they asked while \
+                        you were working:";
+
+const ANSWER_FIRST: &str = "Write them the answer now, in one or two plain sentences, before your \
+                            next tool call: they see neither your tool calls nor your thinking. \
+                            If you cannot tell yet, say so and what it depends on. The answer does \
+                            not end the task: unless they ask you to stop, go on with it in the \
+                            same message.";
+
+/// The longest a question is quoted in a reminder.
+const QUESTION_CHARS: usize = 400;
+
+/// `text` on one line without the message it replies to, shortened.
+fn own_words(text: &str) -> String {
+    let words: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('>') && !l.starts_with("[The user is replying to") && *l != "]")
+        .flat_map(str::split_whitespace)
+        .collect();
+    let line = words.join(" ");
+    if line.chars().count() <= QUESTION_CHARS {
+        return line;
+    }
+    // The end: a long message asks there more often than not.
+    let skip = line.chars().count() - QUESTION_CHARS;
+    format!("…{}", line.chars().skip(skip).collect::<String>())
 }
 
 /// Whether `text` is a user message that joins a turn already running (a
@@ -436,6 +606,7 @@ pub fn steer_message(text: &str) -> String {
 pub fn joins_running_turn(text: &str) -> bool {
     text.starts_with("[The user interrupted you")
         || text.starts_with("[A message from the user arrived while you were working")
+        || text.starts_with(REMINDER)
 }
 
 /// Notes for the model that are not the user's words.
@@ -462,6 +633,128 @@ mod tests {
         assert_eq!(BusyMode::parse("shout"), None);
         assert_eq!(BusyMode::default(), BusyMode::Interrupt);
         assert_eq!(BusyMode::Interrupt.verb(), "redirect");
+    }
+
+    #[test]
+    fn a_question_is_told_from_other_messages() {
+        for asked in [
+            "but does it need a restart? Or how does that work",
+            "what about this?",
+            "really?!",
+            "is that done?)",
+            "ok (and the rest?) go on",
+            "ça va ?",
+            "is it ready? 🙂",
+            "ready?🙂",
+            "**which one?**",
+            "这样可以吗？然后继续",
+            "هل انتهيت؟",
+            "Ինչպե՞ս է աշխատում",
+            "does `a?b` work?",
+            "it's `odd, no?",
+            "[The user is replying to your earlier message, quoted — context, not the user's \
+             words:\n> Done.\n]\n\nWhat about this?",
+        ] {
+            assert!(asks(asked), "{asked}");
+        }
+        for told in [
+            "",
+            "keep the old name please!",
+            "use https://example.com/list?page=1",
+            "open https://example.com/?",
+            "the call is `a ? b : c`",
+            "run this:\n```\nls file?\n```",
+            "[The user is replying to your earlier message, quoted — context, not the user's \
+             words:\n> Shall I go on?\n]\n\nyes",
+        ] {
+            assert!(!asks(told), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_question_stays_open_until_something_is_written_back() {
+        let mut open = Unanswered::default();
+        assert_eq!(open.heard("use the other file"), None);
+        assert!(!open.replied(false));
+        assert_eq!(open.reminder(), None);
+
+        let told = open.heard("does it need a restart?").unwrap();
+        assert!(told.contains("They ask something"), "{told}");
+        assert!(open.replied(false), "a step without a word answers nothing");
+        let reminder = open.reminder().unwrap();
+        assert!(
+            reminder.contains("\"does it need a restart?\""),
+            "{reminder}"
+        );
+
+        // A message that asks nothing does not hide the open question.
+        let told = open.heard("keep the old name").unwrap();
+        assert!(
+            told.contains("wait for an answer to \"does it need a restart?\""),
+            "{told}"
+        );
+        assert!(!told.contains("They ask something"), "{told}");
+        assert!(!open.replied(true));
+        assert_eq!(open.reminder(), None);
+
+        // Reminded a few times, then left alone; a new question counts anew.
+        open.heard("and the tests?");
+        assert!(open.reminder().is_some());
+        open.heard("hello?");
+        assert!(open.reminder().is_some());
+        assert!(open.reminder().is_some());
+        assert_eq!(open.reminder(), None);
+        assert!(!open.replied(false));
+    }
+
+    #[test]
+    fn a_reminder_quotes_the_users_own_words_shortened() {
+        let reply = "[The user is replying to their own earlier message, quoted — context, not \
+                     the user's words:\n> /steer is it done?\n]\n\nWhat about this?";
+        assert_eq!(own_words(reply), "What about this?");
+        let long = own_words(&format!("{} is that ok?", "word ".repeat(300)));
+        assert_eq!(long.chars().count(), QUESTION_CHARS + 1);
+        assert!(long.starts_with('…') && long.ends_with("is that ok?"));
+    }
+
+    #[tokio::test]
+    async fn an_owed_answer_ends_a_wait_but_moves_no_command_aside() {
+        let control = TurnControl::new();
+        let turn = control.begin();
+        let soon = Duration::from_millis(50);
+        assert!(
+            tokio::time::timeout(soon, control.message_arrived())
+                .await
+                .is_err()
+        );
+        control.owe(true);
+        assert!(
+            tokio::time::timeout(soon, control.message_arrived())
+                .await
+                .is_ok()
+        );
+        assert!(
+            tokio::time::timeout(soon, control.detach_requested())
+                .await
+                .is_err()
+        );
+        assert!(!control.interrupt_pending());
+        control.owe(false);
+        assert!(
+            tokio::time::timeout(soon, control.message_arrived())
+                .await
+                .is_err()
+        );
+        // Never carried into the next turn.
+        control.owe(true);
+        drop(turn);
+        let _turn = control.begin();
+        assert!(
+            tokio::time::timeout(soon, control.message_arrived())
+                .await
+                .is_err()
+        );
+        assert_eq!(control.take_leftover(), None);
     }
 
     #[test]

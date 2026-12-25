@@ -131,6 +131,16 @@ impl Claude {
         }
     }
 
+    /// Text it writes between tool calls may come back as thinking (see
+    /// `notes`).
+    pub(crate) fn writes_notes(&self) -> bool {
+        match self.family {
+            Family::Fable | Family::Mythos => true,
+            Family::Opus | Family::Sonnet => self.version() >= 55,
+            Family::Haiku => false,
+        }
+    }
+
     /// Accepts `temperature` (newer models refuse sampling parameters).
     pub fn sampling(&self) -> bool {
         let v = self.version();

@@ -242,6 +242,10 @@ pub enum Delta {
     /// Reasoning the model shared while it worked (a summary of its
     /// thinking). Not part of the reply; shown only where the user asked.
     Reasoning(String),
+    /// What the model wrote to the user before a tool call, when it came
+    /// as reasoning (and was passed on as that) instead of text. Shown as
+    /// text when the user waits for an answer.
+    Note(String),
 }
 
 #[derive(Debug, Clone)]

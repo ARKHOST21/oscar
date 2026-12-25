@@ -24,6 +24,7 @@ pub mod moa;
 mod mock;
 pub mod models;
 pub mod models_dev;
+mod notes;
 pub mod oauth;
 mod openai;
 pub mod profiles;

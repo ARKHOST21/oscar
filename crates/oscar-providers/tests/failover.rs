@@ -126,7 +126,7 @@ async fn ask(
         match delta {
             Delta::Text(t) => text.push_str(&t),
             Delta::Notice(n) => notices.push(n),
-            Delta::Reasoning(_) => {}
+            Delta::Reasoning(_) | Delta::Note(_) => {}
         }
     }
     Outcome {

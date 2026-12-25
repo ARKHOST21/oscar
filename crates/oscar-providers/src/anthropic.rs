@@ -164,7 +164,7 @@ impl Provider for Anthropic {
             });
         }
         let said = acc.hour_writes;
-        let mut done = acc.finish(issuer, &request.model);
+        let mut done = acc.finish(issuer, &request.model, &sink);
         match said {
             // The reply says itself how much it wrote for an hour.
             Some(hour) => {
@@ -541,11 +541,23 @@ impl Accum {
         }
     }
 
-    fn finish(self, issuer: String, model: &str) -> Completion {
+    fn finish(self, issuer: String, model: &str, sink: &DeltaSink) -> Completion {
         let mut calls = Vec::new();
         let mut order = Vec::new();
         let mut thought = false;
+        // Reasoning is asked for as a summary, so it has text here too.
+        let mut notes = crate::notes::Notes::new(model, false);
         for block in self.blocks.into_values() {
+            match &block {
+                Block::Thinking { text, .. } => notes.thinking(text),
+                Block::Redacted(_) => notes.thinking(""),
+                Block::Text(_) => notes.other(),
+                Block::Tool { .. } => {
+                    if let Some(note) = notes.call() {
+                        let _ = sink.send(Delta::Note(note));
+                    }
+                }
+            }
             match block {
                 Block::Text(text) => {
                     if !text.is_empty() {
@@ -891,6 +903,33 @@ mod tests {
     }
 
     #[test]
+    fn a_note_before_a_call_is_told_from_the_reasoning_before_it() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut acc = Accum::default();
+        for event in [
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "thinking", "thinking": "Weighing it.", "signature": "A"}}),
+            json!({"type": "content_block_start", "index": 1,
+                "content_block": {"type": "thinking", "thinking": "No, it needs none.", "signature": "B"}}),
+            json!({"type": "content_block_start", "index": 2,
+                "content_block": {"type": "tool_use", "id": "t1", "name": "read_file"}}),
+        ] {
+            acc.ingest(&event, &tx);
+        }
+        let done = acc.finish("here".into(), "claude-opus-5-6", &tx);
+        // Never part of the reply by itself, and sent back as it came.
+        assert_eq!(done.message.content, "");
+        assert_eq!(done.message.provider_items.unwrap().items.len(), 3);
+        let notes: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|d| match d {
+                Delta::Note(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes, ["No, it needs none."]);
+    }
+
+    #[test]
     fn a_stream_keeps_thinking_in_order_and_counts_cached_input() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut acc = Accum::default();
@@ -916,7 +955,7 @@ mod tests {
         ] {
             acc.ingest(&event, &tx);
         }
-        let done = acc.finish("here".into(), "claude-opus-5-5");
+        let done = acc.finish("here".into(), "claude-opus-5-5", &tx);
         assert_eq!(done.stop, StopReason::ToolUse);
         assert_eq!(done.message.content, "Reading.");
         assert_eq!(done.message.tool_calls[0].arguments, json!({"path": "a"}));
@@ -955,7 +994,7 @@ mod tests {
             &json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}),
             &tx,
         );
-        let done = acc.finish("x".into(), "m");
+        let done = acc.finish("x".into(), "m", &tx);
         assert_eq!(done.stop, StopReason::MaxTokens);
         assert_eq!(done.message.tool_calls[0].arguments, Value::Null);
     }
@@ -968,7 +1007,7 @@ mod tests {
             for event in events {
                 acc.ingest(event, &tx);
             }
-            acc.finish("x".into(), "m")
+            acc.finish("x".into(), "m", &tx)
         };
         let refusal = json!({"type": "message_delta", "delta": {"stop_reason": "refusal"}});
         // Nothing said.

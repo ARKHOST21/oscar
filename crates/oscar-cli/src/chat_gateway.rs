@@ -2740,13 +2740,19 @@ impl ChatHandler {
                             .note("vision", &media::images_refused_note(&error))
                             .await
                     }
-                    AgentEvent::Redirected { cut, .. } => {
+                    AgentEvent::Redirected { cut, text } => {
                         progress.stream_reset(cut).await;
+                        if oscar_core::control::asks(&text) {
+                            progress.expect_answer();
+                        }
                         progress
                             .note("oscar", "↪ redirected: reading your new message")
                             .await
                     }
-                    AgentEvent::Steered { .. } => {
+                    AgentEvent::Steered { text } => {
+                        if oscar_core::control::asks(&text) {
+                            progress.expect_answer();
+                        }
                         progress
                             .note("oscar", "↪ your message joined the turn")
                             .await

@@ -817,6 +817,8 @@ impl Store {
             let mut stmt = tx.prepare(
                 "SELECT seq, content FROM messages
                  WHERE session_id = ?1 AND role = 'user'
+                   -- Oscar's own reminders to the model are no exchange.
+                   AND content NOT LIKE '[Oscar: %'
                  ORDER BY seq DESC LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![session, exchanges as i64], |r| {

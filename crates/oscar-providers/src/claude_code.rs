@@ -54,6 +54,7 @@
 //! it once); see [`SignInSettings`]. A helper that needs a variable of
 //! its own gets it when the user names it in [`EXTRA_ENV`].
 
+use crate::notes::Notes;
 use async_trait::async_trait;
 use oscar_core::{
     Completion, CompletionRequest, Delta, DeltaSink, ImagePart, Message, Provider, ProviderError,
@@ -2690,6 +2691,8 @@ impl Session {
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut usage = Usage::default();
         let mut stop: Option<String> = None;
+        let mut notes = Notes::default();
+        let mut thinking: Option<String> = None;
         let mut error: Option<(String, String)> = None;
         // Calls that came in before their results: answered now, when this
         // step brings them.
@@ -2738,6 +2741,31 @@ impl Session {
                             text.clear();
                             calls.clear();
                             stop = None;
+                            // Claude Code passes on the notes only: the
+                            // reasoning blocks come without their text.
+                            notes = Notes::new(
+                                e["message"]["model"].as_str().unwrap_or_default(),
+                                true,
+                            );
+                            thinking = None;
+                        }
+                        "content_block_start" => match e["content_block"]["type"].as_str() {
+                            Some("thinking") => {
+                                let start = e["content_block"]["thinking"].as_str();
+                                thinking = Some(start.unwrap_or_default().to_string());
+                            }
+                            Some("redacted_thinking") => notes.thinking(""),
+                            Some("tool_use") => {
+                                if let Some(note) = notes.call() {
+                                    let _ = sink.send(Delta::Note(note));
+                                }
+                            }
+                            _ => notes.other(),
+                        },
+                        "content_block_stop" => {
+                            if let Some(whole) = thinking.take() {
+                                notes.thinking(&whole);
+                            }
                         }
                         "content_block_delta" => match e["delta"]["type"].as_str() {
                             Some("text_delta") => {
@@ -2747,6 +2775,9 @@ impl Session {
                             }
                             Some("thinking_delta") => {
                                 let t = e["delta"]["thinking"].as_str().unwrap_or("");
+                                if let Some(whole) = &mut thinking {
+                                    whole.push_str(t);
+                                }
                                 let _ = sink.send(Delta::Reasoning(t.to_string()));
                             }
                             _ => {}

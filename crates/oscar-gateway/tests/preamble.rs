@@ -3,7 +3,9 @@
 //! not stream, preambles too quick to be posted); never twice.
 
 use async_trait::async_trait;
-use oscar_gateway::{Access, Gateway, GatewayError, Handler, Inbound, Ledger, Progress, Transport};
+use oscar_gateway::{
+    Access, Gateway, GatewayError, Handler, Inbound, Ledger, Progress, ProgressMode, Transport,
+};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -144,5 +146,50 @@ async fn a_streamed_preamble_is_not_sent_again() {
     assert!(
         !log.iter().any(|l| l.starts_with("notice I will")),
         "not twice: {log:#?}"
+    );
+}
+
+/// A turn with the activity off, during which the user asks something.
+struct Asked;
+
+#[async_trait]
+impl Handler for Asked {
+    async fn respond(&self, _: &Inbound, progress: &Progress) -> Result<String, GatewayError> {
+        for (asked, text) in [
+            (false, "Reading the logs."),
+            (true, "No, it needs none."),
+            (false, "Now the tests."),
+        ] {
+            if asked {
+                progress.expect_answer();
+            }
+            // A call without a word before it does not use the question up.
+            progress.deliver_preamble().await;
+            progress.stream_delta(text).await;
+            progress.deliver_preamble().await;
+            progress.stream_reset(false).await;
+            progress.step_started("read_file", "logs.txt").await;
+        }
+        Ok("All good.".into())
+    }
+}
+
+#[tokio::test]
+async fn an_answer_to_a_question_is_shown_with_the_activity_off() {
+    let chat = Chat::default();
+    let dir = oscar_testkit::TempDir::new("gw-preamble-asked");
+    let ledger = Ledger::open(dir.join("g.db")).unwrap();
+    let gw = Gateway::new(chat.clone(), ledger, 4000)
+        .with_reactions(false)
+        .with_streaming(false)
+        .with_progress(ProgressMode::Off);
+    let mut access = Access::default();
+    access.allowed_users.insert("@yuri".into());
+    gw.handle(&access, &inbound(), &Asked).await.unwrap();
+    let log = chat.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        ["send No, it needs none.", "send All good."],
+        "{log:#?}"
     );
 }

@@ -7,6 +7,18 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.82] - 2026-12-25
+
+### Fixed
+- A question you send while Oscar works, as a plain message or with
+  `steer`, is answered while the work goes on. Models often read it and
+  carried on without a reply. Oscar now asks them to answer first and
+  reminds them when they do not, with every provider.
+- With Claude Opus 5.5, Sonnet 5.5, Fable 5 and later, such an answer could
+  arrive among the model's reasoning, which chats do not show. It is now
+  shown as a message.
+- The answer also reaches a chat whose activity display is off.
+
 ## [0.1.81] - 2026-12-24
 
 ### Changed
@@ -3143,7 +3155,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.81...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.82...main
+[0.1.82]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.81...v0.1.82
 [0.1.81]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.80...v0.1.81
 [0.1.80]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.79...v0.1.80
 [0.1.79]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.78...v0.1.79

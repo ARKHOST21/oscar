@@ -475,6 +475,17 @@ fn rewind_removes_whole_exchanges_from_the_end() {
 }
 
 #[test]
+fn a_reminder_of_oscars_to_the_model_is_no_exchange() {
+    let store = Store::in_memory().unwrap();
+    store.create_session_with_id("s-n", "m", "/w").unwrap();
+    exchange(&store, "s-n", "q1", "a1");
+    exchange(&store, "s-n", "q2", "a2");
+    exchange(&store, "s-n", "[Oscar: the user is still waiting]", "a3");
+    assert_eq!(store.rewind("s-n", 1).unwrap(), ["q2"]);
+    assert_eq!(store.messages("s-n").unwrap().len(), 2);
+}
+
+#[test]
 fn stats_optimize_and_insights_read_the_whole_store() {
     let path = db("stats");
     let store = Store::open(&path).unwrap();

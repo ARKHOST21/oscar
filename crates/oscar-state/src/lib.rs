@@ -1088,7 +1088,8 @@ impl Store {
     /// message. Searches never return that message or anything after it.
     fn latest_turn_start(&self, session: &str) -> Result<Option<i64>, StateError> {
         Ok(self.conn.query_row(
-            "SELECT MAX(seq) FROM messages WHERE session_id = ?1 AND role = 'user'",
+            "SELECT MAX(seq) FROM messages WHERE session_id = ?1 AND role = 'user'
+             AND content NOT LIKE '[Oscar: %'",
             params![session],
             |r| r.get(0),
         )?)

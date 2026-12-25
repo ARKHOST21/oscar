@@ -580,3 +580,345 @@ async fn notes_for_the_model_ride_with_the_next_message_when_idle() {
             .any(|m| m.content == "what now?")
     );
 }
+
+/// The newest message of the request numbered `at` (from 0).
+fn last_sent(script: &Arc<Script>, at: usize) -> Message {
+    script.seen.lock().unwrap()[at].last().unwrap().clone()
+}
+
+/// Send `text` once the turn has run for `after` milliseconds.
+fn later(control: &TurnControl, after: u64, text: &'static str, redirect: bool) {
+    let control = control.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(after)).await;
+        let taken = if redirect {
+            control.redirect(text)
+        } else {
+            control.steer(text)
+        };
+        assert_eq!(taken, Taken::Yes);
+    });
+}
+
+const WAITING: &str = "still waiting for an answer";
+
+#[tokio::test]
+async fn a_question_the_model_works_on_past_is_brought_up_again() {
+    for redirect in [false, true] {
+        let script = new_script(vec![
+            step(vec![], 0, calls(&[("c1", "slow")])),
+            // On without a word.
+            step(vec![], 0, calls(&[("c2", "quick"), ("c3", "quick")])),
+            step(vec![], 0, {
+                let mut answer = calls(&[("c4", "quick")]);
+                answer.message.content = "No, it needs none.".into();
+                answer
+            }),
+            step(vec![], 0, say("Built.")),
+        ]);
+        let tools = oscar_core::tool::Registry::new()
+            .with(Sleepy("quick", 1))
+            .with(Sleepy("slow", 200));
+        let (mut agent, kept) = new_agent(&script, tools);
+        later(&agent.control(), 60, "does it need a restart?", redirect);
+        let (result, _) = run(&mut agent, "build the tool").await;
+        assert_eq!(result.unwrap().text, "Built.");
+        assert_consistent(agent.history());
+
+        // Handed over as the user's words, marked as a question.
+        let handed = last_sent(&script, 1);
+        assert_eq!(handed.role, Role::User);
+        assert!(handed.content.contains("does it need a restart?"));
+        assert!(
+            handed.content.contains("They ask something"),
+            "{}",
+            handed.content
+        );
+        // Then once more, as a message after the results.
+        let reminded = last_sent(&script, 2);
+        assert_eq!(reminded.role, Role::User);
+        assert!(oscar_core::control::joins_running_turn(&reminded.content));
+        assert!(
+            reminded.content.contains(WAITING)
+                && reminded.content.contains("does it need a restart?"),
+            "{}",
+            reminded.content
+        );
+        // Answered: not a third time.
+        assert_eq!(last_sent(&script, 3).content, "quick finished");
+        let reminders = agent
+            .history()
+            .iter()
+            .filter(|m| m.content.contains(WAITING))
+            .count();
+        assert_eq!(reminders, 1);
+        // Kept: the user's words as typed, and as many messages as the
+        // model has seen (a compaction counts them).
+        let kept = kept.0.lock().unwrap();
+        assert!(kept.iter().any(|m| m.content == "does it need a restart?"));
+        let seen = agent.history().iter().filter(|m| m.role != Role::System);
+        assert_eq!(kept.len(), seen.count());
+    }
+}
+
+#[tokio::test]
+async fn a_message_that_asks_nothing_gets_no_reminder() {
+    let script = new_script(vec![
+        step(vec![], 0, calls(&[("c1", "slow")])),
+        step(vec![], 0, calls(&[("c2", "quick")])),
+        step(vec![], 0, say("Built.")),
+    ]);
+    let tools = oscar_core::tool::Registry::new()
+        .with(Sleepy("quick", 1))
+        .with(Sleepy("slow", 200));
+    let (mut agent, _) = new_agent(&script, tools);
+    later(&agent.control(), 60, "keep the old name please", false);
+    let (result, _) = run(&mut agent, "build the tool").await;
+    result.unwrap();
+    assert!(
+        !agent
+            .history()
+            .iter()
+            .any(|m| m.content.contains("[Oscar:"))
+    );
+}
+
+#[tokio::test]
+async fn a_question_nobody_answers_does_not_stop_the_work() {
+    let script = new_script(vec![
+        step(vec![], 0, calls(&[("c1", "slow")])),
+        step(vec![], 0, calls(&[("c2", "quick")])),
+        step(vec![], 0, calls(&[("c3", "other")])),
+        step(vec![], 0, calls(&[("c4", "quick")])),
+        step(vec![], 0, calls(&[("c5", "other")])),
+        step(vec![], 0, say("Built.")),
+    ]);
+    let tools = oscar_core::tool::Registry::new()
+        .with(Sleepy("quick", 1))
+        .with(Sleepy("other", 1))
+        .with(Sleepy("slow", 200));
+    let (mut agent, _) = new_agent(&script, tools);
+    later(&agent.control(), 60, "does it need a restart?", false);
+    let (result, _) = run(&mut agent, "build the tool").await;
+    assert_eq!(result.unwrap().text, "Built.");
+    let reminders = agent
+        .history()
+        .iter()
+        .filter(|m| m.content.contains(WAITING))
+        .count();
+    assert_eq!(reminders, 2, "reminded twice, then left at that");
+}
+
+/// Waits on something for long, unless the user has something for the turn.
+struct Waits;
+
+#[async_trait]
+impl Tool for Waits {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "wait".into(),
+            description: "waits".into(),
+            parameters: json!({"type": "object"}),
+            needs_approval: false,
+        }
+    }
+
+    async fn run(&self, _: serde_json::Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let control = ctx.control.clone().unwrap();
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(30)) => Ok(ToolOutput::ok("waited")),
+            () = control.message_arrived() => Ok(ToolOutput::ok("wait ended early")),
+        }
+    }
+}
+
+#[tokio::test]
+async fn going_back_to_waiting_does_not_hold_the_reminder_up() {
+    let script = new_script(vec![
+        step(vec![], 0, calls(&[("c1", "wait")])),
+        // The question ended the wait; the model only waits again.
+        step(vec![], 0, calls(&[("c2", "wait")])),
+        step(vec![], 0, say("No, it needs none.")),
+    ]);
+    let (mut agent, _) = new_agent(&script, oscar_core::tool::Registry::new().with(Waits));
+    later(&agent.control(), 60, "what about this?", true);
+    let started = std::time::Instant::now();
+    let (result, _) = run(&mut agent, "build the tool").await;
+    assert_eq!(result.unwrap().text, "No, it needs none.");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let reminded = last_sent(&script, 2);
+    assert!(reminded.content.contains(WAITING), "{}", reminded.content);
+}
+
+/// Answers a question only in a note that comes as reasoning.
+struct Noted(Mutex<usize>);
+
+#[async_trait]
+impl Provider for Noted {
+    fn name(&self) -> &str {
+        "noted"
+    }
+
+    async fn complete(
+        &self,
+        _: CompletionRequest,
+        sink: DeltaSink,
+    ) -> Result<Completion, ProviderError> {
+        let at = {
+            let mut at = self.0.lock().unwrap();
+            *at += 1;
+            *at
+        };
+        let _ = sink.send(Delta::Note(format!("Note {at}.")));
+        Ok(match at {
+            1 => calls(&[("c1", "slow")]),
+            2 => calls(&[("c2", "quick")]),
+            3 => calls(&[("c3", "slow")]),
+            _ => say("Built."),
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_came_as_reasoning_is_shown_and_only_that() {
+    let tools = oscar_core::tool::Registry::new()
+        .with(Sleepy("quick", 1))
+        .with(Sleepy("slow", 200));
+    let mut agent = Agent::new(
+        Noted(Mutex::new(0)),
+        tools,
+        AlwaysAllow,
+        "m",
+        "system",
+        ToolContext::new(std::env::temp_dir()),
+    );
+    later(&agent.control(), 60, "does it need a restart?", false);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = agent.run("build the tool", Some(tx)).await.unwrap();
+    assert_eq!(result.text, "Built.");
+    let mut shown = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AgentEvent::Delta { text } => shown.push(text),
+            AgentEvent::ToolCall { name, .. } => shown.push(format!("[{name}]")),
+            _ => {}
+        }
+    }
+    // Before the call it came with; the other notes stay reasoning.
+    assert_eq!(shown, ["[slow]", "Note 2.", "[quick]", "[slow]"]);
+    let history = agent.history();
+    assert!(!history.iter().any(|m| m.content.contains(WAITING)));
+    assert!(
+        history
+            .iter()
+            .any(|m| m.role == Role::Assistant && m.content == "Note 2."),
+        "part of the conversation"
+    );
+}
+
+#[tokio::test]
+async fn a_note_that_comes_with_a_reminder_is_not_lost() {
+    let script = new_script(vec![
+        step(vec![], 0, calls(&[("c1", "slow")])),
+        step(vec![], 0, calls(&[("c2", "slow")])),
+        step(vec![], 0, say("No, it needs none.")),
+    ]);
+    let (mut agent, _) = new_agent(
+        &script,
+        oscar_core::tool::Registry::new().with(Sleepy("slow", 200)),
+    );
+    let control = agent.control();
+    later(&control, 60, "does it need a restart?", false);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        control.note_for_model("the build finished");
+    });
+    let (result, _) = run(&mut agent, "build the tool").await;
+    result.unwrap();
+    let seen = script.seen.lock().unwrap()[2].clone();
+    let [.., result, reminder] = &seen[..] else {
+        panic!("{seen:#?}");
+    };
+    assert!(result.content.contains("the build finished"));
+    assert!(reminder.content.contains(WAITING));
+}
+
+/// How the message starts that sends the model back to its work.
+const GO_ON: &str = "[Oscar: the user has your answer";
+
+#[tokio::test]
+async fn an_answer_does_not_end_the_task() {
+    for redirect in [false, true] {
+        let script = new_script(vec![
+            step(vec![], 0, calls(&[("c1", "slow")])),
+            step(vec![], 0, say("It needs none, the config is read anew.")),
+            step(vec![], 0, calls(&[("c2", "quick")])),
+            step(vec![], 0, say("Built.")),
+        ]);
+        let tools = oscar_core::tool::Registry::new()
+            .with(Sleepy("quick", 1))
+            .with(Sleepy("slow", 200));
+        let (mut agent, kept) = new_agent(&script, tools);
+        later(&agent.control(), 60, "does it need a restart?", redirect);
+        let (result, _) = run(&mut agent, "build the tool").await;
+        assert_eq!(result.unwrap().text, "Built.");
+        assert_consistent(agent.history());
+        assert!(last_sent(&script, 2).content.starts_with(GO_ON));
+        let kept = kept.0.lock().unwrap();
+        let seen = agent.history().iter().filter(|m| m.role != Role::System);
+        assert_eq!(kept.len(), seen.count());
+    }
+}
+
+#[tokio::test]
+async fn an_answer_to_the_last_step_is_kept_with_what_closes_it() {
+    let script = new_script(vec![
+        step(vec![], 0, calls(&[("c1", "slow")])),
+        step(vec![], 0, say("It needs none.")),
+        step(vec![], 0, say("The tool is built.")),
+    ]);
+    let tools = oscar_core::tool::Registry::new().with(Sleepy("slow", 200));
+    let (mut agent, _) = new_agent(&script, tools);
+    later(&agent.control(), 60, "does it need a restart?", false);
+    let (result, _) = run(&mut agent, "build the tool").await;
+    // Both reach the user, and it is asked no more than once.
+    assert_eq!(result.unwrap().text, "It needs none.\n\nThe tool is built.");
+}
+
+#[tokio::test]
+async fn a_reply_that_may_end_the_turn_is_left_alone() {
+    let report = "Built and checked. ".repeat(40);
+    for (reply, sent) in [
+        // Asks something back.
+        ("That depends: which host is it?", "does it need a restart?"),
+        // The report of a finished task.
+        (report.trim(), "does it need a restart?"),
+        // Nothing was asked.
+        ("Kept.", "keep the old name please"),
+    ] {
+        let script = new_script(vec![
+            step(vec![], 0, calls(&[("c1", "slow")])),
+            step(vec![], 0, say(reply)),
+        ]);
+        let tools = oscar_core::tool::Registry::new().with(Sleepy("slow", 200));
+        let (mut agent, _) = new_agent(&script, tools);
+        later(&agent.control(), 60, sent, false);
+        let (result, _) = run(&mut agent, "build the tool").await;
+        assert_eq!(result.unwrap().text, reply);
+        assert_eq!(script.seen.lock().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_question_in_plain_talk_has_no_work_to_go_back_to() {
+    let script = new_script(vec![
+        step(vec!["Once upon"], 5_000, say("Once upon a time.")),
+        step(vec![], 0, say("About a fox.")),
+    ]);
+    let tools = oscar_core::tool::Registry::new().with(Sleepy("slow", 200));
+    let (mut agent, _) = new_agent(&script, tools);
+    later(&agent.control(), 60, "what is it about?", true);
+    let (result, _) = run(&mut agent, "tell a story").await;
+    assert_eq!(result.unwrap().text, "About a fox.");
+    assert_eq!(script.seen.lock().unwrap().len(), 2);
+}

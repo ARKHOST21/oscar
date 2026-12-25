@@ -1200,6 +1200,7 @@ where
             said: Default::default(),
             vision_key,
             streamed: Default::default(),
+            note: Default::default(),
         };
         // With a limit, the model is told to wrap up near its end, once.
         let limited = self.max_turns != NO_TURN_LIMIT;
@@ -1215,6 +1216,10 @@ where
         let mut pending_nudge: Option<(Message, String)> = None;
         // The verify-on-stop nudge, at most once a turn too.
         let mut verify_nudged = false;
+        // What the user asked while this turn ran and got no word on yet.
+        let mut unanswered = crate::control::Unanswered::default();
+        // Whether tools ran in this turn: there is work to go back to.
+        let mut worked = false;
         // A session resumed after a long pause is compacted first (the
         // same guards as automatic compaction).
         if std::mem::take(&mut self.idle_compact) {
@@ -1232,7 +1237,7 @@ where
                 }
                 if let Some(text) = control.settled_redirect().await {
                     self.drop_nudge(&mut pending_nudge);
-                    self.apply_redirect(&text, false, &events);
+                    self.apply_redirect(&text, false, &mut unanswered, &events);
                     self.tally.redirects += 1;
                     (turns, warned) = (0, false);
                     guard = Guard::default();
@@ -1262,7 +1267,15 @@ where
                 });
             }
             turns += 1;
-            if limited && !warned && turns >= warn_at && turns > 1 && self.max_turns > 3 {
+            // On a tool's result: a step later when a message came after it.
+            let on_result = self.history.last().is_some_and(|m| m.role == Role::Tool);
+            if limited
+                && !warned
+                && on_result
+                && turns >= warn_at
+                && turns > 1
+                && self.max_turns > 3
+            {
                 warned = true;
                 let left = self.max_turns - turns + 1;
                 self.note_on_last_result(&format!(
@@ -1320,7 +1333,7 @@ where
                     }
                     let cut = turn.streamed.load(std::sync::atomic::Ordering::Relaxed) > 0;
                     if let Some(text) = control.settled_redirect().await {
-                        self.apply_redirect(&text, cut, &events);
+                        self.apply_redirect(&text, cut, &mut unanswered, &events);
                         self.tally.redirects += 1;
                         (turns, warned) = (0, false);
                         guard = Guard::default();
@@ -1398,10 +1411,49 @@ where
             for &i in &broken {
                 message.tool_calls[i].arguments = serde_json::json!({});
             }
+            // The user waits for an answer, and it came as reasoning: shown
+            // as the text it was meant to be.
+            let note = turn.note.lock().ok().and_then(|mut note| note.take());
+            let mut answered = !message.content.trim().is_empty();
+            if unanswered.waiting()
+                && !answered
+                && !message.tool_calls.is_empty()
+                && let Some(note) = note
+            {
+                answered = true;
+                // Blocks the provider gets back as they came hold it
+                // already, in their own order.
+                if message.provider_items.is_none() {
+                    message.content = note.clone();
+                }
+                send(&events, AgentEvent::Delta { text: note });
+            }
             self.history.push(message.clone());
             self.record(&message);
+            // On without a word to a question of the user's: a wait does
+            // not hold the reminder up, which follows the results.
+            let was_asked = unanswered.waiting();
+            control.owe(unanswered.replied(answered));
 
             if message.tool_calls.is_empty() {
+                // Answered what the user asked meanwhile and stopped there,
+                // the work half done: told once per question to go on (or
+                // to say it is done). Never when it asked something back.
+                if self.policy.intent_nudge
+                    && was_asked
+                    && answered
+                    && worked
+                    && !cut_off
+                    && declined.is_none()
+                    && !(limited && turns >= self.max_turns)
+                    && only_answers(&message.content)
+                    && !self.toolbox.specs().is_empty()
+                {
+                    let nudge = Message::user(GO_ON_NUDGE);
+                    self.history.push(nudge.clone());
+                    pending_nudge = Some((nudge, message.content.clone()));
+                    continue;
+                }
                 // Said it would act and did not: asked once to do it now
                 // (or to say it is done). Never when it asked a question.
                 if self.policy.intent_nudge
@@ -1496,6 +1548,7 @@ where
             // the user sends from now on (a steer) joins this turn there,
             // the first batch's wait included.
             control.set_tool_loop();
+            worked = true;
             // Whether any call of this reply ran (the stall guard), and
             // whether the user cut the batch short.
             let mut ran = false;
@@ -1686,7 +1739,8 @@ where
             }
             // Tools ran: what the user sent meanwhile joins the turn now.
             control.set_tool_loop();
-            self.deliver_steers(&control, &events);
+            control.owe(false);
+            self.deliver_steers(&control, &mut unanswered, &events);
         }
     }
 
@@ -1696,7 +1750,8 @@ where
         if pending.take().is_some()
             && self.history.last().is_some_and(|m| {
                 m.role == Role::User
-                    && (m.content == INTENT_NUDGE || m.content == crate::verify::VERIFY_NUDGE)
+                    && [INTENT_NUDGE, GO_ON_NUDGE, crate::verify::VERIFY_NUDGE]
+                        .contains(&m.content.as_str())
             })
         {
             self.history.pop();
@@ -1948,8 +2003,15 @@ where
 
     /// The user's redirect goes in: the model is told it was interrupted
     /// and what the user wants now. The store keeps the message as typed.
-    fn apply_redirect(&mut self, text: &str, cut: bool, events: &Events) {
-        let shown = crate::control::redirect_message(text, cut);
+    fn apply_redirect(
+        &mut self,
+        text: &str,
+        cut: bool,
+        unanswered: &mut crate::control::Unanswered,
+        events: &Events,
+    ) {
+        let note = self.asked(text, unanswered);
+        let shown = crate::control::redirect_message(text, cut, note.as_deref());
         self.history.push(Message::user(shown));
         self.record(&Message::user(text));
         send(
@@ -1961,21 +2023,47 @@ where
         );
     }
 
+    /// What the model is told about a question in `text`, a message of the
+    /// user's that joins the turn. Nothing for a helper: whoever steers it
+    /// reads its report, not what it writes on the way.
+    fn asked(&self, text: &str, unanswered: &mut crate::control::Unanswered) -> Option<String> {
+        (self.ctx.depth == 0)
+            .then(|| unanswered.heard(text))
+            .flatten()
+    }
+
     /// Steers that arrived while tools ran, as one user message after the
-    /// results; notes for the model ride on the newest result.
-    fn deliver_steers(&mut self, control: &crate::control::TurnControl, events: &Events) {
+    /// results, or the reminder of a question still open; notes for the
+    /// model ride on the newest result.
+    fn deliver_steers(
+        &mut self,
+        control: &crate::control::TurnControl,
+        unanswered: &mut crate::control::Unanswered,
+        events: &Events,
+    ) {
         let notes = control.take_notes();
         if !notes.is_empty() {
             self.note_on_last_result(&crate::control::notes_message(&notes));
         }
         let steers = control.take_steers();
         if steers.is_empty() {
+            // A redirect that comes next brings an open question up itself.
+            // The reminder is a message of its own: in a tool's result a
+            // model may take it for someone else's words.
+            if !control.interrupt_pending()
+                && let Some(reminder) = unanswered.reminder()
+            {
+                let reminder = Message::user(reminder);
+                self.history.push(reminder.clone());
+                self.record(&reminder);
+            }
             return;
         }
         let text = steers.join("\n\n");
         self.tally.redirects += 1;
-        self.history
-            .push(Message::user(crate::control::steer_message(&text)));
+        let note = self.asked(&text, unanswered);
+        let shown = crate::control::steer_message_with(&text, note.as_deref());
+        self.history.push(Message::user(shown));
         self.record(&Message::user(&text));
         send(events, AgentEvent::Steered { text });
     }
@@ -2028,6 +2116,7 @@ where
             said: Default::default(),
             vision_key: String::new(),
             streamed: Default::default(),
+            note: Default::default(),
         };
         self.manual_keep = keep;
         let report = self.squeeze(&turn, &events, Squeeze::Manual, focus).await;
@@ -2291,6 +2380,7 @@ where
             said: Default::default(),
             vision_key: String::new(),
             streamed: Default::default(),
+            note: Default::default(),
         };
         let ping = Message::user("(Keeping the conversation ready: answer with one word.)");
         // Tools offered as in a turn: the tool choice is part of what the
@@ -2840,6 +2930,9 @@ struct Turn {
     /// Text deltas the current request has streamed (a redirect says when
     /// it cut a reply off).
     streamed: Arc<std::sync::atomic::AtomicUsize>,
+    /// What the model wrote to the user in the current request, when it
+    /// came as reasoning (see [`Delta::Note`]).
+    note: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl<P, B, A> Agent<P, B, A>
@@ -2857,12 +2950,14 @@ where
         turn: &Turn,
     ) -> Result<crate::provider::Completion, crate::provider::ProviderError> {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Delta>();
+        *turn.note.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // When the model last showed progress, for the watchdog.
         let seen = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
         let pump = tokio::spawn({
             let events = events.clone();
             let said = turn.said.clone();
             let streamed = turn.streamed.clone();
+            let note = turn.note.clone();
             let seen = seen.clone();
             async move {
                 while let Some(delta) = rx.recv().await {
@@ -2873,6 +2968,10 @@ where
                             AgentEvent::Delta { text }
                         }
                         Delta::Reasoning(text) => AgentEvent::Reasoning { text },
+                        Delta::Note(text) => {
+                            *note.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+                            continue;
+                        }
                         Delta::Notice(message) => {
                             let fresh = said
                                 .lock()
@@ -3011,6 +3110,13 @@ const INTENT_NUDGE: &str = "[Oscar: you said what you would do next but made no 
 nothing happened. If there is more to do, make the call now. If you are finished, give your \
 final answer.]";
 
+/// Sent once after a reply that answered a question the user asked during
+/// the turn and made no call, so the work would stop there.
+const GO_ON_NUDGE: &str = "[Oscar: the user has your answer. You made no tool call with it, so \
+the work stopped there. If anything of the task is left to do, go on with it now. If the task is \
+finished, the user asked you to stop, or you need something from them first, end with one short \
+sentence and do not repeat your answer.]";
+
 /// The repeat guard of a chat: warned on this repeat of a call that gives
 /// the same result, stopped on this one.
 const ATTENDED_REPEAT_WARN: usize = 3;
@@ -3138,19 +3244,24 @@ enum Together {
     },
 }
 
+/// Whether a reply is a short word to the user that asks nothing back in
+/// its last paragraph, not the report that ends a task.
+fn only_answers(text: &str) -> bool {
+    let text = text.trim();
+    let paragraph = text.rsplit("\n\n").next().unwrap_or(text);
+    !text.is_empty() && text.chars().count() <= 600 && !paragraph.contains(['?', '？', '؟'])
+}
+
 /// Whether a final reply ends by announcing an action the model did not
 /// take ("Let me check the logs.") rather than answering or asking. Only a
 /// short reply, judged on its last sentence; a question anywhere in that
 /// last paragraph rules it out.
 pub fn announces_action(text: &str) -> bool {
     let text = text.trim();
-    if text.is_empty() || text.chars().count() > 600 {
+    if !only_answers(text) {
         return false;
     }
     let paragraph = text.rsplit("\n\n").next().unwrap_or(text);
-    if paragraph.contains('?') {
-        return false;
-    }
     let line = paragraph
         .lines()
         .rev()

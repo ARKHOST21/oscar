@@ -3341,6 +3341,9 @@ pub struct Progress {
     say_to: Option<(Arc<dyn Transport>, usize)>,
     /// Text the model wrote since the last tool call, streamed or not.
     preamble: std::sync::Mutex<String>,
+    /// The user asked something while the turn ran: the next text the
+    /// model writes answers it, and is shown whatever `progress` says.
+    asked: std::sync::atomic::AtomicBool,
     /// A streamed reply stops growing new messages past this many (a long
     /// reply goes out as a file at the end); 0: no cap.
     stream_cap: usize,
@@ -4144,19 +4147,31 @@ impl Progress {
         *stream = Stream::default();
     }
 
+    /// The user asked something while the turn runs: the model's next text
+    /// reaches the room even when the activity is off, and not quietly.
+    pub fn expect_answer(&self) {
+        self.asked.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Send the room the text the model wrote before a tool call ("I'll
     /// read the logs first"), quietly, when it was not already streamed
     /// there: replies that do not stream, and preambles too quick to have
     /// been posted.
     /// Call it when a tool call starts, before [`Self::stream_reset`]. Not
-    /// the answer; nothing when the activity is off (`progress = off`).
+    /// the answer; nothing when the activity is off (`progress = off`),
+    /// except what answers a question the user sent during the turn (see
+    /// [`Progress::expect_answer`]).
     pub async fn deliver_preamble(&self) {
         let text = match self.preamble.lock() {
             Ok(mut preamble) => std::mem::take(&mut *preamble),
             Err(_) => return,
         };
         let text = text.trim();
-        if text.is_empty() || self.quiet {
+        if text.is_empty() {
+            return;
+        }
+        let asked = self.asked.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if self.quiet && !asked {
             return;
         }
         if !self.stream.lock().await.ids.is_empty() {
@@ -4172,8 +4187,13 @@ impl Progress {
             text = text.chars().take(limit.saturating_sub(1)).collect();
             text.push('…');
         }
-        // Sent quietly (no ping for each step), like the activity.
-        let _ = self.in_time(transport.notice(&self.room, &text)).await;
+        if asked {
+            // The user waits for this one: a message like any reply.
+            let _ = self.in_time(transport.send(&self.room, &text)).await;
+        } else {
+            // Sent quietly (no ping for each step), like the activity.
+            let _ = self.in_time(transport.notice(&self.room, &text)).await;
+        }
     }
 
     /// The answer, into the messages streamed for it: `true` when they now

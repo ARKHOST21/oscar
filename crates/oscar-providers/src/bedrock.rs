@@ -631,8 +631,16 @@ fn parse_converse(value: &Value, sink: &DeltaSink, issuer: String, model: &str) 
         .pointer("/output/message/content")
         .and_then(Value::as_array)
     {
+        // Reasoning is asked for as a summary, so it has text here too.
+        let mut notes = crate::notes::Notes::new(model, false);
         for block in blocks {
             if let Some(content) = block.get("reasoningContent") {
+                notes.thinking(
+                    content
+                        .pointer("/reasoningText/text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
                 if let Some(thought) = content
                     .pointer("/reasoningText/text")
                     .and_then(Value::as_str)
@@ -644,8 +652,12 @@ fn parse_converse(value: &Value, sink: &DeltaSink, issuer: String, model: &str) 
             }
             if let Some(t) = block.get("text").and_then(Value::as_str) {
                 text.push_str(t);
+                notes.other();
             }
             if let Some(tool) = block.get("toolUse") {
+                if let Some(note) = notes.call() {
+                    let _ = sink.send(Delta::Note(note));
+                }
                 calls.push(ToolCall {
                     id: tool
                         .get("toolUseId")
@@ -910,6 +922,30 @@ mod tests {
         let body = converse_body_at(&plain, "here");
         assert!(!body.to_string().contains("cachePoint"));
         assert!(body.get("additionalModelRequestFields").is_none());
+    }
+
+    #[test]
+    fn a_note_before_a_call_is_told_from_the_reasoning_before_it() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let value = json!({
+            "output": {"message": {"content": [
+                {"reasoningContent": {"reasoningText": {"text": "Weighing it.", "signature": "A"}}},
+                {"reasoningContent": {"reasoningText": {"text": "No, it needs none.", "signature": "B"}}},
+                {"toolUse": {"toolUseId": "t1", "name": "read_file", "input": {}}}
+            ]}},
+            "stopReason": "tool_use"
+        });
+        let done = parse_converse(
+            &value,
+            &tx,
+            "here".into(),
+            "global.anthropic.claude-opus-5-6",
+        );
+        assert_eq!(done.message.content, "");
+        let notes: Vec<Delta> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|d| matches!(d, Delta::Note(_)))
+            .collect();
+        assert!(matches!(&notes[..], [Delta::Note(t)] if t == "No, it needs none."));
     }
 
     #[test]

@@ -31,16 +31,27 @@ pub fn switch(lookup: &Lookup, variable: &str, default: bool) -> bool {
     }
 }
 
+/// Where a turn's changes are saved first (`auto_checkpoints`). One for the
+/// tools of a conversation, so that a turn has one checkpoint. They copy
+/// local files; over SSH the files are elsewhere.
+pub fn checkpoints(cfg: &Cfg) -> Option<Arc<oscar_tools::AutoCheckpoints>> {
+    match cfg.sandbox {
+        SandboxMode::Ssh => None,
+        _ => crate::rollback::auto_checkpoints(cfg),
+    }
+}
+
 /// `read_file`, `write_file`, `edit_file` and `patch`, each wrapped as
 /// configured: writes snapshot into the turn's automatic checkpoint, and
 /// with `guard` (a conversation's file state) reads are remembered and a
 /// write to a file that changed since is refused.
-pub fn file_tools(cfg: &Cfg, guard: Option<Arc<FileState>>) -> Vec<Box<dyn Tool>> {
-    // Checkpoints copy local files; over SSH the files are elsewhere.
-    let auto = match cfg.sandbox {
-        SandboxMode::Ssh => None,
-        _ => crate::rollback::auto_checkpoints(cfg),
-    };
+///
+/// `auto`: the conversation's [`checkpoints`], which its `bash` shares.
+pub fn file_tools(
+    cfg: &Cfg,
+    guard: Option<Arc<FileState>>,
+    auto: Option<Arc<oscar_tools::AutoCheckpoints>>,
+) -> Vec<Box<dyn Tool>> {
     let lsp = lsp_settings(cfg);
     // Innermost first: the checkpoint is taken just before the write, the
     // guard refuses before either, diagnostics come after all of it.
@@ -263,7 +274,11 @@ mod refuses_tests {
         std::fs::write(ws.join("notes.txt"), "old\n").unwrap();
         let cfg = cfg(home.path());
         assert!(lsp_settings(&cfg).is_some() && crate::rollback::auto_checkpoints(&cfg).is_some());
-        let tools = file_tools(&cfg, Some(Arc::new(FileState::default())));
+        let tools = file_tools(
+            &cfg,
+            Some(Arc::new(FileState::default())),
+            checkpoints(&cfg),
+        );
         let tool = |name: &str| tools.iter().find(|t| t.spec().name == name).unwrap();
         let ctx = ToolContext::new(&ws);
         for (name, args) in [

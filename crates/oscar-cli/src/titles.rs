@@ -161,8 +161,13 @@ pub async fn settle(limit: Duration) {
 
 /// Who writes the title, in order: the side model (`title_model`, else
 /// `aux_model`, on any provider; else the provider's documented cheaper
-/// model), then the chat's own model.
-fn models(cfg: &Cfg, provider: Arc<dyn Provider>, model: &str) -> Vec<(Arc<dyn Provider>, String)> {
+/// model), then the chat's own model. The proposed next message
+/// ([`crate::next_message`]) is written by the same.
+pub(crate) fn models(
+    cfg: &Cfg,
+    provider: Arc<dyn Provider>,
+    model: &str,
+) -> Vec<(Arc<dyn Provider>, String)> {
     let mut out: Vec<(Arc<dyn Provider>, String)> = Vec::new();
     match crate::side_models::build(cfg, crate::side_models::Task::Title, true) {
         Some(Ok((side, built, _))) => {

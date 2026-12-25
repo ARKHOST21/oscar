@@ -208,6 +208,9 @@ enum UiRequest {
     ),
     /// A session got its title: (session, title).
     Titled(String, String),
+    /// The next message a model proposes: (the reply it follows, text;
+    /// `None`: no clear one).
+    NextMessage(String, Option<String>),
     /// An answer beside the conversation (`/btw`, a background prompt's
     /// result): label and Markdown text.
     Aside(String, String),
@@ -610,6 +613,8 @@ struct Chat<'a> {
     model_back: Option<ModelBack>,
     /// A `/plan` turn runs: when it ends, ask whether to carry it out.
     plan_pending: bool,
+    /// The user's next message, being proposed (`suggest_next_message`).
+    proposing: Option<tokio::task::JoinHandle<()>>,
     /// A `/rollback` waiting for its confirmation.
     rollback_pending: Option<PendingRollback>,
 }
@@ -1169,6 +1174,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
         standing: Default::default(),
         model_back: None,
         plan_pending: false,
+        proposing: None,
         rollback_pending: None,
     };
     // What voice work done beside the screen sends back.
@@ -2002,6 +2008,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         app.status.title = Some(title);
                     }
                 }
+                UiRequest::NextMessage(reply, text) => app.propose_next(&reply, text.as_deref()),
                 UiRequest::Aside(label, text) => app.aside(&label, &text),
                 UiRequest::BgDone => app.status.background = chat.bg.running(),
                 UiRequest::Voice(event) => {
@@ -2095,6 +2102,7 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                 let mut stopped = false;
                 let mut finished = false;
                 let repeat_turn = chat.repeat_turn.take();
+                let repeated = repeat_turn.is_some();
                 // Done after a turn (a compression is no turn: idle), error
                 // after a failed one, idle after a stop; shown once nothing
                 // more runs by itself.
@@ -2281,6 +2289,11 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
                         oscar_core::side::judge_goal(provider.as_ref(), &model, &text, &history).await
                     }));
                 }
+                // Nothing runs by itself and nobody types yet: what might
+                // the user send next (`suggest_next_message`)?
+                if finished && !repeated && turn.is_none() && judging.is_none() {
+                    propose_next(&mut chat, &app);
+                }
                 app.status.queued = chat.queue.len();
                 app.status.goal = chat.goal.as_ref().map(|g| g.status());
             }
@@ -2319,6 +2332,9 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, opening: crate::ChatStart) -> 
     }
     if let Some(judge) = judging.take() {
         judge.abort();
+    }
+    if let Some(proposing) = chat.proposing.take() {
+        proposing.abort();
     }
     if let Some(shell) = chat.shell.take() {
         shell.abort();
@@ -2478,6 +2494,31 @@ fn typed_while_busy(
 /// command loads its skills, `/image` attachments and pasted image paths go
 /// with it. `show`: put the message in the transcript (not when it is there
 /// already, or is Oscar's own continuation).
+/// Have the user's next message proposed for the empty prompt, when that
+/// is on and the prompt would show it.
+fn propose_next(chat: &mut Chat, app: &App) {
+    if !app.prompt_is_free() || !crate::next_message::enabled(chat.cfg) {
+        return;
+    }
+    let exchanges = app.last_exchanges(crate::next_message::EXCHANGES);
+    let Some((_, reply)) = exchanges.last().cloned() else {
+        return;
+    };
+    let ui = chat.ui.clone();
+    let task = crate::next_message::propose(
+        chat.cfg,
+        chat.provider.clone(),
+        &chat.model,
+        &chat.store,
+        &chat.session,
+        exchanges,
+        Box::new(move |text| {
+            let _ = ui.send(UiRequest::NextMessage(reply, text));
+        }),
+    );
+    chat.proposing = Some(task);
+}
+
 fn begin(
     chat: &mut Chat,
     app: &mut App,
@@ -2486,6 +2527,10 @@ fn begin(
     show: bool,
     events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>,
 ) -> Option<Turn> {
+    // A proposal still being written would come too late.
+    if let Some(proposing) = chat.proposing.take() {
+        proposing.abort();
+    }
     let mut skills = Vec::new();
     let mut prompt = text.to_string();
     if let Some((names, rest)) = crate::live::split_skills(text, '/', &chat.skills, |n| {

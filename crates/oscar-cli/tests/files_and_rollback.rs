@@ -187,6 +187,44 @@ fn changes_leave_a_checkpoint_that_rollback_restores_with_approval() {
     assert!(audit.contains("\"tool\":\"checkpoint\""), "{audit}");
 }
 
+/// The file tools and `bash` share the turn's checkpoint.
+#[test]
+fn what_a_command_changed_is_rolled_back_with_the_rest_of_the_turn() {
+    let (home, ws, _root) = dirs("shell");
+    std::fs::write(ws.join("app.txt"), "one\n").unwrap();
+    std::fs::write(ws.join("old.txt"), "old\n").unwrap();
+    let url = serve(|n, _| match n {
+        1 => tool_call(
+            "write_file",
+            serde_json::json!({"path": "new.txt", "content": "new"}),
+        ),
+        2 => tool_call(
+            "bash",
+            serde_json::json!({"command": "sed -i s/one/two/ app.txt && rm old.txt; cat app.txt"}),
+        ),
+        _ => vec![serde_json::json!({"content": "done"})],
+    });
+    run(&home, &ws, &url, "change things");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("app.txt")).unwrap(),
+        "two\n"
+    );
+    let restored = oscar(&home, &ws, &url)
+        .args(["rollback", "1", "--approve", "auto"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&restored.stdout);
+    assert!(text.contains("Restored 2 file(s)"), "{text}");
+    for (name, was) in [
+        ("app.txt", Some("one\n")),
+        ("old.txt", Some("old\n")),
+        ("new.txt", None),
+    ] {
+        let now = std::fs::read_to_string(ws.join(name)).ok();
+        assert_eq!(now.as_deref(), was, "{name}");
+    }
+}
+
 #[test]
 fn automatic_checkpoints_can_be_turned_off() {
     let (home, ws, _root) = dirs("off");

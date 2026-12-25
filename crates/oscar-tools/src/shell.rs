@@ -59,6 +59,9 @@ pub struct Bash {
     /// `sudo_unattended = on`: `sudo_password` is used where no terminal
     /// chat runs the conversation too.
     sudo_unattended: bool,
+    /// Where the files a command changed are saved as they were, for
+    /// `/rollback` (`auto_checkpoints`).
+    checkpoints: Option<Arc<crate::AutoCheckpoints>>,
 }
 
 impl Bash {
@@ -75,6 +78,7 @@ impl Bash {
             auto_background: None,
             sudo_password: None,
             sudo_unattended: false,
+            checkpoints: None,
         }
     }
 
@@ -144,6 +148,42 @@ impl Bash {
     pub fn with_auto_background(mut self, after: Option<Duration>) -> Self {
         self.auto_background = after.filter(|d| !d.is_zero());
         self
+    }
+
+    /// Save the files a command changes into the turn's checkpoint, the one
+    /// the file tools use (see `shell_checkpoint`).
+    pub fn with_checkpoints(mut self, auto: Option<Arc<crate::AutoCheckpoints>>) -> Self {
+        self.checkpoints = auto;
+        self
+    }
+
+    /// The files `command` may change, kept while it runs. Nothing over
+    /// SSH: those files are elsewhere.
+    async fn watch(
+        &self,
+        command: &str,
+        workdir: Option<&str>,
+        ctx: &ToolContext,
+    ) -> Option<crate::shell_checkpoint::Watch> {
+        let auto = self.checkpoints.clone()?;
+        let mounted = match &self.executor {
+            Executor::Jail(_) => Some(std::path::Path::new("/work")),
+            Executor::Host(_) | Executor::Docker(_) => None,
+            Executor::Ssh(_) | Executor::Unavailable(_) => return None,
+        };
+        if matches!(ctx.reach, oscar_core::Reach::Remote(_)) {
+            return None;
+        }
+        let dir = match workdir {
+            Some(dir) => crate::resolve_for(ctx, dir).ok()?,
+            None => ctx.workspace.clone(),
+        };
+        let (command, ctx) = (command.to_string(), ctx.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::shell_checkpoint::Watch::start(auto, &command, &dir, &ctx, mounted)
+        })
+        .await
+        .ok()
     }
 
     /// Pass these secret variables to commands (the sandbox and the host;
@@ -416,7 +456,24 @@ impl Tool for Bash {
             .map(str::trim)
             .filter(|d| !d.is_empty() && *d != ".")
             .map(str::to_string);
-        let mut output = self.run_command(args, ctx).await?;
+        let command = args.get("command").and_then(|v| v.as_str());
+        let watch = match command {
+            Some(command) => self.watch(command, workdir.as_deref(), ctx).await,
+            None => None,
+        };
+        let ran = self.run_command(args, ctx).await;
+        let problem = match watch {
+            Some(watch) => tokio::task::spawn_blocking(move || watch.finish())
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let mut output = ran?;
+        if let Some(problem) = problem {
+            output.content.push('\n');
+            output.content.push_str(&problem);
+        }
         // A `drafts` folder the command made in a git repository (the email
         // skills keep message drafts in `drafts/`) stays out of commits.
         if self.local() && !background {

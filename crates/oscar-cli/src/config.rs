@@ -365,6 +365,9 @@ pub const CONNECTOR_KEYS: &[(&str, &str)] = &[
     // scheduled job or kanban card refers to, and each chat's current
     // conversation are always kept).
     ("session_titles", "OSCAR_SESSION_TITLES"),
+    // The full-screen chat proposes your next message on the empty prompt
+    // (on/off, default off).
+    ("suggest_next_message", "OSCAR_SUGGEST_NEXT_MESSAGE"),
     (
         "session_archive_after_days",
         "OSCAR_SESSION_ARCHIVE_AFTER_DAYS",

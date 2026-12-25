@@ -1081,9 +1081,10 @@ fn render_input(
     } else {
         app.editor.is_empty()
     };
-    let suggested = app
-        .suggested_answer()
-        .map(|answer| format!("{answer} · → or Tab fills it in, or type your own answer"));
+    let suggested = app.suggested_answer().map(|answer| match answer {
+        "yes" => "yes · → or Tab fills it in, or type your own answer".to_string(),
+        next => format!("{next} · → or Tab fills it in"),
+    });
     let visible: Vec<Line> = if nothing_shown && !modal {
         vec![Line::from(Span::styled(
             if let Some(hint) = &suggested {

@@ -856,6 +856,8 @@ pub struct App {
     pub vim_normal: bool,
     /// Vim mode: the first key of a two-key command (`d` of `dd`).
     vim_pending: Option<char>,
+    /// The message a model proposes to send next, with the reply it follows.
+    proposed: Option<(String, Option<String>)>,
     /// Drafts put aside with Ctrl+S, the last one on top.
     pub stash: Vec<String>,
     /// Ctrl+R's reverse search, while open.
@@ -1020,6 +1022,7 @@ impl App {
 
     pub fn user(&mut self, text: &str) {
         self.close_reply();
+        self.proposed = None;
         self.push_entry(Entry::User(sanitize(text)));
         self.scroll = 0;
     }
@@ -1402,6 +1405,7 @@ impl App {
 
     pub fn clear(&mut self) {
         self.entries = vec![Entry::Banner];
+        self.proposed = None;
         self.stamps.clear();
         self.close_reply();
         self.scroll = 0;
@@ -1625,24 +1629,73 @@ impl App {
         self.completer.suggest(&self.editor.text())
     }
 
-    /// The answer → or Tab fills in on the empty prompt: "yes" when Oscar's
-    /// last reply ends in a question and nothing came after it (no turn
-    /// running, no question box open). The empty prompt shows it.
-    pub fn suggested_answer(&self) -> Option<&'static str> {
-        if self.status.busy
+    /// Whether the prompt is empty and free to type in: no turn running, no
+    /// box, picker or other view open.
+    pub fn prompt_is_free(&self) -> bool {
+        !(self.status.busy
             || !self.editor.is_empty()
             || self.search.is_some()
             || self.editing_from.is_some()
             || self.modal_open()
             || self.picker.is_some()
             || self.monitor.is_some()
-            || self.transcript.is_some()
-        {
+            || self.transcript.is_some())
+    }
+
+    /// The last `n` messages of the user with the reply each ended in, as
+    /// shown, oldest first. Empty unless a reply came last.
+    pub fn last_exchanges(&self, n: usize) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut reply: Option<&String> = None;
+        for entry in self.entries.iter().rev() {
+            match entry {
+                Entry::Assistant(text) => {
+                    reply.get_or_insert(text);
+                }
+                Entry::User(text) => {
+                    match reply.take() {
+                        Some(reply) => out.push((text.clone(), reply.clone())),
+                        // Unanswered: a message sent into a running turn.
+                        None if out.is_empty() => return Vec::new(),
+                        None => {}
+                    }
+                    if out.len() == n {
+                        break;
+                    }
+                }
+                Entry::Error(_) if out.is_empty() && reply.is_none() => return Vec::new(),
+                _ => {}
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// The message a model proposes to send after `reply`. Shown only while
+    /// that is the last reply (see [`App::suggested_answer`]). `None`: it
+    /// sees no clear one, and the empty prompt offers nothing, no "yes"
+    /// either (the reply may ask for a name or a date).
+    pub fn propose_next(&mut self, reply: &str, text: Option<&str>) {
+        let text = text.map(|t| sanitize(t).replace('\n', " "));
+        self.proposed = Some((reply.to_string(), text));
+    }
+
+    /// What → or Tab fills in on the empty prompt, which shows it: the
+    /// message proposed after Oscar's last reply, else "yes" when that
+    /// reply ends in a question. Nothing once something came after the
+    /// reply, while a turn runs or a question box is open.
+    pub fn suggested_answer(&self) -> Option<&str> {
+        if !self.prompt_is_free() {
             return None;
         }
         for entry in self.entries.iter().rev() {
             match entry {
-                Entry::Assistant(reply) => return asks(reply).then_some("yes"),
+                Entry::Assistant(reply) => {
+                    return match &self.proposed {
+                        Some((to, text)) if to == reply => text.as_deref(),
+                        _ => asks(reply).then_some("yes"),
+                    };
+                }
                 Entry::User(_) | Entry::Aside { .. } | Entry::Error(_) => return None,
                 _ => {}
             }
@@ -2650,8 +2703,8 @@ impl App {
             KeyCode::Tab => {
                 // After a reply that asks something, Tab on the empty
                 // prompt fills in the suggested answer.
-                if let Some(answer) = self.suggested_answer() {
-                    self.editor.set(answer);
+                if let Some(answer) = self.suggested_answer().map(str::to_string) {
+                    self.editor.set(&answer);
                     return Action::None;
                 }
                 // A collapsed paste at the cursor opens up in place.
@@ -2761,8 +2814,8 @@ impl App {
             KeyCode::Right => {
                 // After a reply that asks something, → on the empty prompt
                 // fills in the suggested answer (as Tab does).
-                match self.suggested_answer() {
-                    Some(answer) => self.editor.set(answer),
+                match self.suggested_answer().map(str::to_string) {
+                    Some(answer) => self.editor.set(&answer),
                     None => self.editor.right(),
                 }
                 Action::None

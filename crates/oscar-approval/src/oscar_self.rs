@@ -28,7 +28,7 @@ pub const TOOL_SHELL_VAR: &str = "OSCAR_TOOL_SHELL";
 /// conversation preferences, and the models Oscar works with, which
 /// loosen nothing. The judge of smart approvals (`approval_model`) is not
 /// one of them.
-const HARMLESS_KEYS: [&str; 35] = [
+const HARMLESS_KEYS: [&str; 36] = [
     "model",
     "aux_model",
     "compression_model",
@@ -58,6 +58,7 @@ const HARMLESS_KEYS: [&str; 35] = [
     "context_notices",
     "progress",
     "session_titles",
+    "suggest_next_message",
     "busy_input_mode",
     "fast_mode",
     "still_working_minutes",

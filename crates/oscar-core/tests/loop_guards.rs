@@ -567,6 +567,63 @@ async fn an_empty_reply_is_asked_for_once_more() {
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
+/// A reply cut off at the output limit before any of it was written.
+fn cut_while_thinking() -> Step {
+    Box::new(move |_| {
+        Box::pin(async move {
+            Ok(Completion {
+                stop: StopReason::MaxTokens,
+                ..done(Message::assistant("", Vec::new()))
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_reply_that_was_all_thinking_is_asked_for_once_more() {
+    let (provider, seen) = script(vec![cut_while_thinking(), say("here it is")]);
+    let tape = Tape::default();
+    let mut agent = build(provider, oscar_core::tool::Registry::new(), AlwaysAllow)
+        .with_recorder(Box::new(tape.clone()));
+    let (tx, mut rx) = events();
+    let out = agent.run("hello", tx).await.unwrap();
+    assert_eq!(out.text, "here it is");
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let asked = &requests[1].messages.last().unwrap().content;
+    assert!(asked.contains("still thinking"), "{asked}");
+    let told: Vec<bool> = drain(&mut rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEvent::OutputTruncated { continued, .. } => Some(continued),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [true]);
+    // Not kept, as with an empty reply.
+    assert_eq!(agent.history().len(), 2);
+    assert_eq!(tape.0.lock().unwrap().len(), 2);
+
+    // Twice: it stands, and the user is told that it stops there.
+    let (provider, seen) = script(vec![
+        cut_while_thinking(),
+        cut_while_thinking(),
+        say("unused"),
+    ]);
+    let mut agent = build(provider, oscar_core::tool::Registry::new(), AlwaysAllow);
+    let (tx, mut rx) = events();
+    assert_eq!(agent.run("hello", tx).await.unwrap().text, "");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    let last = drain(&mut rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEvent::OutputTruncated { continued, .. } => Some(continued),
+            _ => None,
+        })
+        .next_back();
+    assert_eq!(last, Some(false));
+}
+
 /// A reply the model declined to give, or to finish (a refusal).
 fn declined(text: &'static str, calls: Vec<ToolCall>) -> Step {
     Box::new(move |_| {

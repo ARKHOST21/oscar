@@ -289,6 +289,18 @@ impl MemoryTool {
     }
 }
 
+/// Where a checkpoint's file goes back to: as the file tools resolve a
+/// write, a folder that is gone by now included (a command may have removed
+/// it).
+fn restore_place(
+    ctx: &ToolContext,
+    path: &std::path::Path,
+) -> Result<std::path::PathBuf, ToolError> {
+    let path = path.display().to_string();
+    crate::resolve_for(ctx, &path)
+        .or_else(|_| crate::resolve_for_write(ctx, &path).map(|target| target.path))
+}
+
 pub struct CheckpointTool {
     store: CheckpointStore,
 }
@@ -370,9 +382,9 @@ impl Tool for CheckpointTool {
                 }
                 let mut done = Vec::new();
                 for id in &ids {
-                    let report = self.store.restore_auto(id, &|p: &std::path::Path| {
-                        crate::resolve_for(ctx, &p.display().to_string())
-                    })?;
+                    let report = self
+                        .store
+                        .restore_auto(id, &|p: &std::path::Path| restore_place(ctx, p))?;
                     done.push(report.describe(id));
                 }
                 Ok(ToolOutput::ok(done.join("\n")))
@@ -388,7 +400,7 @@ impl Tool for CheckpointTool {
                     .collect();
                 let report = self.store.restore_auto_only(
                     &id,
-                    &|p: &std::path::Path| crate::resolve_for(ctx, &p.display().to_string()),
+                    &|p: &std::path::Path| restore_place(ctx, p),
                     &only,
                 )?;
                 Ok(ToolOutput::ok(report.describe(&id)))

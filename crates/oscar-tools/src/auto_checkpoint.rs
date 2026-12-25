@@ -9,6 +9,7 @@
 //! saved as another automatic checkpoint, so a rollback can be rolled back.
 
 use crate::checkpoint::{CheckpointStore, fail, fnv1a};
+use crate::shell_checkpoint::Before;
 use oscar_core::{Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
 use std::path::{Path, PathBuf};
 
@@ -140,6 +141,49 @@ fn failed(message: impl Into<String>) -> ToolError {
     ToolError::Failed(message.into())
 }
 
+/// `path` as it is now, as a checkpoint keeps it.
+fn state_of(path: &Path, max_bytes: u64) -> Result<Before, ToolError> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Before::Absent),
+        Err(e) => return Err(fail(e)),
+        Ok(meta) => meta,
+    };
+    if !meta.is_file() {
+        return Ok(Before::Skipped("not a regular file".into()));
+    }
+    if meta.len() > max_bytes {
+        let reason = format!("larger than {} KiB", max_bytes / 1024);
+        return Ok(Before::Skipped(reason));
+    }
+    let bytes = std::fs::read(path).map_err(fail)?;
+    if crate::file_search::looks_binary(&bytes) {
+        return Ok(Before::Skipped("binary".into()));
+    }
+    #[cfg(unix)]
+    let mode = Some(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
+    #[cfg(not(unix))]
+    let mode = None;
+    Ok(Before::Text { bytes, mode })
+}
+
+/// Write a file back; one that is gone is made again as it was (its folder,
+/// and its permission bits when the checkpoint has them).
+fn put_back(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    let gone = std::fs::symlink_metadata(path).is_err();
+    if gone && let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes)?;
+    #[cfg(unix)]
+    if gone && let Some(mode) = mode {
+        let bits = std::os::unix::fs::PermissionsExt::from_mode(mode & 0o777);
+        std::fs::set_permissions(path, bits)?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    Ok(())
+}
+
 impl CheckpointStore {
     fn manifest(&self, id: &str) -> Result<serde_json::Value, ToolError> {
         let raw = std::fs::read(self.dir(id).join("manifest.json"))
@@ -177,6 +221,19 @@ impl CheckpointStore {
         path: &Path,
         max_bytes: u64,
     ) -> Result<(), ToolError> {
+        self.snapshot_state(id, workspace, path, None, max_bytes)
+    }
+
+    /// [`CheckpointStore::snapshot_file`] with the state the file had
+    /// before (`None`: the one it has now).
+    fn snapshot_state(
+        &self,
+        id: &str,
+        workspace: &Path,
+        path: &Path,
+        before: Option<Before>,
+        max_bytes: u64,
+    ) -> Result<(), ToolError> {
         if !Self::valid_id(id) || !id.starts_with(AUTO_PREFIX) {
             return Err(failed(format!("invalid automatic checkpoint id '{id}'")));
         }
@@ -203,30 +260,26 @@ impl CheckpointStore {
         {
             return Ok(());
         }
-        let entry = match std::fs::symlink_metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                serde_json::json!({"path": shown, "state": "absent"})
+        let before = match before {
+            Some(before) => before,
+            None => state_of(path, max_bytes)?,
+        };
+        let entry = match before {
+            Before::Absent => serde_json::json!({"path": shown, "state": "absent"}),
+            Before::Skipped(reason) => {
+                serde_json::json!({"path": shown, "state": "skipped", "reason": reason})
             }
-            Err(e) => return Err(fail(e)),
-            Ok(meta) if !meta.is_file() => serde_json::json!({
-                "path": shown, "state": "skipped", "reason": "not a regular file"
-            }),
-            Ok(meta) if meta.len() > max_bytes => serde_json::json!({
-                "path": shown, "state": "skipped",
-                "reason": format!("larger than {} KiB", max_bytes / 1024)
-            }),
-            Ok(_) => {
-                let bytes = std::fs::read(path).map_err(fail)?;
-                if crate::file_search::looks_binary(&bytes) {
-                    serde_json::json!({"path": shown, "state": "skipped", "reason": "binary"})
-                } else {
-                    let blob = files.len().to_string();
-                    std::fs::write(blobs.join(&blob), &bytes).map_err(fail)?;
-                    serde_json::json!({
-                        "path": shown, "state": "file", "blob": blob,
-                        "size": bytes.len(), "hash": fnv1a(&bytes)
-                    })
+            Before::Text { bytes, mode } => {
+                let blob = files.len().to_string();
+                std::fs::write(blobs.join(&blob), &bytes).map_err(fail)?;
+                let mut entry = serde_json::json!({
+                    "path": shown, "state": "file", "blob": blob,
+                    "size": bytes.len(), "hash": fnv1a(&bytes)
+                });
+                if let Some(mode) = mode {
+                    entry["mode"] = mode.into();
                 }
+                entry
             }
         };
         files.push(entry);
@@ -321,7 +374,7 @@ impl CheckpointStore {
             .and_then(|v| v.as_array())
             .ok_or_else(|| failed("manifest has no files array"))?;
         enum Step {
-            Write(PathBuf, Vec<u8>),
+            Write(PathBuf, Vec<u8>, Option<u32>),
             Remove(PathBuf),
         }
         let blobs = self.dir(id).join("files");
@@ -384,7 +437,9 @@ impl CheckpointStore {
                              refusing partial restore"
                         )));
                     }
-                    steps.push(Step::Write(dest, bytes));
+                    let mode = f.get("mode").and_then(|m| m.as_u64());
+                    let mode = mode.and_then(|m| u32::try_from(m).ok());
+                    steps.push(Step::Write(dest, bytes, mode));
                 }
                 "absent" => steps.push(Step::Remove(dest)),
                 other => {
@@ -399,7 +454,7 @@ impl CheckpointStore {
         if !steps.is_empty() {
             let undo = auto_id("r");
             for step in &steps {
-                let (Step::Write(path, _) | Step::Remove(path)) = step;
+                let (Step::Write(path, ..) | Step::Remove(path)) = step;
                 self.snapshot_file(&undo, &workspace, path, AUTO_MAX_FILE_BYTES)?;
             }
             report.undo = Some(undo);
@@ -407,8 +462,8 @@ impl CheckpointStore {
 
         for step in steps {
             match step {
-                Step::Write(path, bytes) => {
-                    std::fs::write(&path, &bytes)
+                Step::Write(path, bytes, mode) => {
+                    put_back(&path, &bytes, mode)
                         .map_err(|e| failed(format!("restore {}: {e}", path.display())))?;
                     report.restored += 1;
                 }
@@ -494,7 +549,8 @@ impl CheckpointStore {
 
 /// Snapshots files before tools change them, once per file per turn, into
 /// the turn's automatic checkpoint. Shared by `write_file`, `edit_file` and
-/// `patch` through [`Checkpointed`].
+/// `patch` through [`Checkpointed`], and by `bash`, which learns what a
+/// command changed after it ran (see `shell_checkpoint`).
 pub struct AutoCheckpoints {
     store: CheckpointStore,
     workspace: PathBuf,
@@ -529,7 +585,27 @@ impl AutoCheckpoints {
     /// problem comes back as a note for the tool's output; the change goes
     /// ahead (a failed snapshot must not block the work).
     pub fn before_change(&self, turn: u64, paths: &[PathBuf]) -> Option<String> {
-        if paths.is_empty() {
+        self.save(turn, paths.iter().map(|p| (p.clone(), None)).collect())
+    }
+
+    /// Save what files were before a change that is already made (a shell
+    /// command's), those not yet saved in this turn.
+    pub(crate) fn after_change(
+        &self,
+        turn: u64,
+        changed: Vec<(PathBuf, Before)>,
+    ) -> Option<String> {
+        let changed = changed.into_iter().map(|(p, b)| (p, Some(b))).collect();
+        self.save(turn, changed)
+    }
+
+    /// `path` as it is now, as this checkpoint would keep it.
+    pub(crate) fn state_of(&self, path: &Path) -> Result<Before, ToolError> {
+        state_of(path, self.max_file_bytes)
+    }
+
+    fn save(&self, turn: u64, files: Vec<(PathBuf, Option<Before>)>) -> Option<String> {
+        if files.is_empty() {
             return None;
         }
         let Ok(mut turns) = self.turns.lock() else {
@@ -550,15 +626,15 @@ impl AutoCheckpoints {
         let id = id.clone();
         let fresh = saved.is_empty();
         let mut problems = Vec::new();
-        for path in paths {
-            if saved.contains(path) {
+        for (path, before) in files {
+            if saved.contains(&path) {
                 continue;
             }
-            match self
-                .store
-                .snapshot_file(&id, &self.workspace, path, self.max_file_bytes)
-            {
-                Ok(()) => saved.push(path.clone()),
+            let kept =
+                self.store
+                    .snapshot_state(&id, &self.workspace, &path, before, self.max_file_bytes);
+            match kept {
+                Ok(()) => saved.push(path),
                 Err(e) => problems.push(format!("{}: {e}", path.display())),
             }
         }

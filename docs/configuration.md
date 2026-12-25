@@ -188,6 +188,7 @@ sandbox   = "host"                  # host | workspace | docker | ssh
 
 # Sessions (see "Sessions" below):
 # session_titles = "on"             # on | off: a short title written after the first reply
+# suggest_next_message = "off"      # on | off: propose your next message on the empty prompt (full-screen chat)
 # session_archive_after_days = "30" # archive sessions idle this long (unset: never)
 # session_retention_days = "365"    # delete sessions idle this long (unset: never)
 
@@ -565,7 +566,7 @@ and writes it to `credentials.env`, mode 0600.
 | `BROWSER_DIALOGS`, `BROWSER_DIALOG_TIMEOUT` | JavaScript dialogs: `ask` (default; the model answers, dismissed after the timeout), `accept` or `dismiss`; the wait in seconds (default 60; config `browser_dialogs`, `browser_dialog_timeout`) |
 | `BROWSER_PROFILE`, `BROWSER_PROFILE_PATH`, `BROWSER_PROFILE_NAME` | `real`: a local browser starts on a private copy of your own Chrome profile (cookies and local storage; see [connectors](connectors.md#your-own-browser-profile)); config `browser_profile`, `browser_profile_path`, `browser_profile_name` |
 | `BROWSER_IDLE_TIMEOUT` | seconds an unused browser session stays open (default 600, 0: until the chat ends; config `browser_idle_timeout`) |
-| `OSCAR_AUTO_CHECKPOINTS` | `off` stops saving files before `write_file`, `edit_file` and `patch` change them (config `auto_checkpoints`; default on) |
+| `OSCAR_AUTO_CHECKPOINTS` | `off` stops saving files as they were before `write_file`, `edit_file`, `patch` or a `bash` command changed them (config `auto_checkpoints`; default on) |
 | `OSCAR_CHECKPOINT_KEEP` | how many automatic checkpoints are kept (config `checkpoint_keep`; default 50) |
 | `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `BROWSERBASE_ADVANCED_STEALTH`, `BROWSERBASE_PROXIES`, `BROWSERBASE_KEEP_ALIVE` | Browserbase cloud browser |
 | `OSCAR_MEMORY_PROVIDER`, `HINDSIGHT_API_URL`, `HINDSIGHT_API_KEY`, `HINDSIGHT_BANK_ID` | an external memory provider |
@@ -615,6 +616,7 @@ and writes it to `credentials.env`, mode 0600.
 | `OSCAR_COMPRESSION`, `OSCAR_COMPRESSION_THRESHOLD`, `OSCAR_COMPRESSION_MODEL` | context compression on/off, the share of the window that triggers it, the model that writes the summary (config `compression`, `compression_threshold`, `compression_model`) |
 | `OSCAR_REASONING_EFFORT`, `OSCAR_SHOW_REASONING` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; show the reasoning (default on in the full-screen chat, off in the line chat, never in chat gateways) (config `reasoning_effort`, `show_reasoning`) |
 | `OSCAR_SESSION_TITLES` | `off`: no generated session titles (config `session_titles`; default on) |
+| `OSCAR_SUGGEST_NEXT_MESSAGE` | `on`: after a reply, the full-screen chat proposes your next message on the empty prompt (config `suggest_next_message`; default off; see [chat-and-tui.md](chat-and-tui.md#the-next-message)) |
 | `OSCAR_SESSION_ARCHIVE_AFTER_DAYS`, `OSCAR_SESSION_RETENTION_DAYS` | days idle before a session is archived, and before it is deleted, by the gateway's daily housekeeping and `oscar sessions tidy` (config `session_archive_after_days`, `session_retention_days`; unset: never) |
 | `OSCAR_AUX_MODEL` | the model for side tasks (session titles, the learning reviews); default: the provider's cheaper side model for titles, the chat's model for reviews |
 | `OSCAR_BUSY_INPUT_MODE` | what a message typed while Oscar works does, in every chat: `interrupt` (default; redirect the turn), `queue` (the next turn) or `steer` (join the turn after its next tool result) (config `busy_input_mode`; see [chat-and-tui](chat-and-tui.md#typing-while-oscar-works)) |

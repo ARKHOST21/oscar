@@ -7,6 +7,28 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.83] - 2026-12-25
+
+### Added
+- The full-screen chat can propose your next message: after a reply that
+  leaves an obvious next step, the empty prompt shows it ("run the tests"),
+  → or Tab fills it in and Enter sends it. When nothing is obvious, it shows
+  none. Off by default, as each reply then makes one more small model call;
+  `oscar config set suggest_next_message on` switches it on.
+
+### Changed
+- `/rollback` also takes back what a shell command changed, created or
+  deleted, for the files the command names, a script it passes along
+  included. Before, only changes made with Oscar's file tools could be
+  undone.
+- A rollback puts back a file whose folder is gone too, and a deleted file
+  with its permissions.
+
+### Fixed
+- A reply that used up its output limit on thinking ended the turn with no
+  answer. The model is now asked once more to answer or go on. This mostly
+  concerned local models, whose limit is low.
+
 ## [0.1.82] - 2026-12-25
 
 ### Fixed
@@ -3155,7 +3177,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.82...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.83...main
+[0.1.83]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.82...v0.1.83
 [0.1.82]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.81...v0.1.82
 [0.1.81]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.80...v0.1.81
 [0.1.80]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.79...v0.1.80

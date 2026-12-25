@@ -1755,3 +1755,110 @@ fn a_styled_notice_shows_each_part_in_its_colour() {
         "{plain}"
     );
 }
+
+/// A turn: the user's message and Oscar's reply.
+fn exchange(a: &mut App, user: &str, reply: &str) {
+    a.user(user);
+    a.status.busy = true;
+    a.delta(reply);
+    a.finish_turn(10, "[10 tokens]");
+}
+
+#[test]
+fn a_proposed_next_message_shows_on_the_empty_prompt_and_is_never_sent_by_itself() {
+    let mut a = app();
+    exchange(
+        &mut a,
+        "fix the parser",
+        "Fixed. The tests are still to run.",
+    );
+    assert_eq!(a.suggested_answer(), None);
+    a.propose_next("Fixed. The tests are still to run.", Some("run the tests"));
+    let shown = screen(&a, 90, 30);
+    assert!(
+        shown.contains("run the tests · → or Tab fills it in"),
+        "{shown}"
+    );
+    // Enter alone sends nothing.
+    assert_eq!(key(&mut a, KeyCode::Enter), Action::None);
+    assert_eq!(key(&mut a, KeyCode::Tab), Action::None);
+    assert_eq!(a.editor.text(), "run the tests");
+    assert_eq!(
+        key(&mut a, KeyCode::Enter),
+        Action::Submit("run the tests".into())
+    );
+    // → does the same.
+    key(&mut a, KeyCode::Right);
+    assert_eq!(a.editor.text(), "run the tests");
+}
+
+#[test]
+fn a_proposal_takes_the_place_of_yes_and_goes_when_the_user_types() {
+    let mut a = app();
+    exchange(&mut a, "clean up", "Should I delete the 3 old logs?");
+    assert_eq!(a.suggested_answer(), Some("yes"), "until one is written");
+    a.propose_next("Should I delete the 3 old logs?", Some("yes, delete them"));
+    assert_eq!(a.suggested_answer(), Some("yes, delete them"));
+    typed(&mut a, "n");
+    assert_eq!(a.suggested_answer(), None);
+    key(&mut a, KeyCode::Right);
+    assert_eq!(a.editor.text(), "n", "what is typed stays as it is");
+}
+
+#[test]
+fn no_clear_next_message_takes_yes_away_from_a_question_it_does_not_answer() {
+    let mut a = app();
+    exchange(&mut a, "create the repo", "What should it be called?");
+    a.propose_next("What should it be called?", None);
+    assert_eq!(a.suggested_answer(), None);
+    let shown = screen(&a, 90, 30);
+    assert!(shown.contains("Ask Oscar anything"), "{shown}");
+    exchange(&mut a, "logs", "Should I create it?");
+    assert_eq!(a.suggested_answer(), Some("yes"), "for that reply only");
+}
+
+#[test]
+fn a_late_proposal_is_not_shown() {
+    let mut a = app();
+    exchange(&mut a, "one", "First done.");
+    // The next turn runs, then ends in another reply.
+    a.user("two");
+    a.status.busy = true;
+    a.propose_next("First done.", Some("now two"));
+    assert_eq!(a.suggested_answer(), None, "a turn runs");
+    a.delta("Second done.");
+    a.finish_turn(10, "[10 tokens]");
+    assert_eq!(a.suggested_answer(), None, "it was for the first reply");
+    // A new message drops one that was shown.
+    a.propose_next("Second done.", Some("now three"));
+    assert_eq!(a.suggested_answer(), Some("now three"));
+    exchange(&mut a, "something else", "Second done.");
+    assert_eq!(a.suggested_answer(), None);
+    // So does an error after the reply, and a cleared chat.
+    a.propose_next("Second done.", Some("now three"));
+    a.error("the connection dropped");
+    assert_eq!(a.suggested_answer(), None);
+    a.clear();
+    assert_eq!(a.suggested_answer(), None);
+}
+
+#[test]
+fn the_last_exchanges_are_messages_with_their_final_replies() {
+    let mut a = app();
+    assert!(a.last_exchanges(3).is_empty());
+    exchange(&mut a, "one", "First.");
+    a.user("two");
+    a.delta("Let me look.");
+    a.tool_call("read_file", "hello.txt");
+    a.tool_result("read_file", true);
+    a.delta("Second.");
+    a.finish_turn(10, "[10 tokens]");
+    let pair = |u: &str, r: &str| (u.to_string(), r.to_string());
+    assert_eq!(
+        a.last_exchanges(3),
+        [pair("one", "First."), pair("two", "Second.")]
+    );
+    assert_eq!(a.last_exchanges(1), [pair("two", "Second.")]);
+    a.user("three");
+    assert!(a.last_exchanges(3).is_empty(), "no reply came last");
+}

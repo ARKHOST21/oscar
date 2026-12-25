@@ -39,6 +39,7 @@ pub mod retaindb;
 pub mod search;
 pub mod send_file;
 pub mod shell;
+pub mod shell_checkpoint;
 pub mod skill_manage;
 pub mod skills_tool;
 pub mod sources;

@@ -84,7 +84,7 @@ pub(crate) fn variable(key: &str) -> Option<&'static str> {
         .map(|(_, var)| *var)
 }
 
-fn parse_bool(value: &str) -> Option<bool> {
+pub(crate) fn parse_bool(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),
@@ -275,6 +275,7 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), String> {
         | "matrix_require_mention"
         | "discord_message_content"
         | "session_titles"
+        | "suggest_next_message"
         | "cleanup_progress"
         | "busy_ack"
         | "matrix_reactions"

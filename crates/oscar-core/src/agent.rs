@@ -2243,17 +2243,21 @@ where
         events: &Events,
     ) -> Result<Completion, AgentError> {
         let first = self.complete_pieces(turn, events, &[]).await?;
-        if !is_empty_reply(&first) {
+        let nudge = if is_empty_reply(&first) {
+            EMPTY_NUDGE
+        } else if all_thinking(&first) {
+            THINKING_NUDGE
+        } else {
             return Ok(first);
-        }
+        };
         // An empty reply (no text, no call) is asked for once more, with a
         // nudge that is not kept in the history. When that fails or is
         // empty too, the empty reply stands.
         match self
-            .complete_pieces(turn, events, &[Message::user(EMPTY_NUDGE)])
+            .complete_pieces(turn, events, &[Message::user(nudge)])
             .await
         {
-            Ok(mut second) if !is_empty_reply(&second) => {
+            Ok(mut second) if !is_empty_reply(&second) && !all_thinking(&second) => {
                 second.usage.add(first.usage);
                 Ok(second)
             }
@@ -2293,14 +2297,15 @@ where
                 && completion.message.tool_calls.is_empty();
             if cut_text {
                 // A reply with no text at all (the limit went on thinking)
-                // has nothing to continue from.
-                let more = parts.len() < MAX_CONTINUATIONS
-                    && !completion.message.content.trim().is_empty();
+                // has nothing to continue from: it is asked for once more
+                // (see `complete_turn`).
+                let nothing = completion.message.content.trim().is_empty();
+                let more = parts.len() < MAX_CONTINUATIONS && !nothing;
                 send(
                     events,
                     AgentEvent::OutputTruncated {
                         tool_call: false,
-                        continued: more,
+                        continued: more || (nothing && lead.is_empty() && parts.is_empty()),
                         limit: self.call.max_output_tokens,
                     },
                 );
@@ -3095,6 +3100,14 @@ fn is_empty_reply(completion: &Completion) -> bool {
         && completion.stop != StopReason::Refusal
 }
 
+/// A reply cut off at the output limit before any of it was written: the
+/// whole limit went on thinking.
+fn all_thinking(completion: &Completion) -> bool {
+    completion.stop == StopReason::MaxTokens
+        && completion.message.content.trim().is_empty()
+        && completion.message.tool_calls.is_empty()
+}
+
 /// What the user reads where the answer would be when the model declined
 /// to give one, and after what was written of an answer it declined to
 /// go on with.
@@ -3104,6 +3117,11 @@ const DECLINED_PARTWAY: &str = "The model declined to continue, so the reply end
 /// Asked of the model after an empty reply.
 const EMPTY_NUDGE: &str = "[Oscar: your last reply was empty: no text and no tool call. Reply \
 to the user now, or make the tool call you meant to make.]";
+
+/// Asked of the model after a reply that was cut off while it was thinking.
+const THINKING_NUDGE: &str = "[Oscar: your last reply reached the output limit while you were \
+still thinking, so nothing of it arrived. Do not think it all through again: keep it short, and \
+make the next tool call or reply to the user now.]";
 
 /// Asked of the model when it said what it would do and made no call.
 const INTENT_NUDGE: &str = "[Oscar: you said what you would do next but made no tool call, so \

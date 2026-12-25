@@ -843,3 +843,95 @@ impl OwnedFd for pty_process::blocking::Pty {
         self.as_fd().try_clone_to_owned().unwrap()
     }
 }
+
+/// What the model that proposes the next message was shown, by the test
+/// that asked (its first message).
+static PROPOSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Answers each message with a line of its own; asked for the user's next
+/// message, proposes one, or for "nothing" none.
+fn proposing_model() -> String {
+    scripted(|body| {
+        let last = last_user(body);
+        let system = body["messages"][0]["content"].as_str().unwrap_or("");
+        if system.starts_with("You predict the next message") {
+            PROPOSALS.lock().unwrap().push(last.clone());
+            let next = if last.contains("reply to: nothing") {
+                ""
+            } else {
+                "run the tests"
+            };
+            return json!({"content": json!({"message": next}).to_string()});
+        }
+        let first = last.split("\n\n[").next().unwrap_or("").to_string();
+        SENT.lock().unwrap().push(first.clone());
+        json!({"content": format!("reply to: {first}")})
+    })
+}
+
+fn proposals_for(text: &str) -> usize {
+    let proposals = PROPOSALS.lock().unwrap();
+    proposals.iter().filter(|p| p.contains(text)).count()
+}
+
+#[test]
+fn the_next_message_is_proposed_when_switched_on_and_sent_only_by_the_user() {
+    let dir = fresh_dir("next-message");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    std::fs::write(
+        dir.join("home").join("config.toml"),
+        "suggest_next_message = \"on\"\n",
+    )
+    .unwrap();
+    let (mut screen, mut child) = start(&dir, &proposing_model(), &["chat"]);
+    screen.wait_for("Ask Oscar anything", Duration::from_secs(20));
+    screen.typed("fix the parser");
+    screen.send(b"\r");
+    screen.wait_for(
+        "run the tests · → or Tab fills it in",
+        Duration::from_secs(20),
+    );
+    // Enter alone sends nothing; Tab fills it in, Enter then sends it.
+    screen.send(b"\r");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!SENT.lock().unwrap().iter().any(|m| m == "run the tests"));
+    screen.send(b"\t");
+    screen.send(b"\r");
+    wait_sent("run the tests", Duration::from_secs(20));
+    // None for a reply with no clear next step: the usual hint.
+    screen.typed("nothing");
+    screen.send(b"\r");
+    wait_sent("nothing", Duration::from_secs(20));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while proposals_for("reply to: nothing") == 0 {
+        assert!(Instant::now() < deadline, "never asked");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    screen.send(b"\t");
+    screen.send(b"\r");
+    std::thread::sleep(Duration::from_millis(500));
+    let sent = SENT
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| *m == "run the tests")
+        .count();
+    assert_eq!(sent, 1, "nothing was filled in");
+    screen.send(b"\x04");
+    assert!(wait_exit(&mut child, &screen).success());
+}
+
+#[test]
+fn no_next_message_is_asked_for_unless_switched_on() {
+    let dir = fresh_dir("next-message-off");
+    let (mut screen, mut child) = start(&dir, &proposing_model(), &["chat"]);
+    screen.wait_for("Ask Oscar anything", Duration::from_secs(20));
+    screen.typed("left alone");
+    screen.send(b"\r");
+    screen.wait_for("reply to: left alone", Duration::from_secs(20));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(proposals_for("left alone"), 0);
+    screen.send(b"\x04");
+    assert!(wait_exit(&mut child, &screen).success());
+}

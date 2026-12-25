@@ -81,6 +81,7 @@ mod model_config;
 mod model_picker;
 mod model_switch;
 mod net_trust;
+mod next_message;
 mod notes;
 mod ops;
 mod overrides;
@@ -1766,16 +1767,17 @@ fn builtin_registry(
     cfg: &Cfg,
     jail: &Jail,
     surface: Option<toolsets::Surface>,
+    auto: Option<Arc<oscar_tools::AutoCheckpoints>>,
 ) -> oscar_core::tool::Registry {
     let mut registry = oscar_core::tool::Registry::new().with(oscar_tools::SearchFiles);
     // The tools that change files snapshot them first, once per turn, into
     // the turn's automatic checkpoint (`/rollback`), unless turned off. A
     // conversation's agent gets them again with its stale-file guard.
-    for tool in tool_setup::file_tools(cfg, None) {
+    for tool in tool_setup::file_tools(cfg, None, auto.clone()) {
         registry = registry.with_boxed(tool);
     }
     let mut registry = registry
-        .with(bash_tool(cfg, jail))
+        .with(bash_tool(cfg, jail).with_checkpoints(auto))
         .with(web_setup::web_fetch(cfg))
         // Loading a skill checks what it needs; nobody is asked here (the
         // surfaces that can ask add their own, see `surface_tools`). A skill
@@ -1987,7 +1989,8 @@ fn toolbox(
     surface: toolsets::Surface,
 ) -> (Arc<dyn Toolbox>, Jail) {
     let jail = Jail::detect(&cfg.workspace);
-    let mut registry = builtin_registry(cfg, &jail, Some(surface));
+    let auto = tool_setup::checkpoints(cfg);
+    let mut registry = builtin_registry(cfg, &jail, Some(surface), auto.clone());
     for tool in extras {
         registry = registry.with_boxed(tool);
     }
@@ -2014,6 +2017,7 @@ fn toolbox(
             // conversation, and the tool that manages those processes.
             .with(
                 bash_tool(cfg, &jail)
+                    .with_checkpoints(auto.clone())
                     .with_processes(processes.clone(), session)
                     .with_notify_default(surface.interactive())
                     // While a skill is loaded here, its declared variables
@@ -2030,7 +2034,7 @@ fn toolbox(
         // a write to a file changed since is refused.
         if tool_setup::stale_guard_on(cfg) {
             let state = oscar_tools::file_state::for_conversation(session);
-            for tool in tool_setup::file_tools(cfg, Some(state)) {
+            for tool in tool_setup::file_tools(cfg, Some(state), auto.clone()) {
                 registry = registry.with_boxed(tool);
             }
         }
@@ -3758,7 +3762,7 @@ async fn doctor(cfg: &Cfg, probe: bool, fix: bool) -> Result<()> {
     if !jail.available() {
         println!("  reason: {}", visible_inline(jail.unavailable_reason()));
     }
-    let builtin = builtin_registry(cfg, &jail, None);
+    let builtin = builtin_registry(cfg, &jail, None, None);
     let (lua, problems) = lua_tools(cfg, &builtin);
     let names: Vec<String> = lua
         .iter()

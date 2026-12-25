@@ -133,8 +133,16 @@ changes a file in a turn, Oscar saves the file as it was (or notes that it
 did not exist yet) in that turn's automatic checkpoint, `auto-…` in
 `$OSCAR_HOME/checkpoints`. Binary files and files over 2 MiB are listed as
 skipped rather than copied; the newest 50 automatic checkpoints are kept
-(`checkpoint_keep`), and `auto_checkpoints = "off"` turns them off. Changes
-made by shell commands are not covered. `/rollback` in the chats, `!rollback`
+(`checkpoint_keep`), and `auto_checkpoints = "off"` turns them off.
+
+What a `bash` command changes, creates or deletes goes into the same
+checkpoint: the files the command names, also inside a script it passes along
+(`python3 - <<EOF`) or by a simple pattern (`src/*.py`). Not covered are files
+it does not name (a formatter run on a folder, a script run from a file), what
+it does later in the background, credential files and `.git`. Files in `/tmp`
+are left out unless the workspace is there.
+
+`/rollback` in the chats, `!rollback`
 in the chat gateways and `oscar rollback` list them; `/rollback <n>` puts the
 files of that turn back as they were before it and removes the files it
 created. Restoring is a write: it asks like one, it resolves every path under

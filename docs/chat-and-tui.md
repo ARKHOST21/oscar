@@ -48,7 +48,7 @@ lines; the rest on request).
 | Tab / Shift+Tab, ↑/↓ | complete commands, arguments, skills and `@` paths; move in the palette |
 | Ctrl+P (or `/commands`) | the command palette: every command, skill and quick command with its help; type to narrow it (letters in order are enough: `cmprs` finds `/compress`), Enter puts the choice in the input box, and runs it when it needs nothing more |
 | Tab (on a `[pasted … lines]` chip) | open the paste up in place |
-| → or Tab (on an empty prompt, after a reply that ends in a question) | fill in the suggested answer, "yes", which the empty prompt shows; Enter sends it, or type more first |
+| → or Tab (on an empty prompt, after a reply that ends in a question) | fill in the suggested answer, "yes", which the empty prompt shows; Enter sends it, or type more first. With `suggest_next_message` on, a [message of its own](#the-next-message) takes its place |
 | Ctrl+J, Alt+Enter, Shift+Enter | new line (Shift+Enter where the terminal tells it apart); a `\` right before Enter continues on a new line too |
 | ↑/↓ (no palette) | move between the lines of a multi-line message; on its first (last) line, older (newer) input history |
 | Ctrl+R | search the input history backwards (see [input history](#input-history-and-search)) |
@@ -144,6 +144,24 @@ The line chat uses its line editor's vi mode for the same setting.
   can send something else first; Ctrl+S on an empty prompt brings the last
   draft back. Several drafts stack (the status line says `2 stashed`), none
   is lost, and they live in memory only.
+
+### The next message
+With `suggest_next_message` on (`oscar config set suggest_next_message on`;
+off by default, takes effect at once), the empty prompt proposes your next
+message when a reply leaves an obvious step: "run the tests" after a fix
+whose tests are still to run, "yes, start with step 1" after an offer. →
+or Tab fills it in, Enter sends it, and typing anything else makes it go
+away. It is never sent by itself, and it is never a command.
+
+When nothing is obvious, nothing is proposed. That includes a question
+only you can answer, such as a name or a date.
+
+Each reply then makes one more small model call in the background, with the
+end of the last three exchanges, redacted. The model that writes session
+titles does it (`title_model`, else `aux_model`, else the provider's cheaper
+side model, else the chat's own model), and its usage counts with the
+session. No call is made while a queued message, a goal or a loop goes on
+by itself. The line chat and the chat gateways do not propose messages.
 
 ### Input history and search
 What you send (messages, commands, shell-mode lines) is kept in
@@ -799,8 +817,8 @@ In a chat the question then loses its buttons and says so. Approval questions ar
 wait as `approval_timeout` says).
 
 **`/rollback`** (or `/rollback list`) lists the recent checkpoints, newest
-first: for each turn in which Oscar changed files with `write_file`,
-`edit_file` or `patch`, the files as they were before that turn (see
+first: for each turn in which Oscar changed files, with its file tools or a
+shell command, the files as they were before that turn (see
 [automatic checkpoints](tools.md)). `/rollback diff 1` shows what the newest
 one holds against the files now (`-` before that turn, `+` now). `/rollback
 1` puts its files back and removes the files that turn created; `/rollback 1
@@ -812,8 +830,8 @@ changes and everything after it leave the conversation (as `/rewind` does),
 so the next message starts from there; "files only" keeps the conversation.
 Restoring is a write, so it also goes through the approval gate like one (in
 `auto` mode it is approved and audited). The state it replaces is saved as a
-new checkpoint, so `/rollback 1` again undoes the rollback. Shell commands'
-changes are not in checkpoints.
+new checkpoint, so `/rollback 1` again undoes the rollback. A shell command's
+changes are covered for the files the command names.
 
 ### The chat's tools
 - **`/status`**: the model and provider, the session (title, id, how many

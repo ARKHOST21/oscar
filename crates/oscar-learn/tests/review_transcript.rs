@@ -286,7 +286,8 @@ fn the_reviewer_is_told_a_long_skill_is_shown_cut() {
     );
     assert!(!shown.contains("END"));
 
-    // The prompt says so, and no longer claims the whole text is there.
+    // The prompt says what may be changed of a skill that is not shown
+    // whole, and that a long one does not grow.
     let in_play = format!("### web-rollout (Roll out the web tier.)\n{shown}\n\n");
     let messages = prompt_with(
         "user: hi\n\n",
@@ -294,15 +295,14 @@ fn the_reviewer_is_told_a_long_skill_is_shown_cut() {
         &in_play,
     );
     let system = &messages[0].content;
-    assert!(
-        system.contains(
-            "You see its current text (a long one only up to the line that says where it is \
-             cut) and what waits for the user's yes to be added to it, which counts as said; \
-             \"body\" is only the section both lack, never a copy."
-        ),
-        "{system}"
-    );
-    assert!(!system.contains("You see its current text;"), "{system}");
+    for said in [
+        "A section marked as not shown cannot be replaced.",
+        "One over 12000 characters may not grow",
+        "What waits for the user's yes counts as said.",
+        "\"replaces\":[]",
+    ] {
+        assert!(system.contains(said), "{said}: {system}");
+    }
     assert!(
         system.ends_with("[… cut here: the first 4000 of 4503 characters shown]"),
         "{system}"

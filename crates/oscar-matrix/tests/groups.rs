@@ -55,6 +55,45 @@ fn text(body: &str) -> serde_json::Value {
     json!({"msgtype": "m.text", "body": body})
 }
 
+/// The homeserver holds a sync nothing arrives for, so a quiet gateway asks
+/// rarely, and a message still comes in at once.
+#[tokio::test]
+async fn a_quiet_gateway_waits_for_the_homeserver_and_hears_at_once() {
+    let hs = FakeHomeserver::start();
+    rooms(&hs);
+    let platform = platform(&hs, MatrixSettings::default());
+    // The first sync brings what there is and never waits.
+    let first = platform.next(None).await.unwrap();
+    assert!(hs.targets().iter().any(|t| t.ends_with("/sync?timeout=0")));
+    let since = first.cursor.unwrap();
+    let writer = hs.clone();
+    let wrote = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        writer.inject(DM, YURI, "m.room.message", text("are you there?"));
+        std::time::Instant::now()
+    });
+    let batch = platform.next(Some(&since)).await.unwrap();
+    let heard = std::time::Instant::now();
+    assert_eq!(batch.messages[0].inbound.text, "are you there?");
+    let took = heard.duration_since(wrote.await.unwrap());
+    assert!(took < std::time::Duration::from_millis(700), "{took:?}");
+    // One request for all of that quiet, not one every 300 ms.
+    let waited = hs
+        .targets()
+        .iter()
+        .filter(|t| t.contains("/sync?timeout=30000&since="))
+        .count();
+    assert_eq!(waited, 1, "{:?}", hs.targets());
+    // Dropped while it waits (the gateway stops), nothing holds it up.
+    let since = batch.cursor.unwrap();
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_millis(600),
+        platform.next(Some(&since)),
+    )
+    .await;
+    assert!(stopped.is_err());
+}
+
 #[tokio::test]
 async fn group_rooms_need_a_mention_and_private_chats_do_not() {
     let hs = FakeHomeserver::start();

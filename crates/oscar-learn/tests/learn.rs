@@ -549,7 +549,7 @@ fn accepted_and_rejected_proposals_are_kept() {
             (5, 5, 5, 5),
             name,
             "Do something reusable.",
-            "## When to Use\n- x\n",
+            &format!("## When to Use\n- {name}\n"),
         ))
         .unwrap();
         to_proposal(&review, &lib).unwrap()

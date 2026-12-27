@@ -612,8 +612,9 @@ impl Tool for SkillManage {
                           archive), write_file (file, content: a supporting file such as \
                           references/notes.md), remove_file (file), note (name of a bundled \
                           or plugin skill, content: what it lacks; proposed as notes kept beside \
-                          it, which the user accepts). Every change is linted and needs \
-                          approval."
+                          it, which the user accepts). A lesson goes into the section it \
+                          belongs to, in place of what it corrects, not at the end as one \
+                          more. Every change is linted and needs approval."
                 .into(),
             parameters: json!({
                 "type": "object",

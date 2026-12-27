@@ -33,6 +33,7 @@ pub mod hub;
 pub mod journey;
 pub mod ledger;
 pub mod notes;
+pub mod sections;
 pub mod trust;
 
 use chrono::{DateTime, Utc};

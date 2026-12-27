@@ -28,7 +28,8 @@ impl Tool for SkillView {
             description: "Read a skill's instructions by name (the name in the skill index). \
                           Pass `file` to read one of the skill's other files, e.g. \
                           `references/configuration.md`; the main page lists them. A long \
-                          text comes in parts: read on with `offset` as the reply says."
+                          text comes in parts, and the reply lists the sections that \
+                          follow: read those your task touches with `offset`."
                 .into(),
             parameters: json!({
                 "type":"object",
@@ -90,10 +91,10 @@ impl Tool for SkillView {
         {
             // A later part of a long skill: its text alone (the notes and
             // the list of files came with the first part).
-            None if offset > 0 => Ok(part(&skill.body, offset)),
+            None if offset > 0 => Ok(part(&skill.body, offset, true)),
             None => {
                 self.library.record_use(name, skill.agent_managed);
-                let mut body = part(&skill.body, 0).content;
+                let mut body = part(&skill.body, 0, true).content;
                 if let Some(notes) = notes {
                     let notes: String = notes.chars().take(8_000).collect();
                     body = format!("{}\n\n{}", body.trim_end(), notes.trim_end());
@@ -118,7 +119,7 @@ impl Tool for SkillView {
                 Ok(ToolOutput::ok(body))
             }
             Some(file) => match read_skill_file(&dir, file) {
-                Ok(text) => Ok(part(&text, offset)),
+                Ok(text) => Ok(part(&text, offset, file.ends_with(".md"))),
                 Err(e) => Ok(ToolOutput::error(e)),
             },
         }
@@ -129,10 +130,15 @@ impl Tool for SkillView {
 /// every skill that ships with Oscar in one part (a test holds that).
 pub const VIEW_CHARS: usize = 32_000;
 
+/// Headings of the unread rest named at most.
+const HEADINGS: usize = 40;
+
 /// The part of `text` from character `offset`: at most [`VIEW_CHARS`], cut
 /// at a line end where one is near, and saying how to read on when more
-/// follows, so no part of a long skill is out of reach.
-fn part(text: &str, offset: usize) -> ToolOutput {
+/// follows, with the headings of what does and where each starts, so no
+/// part of a long skill is out of reach or goes unnoticed. Only Markdown has
+/// `headings`: a `#` in a script is a comment.
+fn part(text: &str, offset: usize, headings: bool) -> ToolOutput {
     let total = text.chars().count();
     if offset >= total && offset > 0 {
         return ToolOutput::error(format!(
@@ -152,8 +158,53 @@ fn part(text: &str, offset: usize) -> ToolOutput {
     }
     let end = offset + page.chars().count();
     ToolOutput::ok(format!(
-        "{page}\n… [characters {offset} to {end} of {total}; read on with offset={end}]"
+        "{page}\n… [characters {offset} to {end} of {total}; read on with offset={end}]{}",
+        if headings {
+            following(text, end)
+        } else {
+            String::new()
+        }
     ))
+}
+
+/// The headings of `text` from character `from` on, each with the offset it
+/// starts at: what a cut reply leaves unread. Empty when there is none.
+fn following(text: &str, from: usize) -> String {
+    let start = text
+        .char_indices()
+        .nth(from)
+        .map_or(text.len(), |(at, _)| at);
+    let mut found: Vec<_> = oscar_skills::sections::sections(text)
+        .into_iter()
+        .filter(|s| s.start >= start)
+        .collect();
+    // Too many to list: the higher ones.
+    let mut deepest = 6;
+    while found.len() > HEADINGS && deepest > 1 {
+        deepest -= 1;
+        if !found.iter().any(|s| s.level <= deepest) {
+            break;
+        }
+        found.retain(|s| s.level <= deepest);
+    }
+    if found.is_empty() {
+        return String::new();
+    }
+    let more = found.len().saturating_sub(HEADINGS);
+    let mut out = String::from(
+        "\nNot read yet; read what your task touches before you go on (offset: section):",
+    );
+    let (mut chars, mut at) = (from, start);
+    for section in found.iter().take(HEADINGS) {
+        chars += text[at..section.start].chars().count();
+        at = section.start;
+        let title: String = section.title.chars().take(100).collect();
+        out.push_str(&format!("\n- {chars}: {title}"));
+    }
+    if more > 0 {
+        out.push_str(&format!("\n- and {more} more"));
+    }
+    out
 }
 
 pub struct SkillCreate {

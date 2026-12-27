@@ -468,7 +468,7 @@ fn an_update_written_against_an_earlier_text_goes_at_the_end_of_the_text_now() {
 }
 
 #[test]
-fn a_stale_change_that_is_not_an_addition_at_the_end_is_still_refused() {
+fn a_stale_change_to_text_that_changed_too_is_still_refused() {
     let (_dir, lib, store) = setup("stale-rewrite");
     // A change in the middle of the text: accepting it now would
     // overwrite what changed since.
@@ -481,15 +481,18 @@ fn a_stale_change_that_is_not_an_addition_at_the_end_is_still_refused() {
     };
     assert_eq!(oscar_learn::appended(&rewrite), None);
     store.save(&rewrite).unwrap();
-    lib.rewrite("deploy-runbook", &format!("{RUNBOOK}\n- and a hotfix\n"))
-        .unwrap();
+    lib.rewrite(
+        "deploy-runbook",
+        &RUNBOOK.replace("- before a deploy", "- before a deploy and a hotfix"),
+    )
+    .unwrap();
     let err = store.accept(&rewrite.id, &lib).unwrap_err();
     assert!(err.contains("changed since"), "{err}");
     assert!(
         lib.get("deploy-runbook")
             .unwrap()
             .body
-            .contains("- and a hotfix")
+            .contains("- before a deploy and a hotfix")
     );
     assert_eq!(store.list().unwrap().len(), 1, "it still waits");
 

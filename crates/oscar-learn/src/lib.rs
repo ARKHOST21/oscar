@@ -14,6 +14,7 @@
 pub mod consolidate;
 pub mod dedupe;
 pub mod learn;
+pub mod lines;
 pub mod notes_check;
 pub mod proposal;
 pub mod review;
@@ -23,4 +24,7 @@ pub use proposal::{
     Kind, Offered, Proposal, ProposalFile, ProposalStore, Scores, appended, apply, diff,
     notes_summary,
 };
-pub use review::{Review, THRESHOLDS, parse, prompt, render_transcript, to_proposal};
+pub use review::{
+    Review, Shown, ShownSkill, THRESHOLDS, parse, prompt, render_transcript, settle, to_proposal,
+    to_proposal_shown,
+};

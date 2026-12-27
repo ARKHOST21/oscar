@@ -529,6 +529,60 @@ fn wait_out(stream: &std::net::TcpStream, shared: &Arc<Mutex<State>>, asked: Ask
     }
 }
 
+/// Whether the client closed the connection.
+fn gone(stream: &std::net::TcpStream) -> bool {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1)));
+    let there = match stream.peek(&mut [0u8; 1]) {
+        Ok(n) => n > 0,
+        Err(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+    };
+    let _ = stream.set_read_timeout(None);
+    !there
+}
+
+/// Hold a `/sync` as long as its `timeout` asks for, until there is
+/// something for this device. `false`: its client is gone, and what there
+/// is stays for its next sync (this server marks it as delivered when it
+/// answers; a real one goes by the `since` it is asked with).
+fn hold_sync(
+    stream: &std::net::TcpStream,
+    shared: &Arc<Mutex<State>>,
+    token: &str,
+    target: &str,
+) -> bool {
+    let wait = target
+        .split(['?', '&'])
+        .find_map(|p| p.strip_prefix("timeout="))
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(0);
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(wait);
+    while std::time::Instant::now() < until {
+        let news = {
+            let state = shared.lock().unwrap();
+            state.tokens.get(token).is_none_or(|me| {
+                state.to_device.get(me).is_some_and(|m| !m.is_empty())
+                    || state.changed.get(me).is_some_and(|c| !c.is_empty())
+                    || state.rooms.iter().any(|(id, room)| {
+                        let seen = state.delivered.get(&(me.clone(), id.clone()));
+                        room.members.contains(&me.0)
+                            && seen.is_none_or(|seen| *seen < room.timeline.len())
+                    })
+            })
+        };
+        if gone(stream) {
+            return false;
+        }
+        if news {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
 fn serve(mut stream: std::net::TcpStream, shared: &Arc<Mutex<State>>) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 65536];
@@ -615,6 +669,13 @@ fn serve(mut stream: std::net::TcpStream, shared: &Arc<Mutex<State>>) {
             wait_out(&stream, shared, asked);
             return;
         }
+    }
+
+    if path.ends_with("/sync")
+        && target.contains("since=")
+        && !hold_sync(&stream, shared, &token, target)
+    {
+        return;
     }
 
     let (status, kind, reply) = {

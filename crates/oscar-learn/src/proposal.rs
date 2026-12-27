@@ -1,5 +1,6 @@
 //! Proposals: durable, reviewable, never applied implicitly.
 
+use crate::lines;
 use chrono::{DateTime, Utc};
 use oscar_skills::notes::holds;
 use oscar_skills::{Library, Origin, Severity, Skill};
@@ -76,8 +77,24 @@ impl Proposal {
         match (&self.kind, appended(self)) {
             (_, Some(added)) => notes_summary(added),
             (Kind::Notes { replaces: None, .. }, _) => notes_summary(&self.body),
+            (Kind::Patch { base_body }, None) => {
+                rework_summary(base_body, &self.body).unwrap_or_else(|| self.description.clone())
+            }
             _ => self.description.clone(),
         }
+    }
+
+    /// Whether accepting it takes out or rewords something the skill says
+    /// (rather than only adding to it).
+    pub fn rewrites(&self) -> bool {
+        let Kind::Patch { base_body } = &self.kind else {
+            return false;
+        };
+        let old: Vec<&str> = base_body.trim_end().lines().map(str::trim_end).collect();
+        let new: Vec<&str> = self.body.trim_end().lines().map(str::trim_end).collect();
+        lines::hunks(&old, &new)
+            .iter()
+            .any(|h| old[h.old.clone()].iter().any(|l| !l.trim().is_empty()))
     }
 }
 
@@ -91,10 +108,17 @@ pub enum Offered {
     Already { id: String },
 }
 
-/// What an update adds at the end of the text it was written against: its
-/// text is that text, a line break or more, then the addition (how the
-/// skill review and `/learn` write updates). `None` for any other change.
+/// The section an update adds at the end of the text it was written
+/// against: its text is that text, a line break or more, then the addition,
+/// which goes on with no section there. `None` for any other change.
 pub fn appended(proposal: &Proposal) -> Option<&str> {
+    let (base, added) = at_end(proposal)?;
+    oscar_skills::sections::stands_alone(base, added).then_some(added)
+}
+
+/// The text before and what an update puts after it, when it changes
+/// nothing else.
+fn at_end(proposal: &Proposal) -> Option<(&str, &str)> {
     let Kind::Patch { base_body } = &proposal.kind else {
         return None;
     };
@@ -107,7 +131,14 @@ pub fn appended(proposal: &Proposal) -> Option<&str> {
         return None;
     }
     let added = rest.trim();
-    (!added.is_empty()).then_some(added)
+    (!added.is_empty()).then_some((base, added))
+}
+
+/// The title of the last section of `text`.
+fn last_title(text: &str) -> Option<String> {
+    oscar_skills::sections::sections(text)
+        .pop()
+        .map(|s| s.title.to_lowercase())
 }
 
 /// Whether each of `files` is among `held`, word for word.
@@ -136,10 +167,20 @@ fn says_all(older: &Proposal, newer: &Proposal) -> bool {
         return false;
     }
     match (&older.kind, &newer.kind) {
-        (Kind::Patch { .. }, Kind::Patch { .. }) => match (appended(older), appended(newer)) {
-            (Some(had), Some(added)) => holds(had, added),
-            _ => false,
-        },
+        (Kind::Patch { base_body: was }, Kind::Patch { base_body: is }) => {
+            match (appended(older), appended(newer)) {
+                (Some(had), Some(added)) => holds(had, added),
+                // More of the last section: the same one.
+                (None, None)
+                    if let (Some((was, had)), Some((is, added))) =
+                        (at_end(older), at_end(newer)) =>
+                {
+                    last_title(was) == last_title(is) && holds(had, added)
+                }
+                // A rework of what the skill says: only the very same one.
+                _ => was.trim() == is.trim() && older.body.trim() == newer.body.trim(),
+            }
+        }
         (Kind::Notes { replaces: None, .. }, Kind::Notes { replaces: None, .. }) => {
             holds(&older.body, &newer.body)
         }
@@ -574,25 +615,32 @@ fn write_files(files: &[ProposalFile], dir: &Path) -> std::io::Result<()> {
         }
         // A file of that name the skill got meanwhile keeps what it says:
         // this one's text goes after it (unless it is there).
-        let content = match std::fs::read_to_string(&target) {
-            Ok(had) if holds(&had, &file.content) => continue,
-            Ok(had) => format!("{}\n\n{}\n", had.trim_end(), file.content.trim()),
-            Err(_) => file.content.clone(),
-        };
-        std::fs::write(&target, content)?;
+        if let Some(content) = file_text(std::fs::read_to_string(&target).ok(), &file.content) {
+            std::fs::write(&target, content)?;
+        }
     }
     Ok(())
 }
 
-/// Add `added` at the end of the skill `name` of the user's folder as it is
-/// now (nothing of it is overwritten; what it already says is not added
-/// again): an update written against an earlier text of it.
+/// What a supporting file reads once `content` is in it: what it `had`
+/// stays, `content` goes after it. `None` when it says that already.
+pub fn file_text(had: Option<String>, content: &str) -> Option<String> {
+    match had {
+        Some(had) if holds(&had, content) => None,
+        Some(had) => Some(format!("{}\n\n{}\n", had.trim_end(), content.trim())),
+        None => Some(content.to_string()),
+    }
+}
+
+/// Add the section `added` to the skill `name` of the user's folder as it is
+/// now: at the end, or into the section it has by that name meanwhile
+/// (nothing of it is overwritten; what it already says is not added again).
 fn add_at_end(library: &Library, name: &str, added: &str) -> Result<PathBuf> {
     let current = library.get(name).map_err(|e| e.to_string())?;
     if holds(&current.body, added) {
         return Ok(current.path);
     }
-    let body = format!("{}\n\n{}", current.body.trim_end(), added.trim());
+    let body = oscar_skills::sections::add(&current.body, added);
     library.rewrite(name, &body).map_err(|e| e.to_string())
 }
 
@@ -662,14 +710,22 @@ fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
                 // Changed since (another change accepted or written at once,
                 // an edit by hand): an addition at the end goes at the end of
                 // the text as it is now, which keeps every word of it; any
-                // other change would overwrite it, and is refused.
+                // other change is made to the lines it was written for, and
+                // refused when those changed too.
                 if let Some(added) = appended(proposal) {
                     return add_at_end(library, &proposal.name, added);
                 }
-                return Err(format!(
-                    "'{}' changed since this proposal was written; refusing to overwrite",
-                    proposal.name
-                ));
+                let Some(merged) = lines::merge(base_body, &current.body, &proposal.body) else {
+                    return Err(format!(
+                        "'{}' changed since this proposal was written, in the same place; \
+                         refusing to overwrite it. Reject this one, or ask Oscar to work it into \
+                         the skill as it is now",
+                        proposal.name
+                    ));
+                };
+                return library
+                    .rewrite(&proposal.name, &format!("{merged}\n"))
+                    .map_err(|e| e.to_string());
             }
             library
                 .rewrite(&proposal.name, &proposal.body)
@@ -882,21 +938,102 @@ pub fn notes_summary(text: &str) -> String {
     out
 }
 
-/// Line diff, enough to review by eye.
-pub fn diff(old: &str, new: &str) -> String {
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
-    let mut out = String::new();
-    let common = old_lines
-        .iter()
-        .zip(new_lines.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
-    for line in &old_lines[common..] {
-        out.push_str(&format!("- {line}\n"));
+/// What a rework of a skill does, in a line: the sections it changes, and
+/// whether it takes something out. `None` when nothing changed.
+fn rework_summary(old: &str, new: &str) -> Option<String> {
+    let (old_lines, new_lines) = (split(old), split(new));
+    let mut titles: Vec<String> = Vec::new();
+    let (mut out, mut put) = (0, 0);
+    for hunk in lines::hunks(&old_lines, &new_lines) {
+        let count = |l: &[&str]| l.iter().filter(|l| !l.trim().is_empty()).count();
+        out += count(&old_lines[hunk.old.clone()]);
+        put += count(&new_lines[hunk.new.clone()]);
+        // Every section that something of goes, or the one added to.
+        let gone = hunk
+            .old
+            .clone()
+            .filter(|n| !old_lines[*n].is_empty())
+            .map(|n| lines::Hunk {
+                old: n..n + 1,
+                new: 0..0,
+            });
+        for at in gone.chain(hunk.old.is_empty().then(|| hunk.clone())) {
+            if let Some(title) = section_of(&old_lines, &at)
+                && !titles.contains(&title)
+            {
+                titles.push(title);
+            }
+        }
     }
-    for line in &new_lines[common..] {
-        out.push_str(&format!("+ {line}\n"));
+    if out + put == 0 {
+        return None;
+    }
+    let mut names = titles
+        .iter()
+        .take(2)
+        .map(|t| format!("“{t}”"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    if titles.len() > 2 {
+        names.push_str(&format!(" and {} more", titles.len() - 2));
+    }
+    let verb = match (out, put) {
+        (0, _) => "adds to",
+        (_, 0) => "shortens",
+        _ => "reworks",
+    };
+    let names = if names.is_empty() {
+        "its text".to_string()
+    } else {
+        names
+    };
+    let unit = if out == 1 { "line" } else { "lines" };
+    Some(format!("{verb} {names} ({out} {unit} out, {put} in)"))
+}
+
+fn split(text: &str) -> Vec<&str> {
+    text.trim_end().lines().map(str::trim_end).collect()
+}
+
+/// The title of the section of `old` a change is in: of the first line that
+/// goes, or of the line before what is only added.
+fn section_of(old: &[&str], hunk: &lines::Hunk) -> Option<String> {
+    let at = hunk
+        .old
+        .clone()
+        .find(|n| !old[*n].is_empty())
+        .or(hunk.old.start.checked_sub(1))?;
+    let upto = old[..=at].join("\n");
+    oscar_skills::sections::sections(&upto)
+        .pop()
+        .map(|s| s.title)
+}
+
+/// The lines that change, to review by eye: `-` goes, `+` comes, each
+/// change under the section it is in (`@@ Rollback`). A new section at the
+/// end is shown without, or as that when another change stands before it.
+pub fn diff(old: &str, new: &str) -> String {
+    let (old_lines, new_lines) = (split(old), split(new));
+    let mut out = String::new();
+    let mut said = None;
+    for hunk in lines::hunks(&old_lines, &new_lines) {
+        let at_end = hunk.old.is_empty()
+            && hunk.old.start == old_lines.len()
+            && oscar_skills::sections::stands_alone(old, &new_lines[hunk.new.clone()].join("\n"));
+        if at_end && !out.is_empty() {
+            out.push_str("@@ (new section at the end)\n");
+        }
+        let place = section_of(&old_lines, &hunk);
+        if !at_end && place.is_some() && place != said {
+            out.push_str(&format!("@@ {}\n", place.clone().unwrap_or_default()));
+            said = place;
+        }
+        for line in &old_lines[hunk.old] {
+            out.push_str(&format!("- {line}\n"));
+        }
+        for line in &new_lines[hunk.new] {
+            out.push_str(&format!("+ {line}\n"));
+        }
     }
     if out.is_empty() {
         out.push_str("(no change)\n");

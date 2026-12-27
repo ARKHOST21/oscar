@@ -829,13 +829,30 @@ impl MatrixClient {
     }
 
     /// The `/sync` response as JSON, for the crypto layer to read to-device
-    /// events and decrypt timeline events before `parse_sync`.
+    /// events and decrypt timeline events before `parse_sync`. Answered at
+    /// once, with what there is.
     pub async fn sync_raw(&self, since: Option<&str>) -> Result<serde_json::Value, MatrixError> {
-        let mut path = String::from("/_matrix/client/v3/sync?timeout=0");
+        self.sync_waiting(since, std::time::Duration::ZERO).await
+    }
+
+    /// [`MatrixClient::sync_raw`], the homeserver holding its answer until
+    /// something arrives, `wait` at most (which comes on top of the time the
+    /// request gets). The first one (no `since`) never waits.
+    pub async fn sync_waiting(
+        &self,
+        since: Option<&str>,
+        wait: std::time::Duration,
+    ) -> Result<serde_json::Value, MatrixError> {
+        let wait = if since.is_some() {
+            wait
+        } else {
+            std::time::Duration::ZERO
+        };
+        let mut path = format!("/_matrix/client/v3/sync?timeout={}", wait.as_millis());
         if let Some(since) = since {
             path.push_str(&format!("&since={}", encode_segment(since)));
         }
-        self.get_within(&path, self.sync_timeout(since.is_none()))
+        self.get_within(&path, self.sync_timeout(since.is_none()) + wait)
             .await
     }
 

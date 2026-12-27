@@ -106,7 +106,7 @@ connect. Some get a multiple of it:
 
 | Request | Limit (with the default 30 s) |
 |---|---|
-| `/sync` | twice the limit (1 min); the first one after a start, which carries every room's state, ten times (5 min) |
+| `/sync` | twice the limit, and the 30 s the homeserver may hold its answer until something arrives (1½ min); the first one after a start, which carries every room's state, ten times (5 min) |
 | a download | none on the whole file: it has to start, and every further piece of it has to come, within six times the limit (3 min), so a large file on a slow link takes what it takes and one that stands still is given up |
 | an upload | six times the limit (3 min), and a second more for every 8 KiB of the file (64 kbit/s: 100 MB may take three and a half hours more) |
 

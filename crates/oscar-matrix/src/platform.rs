@@ -20,9 +20,14 @@ pub const PLATFORM: &str = "matrix";
 /// read it.
 const KEY_WAIT: Duration = Duration::from_secs(120);
 
-/// Between syncs: `/sync` is asked without a long-poll timeout, so this is
-/// what keeps an idle gateway from asking continuously.
+/// Between syncs, so that a homeserver that answers at once every time is
+/// not asked continuously.
 const PAUSE: Duration = Duration::from_millis(300);
+
+/// How long the homeserver may hold a `/sync` nothing arrives for; it
+/// answers at once when something does. Well below the minute after which
+/// proxies commonly close a silent connection.
+const WAIT: Duration = Duration::from_secs(30);
 
 /// How long telling a room that a message could not be read may take.
 const NOTICE_WITHIN: Duration = Duration::from_secs(120);
@@ -325,7 +330,16 @@ impl Platform for MatrixPlatform {
 
     async fn next(&self, cursor: Option<&str>) -> Result<Incoming, NextError> {
         tokio::time::sleep(PAUSE).await;
-        let mut raw = match self.client.sync_raw(cursor).await {
+        // A message that waits for its key, or for the devices behind one,
+        // is judged again after each sync: what it waits for may come from
+        // elsewhere than the next one, so that is not waited for.
+        let waits = !self.state.lock().await.pending.is_empty()
+            || self
+                .crypto
+                .as_ref()
+                .is_some_and(|crypto| crypto.devices_outstanding());
+        let wait = if waits { Duration::ZERO } else { WAIT };
+        let mut raw = match self.client.sync_waiting(cursor, wait).await {
             Ok(raw) => raw,
             Err(e @ MatrixError::Status { status: 401, .. }) => {
                 return Err(NextError::Fatal(format!(

@@ -4262,13 +4262,15 @@ fn memory(cfg: &Cfg, cmd: MemoryCmd) -> Result<()> {
 /// The background reviewer for interactive turns (see `learning`).
 fn reviewer(cfg: &Cfg, provider: Arc<dyn Provider>, model: &str) -> Arc<learning::Reviewer> {
     let (provider, model) = learning::review_route(cfg, provider, model);
+    let mut settings = learning::ReviewSettings::load(&cfg.home);
+    settings.fit(tuning::Tuning::load(cfg, &model).context_window);
     Arc::new(learning::Reviewer {
         home: cfg.home.clone(),
         provider,
         model,
         library: library(cfg),
         proposals: proposals_store(cfg),
-        settings: learning::ReviewSettings::load(&cfg.home),
+        settings,
     })
 }
 

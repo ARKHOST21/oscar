@@ -7,6 +7,29 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.84] - 2026-12-27
+
+### Changed
+- Lessons improve a skill instead of piling up at its end. The skill review
+  now reads the whole skill, puts a lesson into the section it belongs to,
+  takes out what it corrects, and joins sections that say the same. A skill
+  over 12,000 characters no longer grows: details go to a file of the skill.
+- An update that rewords or removes text of a skill always waits for your
+  yes, and shows each changed section with the lines that go and come.
+- Updates to one skill can be accepted in any order. One is refused only
+  when the same lines changed since.
+- When Oscar opens a long skill, it sees which sections come after the part
+  it was given, and where they start.
+- On Matrix, Oscar waits for the homeserver to report something new instead
+  of asking about three times a second.
+
+### Fixed
+- The skill review saw only the beginning of a long skill, so it could
+  propose what the skill already said further down.
+- A lesson no longer brings a second heading of the same name into a skill.
+- When the skill review wrote to a file a skill already had, the file's
+  earlier text was replaced. It now stays, and the new text follows it.
+
 ## [0.1.83] - 2026-12-25
 
 ### Added
@@ -3177,7 +3200,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.83...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.84...main
+[0.1.84]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.83...v0.1.84
 [0.1.83]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.82...v0.1.83
 [0.1.82]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.81...v0.1.82
 [0.1.81]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.80...v0.1.81

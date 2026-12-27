@@ -272,6 +272,43 @@ impl Rooms {
     }
 }
 
+/// While a message waits for its key, a sync is answered at once: what it
+/// waits for is looked at again right away, not after a quiet half minute.
+#[tokio::test]
+async fn a_message_without_its_key_does_not_wait_for_a_quiet_homeserver() {
+    let rooms = Rooms::open(QUICK).await;
+    let first = rooms.platform.next(None).await.unwrap();
+    // The key goes to another sync of Oscar's device (lost, for the
+    // platform); then the message comes.
+    let members = vec![OSCAR.to_string(), YURI.to_string()];
+    let encrypted = rooms
+        .yuri
+        .encrypt(ROOM, &members, "m.room.message", &text("lost"))
+        .await
+        .unwrap();
+    let token = rooms.hs.login(OSCAR, "OSCARDEV");
+    MatrixClient::new(&rooms.hs.url, &token)
+        .sync_raw(None)
+        .await
+        .unwrap();
+    rooms.hs.inject(ROOM, YURI, "m.room.encrypted", encrypted);
+    let batch = rooms.platform.next(first.cursor.as_deref()).await.unwrap();
+    let (_, took) = within(
+        Duration::from_secs(5),
+        "a sync while a message waits",
+        rooms.platform.next(batch.cursor.as_deref()),
+    )
+    .await;
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    let last = rooms
+        .hs
+        .targets()
+        .into_iter()
+        .rfind(|t| t.contains("/sync?"))
+        .unwrap();
+    assert!(last.contains("/sync?timeout=0&since="), "{last}");
+}
+
 /// A send into an encrypted room whose key sharing stalls (the key query,
 /// the claim of one-time keys, or the to-device message with the room key)
 /// fails when the time is up, nothing is sent in the clear, and the next

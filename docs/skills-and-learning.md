@@ -401,15 +401,23 @@ never slows a turn down:
   conversation: what was said, the tool calls that were made (the tool and
   its arguments, so a shell command itself; a long call is shortened, and
   secrets in it are redacted as they are in tool results) and what came
-  back. It also reads the skills that were in play (read with `skill_view`;
-  of a long one the first 4,000 characters, with a line saying where it is
-  cut). When there is a lesson worth keeping — a technique or fix that
+  back. It also reads the skills that were in play (read with `skill_view`),
+  whole: up to 80,000 characters of them together, less for a review model
+  with a small context window. Of a longer one it sees every heading and as
+  many whole sections as fit, and it never changes a section it was not
+  shown. When there is a lesson worth keeping — a technique or fix that
   worked, a correction or preference you stated, a skill that proved wrong
-  or incomplete — it **writes it at once** through `skill_manage`, in this
-  order: a section added to the skill that was in play, a support file
-  (`references/<topic>.md`) under it with a pointer, or a new skill named
-  for the class of task (never for today's instance). **Skills on the same
-  subject are not made twice**: the reviewer sees the list of your skills,
+  or incomplete — it **works it into the skill**, in this order: the
+  section of the skill in play it belongs to is rewritten with it (what it
+  corrects goes, sections that say the same become one), a new section when
+  none is about the subject, a support file (`references/<topic>.md`) under
+  the skill with a pointer, or a new skill named for the class of task
+  (never for today's instance). What the skill says already is not proposed
+  again.
+  **Skills stay short**: one longer than 12,000 characters does not grow
+  through the review, as the whole text is read each time it is used. A
+  lesson then makes room in what is there or goes to a support file.
+  **Skills on the same subject are not made twice**: the reviewer sees the list of your skills,
   and a new skill whose name and description share most of their words
   (60%) with one Oscar may change is added to that skill instead. A lesson
   about a skill Oscar does not change is handled apart: one the reviewer
@@ -437,7 +445,10 @@ never slows a turn down:
   - the conversation gets a short **notice** ("📚 created the skill … from
     this conversation", or "updated the skill …"), as `review_notice` says;
   - what `skill_manage` refuses (the scan) is kept as a proposal instead.
-- **Except after untrusted content.** A conversation that read untrusted
+- **Except when it changes what a skill says.** An update that only adds
+  is written at once; one that rewords or takes out text the skill has
+  becomes a **proposal**, so you see what goes before it does.
+- **And except after untrusted content.** A conversation that read untrusted
   content since its last review is a way for someone else to plant
   instructions in your later sessions, so by default (`review_untrusted =
   "propose"`) the review's change becomes a **proposal** instead of a
@@ -504,22 +515,22 @@ never slows a turn down:
   own proposals.
 - **Each proposal waits on its own.** A yes takes exactly what the
   proposal showed, a no refuses only that one, and lessons proposed later
-  for the same skill are proposals of their own. Accepted, a lesson is
-  added after what the skill says by then, so accepting one never refuses
-  another. What a waiting proposal already says is not proposed again, and
-  the review is shown what waits on a skill it may extend, so it does not
-  propose it twice. Of several drafts of one new skill you accept the one
+  for the same skill are proposals of their own. An update shows each
+  section it changes with the lines that go (`-`) and come (`+`). What a
+  waiting proposal already says is not proposed again, and the review is
+  shown what waits on a skill it may extend, so it does not propose it
+  twice. Of several drafts of one new skill you accept the one
   you want: the others can then only be rejected. A newer comparison of a
   skill's notes after an update takes the place of one that waits.
   Proposals an earlier version combined into one wait on their own again;
   ✅ or ❌ on a notice from before that decides nothing (`proposals` lists
   them).
-- **Nothing accepted is lost to what changed meanwhile.** An update the
-  review or `/learn` wrote adds at the end of the skill's text; when the
-  text changed after it was proposed (another change accepted or written
-  at once, your own edit), accepting it adds it at the end of the text
-  as it is now, and what the skill already says is not added again. Any
-  other change to a skill that changed since is refused, as before. A new
+- **Nothing accepted is lost to what changed meanwhile.** When the skill
+  changed after an update was proposed (another change accepted or written
+  at once, your own edit), accepting the update makes its change in the text
+  as it is now: a new section goes to the end, or into the section that has
+  its heading by then, a rewritten one changes the lines it showed, and what the skill already says is not added again. When
+  those same lines changed too, it is refused and still waits. A new
   skill whose name another skill took meanwhile is refused and still
   waits: it never changes the skill that has the name. A supporting file
   the skill already has keeps its text: the proposal's goes after it.
@@ -535,7 +546,7 @@ never slows a turn down:
   | `review_max_tokens` | 3000 | tokens of conversation one review reads at most (the recent part) |
   | `review_model` | `aux_model`, else the provider's cheaper model, else the chat model | the model reviews run on: `model`, `provider:model` (another provider's key from credentials.env; a custom provider works) or an alias |
   | `review_notice` | brief | what the chat is told: `off` (nothing; the reviews still run), `brief` ("memory updated"), `verbose` (the entries saved, the skill's description, why no skill) |
-  | `skill_review_apply` | direct | `direct`: the skill review and `/learn` change your skills at once (in the ledger); `propose`: they write proposals for you to accept |
+  | `skill_review_apply` | direct | `direct`: the skill review and `/learn` change your skills at once (in the ledger), except where the review rewords or takes out text; `propose`: they write proposals for you to accept |
   | `review_untrusted` | propose | after a conversation that read untrusted content (web pages, search results, browser pages, untrusted MCP servers, mail, other people's messages): `propose`: the skill review's change is a proposal and the memory review's changes wait in `memory pending`, each with a notice saying why, and a skill review that was shown a proposal still waiting proposes its change too; `direct`: written like any other |
 
   `OSCAR_REVIEW=0` turns the automatic reviews off; `aux_model` (`OSCAR_AUX_MODEL`)

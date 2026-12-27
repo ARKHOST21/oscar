@@ -339,6 +339,90 @@ async fn a_long_skill_is_read_in_parts_and_nothing_of_it_is_out_of_reach() {
     );
 }
 
+#[tokio::test]
+async fn a_cut_skill_names_the_sections_that_are_not_read_yet() {
+    use oscar_core::Tool;
+    let root = oscar_testkit::TempDir::new("skillheads");
+    let skill = root.join("skills/long");
+    std::fs::create_dir_all(&skill).unwrap();
+    let steps = "- a step with an ü in it\n".repeat(1_500);
+    let body = format!(
+        "# Long\n\n## First\n\n{steps}\n## Refunds\n\n```\n# no heading\n```\n\n## VAT\n\n- ask\n"
+    );
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("---\nname: long\ndescription: A skill longer than one part.\nversion: 1.0.0\nauthor: Oscar\n---\n{body}"),
+    )
+    .unwrap();
+    let tool = oscar_tools::SkillView::new(std::sync::Arc::new(oscar_skills::Library::new(
+        root.join("skills"),
+    )));
+    let ctx = oscar_core::ToolContext::new(&root);
+    let read = |args: serde_json::Value| tool.run(args, &ctx);
+    let first = read(serde_json::json!({"name": "long"})).await.unwrap();
+    let list = first.content.rsplit_once("(offset: section):").unwrap().1;
+    let lines: Vec<&str> = list.trim().lines().collect();
+    assert_eq!(lines.len(), 2, "{list}");
+    assert!(
+        lines[0].ends_with(": Refunds") && lines[1].ends_with(": VAT"),
+        "{list}"
+    );
+    // The offset it names is where that section starts.
+    let at: usize = lines[1]
+        .trim_start_matches("- ")
+        .split(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let vat = read(serde_json::json!({"name": "long", "offset": at}))
+        .await
+        .unwrap();
+    assert!(
+        vat.content.starts_with("## VAT\n\n- ask"),
+        "{}",
+        vat.content
+    );
+}
+
+#[tokio::test]
+async fn a_cut_file_with_many_sections_names_the_first_and_a_script_none() {
+    use oscar_core::Tool;
+    let root = oscar_testkit::TempDir::new("skillmany");
+    let skill = root.join("skills/long");
+    std::fs::create_dir_all(skill.join("references")).unwrap();
+    std::fs::create_dir_all(skill.join("scripts")).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: long\ndescription: A skill with long files.\nversion: 1.0.0\nauthor: Oscar\n---\n# Long\n",
+    )
+    .unwrap();
+    let start = "a line of text\n".repeat(2_500);
+    let many: String = (1..=50)
+        .map(|n| format!("## Topic {n}\n\n- x\n\n"))
+        .collect();
+    std::fs::write(skill.join("references/all.md"), format!("{start}{many}")).unwrap();
+    std::fs::write(
+        skill.join("scripts/run.sh"),
+        format!("{}# a comment\n", "echo a line\n".repeat(3_500)),
+    )
+    .unwrap();
+    let tool = oscar_tools::SkillView::new(std::sync::Arc::new(oscar_skills::Library::new(
+        root.join("skills"),
+    )));
+    let ctx = oscar_core::ToolContext::new(&root);
+    let read = |file: &str| tool.run(serde_json::json!({"name": "long", "file": file}), &ctx);
+    let text = read("references/all.md").await.unwrap().content;
+    assert!(
+        text.contains(": Topic 1\n") && text.contains(": Topic 40\n"),
+        "{}",
+        &text[text.len() - 300..]
+    );
+    assert!(text.ends_with("\n- and 10 more"));
+    let script = read("scripts/run.sh").await.unwrap().content;
+    assert!(script.contains("read on with offset=") && !script.contains("Not read yet"));
+}
+
 #[test]
 fn every_skill_that_ships_is_read_in_one_part() {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

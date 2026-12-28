@@ -132,10 +132,13 @@ changed). Actions:
 | `delete` | `name` | moves the skill to `skills/.archive/` (`oscar skills restore <name>` brings it back) |
 | `write_file` | `name`, `file`, `content` | writes a supporting file, such as `references/notes.md` (at most 1 MiB, never executable) |
 | `remove_file` | `name`, `file` | removes one |
-| `note` | `name` (a bundled or plugin skill), `content` | proposes notes kept beside that skill ([notes on bundled skills](#notes-on-bundled-skills)); you accept them |
+| `note` | `name` (a bundled or plugin skill), `content`, optionally `old` | proposes notes (in place of the text `old` of the notes there are) kept beside that skill ([notes on bundled skills](#notes-on-bundled-skills)); you accept them |
 
 - **Only your skill folder.** Bundled, plugin, project and extra skills are
   never changed, and a new skill cannot take their names.
+- **No text without end.** `SKILL.md` and each file in `references/` hold
+  12,000 characters. One that is longer already can be changed as long as it
+  does not grow; scripts and templates have no such limit.
 - **No second skill on one subject.** A new skill whose name and
   description share most of their words (60%, the review's own check) with
   an existing one is refused, with where the text goes instead: added to
@@ -214,7 +217,9 @@ skill that cannot be read, or whose `SKILL.md` leads out of its folder
 through a link, is left out and reported instead of breaking the rest.
 `skill_view` reads a skill's other files only from inside its folder. It
 returns up to 32,000 characters at a time; for a longer text it says where
-it stopped, and the model reads on from there (`offset`).
+it stopped, and the model reads on from there (`offset`). It also names the
+skills that belong with it: those in its `related_skills`, and skills of
+yours that name it in theirs.
 
 ## What a skill needs, and its settings
 A skill can say what it needs in its frontmatter:
@@ -412,11 +417,23 @@ never slows a turn down:
   corrects goes, sections that say the same become one), a new section when
   none is about the subject, a support file (`references/<topic>.md`) under
   the skill with a pointer, or a new skill named for the class of task
-  (never for today's instance). What the skill says already is not proposed
-  again.
-  **Skills stay short**: one longer than 12,000 characters does not grow
-  through the review, as the whole text is read each time it is used. A
-  lesson then makes room in what is there or goes to a support file.
+  (never for today's instance). A lesson about a support file, or about
+  notes kept beside a bundled skill, is worked into those the same way.
+  What the skill says already is not proposed again. Before the review
+  changes a skill or a file that was not read in the conversation, it is
+  shown its text.
+  **Skills stay short**: a `SKILL.md`, a support file and the notes on a
+  bundled skill hold 12,000 characters each, as a skill is read whole each
+  time it is used. One that is longer already can change but does not grow:
+  a lesson makes room in what is there or goes to a support file.
+  **A skill that got too long is offered shorter.** When a conversation
+  used a skill of yours over 12,000 characters, the review model says which
+  parts are needed only sometimes, and a proposal moves them to support
+  files, word for word, with a line in the skill that says when to read
+  each. Nothing is reworded, it always waits for your yes, and `oscar
+  skills rollback <skill>` brings the skill back as it was. Each skill is
+  looked at once, and again only when its length changed by a quarter;
+  locked, bundled and installed skills never are.
   **Skills on the same subject are not made twice**: the reviewer sees the list of your skills,
   and a new skill whose name and description share most of their words
   (60%) with one Oscar may change is added to that skill instead. A lesson
@@ -532,8 +549,9 @@ never slows a turn down:
   its heading by then, a rewritten one changes the lines it showed, and what the skill already says is not added again. When
   those same lines changed too, it is refused and still waits. A new
   skill whose name another skill took meanwhile is refused and still
-  waits: it never changes the skill that has the name. A supporting file
-  the skill already has keeps its text: the proposal's goes after it.
+  waits: it never changes the skill that has the name. The same holds for
+  notes and for a support file the skill already has. When a file cannot be
+  written, the skill stays as it was.
 - `oscar run` on a terminal gets the same skill review when its steps
   reach the interval (it waits for it and prints the notice); from a
   script it gets none.
@@ -581,7 +599,9 @@ kept as **notes beside it**:
   you accept them (✅ on the notice, `accept <id>`, `oscar proposals accept
   <id>`). Notes already kept word for word are not proposed again, and the
   review reads the notes a skill already has, and those waiting for your
-  yes, before it adds any. Accepted notes go under those kept already.
+  yes, before it proposes any: what corrects a note takes its place, and
+  the rest goes into the section it belongs to. Where notes and the skill's
+  own text differ, the notes hold.
 - **Updates keep coming.** The skill itself still updates with every
   release. When it changes, its notes say they were written for an earlier
   version, to you (`oscar skills list` shows `[local notes: written for an

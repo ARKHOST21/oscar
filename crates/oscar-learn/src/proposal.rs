@@ -33,7 +33,20 @@ pub enum Kind {
         /// when they changed since.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaces: Option<String>,
+        /// The lesson `body` worked into the notes there were, when it
+        /// stands in place of something they said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rework: Option<Rework>,
     },
+}
+
+/// A text with a lesson worked into it: how it read when the lesson was
+/// written, and how it reads with it. Accepted, both that change and any
+/// made since are kept (see [`carried`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rework {
+    pub was: String,
+    pub now: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,25 +90,52 @@ impl Proposal {
         match (&self.kind, appended(self)) {
             (_, Some(added)) => notes_summary(added),
             (Kind::Notes { replaces: None, .. }, _) => notes_summary(&self.body),
-            (Kind::Patch { base_body }, None) => {
-                rework_summary(base_body, &self.body).unwrap_or_else(|| self.description.clone())
-            }
+            // Parts moved to files: said in its description.
+            (Kind::Patch { .. }, None) if self.is_split() => self.description.clone(),
+            (Kind::Patch { base_body }, None) => rework_summary(base_body, &self.body)
+                // Only a file of it changes.
+                .or_else(|| self.files.first().map(|f| format!("changes {}", f.path)))
+                .unwrap_or_else(|| self.description.clone()),
             _ => self.description.clone(),
+        }
+    }
+
+    /// Whether it moves parts of a long skill to files of it, word for word
+    /// (see [`crate::split`]).
+    pub fn is_split(&self) -> bool {
+        self.source.as_deref() == Some(crate::split::SOURCE)
+    }
+
+    /// The text of notes as the person deciding is to see it: the lesson, or
+    /// the lines that change when it stands in place of others.
+    pub fn notes_shown(&self) -> String {
+        match &self.kind {
+            Kind::Notes {
+                rework: Some(r), ..
+            } => diff(&r.was, &r.now),
+            _ => self.body.trim().to_string(),
         }
     }
 
     /// Whether accepting it takes out or rewords something the skill says
     /// (rather than only adding to it).
     pub fn rewrites(&self) -> bool {
-        let Kind::Patch { base_body } = &self.kind else {
-            return false;
+        let out = |r: &Option<Rework>| r.as_ref().is_some_and(|r| takes_out(&r.was, &r.now));
+        let text = match &self.kind {
+            Kind::Patch { base_body } => takes_out(base_body, &self.body),
+            Kind::Notes { rework, .. } => out(rework),
+            Kind::Create => false,
         };
-        let old: Vec<&str> = base_body.trim_end().lines().map(str::trim_end).collect();
-        let new: Vec<&str> = self.body.trim_end().lines().map(str::trim_end).collect();
-        lines::hunks(&old, &new)
-            .iter()
-            .any(|h| old[h.old.clone()].iter().any(|l| !l.trim().is_empty()))
+        text || self.files.iter().any(|f| out(&f.rework))
     }
+}
+
+/// Whether a line of `old` is gone or reworded in `new`.
+fn takes_out(old: &str, new: &str) -> bool {
+    let (old, new) = (split(old), split(new));
+    lines::hunks(&old, &new)
+        .iter()
+        .any(|h| old[h.old.clone()].iter().any(|l| !l.trim().is_empty()))
 }
 
 /// What [`ProposalStore::offer`] did with a proposal.
@@ -122,16 +162,44 @@ fn at_end(proposal: &Proposal) -> Option<(&str, &str)> {
     let Kind::Patch { base_body } = &proposal.kind else {
         return None;
     };
-    let base = base_body.trim_end();
+    put_after(base_body, &proposal.body)
+}
+
+fn put_after<'a>(base: &'a str, text: &'a str) -> Option<(&'a str, &'a str)> {
+    let base = base.trim_end();
     if base.is_empty() {
         return None;
     }
-    let rest = proposal.body.trim_end().strip_prefix(base)?;
+    let rest = text.trim_end().strip_prefix(base)?;
     if !rest.starts_with('\n') {
         return None;
     }
     let added = rest.trim();
     (!added.is_empty()).then_some((base, added))
+}
+
+/// `current` with the change that made `now` of `was`: a section added at
+/// the end goes at the end of the text as it is now (or into the section it
+/// has by that name meanwhile), any other change is made to the lines it was
+/// written for. Nothing of what changed since is overwritten; `None` when
+/// that was in the same place.
+pub fn carried(was: &str, current: &str, now: &str) -> Option<String> {
+    if current.trim() == was.trim() {
+        return Some(now.to_string());
+    }
+    if current.trim() == now.trim() {
+        return Some(current.to_string());
+    }
+    if let Some((base, added)) = put_after(was, now)
+        && oscar_skills::sections::stands_alone(base, added)
+    {
+        return Some(if holds(current, added) {
+            current.to_string()
+        } else {
+            oscar_skills::sections::add(current, added)
+        });
+    }
+    lines::merge(was, current, now)
 }
 
 /// The title of the last section of `text`.
@@ -148,13 +216,16 @@ fn files_held(held: &[ProposalFile], files: &[ProposalFile]) -> bool {
 
 /// The lines of a change for review: what the text gains, then each
 /// supporting file with its size.
-fn files_diff(mut diff: String, files: &[ProposalFile]) -> String {
+pub(crate) fn files_diff(mut diff: String, files: &[ProposalFile]) -> String {
     for file in files {
-        diff.push_str(&format!(
-            "+ {} ({} characters)\n",
-            file.path,
-            file.content.chars().count()
-        ));
+        match &file.rework {
+            Some(r) => diff.push_str(&format!("@@ {}\n{}", file.path, self::diff(&r.was, &r.now))),
+            None => diff.push_str(&format!(
+                "+ {} ({} characters)\n",
+                file.path,
+                file.content.chars().count()
+            )),
+        }
     }
     diff
 }
@@ -181,9 +252,18 @@ fn says_all(older: &Proposal, newer: &Proposal) -> bool {
                 _ => was.trim() == is.trim() && older.body.trim() == newer.body.trim(),
             }
         }
-        (Kind::Notes { replaces: None, .. }, Kind::Notes { replaces: None, .. }) => {
-            holds(&older.body, &newer.body)
-        }
+        (
+            Kind::Notes {
+                replaces: None,
+                rework: had,
+                ..
+            },
+            Kind::Notes {
+                replaces: None,
+                rework: has,
+                ..
+            },
+        ) => (has.is_none() || had == has) && holds(&older.body, &newer.body),
         (Kind::Create, Kind::Create) => {
             older.description == newer.description && holds(&older.body, &newer.body)
         }
@@ -191,9 +271,9 @@ fn says_all(older: &Proposal, newer: &Proposal) -> bool {
     }
 }
 
-/// Whether both are comparisons of the same skill's notes after an update:
-/// the newer one takes the older one's place, as that one is of notes, or
-/// of a version, that are no more.
+/// Whether both are comparisons of the same skill's notes after an update,
+/// or both move parts of the same skill to files: the newer one takes the
+/// older one's place, as that one is of a text that is no more.
 fn newer_comparison(older: &Proposal, newer: &Proposal) -> bool {
     let compares = |p: &Proposal| {
         matches!(
@@ -204,7 +284,9 @@ fn newer_comparison(older: &Proposal, newer: &Proposal) -> bool {
             }
         )
     };
-    older.name == newer.name && older.id != newer.id && compares(older) && compares(newer)
+    older.name == newer.name
+        && older.id != newer.id
+        && ((compares(older) && compares(newer)) || (older.is_split() && newer.is_split()))
 }
 
 /// A proposal that does not wait on its own, kept in `combined/` with the
@@ -226,7 +308,52 @@ struct SetAside {
 pub struct ProposalFile {
     /// Inside the skill's folder: `references/<name>.md`.
     pub path: String,
+    /// The text for it: the whole of a new file; what a file the skill has
+    /// already is to say more.
     pub content: String,
+    /// `content` worked into the file there was, when it stands in place of
+    /// something it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework: Option<Rework>,
+}
+
+impl ProposalFile {
+    pub fn new(path: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            content: content.into(),
+            rework: None,
+        }
+    }
+
+    /// As the person deciding is to see it: its text, or the lines that
+    /// change.
+    pub fn shown(&self) -> String {
+        match &self.rework {
+            Some(r) => diff(&r.was, &r.now),
+            None => self.content.trim().to_string(),
+        }
+    }
+
+    /// What the file reads once this is in it, `had` being its text now
+    /// (`None`: there is none). `Err` when it changed since in the place
+    /// this changes.
+    pub fn settled(&self, had: Option<&str>) -> Result<String> {
+        let text = match (had, &self.rework) {
+            (None, _) => self.content.clone(),
+            (Some(had), Some(r)) => carried(&r.was, had, &r.now).ok_or_else(|| {
+                format!(
+                    "{} changed since this proposal was written, in the same place; refusing to \
+                     overwrite it. Reject this one, or ask Oscar to work it into the file as it \
+                     is now",
+                    self.path
+                )
+            })?,
+            (Some(had), None) if holds(had, &self.content) => return Ok(had.to_string()),
+            (Some(had), None) => oscar_skills::sections::add(had, &self.content),
+        };
+        Ok(format!("{}\n", text.trim_end()))
+    }
 }
 
 /// Whether `path` is a supporting file a proposal may write: a Markdown
@@ -331,7 +458,7 @@ impl ProposalStore {
                     _ => aside.into,
                 };
                 return Err(if aside.how == "replaced" {
-                    format!("'{id}' was replaced by '{into}', a newer comparison of the same notes")
+                    format!("'{id}' was replaced by '{into}', a newer one on the same skill")
                 } else if aside.how == "parted" {
                     format!(
                         "'{id}' held several lessons, and each waits on its own now: nothing \
@@ -577,8 +704,8 @@ pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
         ));
     }
     // Notes go through their own path (and their own ledger entries).
-    if let Kind::Notes { base, replaces } = &proposal.kind {
-        return apply_notes(proposal, base, replaces.as_deref(), library);
+    if matches!(proposal.kind, Kind::Notes { .. }) {
+        return apply_notes(proposal, library);
     }
     if let Some(issue) = proposal.files_issue() {
         return Err(issue);
@@ -590,64 +717,66 @@ pub fn apply(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
     };
     let ledger = oscar_skills::ledger::Ledger::of(library);
     let note = format!("proposal {}", proposal.id);
+    // What every file will read, before anything is written: one that
+    // cannot be changed leaves the skill as it was.
+    let files = settled_files(proposal, library)?;
     ledger.track(library, &proposal.name, action, "accept", &note, || {
-        let path = apply_unlogged(proposal, library)?;
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        if let Err(e) = write_files(&proposal.files, &dir) {
-            // Half of a new skill is taken back, so accepting it again
-            // finds its name free. All of its folder is from just now: a
-            // skill is only created where there was none.
-            if matches!(proposal.kind, Kind::Create) {
-                let _ = std::fs::remove_dir_all(&dir);
-            }
-            return Err(e.to_string());
-        }
-        Ok(path)
+        apply_unlogged(proposal, &files, library)
     })
 }
 
-/// Write a proposal's supporting files into the skill's folder `dir`.
-fn write_files(files: &[ProposalFile], dir: &Path) -> std::io::Result<()> {
-    for file in files {
-        let target = dir.join(&file.path);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        // A file of that name the skill got meanwhile keeps what it says:
-        // this one's text goes after it (unless it is there).
-        if let Some(content) = file_text(std::fs::read_to_string(&target).ok(), &file.content) {
-            std::fs::write(&target, content)?;
-        }
+/// The supporting files of `proposal` as they read once it is accepted: a
+/// file of that name the skill has keeps what it says.
+pub fn settled_files(proposal: &Proposal, library: &Library) -> Result<Vec<(String, String)>> {
+    let dir = library.skill_dir(&proposal.name);
+    proposal
+        .files
+        .iter()
+        .map(|file| {
+            let had = file_text(&dir.join(&file.path))?;
+            Ok((file.path.clone(), file.settled(had.as_deref())?))
+        })
+        .collect()
+}
+
+/// What a file of a skill reads; `None` when it is not there. One that is
+/// there and cannot be read as text is never taken for a new one.
+pub(crate) fn file_text(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "{} cannot be read as text, so it stays as it is: {e}",
+            path.display()
+        )),
+    }
+}
+
+/// Each file is there whole or not at all.
+fn write_files(files: &[(String, String)], dir: &Path) -> Result<()> {
+    for (path, content) in files {
+        let target = dir.join(path);
+        let written = (|| {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let new = target.with_extension("oscar-tmp");
+            std::fs::write(&new, content)?;
+            std::fs::rename(&new, &target)
+        })();
+        written.map_err(|e| format!("{path}: {e}"))?;
     }
     Ok(())
 }
 
-/// What a supporting file reads once `content` is in it: what it `had`
-/// stays, `content` goes after it. `None` when it says that already.
-pub fn file_text(had: Option<String>, content: &str) -> Option<String> {
-    match had {
-        Some(had) if holds(&had, content) => None,
-        Some(had) => Some(format!("{}\n\n{}\n", had.trim_end(), content.trim())),
-        None => Some(content.to_string()),
-    }
-}
-
-/// Add the section `added` to the skill `name` of the user's folder as it is
-/// now: at the end, or into the section it has by that name meanwhile
-/// (nothing of it is overwritten; what it already says is not added again).
-fn add_at_end(library: &Library, name: &str, added: &str) -> Result<PathBuf> {
-    let current = library.get(name).map_err(|e| e.to_string())?;
-    if holds(&current.body, added) {
-        return Ok(current.path);
-    }
-    let body = oscar_skills::sections::add(&current.body, added);
-    library.rewrite(name, &body).map_err(|e| e.to_string())
-}
-
-fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
+fn apply_unlogged(
+    proposal: &Proposal,
+    files: &[(String, String)],
+    library: &Library,
+) -> Result<PathBuf> {
     match &proposal.kind {
         // `apply` takes notes before this; here for completeness.
-        Kind::Notes { base, replaces } => apply_notes(proposal, base, replaces.as_deref(), library),
+        Kind::Notes { .. } => apply_notes(proposal, library),
         Kind::Create => {
             if library.is_bundled(&proposal.name) {
                 return Err(format!(
@@ -688,7 +817,15 @@ fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
             if !fails.is_empty() {
                 return Err(format!("proposal does not pass lint: {}", fails.join("; ")));
             }
-            library.create(&skill).map_err(|e| e.to_string())
+            let path = library.create(&skill).map_err(|e| e.to_string())?;
+            let dir = library.skill_dir(&proposal.name);
+            // Half of a new skill is taken back, so accepting it again finds
+            // its name free. All of its folder is from just now: a skill is
+            // only created where there was none.
+            write_files(files, &dir).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&dir);
+            })?;
+            Ok(path)
         }
         Kind::Patch { base_body } => {
             let current = library.get(&proposal.name).map_err(|e| e.to_string())?;
@@ -706,29 +843,27 @@ fn apply_unlogged(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
                     proposal.name, current.origin
                 ));
             }
-            if current.body.trim() != base_body.trim() {
-                // Changed since (another change accepted or written at once,
-                // an edit by hand): an addition at the end goes at the end of
-                // the text as it is now, which keeps every word of it; any
-                // other change is made to the lines it was written for, and
-                // refused when those changed too.
-                if let Some(added) = appended(proposal) {
-                    return add_at_end(library, &proposal.name, added);
-                }
-                let Some(merged) = lines::merge(base_body, &current.body, &proposal.body) else {
-                    return Err(format!(
-                        "'{}' changed since this proposal was written, in the same place; \
-                         refusing to overwrite it. Reject this one, or ask Oscar to work it into \
-                         the skill as it is now",
-                        proposal.name
-                    ));
-                };
-                return library
-                    .rewrite(&proposal.name, &format!("{merged}\n"))
-                    .map_err(|e| e.to_string());
+            // It may have changed since (another change accepted or written
+            // at once, an edit by hand).
+            let Some(text) = carried(base_body, &current.body, &proposal.body) else {
+                return Err(format!(
+                    "'{}' changed since this proposal was written, in the same place; \
+                     refusing to overwrite it. Reject this one, or ask Oscar to work it into \
+                     the skill as it is now",
+                    proposal.name
+                ));
+            };
+            // Nothing may refuse it once the files are there.
+            if let Some(issue) = oscar_skills::privacy_issue(&text) {
+                return Err(issue);
+            }
+            // The files first: what leaves the skill is in them by then.
+            write_files(files, &library.skill_dir(&proposal.name))?;
+            if text.trim() == current.body.trim() {
+                return Ok(current.path);
             }
             library
-                .rewrite(&proposal.name, &proposal.body)
+                .rewrite(&proposal.name, &text)
                 .map_err(|e| e.to_string())
         }
     }
@@ -750,6 +885,7 @@ impl Proposal {
             kind: Kind::Notes {
                 base: oscar_skills::notes::fingerprint(skill),
                 replaces: None,
+                rework: None,
             },
             name: skill.name.clone(),
             description: notes_summary(text),
@@ -771,9 +907,20 @@ impl Proposal {
             joined: Vec::new(),
         }
     }
-}
 
-impl Proposal {
+    /// These notes as a change of the ones kept now: from `was` to `now`,
+    /// with this text in place of some of it.
+    pub fn in_place(mut self, was: &str, now: &str) -> Self {
+        if let Kind::Notes { rework, .. } = &mut self.kind {
+            self.diff = diff(was, now);
+            *rework = Some(Rework {
+                was: was.to_string(),
+                now: now.to_string(),
+            });
+        }
+        self
+    }
+
     /// Why accepting this would be refused by the skill scan, if it would:
     /// notes added beside a read-only skill (they load with it) and the
     /// supporting files are scanned when they are accepted, so one the scan
@@ -863,6 +1010,7 @@ impl Proposal {
             kind: Kind::Notes {
                 base: oscar_skills::notes::fingerprint(skill),
                 replaces: Some(was.trim().to_string()),
+                rework: None,
             },
             name: skill.name.clone(),
             description,
@@ -887,12 +1035,15 @@ impl Proposal {
 /// Accept notes on a read-only skill: screened like a skill's own text,
 /// then added to its notes, or, after an update, put in their place (in
 /// the ledger as a notes change).
-fn apply_notes(
-    proposal: &Proposal,
-    base: &str,
-    replaces: Option<&str>,
-    library: &Library,
-) -> Result<PathBuf> {
+fn apply_notes(proposal: &Proposal, library: &Library) -> Result<PathBuf> {
+    let Kind::Notes {
+        base,
+        replaces,
+        rework,
+    } = &proposal.kind
+    else {
+        return Err("not notes".into());
+    };
     let note = format!("proposal {}", proposal.id);
     // A trim only keeps part of what was accepted before: not screened again
     // (text kept since a hostname or a key list changed must not block
@@ -913,9 +1064,24 @@ fn apply_notes(
             ));
         }
     }
-    library
-        .add_notes(&proposal.name, &proposal.body, base, "accept", &note)
-        .map_err(|e| e.to_string())
+    match rework {
+        None => library.add_notes(&proposal.name, &proposal.body, base, "accept", &note),
+        Some(r) => library.change_notes(&proposal.name, base, "accept", &note, |kept| {
+            // Cleared since: the lesson alone.
+            if kept.is_empty() {
+                return Ok(proposal.body.clone());
+            }
+            carried(&r.was, kept, &r.now).ok_or_else(|| {
+                format!(
+                    "the notes on '{}' changed since this proposal was written, in the same \
+                     place; refusing to overwrite them. Reject this one, or ask Oscar to work it \
+                     into the notes as they are now",
+                    proposal.name
+                )
+            })
+        }),
+    }
+    .map_err(|e| e.to_string())
 }
 
 /// What notes are about, in a line: their first heading or line (a stock

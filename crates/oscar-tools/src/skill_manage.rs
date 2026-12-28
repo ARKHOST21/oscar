@@ -160,6 +160,41 @@ fn lint_text(
         .collect())
 }
 
+/// Refuse a text of a skill that gets longer than one may be: SKILL.md (its
+/// text without the frontmatter) and what is under `references/`. One that
+/// is too long already may change as long as it does not grow.
+fn fits(file: &str, before: Option<&str>, after: &str) -> Result<(), ToolError> {
+    let main = file == "SKILL.md";
+    let file = file.to_lowercase();
+    if !main && !(file.starts_with("references/") && file.ends_with(".md")) {
+        return Ok(());
+    }
+    let text = |t: &str| match main {
+        true => oscar_skills::split_frontmatter(t)
+            .map_or(t, |(_, body)| body)
+            .to_string(),
+        false => t.to_string(),
+    };
+    let (was, is) = (before.map(text).unwrap_or_default(), text(after));
+    if oscar_skills::sections::fits(&was, &is) {
+        return Ok(());
+    }
+    let room = oscar_skills::sections::ROOM;
+    Err(ToolError::Failed(format!(
+        "{file} would be {} characters long (it has {}; at most {room}, or no longer than it is): \
+         {}",
+        is.trim_end().chars().count(),
+        was.trim_end().chars().count(),
+        if main {
+            "all of it is read each time the skill is used, so work the change into what is \
+             there, and put what is needed only sometimes in references/<topic>.md with a line \
+             that says when to read it"
+        } else {
+            "work the change into what is there, or use a file of its own topic"
+        }
+    )))
+}
+
 /// Refuse text a skill must not carry: private details, and what the
 /// installed-skill scan calls dangerous.
 fn screen(file: &str, text: &str) -> Result<(), ToolError> {
@@ -285,6 +320,7 @@ impl SkillManage {
         }
         let warnings = lint_text(name, content, &dir.join("SKILL.md"), None)?;
         self.no_near_duplicate(name, content, &dir)?;
+        fits("SKILL.md", None, content)?;
         screen("SKILL.md", content)?;
         write(&dir.join("SKILL.md"), content)?;
         Ok(with_warnings(
@@ -300,7 +336,7 @@ impl SkillManage {
     /// Propose `content` as notes on the bundled or plugin skill `name`:
     /// screened like a skill's text, saved as a proposal for the user to
     /// accept.
-    fn note(&self, name: &str, content: &str) -> Result<String, ToolError> {
+    fn note(&self, name: &str, content: &str, old: Option<&str>) -> Result<String, ToolError> {
         let skill = self
             .library
             .get(name)
@@ -335,11 +371,18 @@ impl SkillManage {
         if content.is_empty() {
             return Err(invalid("the notes are empty"));
         }
-        if self
-            .library
-            .notes(name)
-            .is_some_and(|kept| oscar_skills::notes::holds(&kept.text, content))
+        let kept = self.library.notes(name).map(|n| n.text).unwrap_or_default();
+        let kept = kept.trim();
+        let old = old.map(str::trim).filter(|o| !o.is_empty());
+        if let Some(old) = old
+            && kept.matches(old).count() != 1
         {
+            return Err(ToolError::Failed(format!(
+                "`old` must be in the notes kept beside `{name}` exactly once; read them with \
+                 skill_view (the skill's own text stays as it is: note what holds instead)"
+            )));
+        }
+        if old.is_none() && oscar_skills::notes::holds(kept, content) {
             return Err(ToolError::Failed(format!(
                 "the notes kept beside `{name}` already say this, word for word: nothing to \
                  propose"
@@ -349,13 +392,28 @@ impl SkillManage {
             return Err(ToolError::Failed(format!("the notes: {issue}")));
         }
         screen(oscar_skills::notes::NOTES_FILE, content)?;
-        let proposal = oscar_learn::Proposal::notes(
+        let now = match old {
+            Some(old) => kept.replacen(old, content, 1),
+            None => oscar_skills::sections::add(kept, content),
+        };
+        if !oscar_skills::sections::fits(kept, &now) {
+            return Err(ToolError::Failed(format!(
+                "the notes on `{name}` would be {} characters long (at most {}): correct or \
+                 shorten what they say with `old`",
+                now.chars().count(),
+                oscar_skills::sections::ROOM
+            )));
+        }
+        let mut proposal = oscar_learn::Proposal::notes(
             &skill,
             content,
             "Proposed by the agent in a conversation.",
             Default::default(),
             "agent",
         );
+        if old.is_some() {
+            proposal = proposal.in_place(kept, &now);
+        }
         let store = oscar_learn::ProposalStore::new(self.library.root().join(".proposals"));
         let id = match store.offer(&proposal).map_err(ToolError::Failed)? {
             oscar_learn::Offered::New => proposal.id,
@@ -428,6 +486,7 @@ impl SkillManage {
         let dir = self.owned(name)?;
         let before = std::fs::read_to_string(dir.join("SKILL.md")).ok();
         let warnings = lint_text(name, content, &dir.join("SKILL.md"), before.as_deref())?;
+        fits("SKILL.md", before.as_deref(), content)?;
         screen("SKILL.md", content)?;
         write(&dir.join("SKILL.md"), content)?;
         Ok(with_warnings(format!("rewrote skill `{name}`"), &warnings))
@@ -467,6 +526,7 @@ impl SkillManage {
         } else {
             Vec::new()
         };
+        fits(&shown, Some(&text), &updated)?;
         screen(&shown, &updated)?;
         write(&path, &updated)?;
         let diff = crate::syntax::unified_diff(&shown, &text, &updated, 30);
@@ -536,6 +596,11 @@ impl SkillManage {
                 "{file} is a link; refusing to write through it"
             )));
         }
+        fits(
+            &rel.display().to_string(),
+            std::fs::read_to_string(&path).ok().as_deref(),
+            content,
+        )?;
         write(&path, content)?;
         let mut out = format!("wrote {} bytes to {file} in skill `{name}`", content.len());
         if let Some(warning) = crate::syntax::check(&path, content) {
@@ -611,10 +676,13 @@ impl Tool for SkillManage {
                           `file` for another file of the skill), delete (moves it to the \
                           archive), write_file (file, content: a supporting file such as \
                           references/notes.md), remove_file (file), note (name of a bundled \
-                          or plugin skill, content: what it lacks; proposed as notes kept beside \
-                          it, which the user accepts). A lesson goes into the section it \
-                          belongs to, in place of what it corrects, not at the end as one \
-                          more. Every change is linted and needs approval."
+                          or plugin skill, content: what it lacks; `old`: the text of its notes \
+                          that content replaces, if any; proposed as notes kept beside it, which \
+                          the user accepts). A lesson goes into the section it belongs to, in \
+                          place of what it corrects, not at the end as one more. SKILL.md and \
+                          each file in references/ hold 12000 characters at most: SKILL.md what \
+                          every such task needs, a file what is needed only sometimes. Every \
+                          change is linted and needs approval."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -622,7 +690,7 @@ impl Tool for SkillManage {
                     "action": {"type": "string", "enum": ["create", "edit", "patch", "delete", "write_file", "remove_file", "note"]},
                     "name": {"type": "string", "description": "the skill's name (lowercase-hyphenated)"},
                     "content": {"type": "string", "description": "create/edit: the whole SKILL.md; write_file: the file's text; note: the notes"},
-                    "old": {"type": "string", "description": "patch: the exact text to replace (must occur once)"},
+                    "old": {"type": "string", "description": "patch/note: the exact text to replace (must occur once)"},
                     "new": {"type": "string", "description": "patch: the replacement"},
                     "file": {"type": "string", "description": "write_file/remove_file/patch: a path inside the skill folder"}
                 },
@@ -673,7 +741,8 @@ impl Tool for SkillManage {
         // Notes on a read-only skill are proposed, never written: the user
         // accepts them (and nothing of the skill changes).
         if action == "note" {
-            return self.note(name, need("content")?).map(ToolOutput::ok);
+            let old = args.get("old").and_then(|v| v.as_str());
+            return self.note(name, need("content")?, old).map(ToolOutput::ok);
         }
         if !matches!(
             action,

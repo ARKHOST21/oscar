@@ -96,8 +96,22 @@ impl Tool for SkillView {
                 self.library.record_use(name, skill.agent_managed);
                 let mut body = part(&skill.body, 0, true).content;
                 if let Some(notes) = notes {
-                    let notes: String = notes.chars().take(8_000).collect();
-                    body = format!("{}\n\n{}", body.trim_end(), notes.trim_end());
+                    let count = notes.chars().count();
+                    let shown: String = notes.chars().take(NOTES_CHARS).collect();
+                    body = format!("{}\n\n{}", body.trim_end(), shown.trim_end());
+                    if count > NOTES_CHARS {
+                        body.push_str(&format!(
+                            "\n… [the first {NOTES_CHARS} of {count} characters of the notes]"
+                        ));
+                    }
+                }
+                let related = self.library.related(name);
+                if !related.is_empty() {
+                    body.push_str(&format!(
+                        "\n\nRelated skills: {}. If this task is about one of them too, read it \
+                         before you act.",
+                        related.join(", ")
+                    ));
                 }
                 let files = skill_files(&dir);
                 if !files.is_empty() {
@@ -129,6 +143,10 @@ impl Tool for SkillView {
 /// How much of a skill's text one call returns, in characters. Room for
 /// every skill that ships with Oscar in one part (a test holds that).
 pub const VIEW_CHARS: usize = 32_000;
+
+/// Characters of a skill's notes shown: more than notes get (see
+/// [`oscar_skills::sections::ROOM`]), several accepted at once included.
+const NOTES_CHARS: usize = oscar_skills::sections::ROOM * 2;
 
 /// Headings of the unread rest named at most.
 const HEADINGS: usize = 40;
@@ -230,7 +248,7 @@ impl Tool for SkillCreate {
                 "type":"object",
                 "properties":{
                     "name":{"type":"string","description":"lowercase-hyphenated, <=64 chars"},
-                    "description":{"type":"string","description":"one sentence, <=60 chars"},
+                    "description":{"type":"string","description":"one sentence, <=60 chars: for which tasks to read it"},
                     "body":{"type":"string","description":"markdown; include '## When to Use'"}
                 },
                 "required":["name","description","body"],
@@ -262,6 +280,15 @@ impl Tool for SkillCreate {
                 "not proposed: `{name}` ({}) is already a skill; change that one, or give a \
                  skill of its own another name",
                 taken.description
+            )));
+        }
+        if !oscar_skills::sections::fits("", &body) {
+            return Ok(ToolOutput::error(format!(
+                "not proposed: the skill is {} characters long, and all of it is read each time \
+                 it is used (at most {}); keep what every such task needs, and add what is \
+                 needed only sometimes as files of it with skill_manage once it is accepted",
+                body.trim_end().chars().count(),
+                oscar_skills::sections::ROOM
             )));
         }
         let proposal = Proposal {

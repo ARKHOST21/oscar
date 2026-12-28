@@ -29,6 +29,7 @@ fn usage_with_age(days: i64) -> BTreeMap<String, UsageEntry> {
             last_used: Some(Utc::now() - Duration::days(days)),
             agent_managed: true,
             stale: false,
+            split: None,
         },
     );
     map
@@ -89,4 +90,23 @@ fn wf3_learn_reuse_stale_archive_restore() {
         fresh.transitions.is_empty(),
         "restore did not reset the clock"
     );
+}
+
+#[test]
+fn a_long_skill_is_looked_at_again_only_when_its_length_changed() {
+    let dir = oscar_testkit::TempDir::new("split-seen");
+    let lib = Library::new(dir.join("skills"));
+    let body = |n: usize| format!("# Mail\n\n{}", "- line\n".repeat(n));
+    let mut skill = make();
+    skill.name = "mail".into();
+    skill.body = body(2_000);
+    lib.create(&skill).unwrap();
+    let seen = || lib.split_seen(&lib.get("mail").unwrap());
+    assert!(!seen());
+    lib.mark_split(&lib.get("mail").unwrap()).unwrap();
+    assert!(seen());
+    lib.rewrite("mail", &body(1_900)).unwrap();
+    assert!(seen());
+    lib.rewrite("mail", &body(1_400)).unwrap();
+    assert!(!seen());
 }

@@ -30,6 +30,7 @@ fn usage(name: &str, days_ago: i64, agent: bool) -> (String, UsageEntry) {
             last_used: Some(Utc::now() - Duration::days(days_ago)),
             agent_managed: agent,
             stale: false,
+            split: None,
         },
     )
 }

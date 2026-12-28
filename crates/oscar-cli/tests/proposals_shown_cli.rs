@@ -41,10 +41,10 @@ fn proposal(home: &std::path::Path) -> oscar_learn::Proposal {
         },
         rationale: "a verified fix that will recur".into(),
         created_at: chrono::Utc::now(),
-        files: vec![oscar_learn::ProposalFile {
-            path: "references/units.md".into(),
-            content: "ProtectSystem=strict needs PrivateTmp=yes".into(),
-        }],
+        files: vec![oscar_learn::ProposalFile::new(
+            "references/units.md",
+            "ProtectSystem=strict needs PrivateTmp=yes",
+        )],
         source: Some("review".into()),
         overlaps: None,
         joined: Vec::new(),

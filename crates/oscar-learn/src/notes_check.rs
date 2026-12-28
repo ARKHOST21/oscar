@@ -178,6 +178,7 @@ pub fn kept_after_reject(p: &Proposal, library: &Library) -> Option<String> {
     let Kind::Notes {
         base,
         replaces: Some(was),
+        ..
     } = &p.kind
     else {
         return None;

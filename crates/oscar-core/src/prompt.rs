@@ -65,6 +65,13 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// How the skills in the index are used.
+const SKILLS_LEAD: &str = "Instructions for kinds of task, many with this user's rules. Before \
+    you act on a task or advise on it, read with skill_view every skill below that it touches: \
+    the one for the subject as well as the one for the step, as the rules are often in the \
+    broader one. What a skill says goes before your own habits, and what the user asks \
+    goes before both.";
+
 /// Assemble the three tiers from real inputs. Kept here (not in the CLI) so the
 /// cache-stability invariant is testable without a binary.
 pub fn assemble(
@@ -162,9 +169,7 @@ pub fn assemble_at(
         ));
     }
     if !skills.is_empty() {
-        volatile.push_str(&format!(
-            "\n\n# Skills (load one with skill_view)\n{skills}"
-        ));
+        volatile.push_str(&format!("\n\n# Skills\n{SKILLS_LEAD}\n{skills}"));
     }
 
     SystemPrompt::new(identity, context, volatile)

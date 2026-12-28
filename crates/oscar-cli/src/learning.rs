@@ -77,6 +77,8 @@ const WAITING_CHARS: usize = 4_000;
 /// Skills whose notes an update overtook compared after one conversation,
 /// at most.
 const NOTES_CHECKS: usize = 3;
+/// Files of a skill in play the review reads at most: the ones read last.
+const IN_PLAY_FILES: usize = 3;
 
 /// What a chat is told when a background review changed something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -775,6 +777,8 @@ pub async fn apply_directly_noted(
             })
         }
     };
+    // What every file will read, before anything is written.
+    let files = oscar_learn::proposal::settled_files(proposal, library)?;
     let tool = oscar_tools::skill_manage::SkillManage::new(std::sync::Arc::new(
         crate::skills_hub::library_at(home),
     ))
@@ -788,28 +792,29 @@ pub async fn apply_directly_noted(
     if out.is_error {
         return Err(out.content);
     }
-    for file in &proposal.files {
-        // A file the skill has already keeps its text, as when accepted.
-        let had = library.skill_dir(&proposal.name).join(&file.path);
-        let had = std::fs::read_to_string(had).ok();
-        let Some(content) = oscar_learn::proposal::file_text(had, &file.content) else {
-            continue;
-        };
-        let wrote = tool
+    for (path, content) in files {
+        let wrote: Result<oscar_core::ToolOutput, String> = tool
             .run(
                 serde_json::json!({
                     "action": "write_file",
                     "name": proposal.name,
-                    "file": file.path,
+                    "file": path,
                     "content": content,
                 }),
                 &ctx,
             )
             .await
-            .map_err(|e| e.to_string())?;
-        if wrote.is_error {
-            return Err(format!("{}: {}", file.path, wrote.content));
+            .map_err(|e| e.to_string());
+        let failed = match wrote {
+            Ok(wrote) if !wrote.is_error => continue,
+            Ok(wrote) => wrote.content,
+            Err(e) => e,
+        };
+        // Not half a new skill: its folder is from just now.
+        if matches!(proposal.kind, oscar_learn::Kind::Create) {
+            let _ = std::fs::remove_dir_all(library.skill_dir(&proposal.name));
         }
+        return Err(format!("{path}: {failed}"));
     }
     if let oscar_approval::Gate::Ask(prompt) = oscar_approval::gate_with(
         "skill_manage",
@@ -960,21 +965,54 @@ struct InPlay {
     waiting: Vec<String>,
 }
 
-/// The files under `references/` of `skill`, by path.
-fn reference_files(skill: &oscar_skills::Skill) -> Vec<String> {
+/// The files under `references/` of `skill`, by path, with their text.
+fn reference_files(skill: &oscar_skills::Skill) -> BTreeMap<String, String> {
     let Some(dir) = skill.path.parent() else {
-        return Vec::new();
+        return BTreeMap::new();
     };
-    let mut names: Vec<String> = std::fs::read_dir(dir.join("references"))
+    std::fs::read_dir(dir.join("references"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".md") && !n.starts_with('.'))
-        .map(|n| format!("references/{n}"))
-        .collect();
-    names.sort();
-    names
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            (name.ends_with(".md") && !name.starts_with('.')).then(|| {
+                Some((
+                    format!("references/{name}"),
+                    std::fs::read_to_string(e.path()).ok()?,
+                ))
+            })?
+        })
+        .collect()
+}
+
+/// The skills `messages` read with `skill_view`, in order, each with the
+/// files of it that were read.
+fn read_in(messages: &[Message]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for call in messages.iter().flat_map(|m| m.tool_calls.iter()) {
+        let arg = |key: &str| call.arguments.get(key).and_then(|v| v.as_str());
+        if call.name == "skill_view"
+            && let Some(name) = arg("name")
+        {
+            note_read(&mut out, name, arg("file"));
+        }
+    }
+    out
+}
+
+fn note_read(reads: &mut Vec<(String, Vec<String>)>, name: &str, file: Option<&str>) {
+    let at = match reads.iter().position(|(n, _)| n == name) {
+        Some(at) => at,
+        None => {
+            reads.push((name.to_string(), Vec::new()));
+            reads.len() - 1
+        }
+    };
+    if let Some(file) = file.map(str::trim).filter(|f| !f.is_empty()) {
+        reads[at].1.retain(|f| f != file);
+        reads[at].1.push(file.to_string());
+    }
 }
 
 pub struct Reviewer {
@@ -1034,7 +1072,12 @@ impl Reviewer {
         let overtaken = skills_offered
             && self.settings.skill_after > 0
             && !self.overtaken_notes(latest_turn(&messages)).is_empty();
-        if !due.memory && !due.skills && !overtaken {
+        // A skill of the user's it read that got too long: parts of it go to
+        // files, when the user says so.
+        let long = skills_offered
+            && self.settings.skill_after > 0
+            && self.too_long(latest_turn(&messages)).is_some();
+        if !due.memory && !due.skills && !overtaken && !long {
             return;
         }
         // `review_notice = off`: the reviews run, the chat is not told.
@@ -1057,6 +1100,12 @@ impl Reviewer {
             }
             if due.skills {
                 let note = self.skill_review_noting(&messages, &due.skills_reads).await;
+                if let (Some(n), Some(note)) = (&notify, note) {
+                    n(note);
+                }
+            }
+            if long {
+                let note = self.split_check(latest_turn(&messages)).await;
                 if let (Some(n), Some(note)) = (&notify, note) {
                     n(note);
                 }
@@ -1504,7 +1553,7 @@ impl Reviewer {
         );
         let mut room = self.settings.skill_chars;
         let (review, in_play) = loop {
-            let in_play = self.in_play(messages, room);
+            let in_play = self.in_play(&read_in(messages), room);
             match oscar_learn::review::run_review(
                 self.provider.as_ref(),
                 &self.model,
@@ -1528,6 +1577,11 @@ impl Reviewer {
                 Err(e) => return Some(SkillOutcome::Failed(e)),
             }
         };
+        // A text it wants to change without having seen it: shown, and asked
+        // again, once.
+        let (review, in_play) = self
+            .shown_first(review, in_play, messages, room, &transcript, &index)
+            .await;
         let (review, proposal) = match self.settled(review, &in_play, &transcript, &index).await {
             Ok(done) => done,
             Err(e) => return Some(SkillOutcome::Failed(e)),
@@ -1684,6 +1738,56 @@ impl Reviewer {
             })
     }
 
+    /// `review`, or, when it wants to change a skill or a file of one that it
+    /// was not shown, its answer with that text shown too.
+    async fn shown_first(
+        &self,
+        review: oscar_learn::Review,
+        in_play: InPlay,
+        messages: &[Message],
+        room: usize,
+        transcript: &str,
+        index: &str,
+    ) -> (oscar_learn::Review, InPlay) {
+        let Some((name, file)) = oscar_learn::unseen(&review, &self.library, &in_play.shown) else {
+            return (review, in_play);
+        };
+        let mut reads = read_in(messages);
+        // Last: the ones read last are shown first.
+        if let Some(at) = reads.iter().position(|(n, _)| *n == name) {
+            let read = reads.remove(at);
+            reads.push(read);
+        }
+        note_read(&mut reads, &name, file.as_deref());
+        let more = self.in_play(&reads, room);
+        let what = match &file {
+            Some(file) => format!("`{file}` of `{name}`"),
+            None => format!("`{name}`"),
+        };
+        let again = oscar_learn::review::run_again(
+            self.provider.as_ref(),
+            &self.model,
+            transcript,
+            index,
+            &more.text,
+            &review,
+            &format!(
+                "you had not seen {what}; it is among the skills you may extend now. Work the \
+                 lesson into the section it belongs to, unless it is said there already"
+            ),
+            REVIEW_REPLY_TOKENS,
+        )
+        .await;
+        match again {
+            Ok(again) => (again, more),
+            // No second answer: the first is added to what is there.
+            Err(e) => {
+                tracing::info!("the skill review's look at {what} failed: {e}");
+                (review, in_play)
+            }
+        }
+    }
+
     /// The change `review` comes to. One that cannot be made as it was
     /// written goes back to the reviewer once, with what is wrong with it;
     /// then what can be kept is kept (see [`oscar_learn::settle`]), and the
@@ -1730,94 +1834,121 @@ impl Reviewer {
         }
     }
 
-    /// The skills that were in play (read with `skill_view` in the
-    /// conversation) and that the review may extend, as they are now, so it
-    /// reads them before it writes: whole, their sections numbered, in at
-    /// most about `room` characters (see [`oscar_skills::sections::numbered`]
-    /// for a longer one).
-    fn in_play(&self, messages: &[Message], room: usize) -> InPlay {
-        let mut names: Vec<String> = Vec::new();
-        for call in messages.iter().flat_map(|m| m.tool_calls.iter()) {
-            if call.name == "skill_view"
-                && let Some(name) = call.arguments.get("name").and_then(|v| v.as_str())
-                && !names.iter().any(|n| n == name)
-            {
-                names.push(name.to_string());
-            }
-        }
-        // A read-only skill is shown with the notes kept beside it: what
-        // the review adds becomes notes too, and only what both lack.
+    /// The skills that were in play (`reads`: read in the conversation, with
+    /// the files read of each) and that the review may extend, as they are
+    /// now, so it reads them before it writes: whole, their sections
+    /// numbered, in at most about `room` characters (see
+    /// [`oscar_skills::sections::numbered`] for a longer one). Of a read-only
+    /// skill it may change the notes kept beside it: those are numbered.
+    fn in_play(&self, reads: &[(String, Vec<String>)], room: usize) -> InPlay {
         let takes_notes = |skill: &oscar_skills::Skill| {
             oscar_skills::notes::takes_notes(skill) && !self.library.is_disabled(&skill.name)
         };
-        let skills: Vec<oscar_skills::Skill> = names
+        let skills: Vec<(oscar_skills::Skill, &Vec<String>)> = reads
             .iter()
             .rev()
             .take(IN_PLAY_SKILLS)
-            .filter_map(|name| self.library.get(name).ok())
-            .filter(|skill| takes_notes(skill) || self.may_update(&skill.name))
+            .filter_map(|(name, files)| Some((self.library.get(name).ok()?, files)))
+            .filter(|(skill, _)| takes_notes(skill) || self.may_update(&skill.name))
             .collect();
         let mut out = InPlay::default();
-        let mut room = room;
+        let room = std::cell::Cell::new(room);
         let waiting = self.proposals.list().unwrap_or_default();
-        for (n, skill) in skills.iter().enumerate() {
+        for (n, (skill, read)) in skills.iter().enumerate() {
             let notes = takes_notes(skill);
             // The last one read first; each of the others keeps a part.
             let left = skills.len() - n - 1;
-            let share = room.saturating_sub(left * WAITING_CHARS).max(WAITING_CHARS);
-            let shown = oscar_skills::sections::numbered(&skill.body, share);
-            room = room.saturating_sub(shown.text.chars().count());
-            out.text.push_str(&format!(
-                "### {} ({}) — {} characters{}\n{}\n\n",
-                skill.name,
-                skill.description,
-                skill.body.trim_end().chars().count(),
-                if notes {
-                    " [read-only: what you add becomes notes on it]"
-                } else {
-                    ""
-                },
-                shown.text
-            ));
-            if !notes {
-                let files = reference_files(skill);
-                if !files.is_empty() {
-                    out.text
-                        .push_str(&format!("Files it has: {}\n\n", files.join(", ")));
-                }
+            // The text it may change, numbered, under `title`.
+            let show = |out: &mut InPlay, key: String, title: String, text: &str| {
+                let share = room
+                    .get()
+                    .saturating_sub(left * WAITING_CHARS)
+                    .max(WAITING_CHARS);
+                let shown = oscar_skills::sections::numbered(text, share);
+                room.set(room.get().saturating_sub(shown.text.chars().count()));
+                out.text.push_str(&format!(
+                    "{title} — {} characters\n{}\n\n",
+                    text.trim_end().chars().count(),
+                    shown.text
+                ));
                 out.shown.insert(
-                    skill.name.clone(),
-                    oscar_learn::ShownSkill {
-                        body: skill.body.clone(),
+                    key,
+                    oscar_learn::ShownText {
+                        body: text.to_string(),
                         whole: shown.whole,
                     },
                 );
-            }
-            if notes && let Some(kept) = self.library.notes(&skill.name) {
-                let earlier = if self.library.notes_stale(skill) {
-                    " (written for an earlier version of the skill)"
+            };
+            let about = format!("### {} ({})", skill.name, skill.description);
+            if notes {
+                let kept = self.library.notes(&skill.name).map(|n| n.text);
+                let kept = kept.unwrap_or_default();
+                let title = if kept.trim().is_empty() {
+                    format!("{about} [read-only]\nNotes kept on it: none yet")
+                } else if self.library.notes_stale(skill) {
+                    format!(
+                        "{about} [read-only]\nNotes kept on it, written for an earlier version of \
+                         the skill"
+                    )
                 } else {
-                    ""
+                    format!("{about} [read-only]\nNotes kept on it")
                 };
+                show(&mut out, skill.name.clone(), title, &kept);
+                let share = room
+                    .get()
+                    .saturating_sub(left * WAITING_CHARS)
+                    .max(WAITING_CHARS);
+                let text = oscar_skills::sections::outline(&skill.body, share);
+                room.set(room.get().saturating_sub(text.chars().count()));
                 out.text.push_str(&format!(
-                    "Notes kept on it so far{earlier}:\n{}\n\n",
-                    oscar_learn::review::shown_within(&kept.text, WAITING_CHARS)
+                    "The skill's own text, which stays as it is:\n{text}\n\n"
                 ));
+            } else {
+                show(&mut out, skill.name.clone(), about, &skill.body);
+                let mut files = reference_files(skill);
+                for (f, path) in read.iter().rev().take(IN_PLAY_FILES).enumerate() {
+                    // The one read last always; the others while there is
+                    // room.
+                    if (n > 0 || f > 0) && room.get() < WAITING_CHARS {
+                        break;
+                    }
+                    if let Some(text) = files.remove(path) {
+                        show(
+                            &mut out,
+                            format!("{}/{path}", skill.name),
+                            format!("File {path} of {}", skill.name),
+                            &text,
+                        );
+                    }
+                }
+                if !files.is_empty() {
+                    let names: Vec<String> = files
+                        .iter()
+                        .map(|(path, text)| format!("{path} ({})", text.trim_end().chars().count()))
+                        .collect();
+                    out.text.push_str(&format!(
+                        "Other files it has (characters): {}\n\n",
+                        names.join(", ")
+                    ));
+                }
             }
             // What already waits for the user's yes on it counts as said:
             // a lesson that repeats it adds nothing.
-            for waiting in waiting.iter().filter(|w| w.name == skill.name) {
+            for waiting in waiting
+                .iter()
+                .filter(|w| w.name == skill.name && !w.is_split())
+            {
                 let change = match &waiting.kind {
                     oscar_learn::Kind::Patch { .. } => oscar_learn::appended(waiting)
                         .map(str::to_string)
                         .unwrap_or_else(|| waiting.diff.clone()),
-                    oscar_learn::Kind::Notes { replaces: None, .. } => waiting.body.clone(),
+                    oscar_learn::Kind::Notes { replaces: None, .. } => waiting.notes_shown(),
                     _ => continue,
                 };
                 let files: String = waiting
                     .files
                     .iter()
-                    .map(|f| format!("\n\n{}:\n{}", f.path, f.content.trim()))
+                    .map(|f| format!("\n\n{}:\n{}", f.path, f.shown()))
                     .collect();
                 out.waiting.push(waiting.id.clone());
                 out.text.push_str(&format!(
@@ -1984,7 +2115,90 @@ impl Reviewer {
             report.push('\n');
             report.push_str(&note.with_typed_choice(prefix));
         }
+        if let Some(note) = self.split_check(messages).await {
+            report.push('\n');
+            report.push_str(&note.with_typed_choice(prefix));
+        }
         report
+    }
+
+    /// The skill `messages` read last that is longer than a skill should be
+    /// and was not looked at since its text changed: one Oscar may change,
+    /// and not one installed from elsewhere (that one is updated from
+    /// there).
+    fn too_long(&self, messages: &[Message]) -> Option<oscar_skills::Skill> {
+        read_in(messages)
+            .into_iter()
+            .rev()
+            .filter(|(name, _)| self.may_update(name) && !self.library.is_disabled(name))
+            .filter(|(name, _)| !self.library.is_installed(name))
+            .filter_map(|(name, _)| self.library.get(&name).ok())
+            .find(|s| oscar_learn::split::too_long(s) && !self.library.split_seen(s))
+    }
+
+    /// Have the review model say which parts of a skill that got too long
+    /// are needed only sometimes, and propose to move them to files of it,
+    /// word for word (one call, once per text of the skill). Always for the
+    /// user to decide.
+    async fn split_check(&self, messages: &[Message]) -> Option<Note> {
+        let skill = self.too_long(messages)?;
+        let _looking = Comparing::start(self.library.root(), &skill.name)?;
+        let files = reference_files(&skill);
+        let names: Vec<String> = files.keys().cloned().collect();
+        let plan = oscar_learn::split::run(
+            self.provider.as_ref(),
+            &self.model,
+            &skill,
+            &names,
+            self.settings.skill_chars,
+            &|path| files.get(path).cloned(),
+        )
+        .await;
+        let split = match plan {
+            Ok(split) => split,
+            Err(e) => {
+                // Not marked: asked again the next time the skill is read.
+                tracing::info!(
+                    "no way to shorten {} was found: {}",
+                    skill.name,
+                    clip_line(&e, 200)
+                );
+                return None;
+            }
+        };
+        let _ = self.library.mark_split(&skill);
+        let proposal = match split {
+            oscar_learn::split::Split::Moves(proposal) => *proposal,
+            oscar_learn::split::Split::Stays(why) => {
+                tracing::info!(
+                    "{} stays as long as it is: {}",
+                    skill.name,
+                    clip_line(&why, 200)
+                );
+                return None;
+            }
+        };
+        // Accepting it would be refused: not offered.
+        if let Some(issue) = proposal.privacy_issue() {
+            tracing::info!("no shorter {} is offered: it {issue}", skill.name);
+            return None;
+        }
+        match self.proposals.offer(&proposal) {
+            Ok(oscar_learn::Offered::New) => Some(Note {
+                text: format!(
+                    "📚 the skill {} got long, and all of it is read each time: parts of it can \
+                     move to files of it, word for word, that are read when they apply ({}: {}); \
+                     it waits for your yes.",
+                    skill.name, proposal.id, proposal.description
+                ),
+                waits: Some(Waits::Skill(proposal.id)),
+            }),
+            Ok(oscar_learn::Offered::Already { .. }) => None,
+            Err(e) => {
+                tracing::warn!("a shorter {} could not be proposed: {e}", skill.name);
+                None
+            }
+        }
     }
 }
 
@@ -2283,16 +2497,26 @@ pub fn proposals_command(
                         ),
                         oscar_learn::Kind::Notes { .. } => (
                             "notes kept beside the read-only skill",
-                            p.body.trim().to_string(),
+                            match &p.kind {
+                                oscar_learn::Kind::Notes {
+                                    rework: Some(_), ..
+                                } => fenced_diff(&p.notes_shown()),
+                                _ => p.notes_shown(),
+                            },
                         ),
                     };
                     // All it would write, files too: what is accepted is
                     // never only on the server. A long one goes out as long
                     // replies do (in parts, or as a file with a preview).
+                    // What a split moves is in the skill already.
                     let files: String = p
                         .files
                         .iter()
-                        .map(|f| format!("\n\n**{}**\n\n{}", f.path, f.content.trim()))
+                        .filter(|_| !p.is_split())
+                        .map(|f| match &f.rework {
+                            Some(_) => format!("\n\n**{}**\n\n{}", f.path, fenced_diff(&f.shown())),
+                            None => format!("\n\n**{}**\n\n{}", f.path, f.shown()),
+                        })
                         .collect();
                     let with = if p.files.is_empty() {
                         String::new()
@@ -4083,7 +4307,10 @@ mod tests {
             "{sent}"
         );
         assert!(!sent.contains("not shown:"), "{sent}");
-        assert!(sent.contains("Files it has: references/dns.md"), "{sent}");
+        assert!(
+            sent.contains("Other files it has (characters): references/dns.md (1)"),
+            "{sent}"
+        );
 
         // With little room every heading is still there, and the section
         // that did not fit says so.
@@ -4176,24 +4403,152 @@ mod tests {
                 .contains("2. run deploy.sh\n\n## Checks")
         );
 
-        // A file the skill has keeps its text when more is written to it.
+        // A file the skill has, not read in this conversation: its text is
+        // shown first, and the lesson is worked into it.
         std::fs::create_dir_all(home.join("skills/web-rollout/references")).unwrap();
         let dns = home.join("skills/web-rollout/references/dns.md");
         std::fs::write(&dns, "# DNS\n\n- ttl first\n").unwrap();
-        reviewer.provider = in_turn(&[rework(
-            serde_json::json!([]),
-            "## DNS\n\nRead `references/dns.md` before a move.",
-            serde_json::json!({"path": "references/dns.md", "content": "- then the mail"}),
-        )]);
+        let provider = in_turn(&[
+            rework(
+                serde_json::json!([]),
+                "## DNS\n\nRead `references/dns.md` before a move.",
+                serde_json::json!({"path": "references/dns.md", "content": "- then the mail"}),
+            ),
+            rework(
+                serde_json::json!([]),
+                "## DNS\n\nRead `references/dns.md` before a move.",
+                serde_json::json!({
+                    "path": "references/dns.md", "replaces": [1],
+                    "content": "# DNS\n\n- ttl first\n- then the mail"
+                }),
+            ),
+        ]);
+        reviewer.provider = provider.clone();
         let outcome = reviewer.skill_review_outcome(&messages).await;
+        let asked = provider.asked.lock().unwrap().clone();
+        assert!(!asked[0][0].content.contains("ttl first"));
+        assert!(
+            asked[1][0]
+                .content
+                .contains("File references/dns.md of web-rollout — 18 characters\n[1] # DNS"),
+            "{:?}",
+            asked[1][0]
+        );
+        assert!(
+            asked[1][3]
+                .content
+                .contains("you had not seen `references/dns.md` of `web-rollout`"),
+            "{:?}",
+            asked[1][3]
+        );
         assert!(
             matches!(outcome, Some(SkillOutcome::Applied { .. })),
             "{outcome:?}"
         );
         assert_eq!(
             std::fs::read_to_string(&dns).unwrap(),
-            "# DNS\n\n- ttl first\n\n- then the mail\n"
+            "# DNS\n\n- ttl first\n- then the mail\n"
         );
+    }
+
+    /// With little room, the skills come before their files.
+    #[test]
+    fn files_in_play_keep_to_the_room_there_is() {
+        let home = oscar_testkit::TempDir::new("review-room");
+        let reviewer = reviewer_at(&home, FREEZE);
+        rollout_with(&home, &format!("# Rollout\n\n{}", "- a line\n".repeat(700)));
+        let references = home.join("skills/web-rollout/references");
+        std::fs::create_dir_all(&references).unwrap();
+        for f in ["a.md", "b.md", "c.md"] {
+            std::fs::write(references.join(f), "- a line\n".repeat(700)).unwrap();
+        }
+        let files = ["a", "b", "c"].map(|f| format!("references/{f}.md"));
+        let reads = [("web-rollout".to_string(), files.to_vec())];
+        let few = reviewer.in_play(&reads, 8_000);
+        assert!(few.text.chars().count() < 14_000);
+        assert!(few.shown.contains_key("web-rollout/references/c.md"));
+        assert!(
+            few.text
+                .contains("Other files it has (characters): references/a.md (6299), ")
+        );
+        assert_eq!(reviewer.in_play(&reads, 80_000).shown.len(), 4);
+    }
+
+    /// A skill that got too long is offered shorter, once, and what the user
+    /// says yes to loses nothing.
+    #[tokio::test]
+    async fn a_skill_that_got_too_long_is_offered_shorter_once() {
+        let home = oscar_testkit::TempDir::new("review-split");
+        let mut reviewer = reviewer_at(&home, FREEZE);
+        let case = |name: &str| format!("## {name}\n\n{}", format!("- {name} line\n").repeat(500));
+        let body = format!(
+            "# Rollout\n\n## When to Use\n\n- web\n\n## Steps\n\n- build\n\n{}\n{}",
+            case("Canary"),
+            case("Rollback")
+        );
+        let messages = rollout_with(&home, &body);
+        let plan = serde_json::json!({"files": [
+            {"path": "references/canary.md", "sections": [4], "when": "when one host goes first"},
+            {"path": "references/rollback.md", "sections": [5], "when": "when it goes back."}
+        ], "why": "each is one case"})
+        .to_string();
+        let provider = in_turn(&["no json".into(), plan]);
+        reviewer.provider = provider.clone();
+        let note = reviewer.split_check(&messages).await.unwrap();
+        let Some(Waits::Skill(id)) = note.waits.clone() else {
+            panic!("{note:?}")
+        };
+        assert!(
+            note.text.contains("web-rollout got long") && note.text.contains("in 2 files"),
+            "{}",
+            note.text
+        );
+        // Not again, not even after a small change, whatever the user says.
+        let skill = || reviewer.library.get("web-rollout").unwrap();
+        assert!(reviewer.split_check(&messages).await.is_none());
+        reviewer
+            .library
+            .rewrite("web-rollout", &body.replace("- build", "- build it"))
+            .unwrap();
+        assert!(reviewer.split_check(&messages).await.is_none());
+        let show = proposals_command(
+            &reviewer.proposals,
+            &reviewer.library,
+            ProposalAction::Show(&id),
+        );
+        assert!(
+            show.contains("references/canary.md` when one host goes first. In it: Canary."),
+            "{show}"
+        );
+        assert!(show.chars().count() < 3_000, "{show}");
+        let said = proposals_command(
+            &reviewer.proposals,
+            &reviewer.library,
+            ProposalAction::Accept(&id),
+        );
+        assert!(said.starts_with("Accepted"), "{said}");
+        let now = skill();
+        assert!(now.body.contains("- build it") && now.body.chars().count() < 500);
+        let read = |f: &str| {
+            std::fs::read_to_string(home.join("skills/web-rollout/references").join(f)).unwrap()
+        };
+        assert_eq!(read("canary.md").matches("- Canary line\n").count(), 500);
+        assert_eq!(
+            read("rollback.md").matches("- Rollback line\n").count(),
+            500
+        );
+        // Locked, or not the user's own: never.
+        reviewer
+            .library
+            .rewrite("web-rollout", &body.repeat(2))
+            .unwrap();
+        assert!(reviewer.too_long(&messages).is_some());
+        let locked = oscar_skills::Flags {
+            locked: true,
+            ..Default::default()
+        };
+        reviewer.library.set_flags("web-rollout", locked).unwrap();
+        assert!(reviewer.too_long(&messages).is_none());
     }
 
     #[tokio::test]

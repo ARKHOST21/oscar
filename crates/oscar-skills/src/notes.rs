@@ -381,7 +381,7 @@ impl Library {
         let notes = self.notes(&skill.name)?;
         let lead = if notes.base == fingerprint(skill) {
             "Kept on this machine beside the skill: what earlier work here added to it, \
-             approved by the user."
+             approved by the user. Where they differ from the text above, they hold."
         } else {
             "Kept on this machine beside the skill, and written for an earlier version of it: \
              check that they still hold before you rely on them."
@@ -403,9 +403,7 @@ impl Library {
     }
 
     /// Add `text` to the notes on `name` (a skill that takes notes), as
-    /// written against the skill text `base`: a new file gets that base, a
-    /// file already there keeps its own (notes that need a check still say
-    /// so). In the ledger as a notes change by `actor`.
+    /// written against the skill text `base` (see [`Library::change_notes`]).
     pub fn add_notes(
         &self,
         name: &str,
@@ -413,6 +411,33 @@ impl Library {
         base: &str,
         actor: &str,
         note: &str,
+    ) -> Result<PathBuf, SkillError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(SkillError::Lint("the notes are empty".into()));
+        }
+        self.change_notes(name, base, actor, note, |kept| {
+            Ok(if holds(kept, text) {
+                kept.to_string()
+            } else {
+                crate::sections::add(kept, text)
+            })
+        })
+    }
+
+    /// Change the notes on `name` (a skill that takes notes) into what
+    /// `change` makes of them (empty: there are none yet), as written
+    /// against the skill text `base`: a new file gets that base, a file
+    /// already there keeps its own (notes that need a check still say so).
+    /// In the ledger as a notes change by `actor`; nothing is written when
+    /// they stay the same.
+    pub fn change_notes(
+        &self,
+        name: &str,
+        base: &str,
+        actor: &str,
+        note: &str,
+        change: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<PathBuf, SkillError> {
         if !valid(name) {
             return Err(SkillError::NotFound(name.to_string()));
@@ -429,21 +454,18 @@ impl Library {
                 "{name} is locked: nothing is added to it"
             )));
         }
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(SkillError::Lint("the notes are empty".into()));
-        }
         let _lock = self.notes_lock(name)?;
         let kept = self.notes(name);
-        // Already kept word for word: nothing to add.
-        if kept.as_ref().is_some_and(|k| holds(&k.text, text)) {
+        let was = kept.as_ref().map_or("", |k| k.text.trim());
+        let text = change(was).map_err(SkillError::Lint)?.trim().to_string();
+        if text == was || text.is_empty() {
             return Ok(self.notes_dir(name).join(NOTES_FILE));
         }
         let ledger = Ledger::of(self);
-        let change = ledger.begin_notes(self, name, "notes", actor, note)?;
+        let entry = ledger.begin_notes(self, name, "notes", actor, note)?;
         let notes = match kept {
             Some(mut old) => {
-                old.text = format!("{}\n\n{text}", old.text.trim_end());
+                old.text = text;
                 // Written against an earlier text of the skill: the notes as
                 // a whole want a check again, and a comparison with the
                 // skill's text now, which this part has not had.
@@ -457,17 +479,17 @@ impl Library {
             None => Notes {
                 skill: name.to_string(),
                 base: base.to_string(),
-                text: text.to_string(),
+                text,
                 ..Notes::default()
             },
         };
         match self.write_notes(name, &notes) {
             Ok(()) => {
-                ledger.commit(&change)?;
+                ledger.commit(&entry)?;
                 Ok(self.notes_dir(name).join(NOTES_FILE))
             }
             Err(e) => {
-                ledger.abandon(&change);
+                ledger.abandon(&entry);
                 Err(io(e))
             }
         }

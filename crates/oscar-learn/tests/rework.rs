@@ -2,7 +2,7 @@
 //! what the person sees of it, and what happens when the skill changed.
 
 use oscar_learn::{
-    Kind, Offered, Proposal, ProposalStore, Shown, ShownSkill, parse, settle, to_proposal_shown,
+    Kind, Offered, Proposal, ProposalStore, Shown, ShownText, parse, settle, to_proposal_shown,
 };
 use oscar_skills::{AUTHOR, Library, Origin, Skill, sections};
 
@@ -33,7 +33,7 @@ fn setup(name: &str, body: &str) -> (oscar_testkit::TempDir, Library, ProposalSt
 fn shown(lib: &Library, limit: usize) -> Shown {
     let body = lib.get("deploy-runbook").unwrap().body;
     let whole = sections::numbered(&body, limit).whole;
-    Shown::from([("deploy-runbook".to_string(), ShownSkill { body, whole })])
+    Shown::from([("deploy-runbook".to_string(), ShownText { body, whole })])
 }
 
 fn review(replaces: serde_json::Value, body: &str) -> oscar_learn::Review {
@@ -228,16 +228,13 @@ fn a_skill_with_no_room_does_not_grow() {
     let p = to_proposal_shown(&shorter, &lib, &all).unwrap().unwrap();
     assert_eq!(p.about(), "reworks “Long” (900 lines out, 1 in)");
 
-    // Asked again in vain, a new section goes to a file with a pointer.
+    // Asked again in vain, a new section goes to a file.
     let p = settle(&more, &lib, &all).unwrap().unwrap();
     assert_eq!(p.files.len(), 1);
     assert_eq!(p.files[0].path, "references/mail-queue-stuck.md");
     assert_eq!(p.files[0].content.trim(), lesson.trim());
-    assert!(
-        p.body.trim_end().ends_with(
-            "## Mail Queue: Stuck\n\nRead `references/mail-queue-stuck.md` before this."
-        )
-    );
+    // Not even the pointer has room: the skill lists its files when it is read.
+    assert_eq!(p.body.trim(), long.trim());
     store.save(&p).unwrap();
     let path = store.accept(&p.id, &lib).unwrap();
     assert!(

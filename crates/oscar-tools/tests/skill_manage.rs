@@ -540,3 +540,80 @@ async fn a_skill_someone_else_wrote_can_be_changed_and_keeps_its_author() {
     .unwrap_err();
     assert!(err.contains("author"), "{err}");
 }
+
+/// No text of a skill outgrows its length; one that is too long already may
+/// change without growing, and scripts and templates are free.
+#[tokio::test]
+async fn a_skill_and_its_references_do_not_grow_past_their_length() {
+    let s = setup("room");
+    let long = |n: usize| {
+        format!(
+            "{}\n## Cases\n\n{}",
+            skill_md("mail-care", "Look after the mail server."),
+            "- a line\n".repeat(n)
+        )
+    };
+    let create = json!({"action": "create", "name": "mail-care", "content": long(2_000)});
+    let why = manage(&s, create).await.unwrap_err();
+    assert!(
+        why.contains("at most 12000") && why.contains("references/<topic>.md"),
+        "{why}"
+    );
+    let create = json!({"action": "create", "name": "mail-care", "content": long(1_300)});
+    manage(&s, create).await.unwrap();
+    let edit = json!({"action": "edit", "name": "mail-care", "content": long(1_400)});
+    assert!(manage(&s, edit).await.is_err());
+    // Too long already, by hand: it may shrink or stay, not grow.
+    let file = s.root.join("user/mail-care/SKILL.md");
+    std::fs::write(&file, long(2_000)).unwrap();
+    let patch = |new: &str| json!({"action": "patch", "name": "mail-care", "old": "When it helps.", "new": new});
+    assert!(manage(&s, patch("When it helps, and more.")).await.is_err());
+    manage(&s, patch("When it is.")).await.unwrap();
+    let edit = json!({"action": "edit", "name": "mail-care", "content": long(1_900)});
+    manage(&s, edit).await.unwrap();
+
+    let write = |file: &str, n: usize| json!({"action": "write_file", "name": "mail-care", "file": file, "content": "- a line\n".repeat(n)});
+    let why = manage(&s, write("references/queue.md", 1_400))
+        .await
+        .unwrap_err();
+    assert!(why.contains("references/queue.md would be 12599"), "{why}");
+    manage(&s, write("references/queue.md", 1_300))
+        .await
+        .unwrap();
+    manage(&s, write("templates/queue.md", 3_000))
+        .await
+        .unwrap();
+}
+
+/// The agent's own note corrects the one it is about.
+#[tokio::test]
+async fn a_note_takes_the_place_of_the_one_it_corrects() {
+    let s = setup("note-old");
+    let accept = |s: &Setup| {
+        let store = oscar_learn::ProposalStore::new(s.root.join("user/.proposals"));
+        let waiting = store.list().unwrap();
+        assert_eq!(waiting.len(), 1);
+        store.accept(&waiting[0].id, &s.library).unwrap();
+        s.library.notes("shipped").unwrap().text
+    };
+    let note = |content: &str, old: Option<&str>| json!({"action": "note", "name": "shipped", "content": content, "old": old});
+    manage(&s, note("- shrink with /ebook\n- 300 dpi", None))
+        .await
+        .unwrap();
+    accept(&s);
+    let why = manage(&s, note("- /printer", Some("- /screen")))
+        .await
+        .unwrap_err();
+    assert!(why.contains("exactly once"), "{why}");
+    manage(
+        &s,
+        note("- shrink with /printer", Some("- shrink with /ebook")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(accept(&s), "- shrink with /printer\n- 300 dpi");
+    let why = manage(&s, note(&"- a line\n".repeat(1_500), None))
+        .await
+        .unwrap_err();
+    assert!(why.contains("at most 12000"), "{why}");
+}

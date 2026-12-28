@@ -1277,10 +1277,14 @@ impl oscar_dashboard::Backend for DashBackend {
             "rationale": mask_text(&p.rationale),
             "diff": mask_text(&p.diff),
             // All a new skill would write, so it is never accepted unseen.
-            "body": mask_text(&p.body),
+            "body": mask_text(&if matches!(p.kind, oscar_learn::Kind::Notes { replaces: None, .. }) {
+                p.notes_shown()
+            } else {
+                p.body.clone()
+            }),
             "files": p.files.iter().map(|f| json!({
                 "path": f.path,
-                "content": mask_text(&f.content),
+                "content": mask_text(&f.shown()),
             })).collect::<Vec<_>>(),
             "overlaps": p.overlaps,
         }))

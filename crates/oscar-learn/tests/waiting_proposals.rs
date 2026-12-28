@@ -255,14 +255,8 @@ fn updates_joined_before_wait_on_their_own_again() {
     let mut a = update(&lib, "## A\n\n- a\n");
     let mut b = update(&lib, "## B\n\n- b\n");
     let c = update(&lib, "## C\n\n- c\n");
-    a.files = vec![ProposalFile {
-        path: "references/a.md".into(),
-        content: "a\n".into(),
-    }];
-    b.files = vec![ProposalFile {
-        path: "references/b.md".into(),
-        content: "b\n".into(),
-    }];
+    a.files = vec![ProposalFile::new("references/a.md", "a\n")];
+    b.files = vec![ProposalFile::new("references/b.md", "b\n")];
     a.diff.push_str("+ references/a.md (2 characters)\n");
     b.diff.push_str("+ references/b.md (2 characters)\n");
     // Each way in parts them first.
@@ -336,10 +330,7 @@ fn a_new_offer_parts_joined_ones_first() {
     let mut a = update(&lib, "## A\n\n- a, see references/x.md\n");
     let mut b = update(&lib, "## B\n\n- b\n");
     // The same file came with both, and was kept once: each has it again.
-    a.files = vec![ProposalFile {
-        path: "references/x.md".into(),
-        content: "x\n".into(),
-    }];
+    a.files = vec![ProposalFile::new("references/x.md", "x\n")];
     b.files = a.files.clone();
     join_as_before(&dir.join("skills/.proposals"), &a, &[&b]);
     assert_eq!(store.load(&parted(&a).id).unwrap().files, a.files);
@@ -363,10 +354,7 @@ fn a_part_takes_its_file_along_also_when_the_skill_names_it() {
     .unwrap();
     let a = update(&lib, "## A\n\n- a\n");
     let mut b = update(&lib, "## B\n\n- b\n");
-    b.files = vec![ProposalFile {
-        path: "references/rollback.md".into(),
-        content: "b\n".into(),
-    }];
+    b.files = vec![ProposalFile::new("references/rollback.md", "b\n")];
     join_as_before(&root, &a, &[&b]);
     // Another one that waited in it without being listed: it says where.
     let aside = serde_json::json!({"into": a.id, "how": "joined", "proposal": b});
@@ -825,10 +813,10 @@ fn a_file_the_skill_has_keeps_its_text_when_an_update_brings_one_of_that_name() 
     std::fs::create_dir_all(&refs).unwrap();
     std::fs::write(refs.join("rollback.md"), "Written by hand.\n").unwrap();
     let p = Proposal {
-        files: vec![ProposalFile {
-            path: "references/rollback.md".into(),
-            content: "From the review.\n".into(),
-        }],
+        files: vec![ProposalFile::new(
+            "references/rollback.md",
+            "From the review.\n",
+        )],
         ..update(&lib, "## Rollback\n\nMore in `references/rollback.md`.\n")
     };
     store.offer(&p).unwrap();
@@ -918,10 +906,7 @@ fn a_new_skill_that_could_not_be_written_whole_leaves_no_half() {
     let dir = tmp("half");
     let lib = Library::new(dir.join("skills"));
     let store = ProposalStore::new(dir.join("skills/.proposals"));
-    let file = |path: String| ProposalFile {
-        path,
-        content: "steps\n".into(),
-    };
+    let file = |path: String| ProposalFile::new(path, "steps\n");
     let mut p = new_skill(
         "deploy-web",
         "# Deploy web\n\n## When to Use\n\n- deploys\n",

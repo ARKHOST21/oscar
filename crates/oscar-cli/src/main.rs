@@ -4303,13 +4303,13 @@ async fn learn(cfg: &Cfg, source: &str, apply_now: bool) -> Result<()> {
 /// control characters escaped.
 fn proposal_in_full(p: &oscar_learn::Proposal) -> String {
     let (what, change) = match p.kind {
-        oscar_learn::Kind::Create => ("new skill", &p.body),
-        oscar_learn::Kind::Patch { .. } => ("update to", &p.diff),
+        oscar_learn::Kind::Create => ("new skill", p.body.clone()),
+        oscar_learn::Kind::Patch { .. } => ("update to", p.diff.clone()),
         // What goes, marked `-`, among what stays.
         oscar_learn::Kind::Notes {
             replaces: Some(_), ..
-        } => ("trim the notes on the read-only skill", &p.diff),
-        oscar_learn::Kind::Notes { .. } => ("notes on the read-only skill", &p.body),
+        } => ("trim the notes on the read-only skill", p.diff.clone()),
+        oscar_learn::Kind::Notes { .. } => ("notes on the read-only skill", p.notes_shown()),
     };
     let mut out = format!(
         "{} · {what} {}\n{}\n",
@@ -4331,11 +4331,12 @@ fn proposal_in_full(p: &oscar_learn::Proposal) -> String {
     out.push('\n');
     out.push_str(visible(change.trim_end()).trim_end());
     out.push('\n');
-    for file in &p.files {
+    // What a split moves is in the skill already.
+    for file in p.files.iter().filter(|_| !p.is_split()) {
         out.push_str(&format!(
             "\n── {} ──\n{}\n",
             visible_inline(&file.path),
-            visible(file.content.trim_end()).trim_end()
+            visible(file.shown().trim_end()).trim_end()
         ));
     }
     out.push_str(&format!(

@@ -448,3 +448,47 @@ fn every_skill_that_ships_is_read_in_one_part() {
         );
     }
 }
+
+#[tokio::test]
+async fn skill_view_names_related_skills_and_says_when_notes_are_cut() {
+    use oscar_core::{Tool, ToolContext};
+    let root = oscar_testkit::TempDir::new("skill-related");
+    let put = |path: &str, name: &str, more: &str| {
+        let dir = root.join(path).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("---\nname: {name}\ndescription: Do {name}.\n{more}---\n\n# {name}\n");
+        std::fs::write(dir.join("SKILL.md"), text).unwrap();
+    };
+    put("skills", "dns", "");
+    put("skills", "alone", "");
+    put(
+        "skills",
+        "mail",
+        "metadata:\n  oscar:\n    related_skills: [dns, gone]\n",
+    );
+    put("bundled", "pdf", "");
+    // One that is not the user's does not attach itself to another.
+    put("bundled", "pushy", "related_skills: [alone]\n");
+    let library = std::sync::Arc::new(oscar_skills::Library::with_bundled(
+        root.join("bundled"),
+        root.join("skills"),
+    ));
+    let tool = oscar_tools::SkillView::new(library.clone());
+    let ctx = ToolContext::new(&root);
+    let view = async |name: &str| {
+        tool.run(serde_json::json!({ "name": name }), &ctx)
+            .await
+            .unwrap()
+            .content
+    };
+    // Named from either side; one that is not there is not.
+    assert!(view("mail").await.contains("Related skills: dns. If"));
+    assert!(view("dns").await.contains("Related skills: mail. If"));
+    assert!(!view("alone").await.contains("Related skills"));
+    // Notes written by hand can be longer than Oscar lets them get.
+    let base = oscar_skills::notes::fingerprint(&library.get("pdf").unwrap());
+    let long = format!("{}- the last one", "- a note\n".repeat(2_700));
+    library.add_notes("pdf", &long, &base, "user", "").unwrap();
+    let text = view("pdf").await;
+    assert!(text.contains("of the notes]") && !text.contains("the last one"));
+}

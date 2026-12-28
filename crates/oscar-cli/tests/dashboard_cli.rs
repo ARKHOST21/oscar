@@ -586,10 +586,10 @@ async fn the_dashboard_reads_and_changes_oscars_state_without_leaking_secrets() 
         },
         rationale: "Close to the read-only skill `oscar-agent` (…). a fix that recurs".into(),
         created_at: chrono::Utc::now(),
-        files: vec![oscar_learn::ProposalFile {
-            path: "references/units.md".into(),
-            content: "ProtectSystem=strict needs PrivateTmp=yes".into(),
-        }],
+        files: vec![oscar_learn::ProposalFile::new(
+            "references/units.md",
+            "ProtectSystem=strict needs PrivateTmp=yes",
+        )],
         source: Some("review".into()),
         overlaps: Some("oscar-agent".into()),
         joined: Vec::new(),

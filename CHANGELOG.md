@@ -7,6 +7,37 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.85] - 2026-12-28
+
+### Added
+- A skill of yours that got too long is offered shorter: parts needed only
+  sometimes move to files of the skill, word for word, with a line that says
+  when to read each. It waits for your yes, and `oscar skills rollback`
+  brings the skill back as it was.
+- Oscar names the related skills when it reads one.
+
+### Changed
+- Notes on built-in skills and the files of a skill are kept like the skill
+  itself: a lesson goes into the section it belongs to and takes the place
+  of what it corrects.
+- A skill, each of its reference files and the notes on a built-in skill
+  hold 12,000 characters each when Oscar writes them. A longer one can still
+  be changed, but does not grow.
+- Oscar reads every skill a task touches before it acts, not only the
+  closest one.
+- The skill review reads a skill or a file before it changes it, also when
+  the conversation did not use it.
+
+### Fixed
+- A lesson was lost when the review model's answer had a slip in its format
+  or was cut off. The model is now asked once more.
+- Accepting an update to a skill kept only the common fields of its
+  frontmatter. It now stays as it was written.
+- When a file of a skill could not be written, accepting an update could
+  leave the skill changed by half.
+- A file of a skill that is not UTF-8 text was replaced by what was added to
+  it. It is now left as it is.
+
 ## [0.1.84] - 2026-12-27
 
 ### Changed
@@ -3200,7 +3231,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.84...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.85...main
+[0.1.85]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.84...v0.1.85
 [0.1.84]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.83...v0.1.84
 [0.1.83]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.82...v0.1.83
 [0.1.82]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.81...v0.1.82

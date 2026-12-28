@@ -337,8 +337,5 @@ async fn a_review_cut_off_says_so() {
     let err = oscar_learn::review::run_review(&ThinksTooLong, "m", "user: hi", "", "", 6_000)
         .await
         .unwrap_err();
-    assert_eq!(
-        err,
-        "the review was cut off at 6000 tokens before it finished"
-    );
+    assert_eq!(err, "the answer was cut off at 6000 tokens");
 }

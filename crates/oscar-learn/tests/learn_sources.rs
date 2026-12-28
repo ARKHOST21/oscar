@@ -300,10 +300,10 @@ fn learning_next_to_a_bundled_skill_waits_as_a_skill_of_its_own() {
     );
 
     // With reference files: a skill of its own, flagged.
-    learned.references = vec![oscar_learn::ProposalFile {
-        path: "references/flags.md".into(),
-        content: "- `-m`".into(),
-    }];
+    learned.references = vec![oscar_learn::ProposalFile::new(
+        "references/flags.md",
+        "- `-m`",
+    )];
     let proposal = learn::to_proposal(&learned, &lib, "notes");
     assert!(matches!(proposal.kind, Kind::Create));
     assert_ne!(proposal.name, "himalaya");

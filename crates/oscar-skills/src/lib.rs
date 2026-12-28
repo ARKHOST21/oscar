@@ -618,6 +618,10 @@ pub struct UsageEntry {
     /// Set by the curator; cleared the next time the skill is used.
     #[serde(default)]
     pub stale: bool,
+    /// How long it was when it was last looked at to move parts of it to
+    /// files (see [`Library::mark_split`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<usize>,
 }
 
 pub struct Library {
@@ -1264,7 +1268,16 @@ impl Library {
         }
         skill.body = body.to_string();
         let path = self.skill_dir(name).join("SKILL.md");
-        std::fs::write(&path, render(&skill)).map_err(|e| SkillError::Io(e.to_string()))?;
+        // Only the text changes: what else its frontmatter says (tags,
+        // related skills, conditions) stays as it was written.
+        let text = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| {
+                let (front, _) = split_frontmatter(&text).ok()?;
+                Some(format!("---{front}\n---\n\n{}\n", body.trim()))
+            })
+            .unwrap_or_else(|| render(&skill));
+        std::fs::write(&path, text).map_err(|e| SkillError::Io(e.to_string()))?;
         Ok(path)
     }
 
@@ -1356,6 +1369,65 @@ impl Library {
         let mut usage = self.usage()?;
         let entry = usage.entry(name.to_string()).or_default();
         entry.stale = stale;
+        self.write_usage(&usage)
+    }
+
+    /// Whether `name` was installed from somewhere (`oscar skills install`):
+    /// it takes its updates from there. An imported one is the user's.
+    pub fn is_installed(&self, name: &str) -> bool {
+        hub::Lock::load(self.root())
+            .unwrap_or_default()
+            .skills
+            .get(name)
+            .is_some_and(|from| from.kind != "import")
+    }
+
+    /// The skills `name` belongs with (`related_skills` in its frontmatter, or
+    /// in that of a skill of the user's), as far as they are there and turned
+    /// on. Someone else's skill does not attach itself to another.
+    pub fn related(&self, name: &str) -> Vec<String> {
+        let names = |skill: &Skill| {
+            std::fs::read_to_string(&skill.path)
+                .ok()
+                .and_then(|text| Some(list(split_frontmatter(&text).ok()?.0, "related_skills")))
+                .unwrap_or_default()
+        };
+        let all =
+            self.without_disabled_on(self.list().unwrap_or_default(), self.surface.as_deref());
+        let own = all
+            .iter()
+            .find(|s| s.name == name)
+            .map(names)
+            .unwrap_or_default();
+        all.iter()
+            .filter(|s| s.name != name)
+            .filter(|s| {
+                own.contains(&s.name)
+                    || (matches!(s.origin, Origin::User | Origin::Agent)
+                        && names(s).iter().any(|n| n == name)
+                        && !self.is_installed(&s.name))
+            })
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    /// Whether `skill` was looked at to move parts of it to files, at about
+    /// the length it has now: a lesson more or less does not bring it up
+    /// again.
+    pub fn split_seen(&self, skill: &Skill) -> bool {
+        let now = skill.body.trim_end().chars().count();
+        self.usage().is_ok_and(|u| {
+            u.get(&skill.name)
+                .and_then(|e| e.split)
+                .is_some_and(|then| now.abs_diff(then) < then / 4)
+        })
+    }
+
+    /// Note that it was.
+    pub fn mark_split(&self, skill: &Skill) -> Result<(), SkillError> {
+        let mut usage = self.usage()?;
+        usage.entry(skill.name.clone()).or_default().split =
+            Some(skill.body.trim_end().chars().count());
         self.write_usage(&usage)
     }
 
@@ -1542,11 +1614,15 @@ pub fn render(skill: &Skill) -> String {
         front.push_str(&format!("description: {}\n", skill.description));
     }
     front.push_str(&format!("version: {}\n", skill.version));
-    front.push_str(&format!("author: {}\n", skill.author));
+    if !skill.author.is_empty() {
+        front.push_str(&format!("author: {}\n", skill.author));
+    }
     if !skill.platforms.is_empty() {
         front.push_str(&format!("platforms: [{}]\n", skill.platforms.join(", ")));
     }
-    front.push_str("metadata:\n  oscar:\n");
+    if skill.agent_managed || skill.pinned {
+        front.push_str("metadata:\n  oscar:\n");
+    }
     if skill.agent_managed {
         front.push_str("    created_by: agent\n");
     }

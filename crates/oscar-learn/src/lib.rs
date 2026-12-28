@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ask;
 pub mod consolidate;
 pub mod dedupe;
 pub mod learn;
@@ -18,13 +19,14 @@ pub mod lines;
 pub mod notes_check;
 pub mod proposal;
 pub mod review;
+pub mod split;
 
 pub use consolidate::{Cluster, MERGE_THRESHOLD, plan as plan_consolidation};
 pub use proposal::{
-    Kind, Offered, Proposal, ProposalFile, ProposalStore, Scores, appended, apply, diff,
+    Kind, Offered, Proposal, ProposalFile, ProposalStore, Rework, Scores, appended, apply, diff,
     notes_summary,
 };
 pub use review::{
-    Review, Shown, ShownSkill, THRESHOLDS, parse, prompt, render_transcript, settle, to_proposal,
-    to_proposal_shown,
+    Review, Shown, ShownText, THRESHOLDS, parse, prompt, render_transcript, settle, to_proposal,
+    to_proposal_shown, unseen,
 };

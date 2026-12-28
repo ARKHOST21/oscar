@@ -207,6 +207,16 @@ fn log(claude: &Path, name: &str) -> String {
     std::fs::read_to_string(claude.parent().unwrap().join(name)).unwrap_or_default()
 }
 
+/// Waits until the stand-in works on `text`: how long the gateway takes to
+/// get there depends on how busy the machine is.
+fn working_on(claude: &Path, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !log(claude, "claude-trace.log").contains(text) {
+        assert!(Instant::now() < deadline, "{text:?} never reached Claude");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn a_run_reads_a_file_through_oscars_own_tools_and_keeps_claude_code_clean() {
     let dir = fresh_dir("cc-run");
@@ -1592,7 +1602,7 @@ fn a_message_after_a_stop_reaches_claude_as_the_users_own() {
         .unwrap()
         .to_string();
     api.push_text(YURI, YURI, "run the slow command");
-    std::thread::sleep(Duration::from_secs(3));
+    working_on(&claude, "run the slow command");
     assert_eq!(ask(&api, YURI, YURI, "/stop"), "Stopped.");
     let before = replies(&api, YURI).len();
     api.push_text(YURI, YURI, "Say ALIVE.");
@@ -1637,7 +1647,7 @@ fn a_steer_joins_the_running_turn_as_the_users_own_message() {
     );
     let before = replies(&api, YURI).len();
     api.push_text(YURI, YURI, "run the slow command");
-    std::thread::sleep(Duration::from_secs(3));
+    working_on(&claude, "run the slow command");
     api.push_text(YURI, YURI, "/steer also say STEER-OK");
     let deadline = Instant::now() + Duration::from_secs(60);
     let reply = loop {
@@ -1690,7 +1700,7 @@ fn an_answer_claude_writes_while_it_works_reaches_the_chat() {
             &["telegram", "serve"],
         );
         api.push_text(YURI, YURI, "build the tool");
-        std::thread::sleep(Duration::from_secs(3));
+        working_on(&claude, "build the tool");
         api.push_text(YURI, YURI, "/steer does it need a restart?");
         let deadline = Instant::now() + Duration::from_secs(60);
         let said = loop {

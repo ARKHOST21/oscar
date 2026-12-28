@@ -25,7 +25,7 @@ pub const SECTION_CHARS: usize = 24_000;
 /// Reference files a knowledge-base skill gets at most (one per section).
 pub const MAX_REFERENCES: usize = 12;
 /// Characters one reference file keeps at most.
-pub const MAX_REFERENCE_CHARS: usize = 12_000;
+pub const MAX_REFERENCE_CHARS: usize = oscar_skills::sections::ROOM - 500;
 /// Characters of material read at most (`MAX_REFERENCES` sections).
 pub const MAX_MATERIAL_CHARS: usize = SECTION_CHARS * MAX_REFERENCES;
 /// Tokens one reply may have.
@@ -353,10 +353,7 @@ pub async fn run(
             "- {path}: {title} — {}",
             clip(reference.summary.trim(), 200)
         ));
-        references.push(ProposalFile {
-            path,
-            content: format!("# {title}\n\n{content}\n"),
-        });
+        references.push(ProposalFile::new(path, format!("# {title}\n\n{content}\n")));
     }
     if references.is_empty() {
         return Err("no section of the source could be distilled".into());
@@ -416,12 +413,19 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
     .map(|(n, _)| n)
     .or_else(|| library.get(&name).ok().map(|s| s.name));
     let existing = near.and_then(|n| library.get(&n).ok());
+    let mut files = learned.references.clone();
     let (kind, name, body, diff_text) = match existing {
         Some(skill)
             if matches!(skill.origin, Origin::Agent | Origin::User)
                 && !library.is_locked(&skill.name) =>
         {
-            let merged = format!("{}\n\n{}", skill.body.trim_end(), learned.body.trim());
+            let mut merged = format!("{}\n\n{}", skill.body.trim_end(), learned.body.trim());
+            // No room for it there: a file of the skill, which names its files.
+            if !oscar_skills::sections::fits(&skill.body, &merged) {
+                let path = reference_path(&name, "", 1, &files);
+                files.insert(0, ProposalFile::new(path, learned.body.trim()));
+                merged = skill.body.clone();
+            }
             (
                 Kind::Patch {
                     base_body: skill.body.clone(),
@@ -447,7 +451,7 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
         }
     };
     let mut diff_text = diff_text;
-    for file in &learned.references {
+    for file in &files {
         diff_text.push_str(&format!(
             "+ {} ({} characters)\n",
             file.path,
@@ -493,7 +497,7 @@ pub fn to_proposal(learned: &Learned, library: &Library, label: &str) -> Proposa
             None => learned_from,
         },
         created_at: chrono::Utc::now(),
-        files: learned.references.clone(),
+        files,
         source: Some("learn".into()),
         overlaps: neighbour.map(|s| s.name),
         joined: Vec::new(),
@@ -544,10 +548,10 @@ mod tests {
 
     #[test]
     fn reference_paths_are_plain_and_unique() {
-        let taken = vec![ProposalFile {
-            path: "references/replication.md".into(),
-            content: String::new(),
-        }];
+        let taken = vec![ProposalFile::new(
+            "references/replication.md",
+            String::new(),
+        )];
         assert_eq!(
             reference_path("Replication", "", 1, &taken),
             "references/replication-2.md"

@@ -66,6 +66,7 @@ fn a_comparison_proposes_to_drop_only_what_the_update_covers() {
     let Kind::Notes {
         base,
         replaces: Some(was),
+        ..
     } = &p.kind
     else {
         panic!("{:?}", p.kind)
@@ -248,10 +249,10 @@ fn a_proposal_that_would_be_refused_says_why() {
     );
     // A support file is checked too, and named.
     let mut with_file = clean.clone();
-    with_file.files.push(oscar_learn::ProposalFile {
-        path: "references/keys.md".into(),
-        content: "AKIAABCDEFGHIJKLMNOP".into(),
-    });
+    with_file.files.push(oscar_learn::ProposalFile::new(
+        "references/keys.md",
+        "AKIAABCDEFGHIJKLMNOP",
+    ));
     assert!(
         with_file
             .privacy_issue()

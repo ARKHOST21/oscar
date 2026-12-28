@@ -901,7 +901,7 @@ fn plan_skills(
         }
         let files = files
             .into_iter()
-            .map(|(path, content)| ProposalFile { path, content })
+            .map(|(path, content)| ProposalFile::new(path, content))
             .collect();
         found.push((
             name.clone(),

@@ -2,11 +2,18 @@
 //! up to the next heading of any level. A `#` inside a code block is no
 //! heading.
 
-/// A skill's text longer than this (in characters) takes nothing more from
-/// the reviews until it is shorter: a lesson is worked into what is there,
-/// or goes to a file of the skill. The whole text is read every time the
-/// skill is used.
+/// How long (in characters) a text of a skill may get: its SKILL.md, the
+/// notes kept beside a read-only one, each file under `references/`. What is
+/// read is read whole, so a lesson is worked into what is there, or goes to
+/// a file of its own.
 pub const ROOM: usize = 12_000;
+
+/// Whether a text that was `was` long may become `is`: within [`ROOM`], or
+/// no longer than it was.
+pub fn fits(was: &str, is: &str) -> bool {
+    let count = |text: &str| text.trim_end().chars().count();
+    count(is) <= ROOM || count(is) <= count(was)
+}
 
 /// One heading and the text below it. `start..end` are bytes of the text it
 /// was found in.
@@ -93,7 +100,8 @@ pub fn same_title(a: &str, b: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Numbered {
     /// Every heading behind its number (`[3] ## Rollback`), and the text of
-    /// the sections there was room for.
+    /// the sections there was room for. What stands before the first
+    /// heading is `[0]`.
     pub text: String,
     /// The numbers of the sections shown whole.
     pub whole: Vec<usize>,
@@ -116,7 +124,14 @@ pub fn numbered(text: &str, limit: usize) -> Numbered {
     order.sort_by_key(|i| sizes[*i]);
     let mut room = limit;
     let mut out = String::new();
+    let mut whole = Vec::new();
     let (lead, cut) = cut_at(&text[..first], room);
+    if !lead.trim().is_empty() {
+        out.push_str("[0] ");
+        if !cut {
+            whole.push(0);
+        }
+    }
     out.push_str(lead);
     room = room.saturating_sub(lead.chars().count());
     if cut {
@@ -132,7 +147,6 @@ pub fn numbered(text: &str, limit: usize) -> Numbered {
             shown[i] = true;
         }
     }
-    let mut whole = Vec::new();
     for (i, section) in found.iter().enumerate() {
         let part = &text[section.start..section.end];
         out.push_str(&format!("[{}] ", i + 1));
@@ -153,6 +167,11 @@ pub fn numbered(text: &str, limit: usize) -> Numbered {
     }
 }
 
+/// `text` as [`numbered`] shows it, without the numbers: for reading only.
+pub fn outline(text: &str, limit: usize) -> String {
+    unnumbered(&numbered(text, limit).text)
+}
+
 /// The first `limit` characters of `text`, and whether that cut it.
 fn cut_at(text: &str, limit: usize) -> (&str, bool) {
     match text.char_indices().nth(limit) {
@@ -162,9 +181,11 @@ fn cut_at(text: &str, limit: usize) -> (&str, bool) {
 }
 
 /// `text` without the numbers a review copied from what it was shown
-/// (`[3] ## Rollback`).
+/// (`[3] ## Rollback`, and `[0] ` before the text above the first heading).
 pub fn unnumbered(text: &str) -> String {
     let mut fence = None;
+    let text = text.trim_start();
+    let text = text.strip_prefix("[0] ").unwrap_or(text);
     text.split_inclusive('\n')
         .map(|line| {
             if fenced(line, &mut fence) {
@@ -182,15 +203,38 @@ pub fn unnumbered(text: &str) -> String {
         .collect()
 }
 
-/// `text` with the sections `numbers` (from 1) replaced by `new`, which
-/// stands where the one with its heading did, else where the first of them
-/// did. `None` when one of them is not there, or none is named.
+/// The sections of `text` with what stands before the first heading (which
+/// may be nothing) as number 0.
+fn with_lead(text: &str) -> Vec<Section> {
+    let mut found = sections(text);
+    let end = found.first().map_or(text.len(), |s| s.start);
+    found.insert(
+        0,
+        Section {
+            level: 0,
+            title: String::new(),
+            start: 0,
+            end,
+        },
+    );
+    found
+}
+
+/// `text` with the sections `numbers` (as [`numbered`] gives them) replaced
+/// by `new`, which stands where the one with its heading did, else where the
+/// first of them did. `None` when one of them is not there, or none is named.
 pub fn replace(text: &str, numbers: &[usize], new: &str) -> Option<String> {
-    let found = sections(text);
+    let found = with_lead(text);
     let mut numbers = numbers.to_vec();
     numbers.sort_unstable();
     numbers.dedup();
-    if numbers.is_empty() || numbers.iter().any(|n| *n == 0 || *n > found.len()) {
+    if numbers.is_empty()
+        || numbers.iter().any(|n| {
+            found
+                .get(*n)
+                .is_none_or(|s| text[s.start..s.end].trim().is_empty())
+        })
+    {
         return None;
     }
     // A section others were folded into stays where it was: what changed is
@@ -202,13 +246,13 @@ pub fn replace(text: &str, numbers: &[usize], new: &str) -> Option<String> {
         .find(|n| {
             heading
                 .as_ref()
-                .is_some_and(|h| same_title(&h.title, &found[n - 1].title))
+                .is_some_and(|h| *n > 0 && same_title(&h.title, &found[*n].title))
         })
         .unwrap_or(numbers[0]);
     let mut out = String::new();
     let mut at = 0;
     for n in &numbers {
-        let section = &found[n - 1];
+        let section = &found[*n];
         out.push_str(&text[at..section.start]);
         if *n == stays {
             out.push_str(new.trim());
@@ -218,6 +262,15 @@ pub fn replace(text: &str, numbers: &[usize], new: &str) -> Option<String> {
     }
     out.push_str(&text[at..]);
     Some(format!("{}\n", out.trim_end()))
+}
+
+/// The numbers of the section `n` and the ones below it.
+pub fn family(text: &str, n: usize) -> std::ops::Range<usize> {
+    let found = sections(text);
+    match n.checked_sub(1).filter(|i| *i < found.len()) {
+        Some(i) => n..subtree(&found, i) + 1,
+        None => 0..0,
+    }
 }
 
 /// Whether `added` is a section of its own at the end of `base`: it opens
@@ -400,7 +453,7 @@ mod tests {
     #[test]
     fn a_text_that_fits_is_shown_whole_and_its_numbers_come_off_again() {
         let shown = numbered(TEXT, 10_000);
-        assert_eq!(shown.whole, [1, 2, 3, 4]);
+        assert_eq!(shown.whole, [0, 1, 2, 3, 4]);
         assert!(shown.text.contains("[4] ## Rollback\n\n- switch back"));
         assert!(!shown.text.contains("not shown"));
         assert_eq!(unnumbered(&shown.text), TEXT.trim_end());
@@ -418,7 +471,7 @@ mod tests {
             "- x\n".repeat(500)
         );
         let shown = numbered(&text, 400);
-        assert_eq!(shown.whole, [1, 2, 3, 4, 6]);
+        assert_eq!(shown.whole, [0, 1, 2, 3, 4, 6]);
         assert!(
             shown.text.contains("[5] ## Long\n[… not shown: 20"),
             "{}",
@@ -427,7 +480,11 @@ mod tests {
         assert!(shown.text.ends_with("[6] ## Last\n\n- the end"));
         // No headings: cut, and it says so.
         let flat = numbered(&"é ".repeat(100), 50);
-        assert!(flat.whole.is_empty() && flat.text.contains("149 more characters not shown"));
+        assert!(
+            flat.text.starts_with("[0] é")
+                && flat.whole.is_empty()
+                && flat.text.contains("149 more characters not shown")
+        );
     }
 
     #[test]
@@ -442,7 +499,14 @@ mod tests {
              host\n"
         );
         assert_eq!(replace(TEXT, &[5], "x"), None);
-        assert_eq!(replace(TEXT, &[0], "x"), None);
+        // What stands before the first heading is number 0.
+        assert!(
+            replace(TEXT, &[0], "x")
+                .unwrap()
+                .starts_with("x\n\n# Rollout")
+        );
+        assert_eq!(replace("# T\n\nx", &[0], "y"), None);
+        assert_eq!(replace("- a\n- b\n", &[0], "- b").as_deref(), Some("- b\n"));
         assert_eq!(replace(TEXT, &[], "x"), None);
     }
 

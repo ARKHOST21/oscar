@@ -58,7 +58,7 @@ use crate::notes::Notes;
 use async_trait::async_trait;
 use oscar_core::{
     Completion, CompletionRequest, Delta, DeltaSink, ImagePart, Message, Provider, ProviderError,
-    ReasoningEffort, Role, StopReason, ToolCall, Usage,
+    ProviderItems, ReasoningEffort, Role, StopReason, ToolCall, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -74,10 +74,17 @@ pub const ID: &str = "claude-code";
 const SERVER: &str = "oscar";
 /// How Claude Code names Oscar's tools to the model.
 const PREFIX: &str = "mcp__oscar__";
-/// A conversation's process ends after this long without a request.
-const IDLE: Duration = Duration::from_secs(15 * 60);
-/// At most this many conversation processes at once; the least recently
-/// used one ends first.
+/// `ProviderItems::api` of the mark on an answer: which process gave it.
+const API: &str = "claude_code";
+/// A conversation's process ends after this long without a request: as
+/// long as Claude's prompt cache keeps the conversation on a subscription.
+/// A new process gets it as a transcript, which is read in full again and
+/// has long tool results cut.
+const IDLE: Duration = Duration::from_secs(60 * 60);
+/// The same while the machine is short of memory ([`short_of_memory`]).
+const IDLE_SHORT_OF_MEMORY: Duration = Duration::from_secs(15 * 60);
+/// At most this many conversation processes at once ([`least_needed`] ends
+/// first).
 const MAX_SESSIONS: usize = 6;
 /// A tool result in a transcript is cut to this many characters.
 const TRANSCRIPT_RESULT_CHARS: usize = 4_000;
@@ -1285,21 +1292,58 @@ fn sessions() -> &'static Sessions {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// End the processes nobody used for a while (a helper's after two
-/// minutes, a conversation's after fifteen) and the dead ones.
-fn end_idle(sessions: &mut HashMap<String, Arc<Mutex<Session>>>) {
-    let now = Instant::now();
+/// How long a process is kept without a request. One that waits for its
+/// tools (`waiting`) is in the middle of a task, a helper's too: it gets the
+/// full time, or the task would go on from a transcript.
+fn kept_for(helper: bool, waiting: bool, short_of_memory: bool) -> Duration {
+    match (waiting, helper, short_of_memory) {
+        (true, ..) => IDLE,
+        (_, true, _) => HELPER_IDLE,
+        (_, _, true) => IDLE_SHORT_OF_MEMORY,
+        _ => IDLE,
+    }
+}
+
+/// End the processes nobody used for a while ([`kept_for`]) and the dead
+/// ones.
+fn end_idle(
+    sessions: &mut HashMap<String, Arc<Mutex<Session>>>,
+    now: Instant,
+    short_of_memory: bool,
+) {
     sessions.retain(|key, s| match s.try_lock() {
-        Ok(s) => {
-            let idle = if key.contains(HELPER) {
-                HELPER_IDLE
-            } else {
-                IDLE
-            };
-            !s.dead && now.duration_since(s.used) <= idle
+        Ok(mut s) => {
+            let kept = kept_for(key.contains(HELPER), s.waiting(), short_of_memory);
+            !s.is_dead() && now.saturating_duration_since(s.used) <= kept
         }
         Err(_) => true,
     });
+}
+
+/// Which process ends when there are too many: the least recently used
+/// one, one with tools still running only when all have.
+fn least_needed(sessions: &HashMap<String, Arc<Mutex<Session>>>) -> Option<String> {
+    sessions
+        .iter()
+        .filter_map(|(k, s)| s.try_lock().ok().map(|s| (k, s.waiting(), s.used)))
+        .min_by_key(|(_, waiting, used)| (*waiting, *used))
+        .map(|(k, ..)| k.clone())
+}
+
+/// Whether less than a fifth of the machine's memory is available.
+fn short_of_memory() -> bool {
+    std::fs::read_to_string("/proc/meminfo").is_ok_and(|m| little_available(&m))
+}
+
+fn little_available(meminfo: &str) -> bool {
+    let kb = |name: &str| -> Option<u64> {
+        let rest = meminfo.lines().find_map(|l| l.strip_prefix(name))?;
+        rest.split_whitespace().next()?.parse().ok()
+    };
+    match (kb("MemAvailable:"), kb("MemTotal:")) {
+        (Some(available), Some(total)) => available < total / 5,
+        _ => false,
+    }
 }
 
 /// Checks for idle processes every minute while any process runs.
@@ -1309,7 +1353,11 @@ fn start_reaper() {
         tokio::spawn(async {
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
-                end_idle(&mut *sessions().lock().await);
+                end_idle(
+                    &mut *sessions().lock().await,
+                    Instant::now(),
+                    short_of_memory(),
+                );
             }
         });
     });
@@ -1369,7 +1417,7 @@ impl ClaudeCode {
     /// The session for `key`, after ending idle ones.
     async fn session_for(&self, key: &str) -> Option<Arc<Mutex<Session>>> {
         let mut sessions = sessions().lock().await;
-        end_idle(&mut sessions);
+        end_idle(&mut sessions, Instant::now(), short_of_memory());
         sessions.get(key).cloned()
     }
 
@@ -1377,12 +1425,7 @@ impl ClaudeCode {
         start_reaper();
         let mut sessions = sessions().lock().await;
         while sessions.len() >= MAX_SESSIONS {
-            let oldest = sessions
-                .iter()
-                .filter_map(|(k, s)| s.try_lock().ok().map(|s| (k.clone(), s.used)))
-                .min_by_key(|(_, used)| *used)
-                .map(|(k, _)| k);
-            match oldest {
+            match least_needed(&sessions) {
                 Some(k) => {
                     sessions.remove(&k);
                 }
@@ -1438,7 +1481,7 @@ impl Provider for ClaudeCode {
         )
         .await?;
         let first = transcript_turn(&request.messages);
-        s.known = keys(&request.messages);
+        s.known = known(&request.messages);
         let result = s.run_turn(&self.label, first, &sink).await;
         let dead = result.is_err();
         let session = Arc::new(Mutex::new(s));
@@ -1494,7 +1537,8 @@ fn conversation_key(request: &CompletionRequest) -> Option<String> {
 
 /// Conversations keyed by their content (helpers) start with this.
 const HELPER: &str = "helper-";
-/// A helper's process ends after this long without a request.
+/// A helper's process ends after this long without a request, once its
+/// tools are done.
 const HELPER_IDLE: Duration = Duration::from_secs(120);
 
 /// What a process was started with; another value needs another process.
@@ -1542,6 +1586,23 @@ fn tool_list(request: &CompletionRequest) -> Vec<Value> {
         .collect()
 }
 
+/// A message a process has seen: its [`key`], and the mark of an answer.
+#[derive(Debug, PartialEq, Eq)]
+struct Known {
+    key: String,
+    mark: Option<ProviderItems>,
+}
+
+impl Known {
+    fn of(m: &Message) -> Self {
+        let mark = m.provider_items.as_ref().filter(|p| p.api == API);
+        Self {
+            key: key(m),
+            mark: mark.cloned(),
+        }
+    }
+}
+
 /// A message's place in the conversation, ignoring wording Oscar may trim
 /// later: its role, and the call ids it carries.
 fn key(m: &Message) -> String {
@@ -1556,11 +1617,11 @@ fn key(m: &Message) -> String {
     }
 }
 
-fn keys(messages: &[Message]) -> Vec<String> {
+fn known(messages: &[Message]) -> Vec<Known> {
     messages
         .iter()
         .filter(|m| m.role != Role::System)
-        .map(key)
+        .map(Known::of)
         .collect()
 }
 
@@ -1925,6 +1986,12 @@ fn private_root() -> std::io::Result<PathBuf> {
 }
 
 impl PrivateDir {
+    /// `<pid>-<random>`: no other conversation's process has it.
+    fn name(&self) -> String {
+        let name = self.files.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+
     fn new() -> std::io::Result<Self> {
         Self::new_in(&private_root()?, &std::env::temp_dir())
     }
@@ -2209,8 +2276,10 @@ struct Session {
     notices: Option<mpsc::UnboundedSender<Value>>,
     stderr: Arc<std::sync::Mutex<String>>,
     shape: Shape,
-    /// Keys of the messages this process has seen (no system messages).
-    known: Vec<String>,
+    /// The messages this process has seen (no system messages).
+    known: Vec<Known>,
+    /// How many answers it gave.
+    answers: u64,
     state: State,
     /// Calls Claude Code made that Oscar has not answered yet: it runs a
     /// tool as soon as the call has streamed in, before the step ends.
@@ -2230,6 +2299,17 @@ impl Drop for Session {
 }
 
 impl Session {
+    /// Whether Claude waits for tools Oscar runs.
+    fn waiting(&self) -> bool {
+        matches!(self.state, State::Waiting(_))
+    }
+
+    /// Whether it cannot take another message: a request failed, or the
+    /// process ended by itself while nobody used it.
+    fn is_dead(&mut self) -> bool {
+        self.dead || !matches!(self.child.try_wait(), Ok(None))
+    }
+
     async fn start(
         launch: &Launch,
         label: &str,
@@ -2373,6 +2453,7 @@ impl Session {
             stderr,
             shape,
             known: Vec::new(),
+            answers: 0,
             state: State::Idle,
             held: Vec::new(),
             used: Instant::now(),
@@ -2390,7 +2471,11 @@ impl Session {
         if talk.len() <= self.known.len() {
             return None;
         }
-        if talk.iter().zip(&self.known).any(|(m, k)| key(m) != *k) {
+        if talk
+            .iter()
+            .zip(&self.known)
+            .any(|(m, k)| Known::of(m) != *k)
+        {
             return None;
         }
         let new: Vec<&Message> = talk[self.known.len()..].to_vec();
@@ -2502,16 +2587,16 @@ impl Session {
                         self.send(label, &user_turn(&m.content, &m.images)).await?;
                         self.wait_for_echo(&m.content).await;
                     }
-                    self.known.extend(new.iter().map(|m| key(m)));
+                    self.known.extend(new.iter().map(|m| Known::of(m)));
                     self.state = State::Running;
-                    let out = self.read_step(label, sink, Some((answers, calls))).await;
-                    self.after_step(&out);
+                    let mut out = self.read_step(label, sink, Some((answers, calls))).await;
+                    self.after_step(&mut out);
                     out
                 } else {
                     // A new message after a turn that ended without its
                     // reply (stopped): that turn closes with its results,
                     // then the message starts the next one.
-                    self.known.extend(results.iter().map(|m| key(m)));
+                    self.known.extend(results.iter().map(|m| Known::of(m)));
                     self.finish_old_turn(label, Some((answers, calls))).await?;
                     self.new_turn(label, request, Vec::new(), after, sink).await
                 }
@@ -2549,7 +2634,7 @@ impl Session {
         }
         let text: Vec<&str> = after.iter().map(|m| m.content.as_str()).collect();
         let images: Vec<ImagePart> = after.iter().flat_map(|m| m.images.clone()).collect();
-        self.known.extend(after.iter().map(|m| key(m)));
+        self.known.extend(after.iter().map(|m| Known::of(m)));
         self.run_turn(label, user_turn(&text.join("\n\n"), &images), sink)
             .await
     }
@@ -2563,14 +2648,25 @@ impl Session {
     ) -> Result<Completion, ProviderError> {
         self.send(label, &turn).await?;
         self.state = State::Running;
-        let out = self.read_step(label, sink, None).await;
-        self.after_step(&out);
+        let mut out = self.read_step(label, sink, None).await;
+        self.after_step(&mut out);
         out
     }
 
-    fn after_step(&mut self, out: &Result<Completion, ProviderError>) {
+    fn after_step(&mut self, out: &mut Result<Completion, ProviderError>) {
         if let Ok(c) = out {
-            self.known.push(key(&c.message));
+            // The key of an answer without calls says nothing of who gave
+            // it: after an undo, another provider's may stand in its place.
+            if c.message.tool_calls.is_empty() {
+                self.answers += 1;
+                c.message.provider_items = Some(ProviderItems {
+                    api: API.into(),
+                    issuer: self.dir.name(),
+                    model: String::new(),
+                    items: vec![self.answers.into()],
+                });
+            }
+            self.known.push(Known::of(&c.message));
         }
     }
 
@@ -3124,6 +3220,191 @@ mod tests {
 
     fn m(role: Role, text: &str) -> Message {
         Message::text(role, text)
+    }
+
+    #[test]
+    fn a_process_goes_on_only_from_its_own_answers() {
+        let _alone = alone();
+        let home = oscar_testkit::TempDir::new("cc-own-answers");
+        let runtime = runtime();
+        let _in = runtime.enter();
+        let answer = |s: &mut Session, text: &str| {
+            let mut out = Ok(Completion {
+                message: m(Role::Assistant, text),
+                stop: StopReason::EndTurn,
+                usage: Usage::default(),
+            });
+            s.after_step(&mut out);
+            out.unwrap().message
+        };
+        let mut s = session("cat", State::Idle, Instant::now(), home.path());
+        let asked = m(Role::User, "a question");
+        s.known = known(std::slice::from_ref(&asked));
+        let mut own = answer(&mut s, "Yes");
+        let next = m(Role::User, "go on");
+        // Its own answer, also when a note was added to it or a hook wrote
+        // it anew.
+        for text in ["Yes", "Yes\n\n(cut short)", "Ja"] {
+            own.content = text.into();
+            let talk = [asked.clone(), own.clone(), next.clone()];
+            assert_eq!(s.continues(&talk).map(|n| n.len()), Some(1), "{text}");
+        }
+        // Another provider's in its place, word for word the same, or one
+        // of another process.
+        let mut other = session("cat", State::Idle, Instant::now(), home.path());
+        for given in [m(Role::Assistant, "Yes"), answer(&mut other, "Yes")] {
+            let talk = [asked.clone(), given, next.clone()];
+            assert!(s.continues(&talk).is_none());
+        }
+        // A call is known by its id: it carries no mark.
+        let mut out = Ok(Completion {
+            message: Message::assistant(
+                "",
+                vec![ToolCall {
+                    id: "toolu_1".into(),
+                    name: "read".into(),
+                    arguments: json!({}),
+                }],
+            ),
+            stop: StopReason::ToolUse,
+            usage: Usage::default(),
+        });
+        s.after_step(&mut out);
+        assert_eq!(out.unwrap().message.provider_items, None);
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// A session of a stand-in for Claude Code, last used at `used`.
+    fn session(program: &str, state: State, used: Instant, home: &Path) -> Session {
+        let mut child = tokio::process::Command::new(program)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        Session {
+            child,
+            stdin,
+            events: mpsc::unbounded_channel().1,
+            backlog: std::collections::VecDeque::new(),
+            tools: Arc::default(),
+            notices: None,
+            stderr: Arc::default(),
+            shape: Shape {
+                model: "m".into(),
+                effort: None,
+            },
+            known: Vec::new(),
+            answers: 0,
+            state,
+            held: Vec::new(),
+            used,
+            dead: false,
+            dir: private(home),
+            secrets: Vec::new(),
+        }
+    }
+
+    fn kept(all: &HashMap<String, Arc<Mutex<Session>>>) -> Vec<&str> {
+        let mut names: Vec<&str> = all.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn a_process_is_kept_as_long_as_the_cache_and_while_its_tools_run() {
+        let _alone = alone();
+        let home = oscar_testkit::TempDir::new("cc-kept");
+        let runtime = runtime();
+        let _in = runtime.enter();
+        let start = Instant::now();
+        let make = || -> HashMap<String, Arc<Mutex<Session>>> {
+            let waiting = || State::Waiting(Vec::new());
+            [
+                ("chat", State::Idle),
+                ("chat-at-work", waiting()),
+                ("helper-1", State::Idle),
+                ("helper-at-work", waiting()),
+            ]
+            .into_iter()
+            .map(|(k, state)| {
+                let s = session("cat", state, start, home.path());
+                (k.to_string(), Arc::new(Mutex::new(s)))
+            })
+            .collect()
+        };
+        let mut all = make();
+        end_idle(&mut all, start + MINUTE, false);
+        assert_eq!(kept(&all).len(), 4);
+        end_idle(&mut all, start + 59 * MINUTE, false);
+        assert_eq!(kept(&all), ["chat", "chat-at-work", "helper-at-work"]);
+        end_idle(&mut all, start + 61 * MINUTE, false);
+        assert!(all.is_empty(), "{:?}", kept(&all));
+        // Short of memory: a chat nobody writes in goes sooner, a task at
+        // work does not.
+        let mut all = make();
+        end_idle(&mut all, start + 14 * MINUTE, true);
+        assert_eq!(kept(&all), ["chat", "chat-at-work", "helper-at-work"]);
+        end_idle(&mut all, start + 16 * MINUTE, true);
+        assert_eq!(kept(&all), ["chat-at-work", "helper-at-work"]);
+    }
+
+    #[test]
+    fn a_process_that_ended_by_itself_is_not_kept() {
+        let _alone = alone();
+        let home = oscar_testkit::TempDir::new("cc-kept");
+        let runtime = runtime();
+        let _in = runtime.enter();
+        let mut s = session("true", State::Idle, Instant::now(), home.path());
+        runtime.block_on(s.child.wait()).unwrap();
+        let mut all = HashMap::from([("chat".to_string(), Arc::new(Mutex::new(s)))]);
+        end_idle(&mut all, Instant::now(), false);
+        assert!(all.is_empty());
+    }
+
+    #[test]
+    fn too_many_processes_end_the_oldest_that_is_not_at_work() {
+        let _alone = alone();
+        let home = oscar_testkit::TempDir::new("cc-kept");
+        let runtime = runtime();
+        let _in = runtime.enter();
+        let start = Instant::now();
+        let mut all = HashMap::new();
+        for (name, state, used) in [
+            ("at-work", State::Waiting(Vec::new()), start),
+            ("older", State::Idle, start + MINUTE),
+            ("newer", State::Idle, start + 2 * MINUTE),
+        ] {
+            let s = session("cat", state, used, home.path());
+            all.insert(name.to_string(), Arc::new(Mutex::new(s)));
+        }
+        for expected in ["older", "newer", "at-work"] {
+            let name = least_needed(&all).unwrap();
+            assert_eq!(name, expected);
+            all.remove(&name);
+        }
+        assert_eq!(least_needed(&all), None);
+    }
+
+    #[test]
+    fn short_of_memory_is_less_than_a_fifth_available() {
+        let info = |available: &str| {
+            format!("MemTotal:        1000000 kB\nMemFree:           10000 kB\n{available}")
+        };
+        assert!(little_available(&info("MemAvailable:     199999 kB\n")));
+        assert!(!little_available(&info("MemAvailable:     200000 kB\n")));
+        // Not said: not taken for short.
+        assert!(!little_available(&info("")));
+        assert!(!little_available(""));
     }
 
     #[test]

@@ -1117,6 +1117,89 @@ fn a_gateway_chat_switched_to_claude_code_says_how_it_signs_in_and_what_paid() {
     );
 }
 
+/// The process of a chat goes on only from the answers it gave: after an
+/// undo and an answer of another provider in its place, a new one gets the
+/// conversation as it is now.
+#[test]
+fn a_chat_that_went_on_with_another_provider_is_not_continued_in_the_old_process() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("cc-other-between");
+    let claude = fake_claude(&dir);
+    let other = echo_model();
+    let env = vec![
+        ("OSCAR_CLAUDE_CODE", claude.display().to_string()),
+        ("TELEGRAM_BOT_TOKEN", TOKEN.to_string()),
+        ("TELEGRAM_API_URL", api.url.clone()),
+        ("TELEGRAM_ALLOWED_USERS", YURI.to_string()),
+        ("TELEGRAM_ADMINS", YURI.to_string()),
+        ("TELEGRAM_POLL_TIMEOUT", "1".to_string()),
+    ];
+    let gw = spawn(&dir, &other, &env, &["telegram", "serve"]);
+    let say = |text: &str| ask(&api, YURI, YURI, text);
+    let to_claude = "/model claude-code:sonnet";
+    assert!(say(to_claude).starts_with("Now using claude-code:sonnet"));
+    let first = say("hello");
+    assert!(first.starts_with("turn 1, "), "{first}\n{}", gw.log());
+    let second = say("the old question");
+    assert!(second.starts_with("turn 2, "), "{second}");
+    say("/undo");
+    say("/model reset");
+    assert_eq!(say("the new question"), "echo: the new question");
+    say(to_claude);
+    let after = say("go on");
+    assert!(after.starts_with("turn 1, "), "a new process: {after}");
+    let trace = log(&claude, "claude-trace.log");
+    let handed = trace.lines().rfind(|l| l.starts_with("IN ")).unwrap();
+    assert!(
+        handed.contains("echo: the new question") && !handed.contains("the old question"),
+        "{handed}"
+    );
+    // And from there it goes on as ever.
+    let next = say("and on");
+    assert!(next.starts_with("turn 2, "), "{next}");
+}
+
+/// A process that ended by itself while nobody wrote is replaced: the next
+/// message is answered, with the conversation so far.
+#[test]
+fn a_process_that_ended_while_nobody_wrote_is_replaced() {
+    let api = FakeBotApi::start(TOKEN);
+    let dir = fresh_dir("cc-ended");
+    let claude = fake_claude(&dir);
+    let mut env = env_for(&claude);
+    env.extend([
+        ("TELEGRAM_BOT_TOKEN", TOKEN.to_string()),
+        ("TELEGRAM_API_URL", api.url.clone()),
+        ("TELEGRAM_ALLOWED_USERS", YURI.to_string()),
+        ("TELEGRAM_POLL_TIMEOUT", "1".to_string()),
+    ]);
+    let gw = spawn(
+        &dir,
+        "http://127.0.0.1:9/unused",
+        &env,
+        &["telegram", "serve"],
+    );
+    let first = ask(&api, YURI, YURI, "remember the word heron");
+    assert!(first.starts_with("turn 1, "), "{first}\n{}", gw.log());
+    // From its answer: a title may have started another one by now.
+    let (_, rest) = first.split_once("process ").unwrap();
+    let (pid, _) = rest.split_once(':').unwrap();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-9", pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let asked = Instant::now();
+    let next = ask(&api, YURI, YURI, "which word");
+    assert!(next.starts_with("turn 1, "), "{next}");
+    assert!(asked.elapsed() < Duration::from_secs(10), "{asked:?}");
+    let trace = log(&claude, "claude-trace.log");
+    let handed = trace.lines().rfind(|l| l.starts_with("IN ")).unwrap();
+    assert!(handed.contains("remember the word heron"), "{handed}");
+}
+
 /// Letting Claude Code's own sign-in through changes neither rule: with an
 /// API key in the environment a gateway still answers only its owner, and
 /// the API server still refuses `claude-code`.

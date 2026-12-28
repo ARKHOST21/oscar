@@ -7,6 +7,24 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.86] - 2026-12-28
+
+### Changed
+- With Claude Code as the model, a conversation stays loaded for an hour
+  after the last message instead of 15 minutes. After a pause the next answer
+  comes sooner, and long tool results stay known in full. While the machine
+  is short of memory, it is still 15 minutes.
+- A skill or memory review that fails is in the log, with the reason.
+
+### Fixed
+- With Claude Code as the model, a command that ran longer than 15 minutes
+  (two minutes for a helper agent) made the task go on from a shortened copy
+  of the conversation. The conversation now stays loaded while its tools run,
+  for up to an hour.
+- After `/undo`, an answer from another provider and a switch back to Claude
+  Code, Claude could go on from the answer that was taken back. It now gets
+  the conversation as it is.
+
 ## [0.1.85] - 2026-12-28
 
 ### Added
@@ -3231,7 +3249,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.85...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.86...main
+[0.1.86]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.85...v0.1.86
 [0.1.85]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.84...v0.1.85
 [0.1.84]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.83...v0.1.84
 [0.1.83]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.82...v0.1.83

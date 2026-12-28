@@ -1210,6 +1210,9 @@ impl Reviewer {
         noted: &BTreeSet<String>,
     ) -> Option<Note> {
         let outcome = self.memory_review_outcome_noting(messages, noted).await?;
+        if let Some(e) = &outcome.error {
+            tracing::warn!("the memory review failed: {}", clip_line(e, 300));
+        }
         let waits =
             (!outcome.pending_ids.is_empty()).then(|| Waits::Memory(outcome.pending_ids.clone()));
         if !outcome.untrusted.is_empty() && outcome.pending > 0 {
@@ -1428,6 +1431,12 @@ impl Reviewer {
             }
         };
         match self.skill_review_outcome_noting(messages, noted).await? {
+            // The chat is not told, but the log is: it is not "nothing to
+            // learn".
+            SkillOutcome::Failed(e) => {
+                tracing::warn!("the skill review failed: {}", clip_line(&e, 300));
+                None
+            }
             // Nothing new to show: the person already has it to decide on.
             SkillOutcome::AlreadyWaiting { .. } => None,
             SkillOutcome::Proposed {

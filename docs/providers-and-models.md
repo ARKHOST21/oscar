@@ -349,9 +349,12 @@ helpers (`task`), scheduled jobs, compaction and the chat gateways work as
 with any model.
 
 - **One process per conversation**, which keeps Claude's context between
-  turns; it ends after 15 minutes without a message (a helper's after
-  two), and when Oscar exits. A model switch, a compaction or a resumed
-  session starts a new one with the conversation so far as a transcript.
+  turns. It ends after an hour without use (a tool still at work counts as
+  use for up to an hour), and when Oscar exits. While the machine is short
+  of memory, one nobody writes to ends after 15 minutes; a helper's ends
+  two minutes after its last step. A model switch, a compaction or a
+  resumed session starts a new one with the conversation so far as a
+  transcript.
 - **Private:** the system prompt is passed in a file (mode 0600, in a 0700
   folder) and deleted as soon as Claude Code has read it, so it never shows
   in the process list or stays on disk. That folder is the conversation's

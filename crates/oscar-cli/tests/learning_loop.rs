@@ -278,11 +278,20 @@ fn note_reader(body: &serde_json::Value) -> serde_json::Value {
 /// One message to the line chat with `env` set; its stderr and every
 /// request the model got.
 fn read_notes(tag: &str, env: &[(&str, &str)]) -> (oscar_testkit::TempDir, String, Log) {
+    read_notes_with(tag, env, note_reader)
+}
+
+/// [`read_notes`] with another model.
+fn read_notes_with(
+    tag: &str,
+    env: &[(&str, &str)],
+    model: fn(&serde_json::Value) -> serde_json::Value,
+) -> (oscar_testkit::TempDir, String, Log) {
     let dir = setup(tag);
     for n in 1..=2 {
         std::fs::write(dir.join("ws").join(format!("note{n}.txt")), "a note\n").unwrap();
     }
-    let (url, log) = serve(note_reader);
+    let (url, log) = serve(model);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_oscar"));
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -379,4 +388,24 @@ fn the_skill_review_runs_at_the_end_of_the_turn_after_n_tool_steps() {
         ],
     );
     assert_eq!(skill_reviews(&log), 0);
+}
+
+#[test]
+fn a_skill_review_that_fails_is_in_the_log() {
+    let (dir, stderr, log) = read_notes_with(
+        "skills-failed",
+        &[("OSCAR_CREATION_NUDGE_INTERVAL", "2")],
+        |body| {
+            if system_of(body).contains(SKILL_REVIEW) {
+                return serde_json::json!({"content": "I would rather not."});
+            }
+            note_reader(body)
+        },
+    );
+    // Asked twice, and then said in the log; one that worked says nothing.
+    assert_eq!(skill_reviews(&log), 2, "{stderr}");
+    assert!(stderr.contains("the skill review failed: "), "{stderr}");
+    assert!(!dir.join("home/skills/note-reading").exists());
+    let (_, stderr, _) = read_notes("skills-worked", &[("OSCAR_CREATION_NUDGE_INTERVAL", "2")]);
+    assert!(!stderr.contains("review failed"), "{stderr}");
 }

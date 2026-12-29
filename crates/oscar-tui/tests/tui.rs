@@ -404,7 +404,10 @@ fn the_screen_shows_the_wordmark_labels_tools_and_status() {
     a.delta("It says hello.");
     a.finish_turn(2888, "[2888 tokens]");
     let shown = screen(&a, 120, 40);
-    assert!(shown.contains("██████  ███████"), "{shown}");
+    assert!(
+        shown.contains("▄█████▄ ▄██████ ▄██████ ▄█████▄ ██████▄"),
+        "{shown}"
+    );
     assert!(shown.contains("A I   A G E N T"));
     // Host mode (this fixture): the workspace is where commands start.
     assert!(shown.contains("where commands start; elsewhere needs approval"));
@@ -723,7 +726,7 @@ fn a_narrow_terminal_gets_a_text_wordmark_and_wrapped_lines() {
     a.delta(&"word ".repeat(30));
     let shown = screen(&a, 36, 40);
     assert!(shown.contains("OSCAR AI AGENT"), "{shown}");
-    assert!(!shown.contains("██████"));
+    assert!(!shown.contains('█') && !shown.contains('▄'));
     assert!(
         shown.lines().filter(|l| l.contains("word")).count() >= 4,
         "{shown}"

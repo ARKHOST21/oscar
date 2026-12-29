@@ -3,6 +3,7 @@
 //! the transcript.
 
 use crate::app::{App, DiffLine, Entry, Tone, ToolBody, ToolState, WorkItem, WorkKind, WorkState};
+use crate::logo::{LOGO_WIDTH, TAGLINE, logo};
 use crate::select::{RowInfo, Rows, Sink};
 use crate::theme::Theme;
 use ratatui::Frame;
@@ -11,17 +12,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
-
-/// Block-letter wordmark, `LOGO_WIDTH` columns wide.
-pub const LOGO: [&str; 5] = [
-    " ██████  ███████  ██████  █████  ██████ ",
-    "██    ██ ██      ██      ██   ██ ██   ██",
-    "██    ██ ███████ ██      ███████ ██████ ",
-    "██    ██      ██ ██      ██   ██ ██   ██",
-    " ██████  ███████  ██████ ██   ██ ██   ██",
-];
-pub const LOGO_WIDTH: usize = 40;
-pub const TAGLINE: &str = "A I   A G E N T";
 
 const PALETTE_ROWS: usize = 8;
 const INPUT_ROWS: usize = 6;
@@ -593,20 +583,20 @@ fn tool_body(out: &mut Rows, theme: &Theme, body: &ToolBody, picked: bool, width
 fn banner(app: &App, theme: &Theme, width: usize, out: &mut Rows) {
     out.push(Line::default());
     if width >= LOGO_WIDTH + 2 {
-        for row in LOGO {
-            out.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(row, theme.brand()),
-            ]));
+        for row in logo(theme.name()) {
+            let mut spans = vec![Span::raw("  ")];
+            for run in row {
+                let style = Style {
+                    fg: run.fg.and_then(|c| theme.paint(c)),
+                    ..Style::default()
+                };
+                spans.push(Span::styled(run.text, style));
+            }
+            out.push(Line::from(spans));
         }
-        let pad = LOGO_WIDTH - TAGLINE.chars().count() - 3;
         out.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(TAGLINE, theme.tagline()),
-            Span::raw(" ".repeat(pad)),
-            Span::styled("■", theme.brand()),
-            Span::raw(" "),
-            Span::styled("■", theme.tagline()),
         ]));
     } else {
         out.push(Line::from(vec![

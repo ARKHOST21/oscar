@@ -39,6 +39,7 @@ pub use config::{
 };
 pub use detect::{Availability, detect, find_chromium, redact_url};
 pub use dialogs::{DEFAULT_DIALOG_TIMEOUT, DialogPolicy};
+pub use launch::{ExitGuard, shutdown, sweep_stale};
 pub use policy::check_url;
 pub use vault::{BrowserVault, FillError, Filled, VAULT_NOTE};
 pub use wallet_fill::FilledForm;

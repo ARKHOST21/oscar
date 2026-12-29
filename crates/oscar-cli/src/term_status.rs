@@ -309,12 +309,15 @@ impl Drop for Session {
 }
 
 /// Start reporting for the chat at `place` when `terminal_status` and the
-/// terminal say so: `idle` at once (`working` for `oscar run`). SIGTERM
-/// (and, in the line chat, Ctrl+C while a turn runs, which ends Oscar
-/// there) clears the status before Oscar ends; `restore` then gives the
-/// terminal back (the full screen).
+/// terminal say so: `idle` at once (`working` for `oscar run`).
+///
+/// In every terminal, SIGTERM (and, in the line chat, Ctrl+C while a turn
+/// runs, which ends Oscar there) clears the status and ends Oscar with its
+/// cleanup ([`crate::exit`]); `restore` first gives the terminal back (the
+/// full screen).
 pub fn start(cfg: &Cfg, place: Place, restore: Option<fn()>) -> Session {
     use std::io::IsTerminal;
+    watch_signals(place == Place::Line, restore);
     let dumb = std::env::var("TERM").is_ok_and(|t| t == "dumb");
     let (stdout, stderr) = (
         std::io::stdout().is_terminal(),
@@ -340,7 +343,6 @@ pub fn start(cfg: &Cfg, place: Place, restore: Option<fn()>) -> Session {
     } else {
         State::Idle
     });
-    watch_signals(place == Place::Line, restore);
     Session(true)
 }
 

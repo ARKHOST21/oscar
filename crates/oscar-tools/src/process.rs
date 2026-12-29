@@ -599,11 +599,13 @@ impl Proc {
             let group = format!("-{pid}");
             let _ = std::process::Command::new("kill")
                 .args(["-TERM", "--", &group])
+                .stderr(std::process::Stdio::null())
                 .status();
             std::thread::sleep(Duration::from_millis(300));
             if self.exit_code().is_none() {
                 let _ = std::process::Command::new("kill")
                     .args(["-KILL", "--", &group])
+                    .stderr(std::process::Stdio::null())
                     .status();
             }
         }

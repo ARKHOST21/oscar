@@ -7,6 +7,23 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.87] - 2026-12-29
+
+### Changed
+- The chat opens with the new Oscar logo: the pixel letters of the website,
+  lit from above, with the terminal's cursor. It takes the colours of your
+  theme. A narrow terminal shows the name in plain letters, now also in the
+  line chat.
+
+### Fixed
+- When a chat ends because its terminal closes or it is told to stop, a
+  browser it opened now ends with it, and the browser's temporary profile is
+  removed. With `browser_profile = "real"` that profile is a copy of your
+  own, logins included. What an Oscar that was killed left behind goes at the
+  next start.
+- A command stopped at its time limit no longer prints `No such process`.
+- A chat that is told to stop gives the terminal back in every terminal.
+
 ## [0.1.86] - 2026-12-28
 
 ### Changed
@@ -3249,7 +3266,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.86...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.87...main
+[0.1.87]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.86...v0.1.87
 [0.1.86]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.85...v0.1.86
 [0.1.85]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.84...v0.1.85
 [0.1.84]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.83...v0.1.84

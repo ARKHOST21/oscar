@@ -34,6 +34,12 @@ fn model() -> String {
             PLAN_TOOLS.lock().unwrap().push(tools);
         }
         SENT.lock().unwrap().push(first.clone());
+        if first == "open the page"
+            && body["messages"].as_array().unwrap().last().unwrap()["role"] == "user"
+        {
+            return json!({"tool_calls": [{"index": 0, "id": "b1", "function": {"name": "browser",
+                "arguments": "{\"action\":\"open\",\"url\":\"https://example.com/\"}"}}]});
+        }
         json!({"content": format!("echo: {}", first.replace('\n', " | "))})
     })
 }
@@ -125,6 +131,7 @@ impl Screen {
 }
 
 fn start(dir: &std::path::Path, model: &str, args: &[&str]) -> (Screen, std::process::Child) {
+    std::fs::create_dir_all(dir.join("tmp")).unwrap();
     let (pty, pts) = pty_process::blocking::open().unwrap();
     pty.resize(pty_process::Size::new(40, 140)).unwrap();
     let child = pty_process::blocking::Command::new(env!("CARGO_BIN_EXE_oscar"))
@@ -132,6 +139,7 @@ fn start(dir: &std::path::Path, model: &str, args: &[&str]) -> (Screen, std::pro
         .env("PATH", "/usr/bin:/bin")
         .env("TERM", "xterm-256color")
         .env("HOME", dir)
+        .env("TMPDIR", dir.join("tmp"))
         .env("OSCAR_HOME", dir.join("home"))
         .env("OSCAR_WORKSPACE", dir.join("ws"))
         .env("OPENAI_API_KEY", "test")
@@ -359,4 +367,86 @@ fn a_chat_cut_off_by_its_terminal_is_named_at_the_next_start_in_that_folder() {
     assert!(status.success(), "{}", screen.text());
     assert!(!dir.join("home").join("hangups.json").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Oscar's browser and its temporary profile (which can hold logins) end
+/// with the chat, also when that ends without a word: a closed terminal, a
+/// kill.
+#[test]
+fn a_browser_ends_with_a_chat_that_is_cut_off() {
+    use std::os::unix::fs::PermissionsExt;
+    for (signal, code) in [("-HUP", 129), ("-TERM", 143)] {
+        let dir = fresh_dir("tui-browser");
+        let model = model();
+        // A browser that never reports its port: it starts, and stays.
+        let browser = dir.join("browser.sh");
+        let pid_file = dir.join("browser.pid");
+        std::fs::write(
+            &browser,
+            format!(
+                "#!/bin/sh\necho $$ > {}\nexec sleep 300\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+        home_with(
+            &dir,
+            &format!(
+                "approve = \"auto\"\nbrowser = \"local\"\nbrowser_executable = \"{}\"\n",
+                browser.display()
+            ),
+        );
+        let (mut screen, mut child) = start(&dir, &model, &["chat"]);
+        screen.wait_for("Ask Oscar anything", Duration::from_secs(20));
+        screen.typed("open the page");
+        screen.send(b"\r");
+        let profiles = || {
+            std::fs::read_dir(dir.join("tmp"))
+                .unwrap()
+                .filter(|e| {
+                    let name = e.as_ref().unwrap().file_name();
+                    name.to_string_lossy().starts_with("oscar-browser-")
+                })
+                .count()
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let pid = loop {
+            let text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "no browser:\n{}", screen.text());
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(profiles(), 1);
+
+        let killed = std::process::Command::new("kill")
+            .args([signal, &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        assert_eq!(
+            wait_exit(&mut child, &screen).code(),
+            Some(code),
+            "{signal}"
+        );
+        // Gone, or dead and not yet collected by init.
+        let runs = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|stat| !stat.contains(") Z "))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while runs() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left = (runs(), profiles());
+        if left.0 {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+        }
+        assert_eq!(left, (false, 0), "{signal}: (browser runs, profiles left)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

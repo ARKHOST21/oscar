@@ -115,8 +115,7 @@ pub fn watch(cfg: &Cfg) {
     runtime.spawn(async move {
         if hangup.recv().await.is_some() {
             record(&home, &db, &workspace);
-            oscar_tools::jail::remove_scratch();
-            std::process::exit(129);
+            crate::exit_without_terminal(129);
         }
     });
 }

@@ -16,7 +16,195 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 pub(crate) const STARTUP_DEADLINE: Duration = Duration::from_secs(20);
 const STDERR_LINES: usize = 30;
 
+/// The browsers that run and the temporary profiles that exist now, for
+/// [`shutdown`].
+static LIVE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+struct Entry {
+    id: u64,
+    /// The process group; `None` before the start and once it is reaped.
+    pid: Option<u32>,
+    /// Removed with the browser (a temporary profile).
+    profile: Option<PathBuf>,
+}
+
+fn live() -> std::sync::MutexGuard<'static, Vec<Entry>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Kill every local browser and remove its temporary profile (which may be a
+/// copy of the user's own, logins included). For the end of the program: an
+/// early exit (a closed terminal, SIGTERM) drops nothing.
+pub fn shutdown() {
+    let left = std::mem::take(&mut *live());
+    for entry in &left {
+        if let Some(pid) = entry.pid {
+            kill_group(pid);
+        }
+    }
+    for profile in left.iter().filter_map(|entry| entry.profile.as_deref()) {
+        remove_dir(profile);
+    }
+}
+
+/// Calls [`shutdown`] when dropped (hold one for the life of `main`).
+pub struct ExitGuard;
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        shutdown();
+    }
+}
+
+const PROFILE_PREFIX: &str = "oscar-browser-";
+/// How old a profile without a browser is before it counts as left behind.
+const STALE_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// End the browsers, and remove the temporary profiles, that Oscar
+/// processes left behind when they were killed before they could clean up.
+pub fn sweep_stale() {
+    let mut roots = vec![std::env::temp_dir()];
+    // Where a snap's profiles are (see `profile_root`).
+    if let Some(home) = std::env::var_os("HOME")
+        && let Ok(snaps) = std::fs::read_dir(Path::new(&home).join("snap"))
+    {
+        roots.extend(snaps.flatten().map(|snap| snap.path().join("common")));
+    }
+    for root in roots {
+        sweep_stale_in(&root, SystemTime::now());
+    }
+}
+
+/// Only folders named as `temp_profile` names them, of this user, whose
+/// Oscar is not running.
+#[cfg(target_os = "linux")]
+fn sweep_stale_in(root: &Path, now: SystemTime) {
+    use std::os::unix::fs::MetadataExt;
+    // Without /proc nobody can say a process is gone: leave everything.
+    let (Ok(me), Ok(entries)) = (std::fs::metadata("/proc/self"), std::fs::read_dir(root)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let owner = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(PROFILE_PREFIX))
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok());
+        let Some(owner) = owner else { continue };
+        let dir = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if Path::new(&format!("/proc/{owner}")).exists() || !meta.is_dir() || meta.uid() != me.uid()
+        {
+            continue;
+        }
+        let browsers = browsers_on(&dir);
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age >= STALE_AFTER);
+        if browsers.is_empty() && !old {
+            continue;
+        }
+        for pid in browsers {
+            kill_group(pid);
+        }
+        remove_dir(&dir);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sweep_stale_in(_root: &Path, _now: SystemTime) {}
+
+/// The browsers (leaders of their process group) that run on `profile`. One
+/// in another container is not listed: its Oscar may run there, unseen.
+#[cfg(target_os = "linux")]
+fn browsers_on(profile: &Path) -> Vec<u32> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut flag = b"--user-data-dir=".to_vec();
+    flag.extend_from_slice(profile.as_os_str().as_bytes());
+    let here = std::fs::read_link("/proc/self/ns/pid").ok();
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    processes
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let args = std::fs::read(entry.path().join("cmdline")).ok()?;
+            let leads = nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid as i32)))
+                .is_ok_and(|group| group.as_raw() == pid as i32);
+            let same = std::fs::read_link(entry.path().join("ns/pid")).ok() == here;
+            // Chromium may rewrite its arguments with spaces between them.
+            let on_it = args
+                .split(|b| *b == 0 || *b == b' ')
+                .any(|arg| arg == flag.as_slice());
+            (leads && same && on_it).then_some(pid)
+        })
+        .collect()
+}
+
+/// A browser's place in [`LIVE`], until dropped.
+struct Live(u64);
+
+impl Live {
+    fn new(profile: Option<PathBuf>) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        live().push(Entry {
+            id,
+            pid: None,
+            profile,
+        });
+        Self(id)
+    }
+
+    /// The process runs (`Some`), or is about to be reaped, after which its
+    /// id may belong to another (`None`).
+    fn set_pid(&self, pid: Option<u32>) {
+        if let Some(entry) = live().iter_mut().find(|entry| entry.id == self.0) {
+            entry.pid = pid;
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        live().retain(|entry| entry.id != self.0);
+    }
+}
+
+fn kill_group(pid: u32) {
+    // Never signal pgid 0: that is our own process group.
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(pid)
+        && pid > 0
+    {
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// The browser's last files may still be on their way, so a few tries.
+fn remove_dir(dir: &Path) {
+    for _ in 0..5 {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 pub(crate) struct LocalBrowser {
+    live: Live,
     child: Option<tokio::process::Child>,
     pid: u32,
     profile: PathBuf,
@@ -41,21 +229,10 @@ impl LocalBrowser {
     }
 
     fn kill_group(&mut self) {
-        #[cfg(unix)]
-        {
-            // The browser was spawned with process_group(0), so its pgid is
-            // its pid. The leader is not reaped before this runs, so the id
-            // cannot have been recycled.
-            // Never signal pgid 0: that is our own process group.
-            if let Ok(pid) = i32::try_from(self.pid)
-                && pid > 0
-            {
-                let _ = nix::sys::signal::killpg(
-                    nix::unistd::Pid::from_raw(pid),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
-            }
-        }
+        // The browser was spawned with process_group(0), so its pgid is
+        // its pid. The leader is not reaped before this runs, so the id
+        // cannot have been recycled.
+        kill_group(self.pid);
         #[cfg(not(unix))]
         if let Some(child) = self.child.as_mut() {
             let _ = child.start_kill();
@@ -63,15 +240,8 @@ impl LocalBrowser {
     }
 
     fn remove_profile(&self) {
-        if !self.temporary {
-            return;
-        }
-        for _ in 0..5 {
-            match std::fs::remove_dir_all(&self.profile) {
-                Ok(()) => return,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
-            }
+        if self.temporary {
+            remove_dir(&self.profile);
         }
     }
 
@@ -81,6 +251,7 @@ impl LocalBrowser {
     /// Callers that can, ask the browser to close first (`Browser.close`).
     pub(crate) async fn shutdown(&mut self) {
         self.kill_group();
+        self.live.set_pid(None);
         if let Some(mut child) = self.child.take() {
             let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
         }
@@ -94,6 +265,7 @@ impl Drop for LocalBrowser {
             return;
         };
         self.kill_group();
+        self.live.set_pid(None);
         // Reap without blocking for long; tokio reaps stragglers later.
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until {
@@ -126,7 +298,10 @@ fn temp_profile(root: &Path) -> std::io::Result<PathBuf> {
         .unwrap_or(0);
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     std::fs::create_dir_all(root)?;
-    let dir = root.join(format!("oscar-browser-{}-{nanos}-{n}", std::process::id()));
+    let dir = root.join(format!(
+        "{PROFILE_PREFIX}{}-{nanos}-{n}",
+        std::process::id()
+    ));
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -226,6 +401,7 @@ pub(crate) async fn launch(
         hint: hint.to_string(),
     };
     let mut copied = None;
+    let mut live = Live::new(None);
     let (profile, temporary) = match (&cfg.profile, &cfg.user_data_dir) {
         (ProfileMode::Real { .. }, Some(_)) => {
             return Err(fail(
@@ -250,6 +426,8 @@ pub(crate) async fn launch(
                     "check that the temp directory is writable",
                 )
             })?;
+            // Listed before the copy: an exit halfway leaves none of it.
+            live = Live::new(Some(dir.clone()));
             match crate::profile::copy(&from, &dir) {
                 Ok(done) => copied = Some(done),
                 Err(e) => {
@@ -273,15 +451,16 @@ pub(crate) async fn launch(
             let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
             (dir.clone(), false)
         }
-        (_, None) => (
-            temp_profile(&profile_root(exe)).map_err(|e| {
+        (_, None) => {
+            let dir = temp_profile(&profile_root(exe)).map_err(|e| {
                 fail(
                     format!("cannot create a temporary browser profile: {e}"),
                     "check that the temp directory is writable",
                 )
-            })?,
-            true,
-        ),
+            })?;
+            live = Live::new(Some(dir.clone()));
+            (dir, true)
+        }
     };
 
     let mut command = tokio::process::Command::new(exe);
@@ -306,6 +485,8 @@ pub(crate) async fn launch(
         }
     };
 
+    live.set_pid(child.id());
+
     let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
     if let Some(pipe) = child.stderr.take() {
         // Keep draining for the browser's whole life: a full pipe would
@@ -325,6 +506,7 @@ pub(crate) async fn launch(
     }
 
     let mut browser = LocalBrowser {
+        live,
         pid: child.id().unwrap_or(0),
         child: Some(child),
         profile,
@@ -354,6 +536,7 @@ pub(crate) async fn launch(
         if let Some(status) = exited {
             // The leader is reaped now; clean up its group right away.
             browser.kill_group();
+            browser.live.set_pid(None);
             browser.child = None;
             browser.remove_profile();
             let tail = browser.stderr_tail();
@@ -401,6 +584,51 @@ fn startup_hint(stderr: &str, cfg: &BrowserConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a killed Oscar left behind goes at the next start; what belongs
+    /// to one that runs, or to somebody else, stays.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_browser_left_behind_is_ended_and_its_profile_removed() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let root = oscar_testkit::TempDir::new("browser-sweep");
+        // A process id nobody has: a process that ended.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        let gone = ended.id();
+        ended.wait().unwrap();
+        let folder = |name: String| {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("Cookies"), "x").unwrap();
+            dir
+        };
+        let browser = |dir: &Path| {
+            std::process::Command::new("sh")
+                .args(["-c", "sleep 60; :", "browser"])
+                .arg(format!("--user-data-dir={}", dir.display()))
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let left = folder(format!("oscar-browser-{gone}-1-0"));
+        let idle = folder(format!("oscar-browser-{gone}-2-0"));
+        let running = folder(format!("oscar-browser-{}-1-0", std::process::id()));
+        let other = folder("oscar-browser-notes".to_string());
+        let (mut left_behind, mut in_use) = (browser(&left), browser(&running));
+
+        sweep_stale_in(&root, SystemTime::now());
+        assert_eq!(left_behind.wait().unwrap().signal(), Some(9));
+        assert!(!left.exists());
+        assert!(in_use.try_wait().unwrap().is_none(), "its Oscar runs");
+        assert!(running.exists() && other.exists());
+        assert!(idle.exists(), "no browser on it, but not old yet");
+
+        sweep_stale_in(&root, SystemTime::now() + STALE_AFTER * 2);
+        assert!(!idle.exists());
+        assert!(running.exists() && other.exists());
+        kill_group(in_use.id());
+        in_use.wait().unwrap();
+    }
 
     /// A snap browser is recognised by its link to `snap`, its place under
     /// /snap, or a script that starts it; anything else is not a snap.

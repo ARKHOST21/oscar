@@ -448,6 +448,7 @@ impl HostShell {
                     // Negative pid: the whole group.
                     let _ = std::process::Command::new("kill")
                         .args(["-KILL", "--", &format!("-{pid}")])
+                        .stderr(Stdio::null())
                         .status();
                 }
                 // The rest of what it wrote before it was stopped.

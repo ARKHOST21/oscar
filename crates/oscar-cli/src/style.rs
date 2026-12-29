@@ -11,6 +11,7 @@
 //! "AI AGENT" tagline, muted grey-blue for secondary text, and amber (his
 //! eyes) for anything that needs an answer.
 
+use oscar_tui::{LOGO_WIDTH, TAGLINE};
 use std::io::{IsTerminal, Write};
 
 /// One colour: exact for truecolor terminals, nearest xterm-256 shade
@@ -22,11 +23,12 @@ struct Ink {
     xterm: u8,
 }
 
-fn ink(theme: oscar_tui::ThemeName, role: oscar_tui::Role) -> Ink {
-    let rgb = theme.rgb(role);
-    Ink {
-        rgb,
-        xterm: oscar_tui::xterm256_of(rgb),
+impl Ink {
+    fn of(rgb: (u8, u8, u8)) -> Self {
+        Self {
+            rgb,
+            xterm: oscar_tui::xterm256_of(rgb),
+        }
     }
 }
 
@@ -64,7 +66,7 @@ impl Style {
     }
 
     fn role(self, role: oscar_tui::Role) -> Ink {
-        ink(self.theme, role)
+        Ink::of(self.theme.rgb(role))
     }
 
     fn ink(self, ink: Ink, bold: bool, text: &str) -> String {
@@ -106,44 +108,39 @@ impl Style {
         self.ink(self.role(oscar_tui::Role::Bad), false, text)
     }
 
-    /// The wordmark with its tagline and the two brand squares.
-    pub fn logo(self) -> String {
-        let mut out: String = LOGO
-            .iter()
-            .map(|row| {
-                format!(
-                    "  {}\n",
-                    self.ink(self.role(oscar_tui::Role::Heading), true, row)
-                )
-            })
-            .collect();
-        let pad = LOGO_WIDTH - TAGLINE.chars().count() - 3;
+    /// The wordmark with its tagline, as the full-screen chat shows it; its
+    /// name in plain letters where the terminal is too narrow for it.
+    pub fn logo(self, columns: usize) -> String {
+        if columns < LOGO_WIDTH + 2 {
+            return format!(
+                "  {} {}\n",
+                self.ink(self.role(oscar_tui::Role::Heading), true, "OSCAR"),
+                self.ink(self.role(oscar_tui::Role::Accent), false, "AI AGENT"),
+            );
+        }
+        let mut out = String::new();
+        for row in oscar_tui::logo(self.theme) {
+            out.push_str("  ");
+            for run in row {
+                match run.fg {
+                    Some(fg) => out.push_str(&self.ink(Ink::of(fg), false, &run.text)),
+                    None => out.push_str(&run.text),
+                }
+            }
+            out.push('\n');
+        }
         out.push_str(&format!(
-            "  {}{}{} {}\n",
+            "  {}\n",
             self.ink(self.role(oscar_tui::Role::Accent), false, TAGLINE),
-            " ".repeat(pad),
-            self.ink(self.role(oscar_tui::Role::Heading), false, "■"),
-            self.ink(self.role(oscar_tui::Role::Accent), false, "■"),
         ));
         out
     }
 
-    fn rule(self) -> String {
-        format!("  {}\n", self.dim(&"─".repeat(LOGO_WIDTH)))
+    fn rule(self, columns: usize) -> String {
+        let width = LOGO_WIDTH.min(columns.saturating_sub(2));
+        format!("  {}\n", self.dim(&"─".repeat(width)))
     }
 }
-
-const LOGO_WIDTH: usize = 40;
-const TAGLINE: &str = "A I   A G E N T";
-
-/// Block-letter wordmark, `LOGO_WIDTH` columns wide.
-const LOGO: [&str; 5] = [
-    " ██████  ███████  ██████  █████  ██████ ",
-    "██    ██ ██      ██      ██   ██ ██   ██",
-    "██    ██ ███████ ██      ███████ ██████ ",
-    "██    ██      ██ ██      ██   ██ ██   ██",
-    " ██████  ███████  ██████ ██   ██ ██   ██",
-];
 
 /// What the chat opens with on a terminal: the wordmark, then what this
 /// session will use, so nobody has to guess the model or where files go.
@@ -156,6 +153,8 @@ pub struct Welcome<'a> {
     /// `host` or `workspace`.
     pub sandbox: &'a str,
     pub session: &'a str,
+    /// The terminal's width.
+    pub columns: usize,
 }
 
 impl Welcome<'_> {
@@ -179,8 +178,8 @@ impl Welcome<'_> {
             _ => "asks before commands that change things",
         };
         let mut out = String::from("\n");
-        out.push_str(&style.logo());
-        out.push_str(&style.rule());
+        out.push_str(&style.logo(self.columns));
+        out.push_str(&style.rule(self.columns));
         out.push_str(&field(
             "model",
             &format!("{} · {}", self.provider, self.model),
@@ -206,7 +205,7 @@ impl Welcome<'_> {
             },
         ));
         out.push_str(&field("session", self.session, ""));
-        out.push_str(&style.rule());
+        out.push_str(&style.rule(self.columns));
         out.push_str(&format!(
             "  {}\n",
             style.dim(&format!(
@@ -428,28 +427,37 @@ mod tests {
             approve: "ask",
             sandbox: "workspace",
             session: "s-1",
+            columns: 80,
         };
         let plain = welcome.render(Style::new(false));
-        assert!(plain.contains(LOGO[0]) && plain.contains(LOGO[4]));
-        assert!(LOGO.iter().all(|row| row.chars().count() == 40));
+        assert!(plain.contains("  ▄█████▄ ▄██████ ▄██████ ▄█████▄ ██████▄"));
         assert!(plain.contains("opencode-go · deepseek-v4.1-flash"));
         assert!(plain.contains("/root/oscar-test-ws  the only folder Oscar can read and change"));
         assert!(plain.contains("ask  asks before commands"));
-        assert!(plain.contains("A I   A G E N T                      ■ ■\n"));
+        assert!(plain.contains("  A I   A G E N T\n"));
         assert!(plain.contains(&"─".repeat(LOGO_WIDTH)));
         assert!(!plain.contains('\x1b'), "no colour when colour is off");
         let colour = welcome.render(Style::new(true));
-        assert!(colour.contains(&format!("\x1b[1;38;5;189m{}\x1b[0m", LOGO[0])));
+        assert!(colour.contains("\x1b[38;5;189m"));
         let exact = Style {
             color: true,
             truecolor: true,
             theme: oscar_tui::ThemeName::Oscar,
         };
-        assert!(exact.logo().contains("\x1b[1;38;2;197;203;246m"));
+        assert!(exact.logo(80).contains("\x1b[38;2;197;203;246m"));
         assert!(exact.you().contains("38;2;110;214;192"));
         // Another theme, other colours.
         let gruvbox = exact.with_theme(oscar_tui::ThemeName::Gruvbox);
-        assert!(gruvbox.logo().contains("38;2;254;128;25"), "Gruvbox orange");
+        let logo = gruvbox.logo(80);
+        assert!(logo.contains("38;2;254;128;25"), "Gruvbox orange");
+        // A narrow terminal gets the name in letters, and no line too long.
+        let narrow = Welcome {
+            columns: 40,
+            ..welcome
+        }
+        .render(Style::new(false));
+        assert!(narrow.contains("  OSCAR AI AGENT\n"));
+        assert!(!narrow.contains('█') && !narrow.contains(&"─".repeat(39)));
     }
 
     #[test]
@@ -462,6 +470,7 @@ mod tests {
             approve: "ask",
             sandbox: "host",
             session: "s",
+            columns: 80,
         };
         let shown = welcome.render(Style::new(false));
         assert!(!shown.contains('\x1b'));

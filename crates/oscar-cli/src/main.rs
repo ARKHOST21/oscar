@@ -2543,11 +2543,17 @@ fn apply_switches(cli: &Cli) -> Result<()> {
 }
 
 /// End the process now with `code`, after the cleanup a return from `main`
-/// does (the jail's scratch folder). Every early exit goes through here.
+/// does. Every early exit goes through here.
 pub(crate) fn exit(code: i32) -> ! {
     // A terminal told what Oscar was doing shows a plain program again.
     term_status::clear_for_exit();
+    exit_without_terminal(code)
+}
+
+/// [`exit`] when the terminal is gone: nothing is written to it.
+pub(crate) fn exit_without_terminal(code: i32) -> ! {
     oscar_tools::jail::remove_scratch();
+    oscar_browser::shutdown();
     oscar_providers::claude_code::shutdown();
     std::process::exit(code)
 }
@@ -2648,7 +2654,10 @@ async fn run() -> Result<()> {
     // Claude Code conversations (the `claude-code` provider) end with Oscar:
     // their processes stop and their private folders go.
     let _claude_code = oscar_providers::claude_code::ExitGuard;
+    // So does a browser it started, and that browser's temporary profile.
+    let _browser = oscar_browser::ExitGuard;
     oscar_tools::jail::sweep_stale(&std::env::temp_dir(), std::time::SystemTime::now());
+    oscar_browser::sweep_stale();
     let home = resolve_home(&cli)?;
     // The path guard of every tool call from here on knows this home,
     // also when `--home` names it and the `OSCAR_HOME` variable does not:

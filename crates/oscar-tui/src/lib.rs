@@ -13,6 +13,7 @@ pub mod diff;
 pub mod editor;
 pub mod hyperlink;
 pub mod image_view;
+pub mod logo;
 pub mod markdown;
 pub mod pet;
 pub mod pet_def;
@@ -31,6 +32,7 @@ pub use app::{
 pub use complete::{
     ALIASES, COMMANDS, Completer, PathSource, ProposalSource, Suggestion, closest, normalize,
 };
+pub use logo::{LOGO_WIDTH, LogoRun, TAGLINE, logo};
 pub use pet::{Mood, Pet, PetMode};
 pub use pet_def::PetDef;
 pub use ratatui;
@@ -40,4 +42,4 @@ pub use theme::{
     BRANDING_KEYS, Branding, Depth, Role, SKIN_KEYS, Theme, ThemeName, background_is_light,
     colorfgbg_is_light, register_skin, xterm256_of,
 };
-pub use view::{LOGO, LOGO_WIDTH, STATUS_FIELDS, TAGLINE, render, short_count, transcript_text};
+pub use view::{STATUS_FIELDS, render, short_count, transcript_text};

@@ -532,6 +532,12 @@ pub async fn run(cfg: &Cfg, approve: ApproveMode, start: crate::ChatStart) -> Re
                 SandboxMode::Ssh => "ssh",
             },
             session: &chat.session,
+            // Some terminals say 0 for "not known".
+            columns: oscar_tui::ratatui::crossterm::terminal::size()
+                .ok()
+                .map(|(columns, _)| columns as usize)
+                .filter(|&columns| columns > 0)
+                .unwrap_or(80),
         };
         eprint!("{}", welcome.render(style));
     } else {

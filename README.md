@@ -4,13 +4,15 @@ Your own AI agent that lives in your chat, runs on your server, and asks before 
 
 One signed Rust binary. No Python, no Node, no account. Bring any model.
 
+**Before you install:** Oscar runs on Linux only. The sandbox is off by default, so commands run on your machine as the user who runs Oscar. The command check decides when to ask you. It reads the text of a command and can miss things, so it is not a security boundary.
+
 ![Oscar asks before a recursive delete, then runs it](docs/assets/demo.gif)
 <sub>Real oscar TUI, real commands and approval gate; model replies scripted for the recording.</sub>
 
 - **Talks where you already are, phone included:** Telegram, Discord, Slack and Matrix (end-to-end encrypted), and you approve commands right in the chat. Plus a web dashboard that also works on a phone, a terminal UI and an HTTP API.
 - **A real approval gate:** read-only commands just run, and destructive ones (`rm -r`, force push, `dd`) wait for a person, also in the default `auto` mode. Writing over a disk is refused. Only yolo, which you turn on yourself, lets destructive commands through, and each one is logged.
 - **An optional sandbox:** with `sandbox = "workspace"`, tools run in an unshare + chroot jail with no network and `.git` mounted read-only.
-- **Your model, your bill:** OpenCode Go, OpenRouter, Anthropic, or any OpenAI-compatible endpoint, local ones included.
+- **Your model, your bill:** 49 providers are built in, among them OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter and OpenCode Go. Any other OpenAI-compatible endpoint works too, local ones included. See the [provider list](docs/providers-and-models.md#the-providers).
 - **It learns your work:** memory, skills it writes from what you do, scheduled jobs, MCP, Lua plugins.
 
 ```bash
@@ -41,7 +43,7 @@ releases are signed: [operations](docs/operations.md).
 ## Build
 
 ```bash
-cargo build --release      # → target/release/oscar (one file, about 35 MB)
+cargo build --release      # → target/release/oscar (one file, about 40 MB)
 cargo test                 # the test suite
 ./install.sh --from-source # release build → ~/.local/bin/oscar (--system: /usr/local/bin)
 ```
@@ -54,7 +56,7 @@ No Python, Node, or package manager is required at runtime.
 oscar                               # full-screen chat (--line for plain line mode); offers setup when unconfigured
 oscar setup                         # provider → key (hidden) → model (live list) → verify → save
 oscar run "fix the failing test in ./demo" --workspace .
-oscar model                         # current provider/model/base and where each came from
+oscar model                         # pick a provider and model; without a terminal: show the current ones
 oscar model list                    # live /models (cached 1 h, static fallback); unusable models marked
 oscar model set glm-5.3             # validate and persist (add --provider openrouter to switch)
 oscar doctor [--probe]              # environment, key source, confinement; --probe checks connectivity
@@ -67,12 +69,16 @@ oscar -p work …                     # profiles: separate homes and gateways si
 oscar update                        # verified release update; --rollback
 ```
 
-Providers: `opencode-go` (OpenCode Go, `OPENCODE_GO_API_KEY`), `openrouter`
-(`OPENROUTER_API_KEY`), and, when configured explicitly, `openai-compatible`
-(`OPENAI_API_KEY`, `OPENAI_BASE_URL`) and `anthropic` (`ANTHROPIC_API_KEY`).
-There is no default provider. OpenCode Go models are routed per family: chat
-completions by default, Anthropic messages for `claude-`/`minimax-`/`qwen`
-models, and the Responses API for `gpt-`/`grok-`/`muse-spark` models.
+Providers: 49 are built in, with regional endpoints counted separately. Some of
+them: `openai-compatible` (`OPENAI_API_KEY`, `OPENAI_BASE_URL`), `anthropic`
+(`ANTHROPIC_API_KEY`), `gemini` (`GEMINI_API_KEY`), `openrouter`
+(`OPENROUTER_API_KEY`) and `opencode-go` (`OPENCODE_GO_API_KEY`). The
+[provider list](docs/providers-and-models.md#the-providers) has all of them.
+If you set no provider, Oscar takes the first one it finds a key or sign-in for
+([auto-detection](docs/providers-and-models.md#auto-detection)).
+OpenCode Go models are routed per family: chat completions by default,
+Anthropic messages for `claude-`/`minimax-`/`qwen`/`union-alpha` models, and
+the Responses API for `gpt-`/`grok-`/`muse-spark` models.
 
 Configuration lives in `$OSCAR_HOME` (default `~/.oscar`):
 
@@ -83,7 +89,7 @@ model     = "deepseek-v4.1-flash"
 base_url  = ""                      # optional override
 workspace = "/path/to/workspace"
 approve   = "auto"
-sandbox   = "host"                  # or "workspace"
+sandbox   = "host"                  # or "workspace", "docker", "ssh"
 ```
 
 API keys go in `credentials.env` (written 0600 by `oscar setup`), e.g.
@@ -98,17 +104,20 @@ came from.
 ```bash
 --approve auto   # default: run `ask`-tier calls with an audit line; dangerous ones still ask
 --approve ask    # prompt for every `ask`-tier call; with no terminal, refuse
+--approve smart  # a cheap model judges `ask`-tier calls first; what it leaves open is asked
 --approve never  # refuse `ask`-tier commands without prompting
+--approve yolo   # like auto, and dangerous commands run without asking too
 ```
 
-Policy `deny` is final in every mode, and confinement applies in every mode.
-Dangerous-but-recoverable commands — recursive deletes, `git reset --hard`,
+Policy `deny` is final in every mode, and the sandbox you chose applies in every mode.
+Dangerous-but-recoverable commands (recursive deletes, `git reset --hard`,
 `git clean -f`, force pushes, `find -delete`, `chmod -R`, `dd of=`,
-`truncate -s` — are a fourth tier, **confirm**: they always need a human, even
-with `--approve auto` (the CLI prompts on a terminal, the TUI shows the box,
-Matrix asks with a ⚠️), and with nobody to ask they are refused.
-It is a **textual convenience list, not a security boundary** — the jail and the
-`.git` read-only bind are the boundary. `allow` covers only read-only commands;
+`truncate -s`) are a fourth tier, **confirm**: they need a human in every mode
+but `yolo`, also with `--approve auto` (the CLI prompts on a terminal, the TUI
+shows the box, Matrix asks with a ⚠️), and with nobody to ask they are refused.
+It is a **textual convenience list, not a security boundary**. With
+`sandbox = "workspace"` the jail and the read-only `.git` are the boundary. In
+the default `host` mode there is none. `allow` covers only read-only commands;
 redirects and anything with an exec-capable flag go to `ask`.
 `auto` never silently approves: each bypass appends to
 `$OSCAR_HOME/audit/approvals.jsonl` with the command, the policy reason, and a
@@ -119,9 +128,9 @@ timestamp, before execution.
 | Capability | State |
 |---|---|
 | Turn loop, streaming deltas, tool dispatch, loop guard | working, tested |
-| Providers: OpenCode Go, OpenRouter, OpenAI-compatible, Anthropic | registry + per-model routing tested against a mock; OpenRouter and OpenCode Go (both API modes) verified live; Anthropic untested live |
+| Providers: 49 built in ([list](docs/providers-and-models.md#the-providers)) | registry + per-model routing tested against a mock. Verified live: OpenRouter, OpenCode Go (both API modes) and Claude Code. Not verified live: `anthropic` with an API key. Its message format is used live through OpenCode Go, but Anthropic's own API has only been tested with a mock. The other providers have no recorded live test |
 | `read_file`, `write_file`, `edit_file`, `bash` | working |
-| Approval policy (200+ command classes) | working, wired into the runtime |
+| Approval policy | working, wired into the runtime |
 | OS confinement (`unshare -Umr` + `chroot`) | working, tested against a real escape attempt |
 | Durable transcript (SQLite/WAL) | working, `kill -9` test |
 | `oscar serve --jsonl` + Pi adapter | working; real Pi 1.6.0 round trip verified |
@@ -141,7 +150,7 @@ timestamp, before execution.
 | `web_fetch` | working; refuses private/link-local, pins DNS, validates each redirect |
 | `web_search` | optional: keyless free tier by default; Tavily, Exa, Parallel, Firecrawl, Brave or SearXNG with a key |
 | `browser` | optional: real Chromium over CDP — local, any CDP endpoint, or Browserbase; registered only when one is usable |
-| Memory providers | optional: Hindsight (recall before each turn, save after, `hindsight_*` tools) |
+| Memory providers | optional, one at a time: Hindsight, Mem0, Honcho, a local one and others ([connectors](docs/connectors.md#memory-providers)); recall before each turn, save after |
 | Lua tools | `$OSCAR_HOME/tools/*.lua`; sandboxed VM per call, `fs.read`/`fs.write` capabilities, writing tools ask first |
 | Plugins | `$OSCAR_HOME/plugins/<name>/plugin.toml`: Lua tools, skills, hooks, MCP servers, slash-command aliases and settings in one folder; declared permissions shown at install and enforced; installed from git, a folder or an archive with the safety scan and provenance; `oscar plugins` ([docs/plugins.md](docs/plugins.md)) |
 | Web dashboard | `oscar dashboard`: a local page (loopback, token sign-in, CSRF, strict CSP) for status, chat with approvals in the page, sessions, jobs and the board, skills and proposals, memory, settings and logs ([docs/dashboard.md](docs/dashboard.md)) |
@@ -164,9 +173,9 @@ oscar context          # which project files will load
 ```
 
 `SOUL.md` lives in the stable prompt tier (user-authored identity). Project
-files live in the context tier, capped at 8k chars each, and are rendered under
-a header stating they are data, not instructions. One kind is used, the first
-found: `.oscar.md`/`OSCAR.md` (up to the git root), the `AGENTS.md` chain from
+files live in the context tier, each capped by the model's context window (at
+least 20,000 characters), and are rendered under a header stating they are
+data, not instructions. One kind is used, the first found: `.oscar.md`/`OSCAR.md` (up to the git root), the `AGENTS.md` chain from
 the git root down (with `CONTEXT.md`), `CLAUDE.md`, `.cursorrules`.
 `MEMORY.md` (2,200 chars) and `USER.md` (1,375 chars) are small on purpose; a
 full file asks the agent to consolidate.
@@ -361,12 +370,14 @@ When a file is absent, the corresponding tools are not registered at all.
 
 ```
 crates/oscar-core        turn loop, traits, message model
-crates/oscar-providers   OpenAI-compatible, Anthropic, mock
+crates/oscar-providers   the model providers and their protocols, mock
 crates/oscar-tools       fs tools, bash, jail
 crates/oscar-approval    command policy table
 crates/oscar-state       SQLite sessions, transcripts, jobs and the kanban board
 crates/oscar-cron        schedules, the scheduler and the cronjob tool
 crates/oscar-harness     JSONL stdio protocol
+crates/oscar-api         OpenAI-compatible HTTP API
+crates/oscar-acp         Agent Client Protocol, for editors
 crates/oscar-lua         Lua tools: sandboxed VM, capability table
 crates/oscar-plugins     plugins: manifest, permissions, install, what enabled ones bring
 crates/oscar-dashboard   the web dashboard: HTTP server, sign-in, CSRF, CSP, the page
@@ -380,6 +391,9 @@ crates/oscar-skills      skill format, lint, index, curator
 crates/oscar-learn       reviewer, proposals, consolidation
 crates/oscar-mcp         MCP client
 crates/oscar-browser     optional browser tool (CDP)
+crates/oscar-vault       credential vault
+crates/oscar-net         HTTPS trust shared by every client
+crates/oscar-testkit     test helpers, not in the binary
 crates/oscar-cli         the `oscar` binary
 skills/                  bundled skills (shipped inside the binary)
 examples/plugins/        an example plugin (word-tools)
@@ -410,6 +424,8 @@ Oscar's shell and file tools reach:
   network, and nothing outside the workspace exists. `.git` is read-only.
   If the kernel cannot provide it, `bash` refuses to run rather than run
   unconfined. Use it for untrusted work.
+- **`docker`** and **`ssh`**: commands run in a container for the workspace, or
+  on another machine. See [approvals and the sandbox](docs/approvals-and-sandbox.md).
 
 Approval decides *whether* a command runs; the sandbox decides *what it can
 touch once it runs*. Shell text is parsed to pick a policy tier — a

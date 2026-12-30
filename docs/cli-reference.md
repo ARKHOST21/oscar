@@ -539,17 +539,18 @@ See [operations.md](operations.md) for each in detail.
   terminal you confirm before they are written to `credentials.env`).
   Sign-ins are not carried over: the token file is never read; run
   `oscar auth login <provider>` again.
-- `oscar import claude-code|codex|cursor [--from <dir>] [--dry-run]
+- `oscar import claude-code|codex|grok-build [--from <dir>] [--dry-run]
   [--apply]` — from that agent's setup (`~/.claude` with `~/.claude.json`,
   `~/.codex`, `~/.cursor`, and the workspace's `.mcp.json` /
-  `.cursor/mcp.json` and project commands): instruction files saved as a
+  `.cursor/mcp.json` and project commands; Grok Build was Cursor before, and
+  `cursor` works as its name too): instruction files saved as a
   note in `import-leftovers/`, MCP servers into `mcp.json` untrusted and
   off, skills and commands as skill proposals. Never keys, sign-ins or
   credential files (`--keys` is refused), and links inside its folders are
   not followed (a linked file or folder is left out; folders are read at
   most 8 deep). Without `--apply` a terminal is asked; otherwise it only
   shows the plan. See
-  [getting started](getting-started.md#from-claude-code-codex-or-cursor).
+  [getting started](getting-started.md#from-claude-code-codex-or-grok-build-formerly-cursor).
 
 ## Skills, learning, memory
 - `oscar skills list|lint|index` — inspect and check skills (`list` shows

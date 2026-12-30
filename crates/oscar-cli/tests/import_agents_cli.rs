@@ -1,4 +1,4 @@
-//! `oscar import claude-code|codex|cursor` against fake agent folders made
+//! `oscar import claude-code|codex|grok-build` against fake agent folders made
 //! here (never the real ones): instruction files become a note, MCP servers
 //! arrive untrusted and off without their secrets, skills and commands
 //! become proposals, and credential files are never opened.
@@ -288,7 +288,10 @@ fn codex_and_cursor_map_their_own_files() {
         &c.join("rules").join("style.mdc"),
         "---\nalwaysApply: true\nglobs: \"*.rs\"\n---\nUse early returns.\n",
     );
-    let out = env.oscar(&["import", "cursor", "--apply"]);
+    // Cursor is Grok Build now: both names read the same folder.
+    let plan = env.oscar(&["import", "cursor", "--dry-run"]);
+    assert!(text(&plan).contains("Grok Build"), "{}", text(&plan));
+    let out = env.oscar(&["import", "grok-build", "--apply"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(
         env.mcp()["servers"]["browser"]["url"],

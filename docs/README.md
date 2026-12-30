@@ -6,7 +6,7 @@ so Oscar can answer questions about how it works.
 
 | Page | Covers |
 |---|---|
-| [getting-started.md](getting-started.md) | install, first setup, first chat, choosing a sandbox mode, importing from another agent (also Claude Code, Codex and Cursor) |
+| [getting-started.md](getting-started.md) | install, first setup, first chat, choosing a sandbox mode, importing from another agent (also Claude Code, Codex and Grok Build, formerly Cursor) |
 | [cli-reference.md](cli-reference.md) | every command and flag |
 | [batch.md](batch.md) | `oscar batch`: many prompts unattended, results as JSON lines, resuming, what a batch may do |
 | [configuration.md](configuration.md) | `config.toml`, keys, environment variables, precedence |

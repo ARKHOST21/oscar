@@ -1,4 +1,4 @@
-//! `oscar import claude-code|codex|cursor`: what maps cleanly from another
+//! `oscar import claude-code|codex|grok-build`: what maps cleanly from another
 //! coding agent's setup.
 //!
 //! - Instruction files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
@@ -38,17 +38,18 @@ const MAX_FILE: u64 = 1024 * 1024;
 pub enum Agent {
     ClaudeCode,
     Codex,
+    /// Grok Build, which was Cursor and keeps its settings in `.cursor`.
     Cursor,
 }
 
 impl Agent {
-    pub const NAMES: [&'static str; 3] = ["claude-code", "codex", "cursor"];
+    pub const NAMES: [&'static str; 3] = ["claude-code", "codex", "grok-build"];
 
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "claude-code" | "claude" | "claudecode" => Some(Self::ClaudeCode),
             "codex" | "codex-cli" => Some(Self::Codex),
-            "cursor" => Some(Self::Cursor),
+            "grok-build" | "cursor" => Some(Self::Cursor),
             _ => None,
         }
     }
@@ -65,7 +66,7 @@ impl Agent {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex CLI",
-            Self::Cursor => "Cursor",
+            Self::Cursor => "Grok Build",
         }
     }
 

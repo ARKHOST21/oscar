@@ -124,15 +124,18 @@ MCP server whose program runs from its install, a skill that uses a file in
 its home (a script, a document). They keep working while that agent is
 installed; before you remove it, move those files and change the paths.
 
-### From Claude Code, Codex or Cursor
+### From Claude Code, Codex or Grok Build (formerly Cursor)
 ```bash
 oscar import claude-code --dry-run   # what would come over (~/.claude, ~/.claude.json)
 oscar import codex                   # ~/.codex; on a terminal you confirm first
-oscar import cursor --apply          # ~/.cursor, without asking
+oscar import grok-build --apply      # ~/.cursor, without asking
 ```
+Cursor is now called Grok Build and still keeps its settings in `.cursor`.
+`oscar import cursor` works as well.
+
 What maps cleanly comes over, and the rest is listed as skipped:
-- **Instructions** (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, Cursor's
-  user rules) are saved to `~/.oscar/import-leftovers/<agent>-instructions.md`
+- **Instructions** (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, Grok
+  Build's user rules) are saved to `~/.oscar/import-leftovers/<agent>-instructions.md`
   for you to place: Oscar has no global instructions file, so put what
   should always hold in memory (`oscar memory`), `SOUL.md`, or a project's
   `AGENTS.md`. In a workspace, Oscar already reads `AGENTS.md`, `CLAUDE.md`

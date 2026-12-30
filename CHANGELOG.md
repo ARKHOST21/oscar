@@ -7,6 +7,18 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.88] - 2026-12-30
+
+### Changed
+- `oscar import grok-build` reads the setup of Grok Build, which was called
+  Cursor. `oscar import cursor` still works.
+
+### Fixed
+- Oscar no longer asks for approval as if a command changed its own settings
+  when a script kept in a variable is called with a word such as `setup`
+  (`S="ssh host sh x.sh"; $S setup`). Where a command leaves open which
+  program runs, the question now says that it may be Oscar.
+
 ## [0.1.87] - 2026-12-29
 
 ### Changed
@@ -3266,7 +3278,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.87...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.88...main
+[0.1.88]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.87...v0.1.88
 [0.1.87]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.86...v0.1.87
 [0.1.86]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.85...v0.1.86
 [0.1.85]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.84...v0.1.85

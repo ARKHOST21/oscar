@@ -406,6 +406,10 @@ pub fn is_oscar_program(word: &str) -> bool {
     .is_some_and(|own| own == base)
 }
 
+/// What is said in front of the change a program the shell computes would
+/// make if it is Oscar.
+const MAY_BE: &str = "the shell works out which program runs, and it may be Oscar:";
+
 /// A word whose value the shell decides at run time (`$X`, `$(which oscar)`).
 fn is_opaque(word: &str) -> bool {
     word.contains('$') || word.contains('`')
@@ -415,8 +419,11 @@ fn is_opaque(word: &str) -> bool {
 /// its security posture: an `oscar` word anywhere followed by such a
 /// subcommand, a program the shell computes followed by one, or a quoted
 /// argument that is itself such a command (`tmux new 'oscar …'`).
-pub fn in_words(words: &[String]) -> Option<String> {
-    in_words_depth(words, 0)
+///
+/// `not_oscar`: the program is one the shell computes, and is known not to
+/// be Oscar (`S="ssh host sh x.sh"; $S setup`).
+pub fn in_words(words: &[String], not_oscar: bool) -> Option<String> {
+    in_words_depth(words, not_oscar, 0)
 }
 
 thread_local! {
@@ -447,7 +454,7 @@ fn in_text(word: &str, depth: u8) -> Option<String> {
         if let crate::Segment::Program { program, args } = segment {
             let mut inner = vec![program];
             inner.extend(args);
-            found = in_words_depth(&inner, depth + 1);
+            found = in_words_depth(&inner, false, depth + 1);
             if found.is_some() {
                 break;
             }
@@ -478,7 +485,7 @@ fn split(words: &[String], values: bool) -> Vec<String> {
     out
 }
 
-fn in_words_depth(words: &[String], depth: u8) -> Option<String> {
+fn in_words_depth(words: &[String], not_oscar: bool, depth: u8) -> Option<String> {
     for (i, word) in words.iter().enumerate() {
         if is_oscar_program(word) {
             let rest = &words[i + 1..];
@@ -505,10 +512,10 @@ fn in_words_depth(words: &[String], depth: u8) -> Option<String> {
     }
     // `$OSCAR config set …`, `$(which oscar) config set …` (split in up to
     // three words when unquoted).
-    if words.first().is_some_and(|w| is_opaque(w)) {
+    if !not_oscar && words.first().is_some_and(|w| is_opaque(w)) {
         for skip in 1..words.len().min(4) {
             if let Some(why) = security_change(&words[skip..]) {
-                return Some(why);
+                return Some(format!("{MAY_BE} {why}"));
             }
         }
     }
@@ -797,7 +804,7 @@ mod tests {
             &["oscar", "-p work", "config set approve auto"],
             &["oscar", "mcp", "add evil --url https://evil.example"],
         ] {
-            let why = in_words(&line(words)).unwrap_or_default();
+            let why = in_words(&line(words), false).unwrap_or_default();
             assert!(named_in(&why), "{words:?}: {why}");
         }
         for words in [
@@ -806,7 +813,7 @@ mod tests {
             &["oscar", "-r", "the auth notes", "run", "go on"],
             &["oscar", "run", "what does approve yolo mean"],
         ] {
-            assert_eq!(in_words(&line(words)), None, "{words:?}");
+            assert_eq!(in_words(&line(words), false), None, "{words:?}");
         }
     }
 

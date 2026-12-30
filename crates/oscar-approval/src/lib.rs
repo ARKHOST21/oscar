@@ -1616,6 +1616,8 @@ impl Policy {
         // The variables among them whose value is certain where the line
         // uses them, once that is asked for.
         let mut certain: Option<Certain> = None;
+        // What the line sets the variables it runs as a program to.
+        let mut programs = Programs::default();
         // The line says how the shell splits what it expands into words.
         let splits = command.contains("IFS");
         // The folder the line has moved to with `cd`, where that is
@@ -1965,6 +1967,11 @@ impl Policy {
                     let closed = stands
                         .as_mut()
                         .map_or(0, |stands| stands.enter(at, program, args));
+                    // `S="ssh $host sh x.sh"; $S setup`: not `oscar setup`.
+                    let how = Reading {
+                        not_oscar: programs.known(command, &line, program, args),
+                        ..how
+                    };
                     let mut verdict = self.simple_command(&line, program, args, true, how);
                     // `a=rm; $a -rf x`: also read with what the line
                     // assigned in place of the variable. Never for a
@@ -2838,13 +2845,14 @@ impl Policy {
         }
         work(WORD_STEPS * (1 + args.len()));
         // `env env env …`: a command inside a command, one level each.
+        let not_oscar = how.not_oscar;
         let Some(how) = how.deeper() else {
             return Verdict::new(Tier::Confirm, TOO_DEEP);
         };
         if let Some(verdict) = self.shell_syntax(program, args, how) {
             return verdict;
         }
-        let verdict = self.classify_as_written(program, args, how);
+        let verdict = self.classify_as_written(program, args, not_oscar, how);
         if verdict.tier == Tier::Deny {
             return verdict;
         }
@@ -2858,7 +2866,14 @@ impl Policy {
     }
 
     /// The words of one simple command, for what they name themselves.
-    fn classify_as_written(&self, program: &str, args: &[String], how: Reading) -> Verdict {
+    /// `not_oscar`: see [`Reading::not_oscar`].
+    fn classify_as_written(
+        &self,
+        program: &str,
+        args: &[String],
+        not_oscar: bool,
+        how: Reading,
+    ) -> Verdict {
         let verdict = self.classify_program_inner(program, args, how);
         if verdict.tier == Tier::Deny {
             return verdict;
@@ -2894,7 +2909,7 @@ impl Policy {
         let mut words = Vec::with_capacity(args.len() + 1);
         words.push(program.to_string());
         words.extend(args.iter().cloned());
-        if let Some(why) = oscar_self::in_words(&words) {
+        if let Some(why) = oscar_self::in_words(&words, not_oscar) {
             return Verdict::new(Tier::Confirm, why);
         }
         // A program the tables do not know may run what follows it. The
@@ -11700,6 +11715,228 @@ const SETS_UNSEEN: [&str; 18] = [
     "exec",
 ];
 
+/// What the variables a line runs as a program hold (`S="ssh host sh
+/// x.sh"; $S setup`), as far as it takes to know that one of them is not
+/// Oscar.
+#[derive(Default)]
+struct Programs {
+    /// Each value the line sets a variable to, as it is written, with the
+    /// segment that does; `None` when the line may set it to more than
+    /// that. Found once for each name.
+    set: std::collections::HashMap<String, Option<Vec<(usize, String)>>>,
+    /// Whether a command of the line may set a variable it does not name.
+    unseen: Option<bool>,
+}
+
+impl Programs {
+    /// Whether `program`, a variable (`$S`, `${S}`), is known not to be
+    /// Oscar where the line runs it with `args`: whatever the line sets it
+    /// to begins with a program that is written out and is another one, and
+    /// neither the rest of the value nor `args` runs Oscar behind that. A
+    /// word in there that the shell works out may be Oscar. Or a program
+    /// that is written out in a folder the line sets (`$D/go`).
+    ///
+    /// Asked only where the words would be a change to Oscar's settings if
+    /// the variable were Oscar; `false` whenever it is not certain. In a
+    /// text inside the command (`sh -c '…'`) it never is: what stands
+    /// around it may have set the variable too.
+    fn known(&mut self, command: &str, line: &Line<'_>, program: &str, args: &[String]) -> bool {
+        let name = plain_variable(program);
+        let folder = program
+            .rsplit_once('/')
+            .filter(|(_, file)| {
+                !file.is_empty() && written_out(file) && !oscar_self::is_oscar_program(file)
+            })
+            .map(|(folder, _)| folder)
+            .filter(|folder| only_plain_variables(folder));
+        if name.is_none() && folder.is_none() {
+            return false;
+        }
+        let mut words = vec![program.to_string()];
+        words.extend(args.iter().cloned());
+        if line.splits
+            || oscar_self::in_words(&words, false).is_none()
+            || line.read.in_a_document(line.at)
+            || WHOLE.with(|whole| *whole.borrow() != command)
+        {
+            return false;
+        }
+        let segments = &line.read.parsed.segments;
+        if *self
+            .unseen
+            .get_or_insert_with(|| sets_unseen_variables(line.read))
+        {
+            return false;
+        }
+        // Every value the variable is set to, one of them before it is used,
+        // is one that `fits`.
+        let mut each = |name: &str, fits: &dyn Fn(&str) -> bool| {
+            let set = self
+                .set
+                .entry(name.to_string())
+                .or_insert_with(|| values_set(command, segments, name));
+            set.as_ref().is_some_and(|set| {
+                set.iter()
+                    .any(|(at, _)| *at < line.at && !line.read.in_a_document(*at))
+                    && set.iter().all(|(_, value)| fits(value))
+            })
+        };
+        let Some(name) = name else {
+            // One word, whatever is set in front of the name: no blank in
+            // it that would make its first part the program.
+            return folder.is_some_and(|folder| {
+                variables_of(folder).all(|name| each(name, &|value| written_out(value)))
+            });
+        };
+        each(name, &|value| {
+            let mut words: Vec<String> = value.split_whitespace().map(str::to_string).collect();
+            let Some(first) = words.first() else {
+                return false;
+            };
+            if !written_out(first)
+                || line.functions.known.contains_key(first)
+                || line.functions.defined.contains_key(first)
+                || !words.iter().all(|word| only_plain_variables(word))
+            {
+                return false;
+            }
+            words.extend(args.iter().cloned());
+            oscar_self::in_words(&words, false).is_none()
+                && words.iter().enumerate().all(|(at, word)| {
+                    !word.contains(['$', '`'])
+                        || oscar_self::security_change(&words[at + 1..]).is_none()
+                })
+        })
+    }
+}
+
+/// The name in a word that is a variable and nothing else (`$S`, `${S}`).
+fn plain_variable(word: &str) -> Option<&str> {
+    let name = word.strip_prefix('$')?;
+    let name = match name.strip_prefix('{') {
+        Some(braced) => braced.strip_suffix('}')?,
+        None => name,
+    };
+    (!name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then_some(name)
+}
+
+/// The names of the variables in `word`, where those are all the shell
+/// works out in it (see [`only_plain_variables`]).
+fn variables_of(word: &str) -> impl Iterator<Item = &str> {
+    word.split('$').skip(1).map(|after| {
+        let after = after.strip_prefix('{').unwrap_or(after);
+        let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+        &after[..end.unwrap_or(after.len())]
+    })
+}
+
+/// Whether a program is written out: no part of its name is left to the
+/// shell, or quoted in a way the reader kept.
+fn written_out(program: &str) -> bool {
+    program
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c))
+}
+
+/// Whether what the shell works out in `word` is the value of variables
+/// alone (`$host`, `root@${host}`): no command, and no other form of one
+/// (`${x:-y}`).
+fn only_plain_variables(word: &str) -> bool {
+    if word.contains(['`', '(', '\\']) {
+        return false;
+    }
+    word.split('$')
+        .skip(1)
+        .all(|after| match after.strip_prefix('{') {
+            Some(braced) => braced
+                .split_once('}')
+                .is_some_and(|(name, _)| plain_variable(&format!("${name}")).is_some()),
+            None => after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'),
+        })
+}
+
+/// Every value the commands of a line set the variable `name` to, each
+/// with its segment; `None` when one is not in the text as a value
+/// (`S+=x`, `read S`, `for S in …`, `S=x cmd`).
+fn values_set(command: &str, segments: &[Segment], name: &str) -> Option<Vec<(usize, String)>> {
+    let mut out = Vec::new();
+    for (at, segment) in segments.iter().enumerate() {
+        let Segment::Program { program, args } = segment else {
+            continue;
+        };
+        for (set, value) in set_in(program, args, |_| true) {
+            if set == name {
+                out.push((at, value?));
+            }
+        }
+    }
+    (times_set(command, name) == Some(out.len())).then_some(out)
+}
+
+/// Whether a command of the line may set a variable without naming it
+/// beside an `=` ([`SETS_UNSEEN`]), or has a program the shell works out
+/// that may be one of those. The lines of a here-document are what a
+/// program is given to read, and set nothing in this shell (`source` and
+/// `eval`, which may run them here, are among those names themselves).
+fn sets_unseen_variables(read: &Read) -> bool {
+    let segments = &read.parsed.segments;
+    let sets = |word: &str| {
+        let bare = word.trim_start_matches(['(', '\\']);
+        let bare = bare.rsplit('/').next().unwrap_or(bare);
+        SETS_UNSEEN.contains(&bare) || DECLARES.contains(&bare)
+    };
+    // The first words of what each variable is set to: `$S x=…` is a
+    // setter only when one of them is.
+    let mut firsts: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for segment in segments {
+        if let Segment::Program { program, args } = segment {
+            for (name, value) in set_in(program, args, |_| true) {
+                let plain = value.as_deref().is_some_and(|value| {
+                    let mut words = value.split_whitespace();
+                    words.clone().next().is_some_and(written_out) && !words.any(sets)
+                });
+                *firsts.entry(name).or_insert(true) &= plain;
+            }
+        }
+    }
+    segments.iter().enumerate().any(|(at, segment)| {
+        let Segment::Program { program, args } = segment else {
+            return false;
+        };
+        if read.in_a_document(at) {
+            return false;
+        }
+        let set = set_in(program, args, |_| true);
+        let declares = DECLARES.contains(&program.as_str())
+            && !set.is_empty()
+            && !args
+                .iter()
+                .any(|arg| arg.starts_with('-') && arg.contains('n'));
+        let computed = command_of(program, args).is_some_and(|(word, ..)| {
+            word.contains(['$', '`', '{', '}', '*', '?', '[', ']'])
+                && !((plain_variable(word).is_some()
+                    || word.rsplit_once('/').is_some_and(|(folder, file)| {
+                        written_out(file) && only_plain_variables(folder)
+                    }))
+                    && variables_of(word).all(|name| firsts.get(name) == Some(&true)))
+        });
+        // `.` runs the file named behind it: at the end of a command it is
+        // the folder (`tar cf x.tar .`).
+        let last = args.len();
+        computed
+            || std::iter::once(program)
+                .chain(args)
+                .enumerate()
+                .skip(usize::from(declares))
+                .any(|(i, word)| {
+                    word.contains("${!") || (sets(word) && !(word == "." && i > 0 && i == last))
+                })
+    })
+}
+
 /// The variables of a line whose value is certain where the line uses
 /// them: each is set once, alone in a command of its own (`CMD='cargo
 /// test'`, `export A=1`) that nothing joins to another and that stands in
@@ -11798,6 +12035,12 @@ fn certain_variables(command: &str, read: &Read) -> Certain {
 /// Whether the name of a variable stands in `text` once as `name=` and
 /// everywhere else as a use of it (`$name`, `${name}`, `${name%x}`).
 fn set_once(text: &str, name: &str) -> bool {
+    times_set(text, name) == Some(1)
+}
+
+/// How often the name of a variable stands in `text` as `name=`; `None`
+/// when it stands there as anything but that or a use of it.
+fn times_set(text: &str, name: &str) -> Option<usize> {
     let letter = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut sets = 0usize;
     for (at, _) in text.match_indices(name) {
@@ -11809,13 +12052,13 @@ fn set_once(text: &str, name: &str) -> bool {
         let used = before.trim_end_matches(['{', '#', '!']).ends_with('$');
         match used {
             // `${name:=x}` and `${name=x}` set it.
-            true if after.starts_with(":=") || after.starts_with('=') => return false,
+            true if after.starts_with(":=") || after.starts_with('=') => return None,
             true => {}
             false if after.starts_with('=') && !after.starts_with("==") => sets += 1,
-            false => return false,
+            false => return None,
         }
     }
-    sets == 1
+    Some(sets)
 }
 
 /// Whether every `$` in the words of a command is a plain use of a
@@ -12371,6 +12614,10 @@ struct Reading {
     /// a subshell or a substitution taken off its last word (see
     /// `as_the_shell_reads`).
     reread: bool,
+    /// The program is a variable of the line that holds something else
+    /// than Oscar (see [`Programs::known`]). For these words alone, not
+    /// for a command inside them.
+    not_oscar: bool,
     /// How many commands these words are inside of (`sh -c`, `eval`, a
     /// substitution, a wrapper): see [`MAX_DEPTH`].
     depth: u8,
@@ -12612,6 +12859,7 @@ impl Reading {
         captured: false,
         given: false,
         reread: false,
+        not_oscar: false,
         depth: 0,
     };
     const KNOWN: Self = Self {
@@ -12621,6 +12869,7 @@ impl Reading {
         captured: false,
         given: false,
         reread: false,
+        not_oscar: false,
         depth: 0,
     };
 
@@ -12629,6 +12878,7 @@ impl Reading {
     fn deeper(self) -> Option<Self> {
         (self.depth < MAX_DEPTH).then_some(Self {
             depth: self.depth + 1,
+            not_oscar: false,
             ..self
         })
     }

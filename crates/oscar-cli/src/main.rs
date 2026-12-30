@@ -841,11 +841,11 @@ enum Command {
     /// Bring memory, identity, skills, settings, MCP servers and (with
     /// --keys) API keys over from your previous agent's home folder. Shows
     /// what would change; --apply does it. `oscar import claude-code|codex|
-    /// cursor` brings instruction files (as a note), MCP servers (untrusted,
+    /// grok-build` brings instruction files (as a note), MCP servers (untrusted,
     /// off) and skills or commands (as proposals) from that agent instead,
     /// never keys.
     Import {
-        /// claude-code, codex or cursor: import from that agent's setup
+        /// claude-code, codex or grok-build (formerly cursor): import from that agent's setup
         /// (~/.claude, ~/.codex, ~/.cursor) instead of your previous agent.
         #[arg(value_name = "AGENT")]
         agent: Option<String>,

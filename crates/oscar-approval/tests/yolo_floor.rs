@@ -312,7 +312,7 @@ fn other_tools_that_need_a_person_stay_a_persons() {
     // A helper's prompt names the helper; the command is judged the same.
     let helped = format!("[helper 2] {posing}");
     assert!(!person_only(&asked("bash", helped, "rm -rf build")));
-    let own = "[helper 2] dangerous: `oscar config set approve` changes a security setting \
+    let own = "[helper 2] dangerous: `oscar config set approve` changes a setting that only a person may change \
                — a human must approve";
     assert!(person_only(&asked(
         "bash",

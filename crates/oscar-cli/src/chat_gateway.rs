@@ -5415,7 +5415,8 @@ mod tests {
             dangerous,
             workspace: None,
         };
-        let why = "refused: `oscar config set approve` changes a security setting";
+        let why =
+            "refused: `oscar config set approve` changes a setting that only a person may change";
         let mut ctx = oscar_core::ToolContext::new(home.path());
         ctx.refused_ahead = Some(why.into());
         // Auto: dangerous goes to the room, so it is refused instead.

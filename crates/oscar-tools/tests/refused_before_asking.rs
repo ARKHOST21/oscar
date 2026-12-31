@@ -91,33 +91,28 @@ async fn a_change_to_oscars_own_settings_is_refused_without_asking() {
     ))));
     let person = Person::default();
     let ctx = ctx(&ws, &home);
-    // A settings change and a check of it: the binary refuses the change
-    // in a tool shell, so the question could only end in a refusal.
-    let why = gate(
-        &tools,
-        &person,
-        &call(
-            "bash",
-            json!({"command": "oscar config set fallback \"opencode-go:deepseek-v4.1-flash\" 2>&1; echo \"now: $(oscar config get fallback 2>&1)\""}),
-        ),
-        &ctx,
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        why.contains("`oscar config set fallback` changes a security setting"),
-        "{why}"
-    );
-    assert!(why.contains("in their own terminal"), "{why}");
+    // The binary refuses the change in a tool shell, so the question could
+    // only end in a refusal: alone, with a look at what it did, or beside
+    // other work (which can be run without it).
+    for line in [
+        "oscar config set approve ask 2>&1; echo \"now: $(oscar config get approve 2>&1)\"",
+        "oscar config set approve ask && oscar config get approve && oscar config check",
+        "oscar config set approve ask 2>&1 | tail -3",
+        "oscar config set approve ask; systemctl restart foo",
+    ] {
+        let change = call("bash", json!({"command": line}));
+        let why = gate(&tools, &person, &change, &ctx).await.unwrap_err();
+        assert!(
+            why.contains("`oscar config set approve` changes a setting that only a person"),
+            "{why}"
+        );
+        assert!(why.contains("in their own terminal"), "{why}");
+    }
     assert_eq!(person.asked(), 0, "nobody was asked");
 
-    // With other work in the line, it is asked as before (and the binary
-    // refuses its part when it runs).
-    let mixed = call(
-        "bash",
-        json!({"command": "oscar config set fallback x; systemctl restart foo"}),
-    );
-    assert_eq!(gate(&tools, &person, &mixed, &ctx).await, Ok(()));
+    // The rest of such a line without the change is asked as ever.
+    let rest = call("bash", json!({"command": "systemctl restart foo"}));
+    assert_eq!(gate(&tools, &person, &rest, &ctx).await, Ok(()));
     assert_eq!(person.asked(), 1);
 
     // The user's own shell carries no marker: its commands change the
@@ -125,7 +120,7 @@ async fn a_change_to_oscars_own_settings_is_refused_without_asking() {
     let users = Registry::new().with(Bash::with_executor(Executor::Host(
         HostShell::new(&ws, vec![home.clone()], None).as_users_own(),
     )));
-    let own = call("bash", json!({"command": "oscar config set fallback x"}));
+    let own = call("bash", json!({"command": "oscar config set approve ask"}));
     assert_eq!(gate(&users, &person, &own, &ctx).await, Ok(()));
     assert_eq!(person.asked(), 2);
 }

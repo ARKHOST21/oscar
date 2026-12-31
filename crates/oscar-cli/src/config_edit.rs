@@ -38,6 +38,7 @@ pub(crate) fn save(home: &Path, file: &FileConfig) -> Result<PathBuf, String> {
     let path = FileConfig::path(home);
     let old = read(&path)?;
     let laid = render_over(old.as_deref(), file);
+    no_new_reference(old.as_deref(), &laid.text)?;
     if !laid.kept
         && let Some(old) = old.as_deref().filter(|t| !t.trim().is_empty())
     {
@@ -59,9 +60,38 @@ pub(crate) fn write_text(home: &Path, text: &str) -> Result<PathBuf, String> {
     FileConfig::writable()?;
     FileConfig::parse(text).map_err(|e| format!("refusing to write config.toml: {e}"))?;
     let path = FileConfig::path(home);
+    no_new_reference(read(&path)?.as_deref(), text)?;
     let text = if text.trim().is_empty() { HEADER } else { text };
     write_atomic(&path, text, 0o644)?;
     Ok(path)
+}
+
+/// In one of Oscar's tool shells, refuses a text with a `${NAME}` that the
+/// file does not have yet: it would put a saved key's value into a setting
+/// that is shown or sent (a model's name). Those a person wrote stay.
+fn no_new_reference(old: Option<&str>, new: &str) -> Result<(), String> {
+    if !crate::tool_shell_guard::here() {
+        return Ok(());
+    }
+    match added_reference(old.unwrap_or_default(), new) {
+        Some(name) => Err(format!(
+            "refused: only a person puts a variable ({name}) into config.toml, and this runs in \
+             one of Oscar's tool shells ({} is set). Write the value itself, or run the command \
+             in your own terminal.",
+            oscar_approval::oscar_self::TOOL_SHELL_VAR
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The first `${NAME}` that stands in `new` more often than in `old`.
+fn added_reference<'a>(old: &str, new: &'a str) -> Option<&'a str> {
+    new.match_indices("${")
+        .map(|(at, _)| {
+            let rest = &new[at..];
+            &rest[..rest.find('}').map_or(rest.len(), |end| end + 1)]
+        })
+        .find(|name| new.matches(name).count() > old.matches(name).count())
 }
 
 /// The file's text, `None` when there is none yet.

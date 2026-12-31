@@ -1065,7 +1065,7 @@ same line in two layers:
   it is refused: `oscar config set|unset` of anything
   but display settings (`theme`, `personality`, `timestamps`, the
   `*_typing`/`*_progress` switches …) and the models Oscar works with
-  (`model`, `aux_model`, `compression_model`, `title_model`,
+  (`model`, `fallback`, `aux_model`, `compression_model`, `title_model`,
   `review_model`, `vision_model`, `helper_model`; not `approval_model`,
   the judge of smart approvals), and `oscar config edit`; `oscar
   approvals add|remove|suggest`; `oscar mcp add|enable|login`; `oscar
@@ -1096,11 +1096,12 @@ same line in two layers:
   way past it, since a tool can get a terminal of its own and type the
   answer: such a change is made from your own terminal (or, for a
   setting, on the Config page of `oscar dashboard`). So you are not asked
-  to approve such a command where the binary would refuse it: when the
-  command runs on this machine and every program in it is `oscar` or only
-  prints (`oscar config set approve ask; oscar config get approve`), it is
-  refused at once, and Oscar says where you make the change. A command
-  that does other work as well is asked as before. A
+  to approve a command on this machine that certainly makes such a change:
+  it is refused at once, as a whole, and Oscar says where you make the
+  change. The rest of the command can be run without it. A
+  command that Oscar runs cannot add a
+  [variable](configuration.md#variables-in-configtoml) (`${NAME}`) to
+  `config.toml` either, because the setting could then show a saved key. A
   command you type yourself in a chat
   (`!oscar config set …`, [shell mode](chat-and-tui.md#shell-mode)) is
   yours, not a tool's, and works there. (If a shell of your own ever

@@ -796,7 +796,8 @@ Each entry is `provider:model` (split at the first colon, so model ids may
 contain more colons). A fallback finds its key, sign-in and base URL exactly
 as it would as the main provider; with the same provider as the main one, it
 uses the same endpoint. An entry that cannot be used (unknown provider, no
-key) is left out and `oscar doctor` says why.
+key) is left out and `oscar doctor` says why. Oscar can set the chain itself
+when you ask it to (`oscar config set fallback …`, `oscar fallback add …`).
 
 - **What falls back**: rate limits (HTTP 429) after the retries, used-up
   quota or credit (402), a refused or expired key or sign-in (401, 403),

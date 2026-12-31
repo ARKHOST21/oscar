@@ -120,6 +120,8 @@ fn reading_and_harmless_settings_stay_as_they_were() {
 fn oscar_sets_the_models_it_works_with_itself() {
     for cmd in [
         "oscar config set aux_model opencode-go:deepseek-v4.1-flash",
+        "oscar config set fallback 'openrouter:vendor/model, anthropic:claude-sonnet-5'",
+        "oscar config unset fallback",
         "oscar config set compression_model summariser",
         "oscar config set title_model glm-5.3-flash",
         "oscar config set review_model openrouter:vendor/model",

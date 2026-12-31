@@ -347,8 +347,9 @@ pub trait Tool: Send + Sync {
     /// needs approval and hands the answer to the approver
     /// ([`ToolContext::refused_ahead`]): where a person would be asked,
     /// the call is refused for this reason instead, so nobody is asked to
-    /// approve a call that cannot run. It is the tool's own check, the one
-    /// `run` makes on the same arguments, never a guess. A tool that wraps
+    /// approve a call that cannot run. It is what `run`
+    /// would refuse of the same arguments, in whole or in a part of them,
+    /// never a guess. A tool that wraps
     /// another passes it on.
     fn refuses(&self, args: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
         let _ = (args, ctx);

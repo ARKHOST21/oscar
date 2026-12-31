@@ -7,6 +7,20 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.90] - 2026-12-31
+
+### Changed
+- Oscar can set its fallback models itself when you ask it to
+  (`oscar config set fallback …`), like its main model.
+
+### Fixed
+- Oscar no longer asks you to approve a command with a change to its own
+  settings that it then refuses to make. It says at once that you make that
+  change yourself, and where. The rest of the command can be run without it.
+- A command Oscar runs can no longer put a variable (`${NAME}`) into its
+  settings, where the value of a saved key could be shown. Those you wrote
+  yourself keep working.
+
 ## [0.1.89] - 2026-12-31
 
 ### Changed
@@ -3291,7 +3305,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.89...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.90...main
+[0.1.90]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.89...v0.1.90
 [0.1.89]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.88...v0.1.89
 [0.1.88]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.87...v0.1.88
 [0.1.87]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.86...v0.1.87

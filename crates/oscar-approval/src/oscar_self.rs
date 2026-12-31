@@ -28,8 +28,9 @@ pub const TOOL_SHELL_VAR: &str = "OSCAR_TOOL_SHELL";
 /// conversation preferences, and the models Oscar works with, which
 /// loosen nothing. The judge of smart approvals (`approval_model`) is not
 /// one of them.
-const HARMLESS_KEYS: [&str; 36] = [
+const HARMLESS_KEYS: [&str; 37] = [
     "model",
+    "fallback",
     "aux_model",
     "compression_model",
     "title_model",
@@ -176,7 +177,7 @@ const COMMANDS: [(&str, Action, &str); 17] = [
     (
         "config",
         Action::Only(&["set", "unset", "edit"]),
-        "changes a security setting",
+        "changes a setting that only a person may change",
     ),
 ];
 
@@ -537,195 +538,148 @@ pub fn substitutions(command: &str) -> Vec<String> {
     crate::substituted(command, false)
 }
 
-/// Programs that only print: a line of them and Oscar's own commands
-/// changes nothing beside what Oscar itself does.
-const PRINTS: [&str; 3] = ["echo", "true", ":"];
-
-/// Why the oscar binary refuses `command` when it runs in one of Oscar's
-/// tool shells (see [`TOOL_SHELL_VAR`]), when that is certain and nothing
-/// else in the line would have run: every program in it is Oscar, one of
-/// them changing its settings ([`settings_change`]) and the others only
-/// reading them (`config get`, `config show`, `--version`), or prints
-/// text, its words are as written, and nothing in it touches the marker.
+/// Why the oscar binary refuses a part of `command` when it runs in one of
+/// Oscar's tool shells (see [`TOOL_SHELL_VAR`]), when that is certain: a
+/// command of the line is `oscar`, its words say it changes its settings
+/// ([`settings_change`]), and nothing in the line touches the marker.
+///
+/// The whole line is refused then, whatever else is in it: a person asked
+/// about it would approve a change that is not made. What else the line
+/// does can be run without the change.
+///
 /// `None` whenever that is not certain: the command is then asked and run
 /// as before, and the binary refuses what it refuses.
 pub fn refused_in_tool_shell(command: &str) -> Option<String> {
-    // The marker changed; a function or alias the line defines (another
-    // `oscar`, or an `echo` that runs something); `||`, after which a
-    // change may never be tried.
+    // The marker changed, or `oscar` is a function or an alias of the line.
     if command.contains(TOOL_SHELL_VAR)
-        || [
-            "function ",
-            "alias ",
-            "||",
-            "\"\"",
-            "''",
-            "${ ",
-            "${\t",
-            "${|",
-        ]
-        .iter()
-        .any(|w| command.contains(w))
+        || ["function ", "alias ", "oscar(", "oscar ("]
+            .iter()
+            .any(|w| command.contains(w))
     {
         return None;
     }
-    // A parenthesis that does not open a substitution (`$(`): a subshell
-    // or a function's body (`echo ( ) ( … )`), which may run anything.
-    let mut previous = ' ';
-    for c in command.chars() {
-        if c == '(' && previous != '$' {
-            return None;
-        }
-        previous = c;
-    }
-    let why = only_oscar(command, true, 0)?;
-    let why = why?;
+    let why = certain_change(command, 0)?;
     Some(format!(
         "refused: {why}. Oscar does not make such changes itself, even when a person approves: \
          the person makes them, in their own terminal or, for a setting, on the Config page of \
-         `oscar dashboard`"
+         `oscar dashboard`. Nothing in this command was run: anything else in it can be run \
+         without that change"
     ))
 }
 
-/// `Some(why)` when every program of `line` is Oscar or prints (see
-/// [`refused_in_tool_shell`]): `why` names the first settings change, if
-/// `changes` allows one. `None` when anything else runs, or the line
-/// cannot be read for sure.
-fn only_oscar(line: &str, changes: bool, depth: u8) -> Option<Option<String>> {
+/// The first settings change that `line`, or a command it substitutes,
+/// certainly asks of Oscar.
+fn certain_change(line: &str, depth: u8) -> Option<String> {
     let parsed = crate::parse(line);
     if parsed.unsure || depth > 4 {
         return None;
     }
-    // What the line substitutes runs too, however deep: it may only read
-    // or print.
-    for body in crate::substituted(line, false) {
-        only_oscar(&body, false, depth + 1)?;
-    }
-    let mut why = None;
-    for segment in &parsed.segments {
-        match segment {
-            // Only where the output of a command goes on the screen.
-            crate::Segment::Redirect { target, .. } => {
-                if !["&1", "&2", "/dev/null"].contains(&target.as_str()) {
-                    return None;
-                }
-            }
-            crate::Segment::Program { program, args } => {
-                if PRINTS.contains(&program.as_str()) {
-                    continue;
-                }
-                // Oscar as the shell finds it on its path, as a person types
-                // it: a program elsewhere that is named `oscar` may be
-                // another one.
-                if program != "oscar" {
-                    return None;
-                }
-                // Words the shell decides or expands (`$X`, `{a,b}`, `*`), or
-                // a redirect the reader kept as a word (`< /dev/null`).
-                if args.iter().any(|a| {
-                    is_opaque(a) || a.contains(['{', '}', '*', '?', '[']) || a.contains(['<', '>'])
-                }) {
-                    return None;
-                }
-                match settings_change(args) {
-                    Some(change) if changes => {
-                        why.get_or_insert(change);
-                    }
-                    Some(_) => return None,
-                    None if reads_settings(args) => {}
-                    None => return None,
-                }
-            }
+    let here = parsed.segments.iter().find_map(|segment| match segment {
+        // Oscar as the shell finds it on its path, as a person types it: a
+        // program elsewhere that is named `oscar` may be another one. No
+        // word the shell decides (`$X`), and no redirect the reader kept
+        // as a word (`< /dev/null`).
+        crate::Segment::Program { program, args }
+            if program == "oscar"
+                && !args.iter().any(|a| is_opaque(a) || a.contains(['<', '>'])) =>
+        {
+            settings_change(args)
         }
-    }
-    Some(why)
-}
-
-/// Whether Oscar run with `args` only reads its settings or version.
-fn reads_settings(args: &[String]) -> bool {
-    let words: Vec<String> = args.iter().map(|w| unescape(w)).collect();
-    let plain: Vec<&str> = words
-        .iter()
-        .map(String::as_str)
-        .filter(|w| !w.starts_with('-'))
-        .collect();
-    match plain.as_slice() {
-        [] => words.iter().any(|w| w == "--version" || w == "-V"),
-        ["config", "get" | "show", ..] => true,
-        _ => false,
-    }
+        _ => None,
+    });
+    here.or_else(|| {
+        crate::substituted(line, false)
+            .iter()
+            .find_map(|body| certain_change(body, depth + 1))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Refused up front only where the binary certainly refuses and
-    /// nothing else in the line would have run; anything less certain is
-    /// asked as before.
+    /// Refused up front only where the binary certainly refuses a part of
+    /// the line; anything less certain is asked as before.
     #[test]
     fn a_settings_change_is_refused_up_front_only_when_certain() {
         for line in [
-            "oscar config set fallback \"opencode-go:deepseek-v4.1-flash\" 2>&1; echo \"now: $(oscar config get fallback 2>&1)\"",
-            "oscar config set fallback x",
+            "oscar config set approve ask",
             "oscar config set approve yolo && oscar config show",
-            "oscar approvals add 'git status'",
-            "oscar --profile work config set fallback x",
-            "oscar config set fallback x > /dev/null; echo done",
+            "oscar --profile work config set approve ask",
             "oscar mcp add files -- npx server",
-            "echo x; oscar config unset fallback",
+            "echo x; oscar config unset approve",
+            // Words in quotes are as written.
+            "oscar approvals add 'git status'",
+            "oscar approvals add \"cargo test *\"",
+            "oscar config set approve \"\"",
+            // The change, and a look at what it did.
+            "oscar config set approve ask && oscar config get approve && oscar config check",
+            "oscar config set approve ask 2>&1; echo \"now: $(oscar config get approve 2>&1)\"",
+            "oscar config set approve ask 2>&1; echo \"(exit $?)\"",
+            "oscar mcp add files -- npx server && oscar mcp list",
+            "oscar gateway install && oscar status",
+            "oscar config set approve ask 2>&1 | tail -3",
+            "oscar config set approve ask | sed -n '1,20p' | cat",
+            "oscar config set approve ask > out.txt",
+            "oscar config set approve ask || true",
+            "oscar config get approve || oscar config set approve ask",
+            "cd ~ && oscar config set approve ask",
+            "set -e\n# the mode\noscar config set approve ask\nprintf 'ok\\n'",
+            "echo \"$(oscar config set approve ask 2>&1)\"",
+            // Beside other work: that can be run without it.
+            "oscar config set approve ask && systemctl restart foo",
+            "cp a b; oscar config set approve ask",
+            "oscar config set theme dark; oscar config set approve ask",
         ] {
             let why = refused_in_tool_shell(line).unwrap_or_else(|| panic!("{line}"));
             assert!(why.starts_with("refused: `oscar "), "{line}: {why}");
             assert!(why.contains("in their own terminal"), "{why}");
+            assert!(why.contains("Nothing in this command was run"), "{why}");
         }
-        let why = refused_in_tool_shell("oscar config set fallback x").unwrap();
+        let why = refused_in_tool_shell("oscar config set approve ask").unwrap();
         assert!(
-            why.contains("`oscar config set fallback` changes a security setting"),
+            why.contains("`oscar config set approve` changes a setting that only a person"),
             "{why}"
         );
         for line in [
             // Changes nothing the binary refuses.
             "oscar config set theme dark",
-            "oscar config get fallback",
+            "oscar config set model glm-5.4 && oscar config set fallback \"a:b, c:d\"",
+            "oscar config unset fallback",
+            "oscar config get approve",
+            "oscar approvals list | grep git",
             "oscar --yolo run x",
             "oscar config set --help",
-            // Something else would have run.
-            "oscar config set fallback x && systemctl restart foo",
-            "cp a b; oscar config set fallback x",
-            "oscar config set fallback x > out.txt",
-            "oscar config set fallback x | tee log",
-            "echo $(rm -rf build); oscar config set fallback x",
-            "oscar gateway restart; oscar config set fallback x",
+            // Only names it.
+            "echo oscar config set approve ask",
+            "echo 'run: oscar config set approve ask'",
+            "echo '$(oscar config set approve ask)'",
+            "grep -rn 'oscar config set approve' docs",
+            "git commit -m 'docs: oscar config set approve ask'",
+            "ls # oscar config set approve ask",
+            "cat > note.md <<'EOF'\noscar config set approve ask\nEOF",
             // The marker may be gone, or `oscar` may be another program.
-            "env -u OSCAR_TOOL_SHELL oscar config set fallback x",
-            "OSCAR_TOOL_SHELL=0 oscar config set fallback x",
-            "unset OSCAR_TOOL_SHELL; oscar config set fallback x",
-            "sudo oscar config set fallback x",
-            "ssh host oscar config set fallback x",
-            "./oscar config set fallback x",
-            "/tmp/oscar config set fallback x",
-            "oscar config set theme</dev/null dark",
-            "oscar approvals list</dev/null",
-            "echo \"${ rm -rf build; }\"; oscar config set fallback x",
-            "oscar() { :; }; oscar config set fallback x",
+            "env -u OSCAR_TOOL_SHELL oscar config set approve ask",
+            "OSCAR_TOOL_SHELL=0 oscar config set approve ask",
+            "unset OSCAR_TOOL_SHELL; oscar config set approve ask",
+            "sudo oscar config set approve ask",
+            "ssh host oscar config set approve ask",
+            "ssh host 'oscar config set approve ask'",
+            "docker exec box oscar config set approve ask",
+            "./oscar config set approve ask",
+            "/tmp/oscar config set approve ask",
+            "oscar() { :; }; oscar config set approve ask",
+            "function oscar { :; }; oscar config set approve ask",
+            "alias oscar=echo; oscar config set approve ask",
             // Words the shell decides.
-            "oscar config set fallback $MODEL",
+            "oscar config set approve $MODE",
             "oscar config set $KEY x",
-            // Work hidden deeper, or a change that may never be tried.
-            "oscar config set fallback x; echo \"$(echo \"$(rm -rf build)\")\"",
-            "echo text > 1; oscar config set fallback x",
-            "oscar config get fallback || oscar config set fallback x",
-            "echo () ( rm -rf x ); echo; oscar config set fallback x",
-            "oscar config set {fallback,x}",
-            "echo ( ) ( rm -rf build ); echo; oscar config set fallback x",
-            "printf -v 'x[$(rm -rf build)]' y; oscar config set fallback x",
             "oscar config set < /dev/null theme dark",
-            "oscar \"\" config set fallback x",
-            "(oscar config set fallback x)",
-            "oscar config set fallback opencode-go:*",
+            "oscar config set theme</dev/null dark",
+            // A group: the reader keeps its parenthesis in the word.
+            "(oscar config set approve ask)",
             // A line that cannot be read for sure.
-            "oscar config set fallback 'x",
+            "oscar config set approve 'x",
             "cat <<EOF | oscar config edit\nx\nEOF",
         ] {
             assert_eq!(refused_in_tool_shell(line), None, "{line}");

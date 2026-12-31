@@ -59,6 +59,38 @@ fn security_changes_are_refused_in_a_tool_shell() {
     assert!(!config(&dir).contains("sudo_unattended"));
 }
 
+/// A setting takes `${NAME}` from the saved keys, so a tool shell adds none:
+/// `fallback list` and the like would show the value. One a person wrote
+/// stays, and other settings can be changed beside it.
+#[test]
+fn a_tool_shell_puts_no_variable_into_a_setting() {
+    let dir = oscar_testkit::TempDir::new("tool-shell-guard-vars");
+    for args in [
+        &["config", "set", "model", "${DEMO_API_KEY}"][..],
+        &["config", "set", "fallback", "openrouter:${DEMO_API_KEY}"],
+        &["config", "set", "personality", "x ${DEMO_API_KEY}"],
+        &["fallback", "add", "openrouter:${DEMO_API_KEY}"],
+        &["model", "set", "openrouter:${DEMO_API_KEY}"],
+        &["model", "alias", "add", "fav", "openrouter:${DEMO_API_KEY}"],
+    ] {
+        let (ok, out) = oscar(&dir, true, args);
+        assert!(!ok, "{args:?} ran: {out}");
+        assert!(!config(&dir).contains("DEMO_API_KEY"), "{args:?}");
+    }
+    let (ok, out) = oscar(&dir, false, &["config", "set", "model", "${TEAM_MODEL}"]);
+    assert!(ok, "{out}");
+    let (ok, out) = oscar(&dir, true, &["config", "set", "theme", "gruvbox"]);
+    assert!(ok, "{out}");
+    let (ok, out) = oscar(&dir, true, &["config", "set", "aux_model", "${TEAM_MODEL}"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("only a person puts a variable"), "{out}");
+    let text = config(&dir);
+    assert!(
+        text.contains("model = \"${TEAM_MODEL}\"") && text.contains("gruvbox"),
+        "{text}"
+    );
+}
+
 /// Switching to the yolo approval mode is a person's: from a tool shell
 /// neither the setting nor the saved default of unattended runs gets
 /// through, however the command is dressed. The flags that start Oscar
@@ -137,6 +169,11 @@ fn harmless_settings_and_a_person_s_own_terminal_still_work() {
     assert!(ok, "{out}");
     let (ok, out) = oscar(&dir, true, &["config", "get", "theme"]);
     assert!(ok, "{out}");
+    // The models it works with, the fallback chain among them.
+    let chain = "openrouter:vendor/model, anthropic:claude-sonnet-5";
+    let (ok, out) = oscar(&dir, true, &["config", "set", "fallback", chain]);
+    assert!(ok, "{out}");
+    assert!(config(&dir).contains(chain), "{}", config(&dir));
     // Without the marker (the user's own terminal) the change is made.
     let (ok, out) = oscar(&dir, false, &["config", "set", "approve", "ask"]);
     assert!(ok, "{out}");

@@ -579,7 +579,7 @@ and keep the list short.
 |---|---|---|
 | allow | `ls`, `cat`, `grep`, `head` | runs |
 | ask | writing files, `git commit`, `cargo build`, unknown programs, pipelines | asks (auto mode approves, smart mode lets the reviewer decide first, an allow rule runs it) |
-| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, writing system configuration (`echo … > /etc/hosts`, `tee /etc/hosts`, `cp app.conf /etc/nginx/…`, `sed -i … /etc/ssh/sshd_config`), `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) or [writing](#writing-a-secret-store) another program's (`echo … >> ~/.npmrc`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed it [for the session](#answers) (what that covers is in the prompt; until the session ends, unless `dangerous_session_minutes` sets a limit); refused when nobody can answer. Only the [yolo mode](#yolo) runs it without asking |
+| confirm | `rm -r`, `git reset --hard`, `git clean -f`, force push, `chmod -R`, `find -delete`, `rsync --delete`, `dd of=`, `truncate -s`, writing system configuration (`echo … > /etc/hosts`, `tee /etc/hosts`, `cp app.conf /etc/nginx/…`, `sed -i … /etc/ssh/sshd_config`), `curl … \| sh`, `eval "$x"`, `kubectl delete`, `psql -c 'DROP TABLE …'`, reading a [secret store](#secret-stores-reading-keys-always-asks) (`cat ~/.codex/auth.json`, `grep KEY /srv/app/.env`) or [writing](#writing-a-secret-store) another program's (`echo … >> ~/.npmrc`), [sending mail](#mail) or deleting it for good (`himalaya message send`, `mail -s …`, `doveadm expunge`) | asks a human, even in auto or smart mode and with an allow rule — every time, unless a person allowed it [for the session](#answers) (what that covers is in the prompt; until the session ends, unless `dangerous_session_minutes` sets a limit); refused when nobody can answer. Only the [yolo mode](#yolo) runs it without asking |
 | deny | `rm -rf /`, `rm -rf ~` (a home folder or all in it, however it is spelled, `cd ~ && rm -rf *` included), writing to a disk or the machine's memory (`> /dev/sda`, `tee /dev/nvme0n1`, `dd of=/dev/sda`), `reboot` (also `systemctl reboot` or `poweroff`), a write to `/proc/sysrq-trigger`, `mkfs` (every `mkfs.*`), `shred`, a signal to every process (`kill -9 -1`), the classic fork bomb (`:(){ :|:& };:`), writing or deleting a credential file or one of Oscar's own keys (`echo … >> ~/.oscar/credentials.env`), invisible characters, a secret sent by `curl`/`wget` | refused in every mode, whatever the rules |
 
 Where this page says a command "asks a person every time", it is in the
@@ -587,6 +587,27 @@ confirm tier: it asks whenever nothing you allowed [for the
 session](#answers) covers it. The [yolo mode](#yolo) is the exception
 throughout: it runs these without asking, apart from the few calls listed
 there.
+
+### Mail
+A mail that is sent cannot be called back, and one that is deleted for good
+is in no trash. A command that does either asks a person, in `auto` and
+`smart` too, whichever model you use and wherever the command runs (over
+`ssh`, in a container, inside `bash -c`). The question names it:
+"sending mail" or "deleting mail for good".
+
+- Known are the usual programs: `himalaya`, `mail`, `mailx`, `mutt`,
+  `sendmail`, `exim`, `msmtp`, `swaks`, `git send-email`, `curl --mail-rcpt`,
+  `gws gmail`, `gog gmail`, `aws ses`, `doveadm`, `postsuper`, and Python, PHP
+  or Node code in the command that uses their mail libraries. A script in a
+  file, or a web service's own API, is not recognized.
+- Reading, searching, drafts, moving and flags do not count, and neither does
+  a delete that goes to the trash first.
+- An [allow rule](#allow-and-deny-rules) of yours that covers the command
+  lets it run without a question (`himalaya message send *`).
+- [Where nobody can be asked](#unattended-runs) (scheduled jobs, the board
+  worker, the API server) a command that only sends or deletes mail is an
+  ask-tier command: `unattended_approve` decides, so a job that mails its
+  report keeps working.
 
 A command's verdict includes what runs inside it: `sh -c '…'`, `$( … )`,
 backticks, `<( … )`, `eval` and a here-string that feeds a shell (`sh
@@ -1276,8 +1297,8 @@ redirects and parentheses are refused.
   never less. They also apply to input sent to background processes.
 - **Allow rules** let an ask-tier call run without asking, in every mode and
   on every surface (also `never` and unattended runs). They never apply to
-  confirm-tier (dangerous) commands, and nothing turns a deny-tier refusal
-  into a run. A compound command runs only when every part of it is covered
+  confirm-tier (dangerous) commands, except those that only [send or delete
+  mail](#mail), and nothing turns a deny-tier refusal into a run. A compound command runs only when every part of it is covered
   (each program by a rule or by being read-only, output only to `/dev/null`
   or the command's own output);
   a command an allow rule cannot read completely (`$`, backticks, `<(…)`,
@@ -1376,7 +1397,9 @@ What it covers:
 The danger is the first one the policy names, without what runs it: `ssh
 web1 'rm -rf /srv/old'` and `sudo rm -rf build` are both "recursive
 delete". Reading a secret store is one danger, "reading credentials",
-whichever store it is; writing one is "writing credentials". What the
+whichever store it is; writing one is "writing credentials". A command that
+also [sends mail or deletes it for good](#mail) needs that allowed as well:
+"recursive delete" alone does not let a mail go out. What the
 policy refuses stays refused whatever you allowed (`rm -rf ~`, `rm -rf /`,
 `dd of=/dev/sda`, Oscar's own keys): it is never asked about.
 
@@ -1469,7 +1492,8 @@ answer in time is a deny, and the prompt says so.
 have nobody to ask, so
 `unattended_approve` (`OSCAR_UNATTENDED_APPROVE`) decides there:
 - `never`: calls that need approval are refused at once (the default);
-- `auto`: ask-tier calls run with an audit line;
+- `auto`: ask-tier calls run with an audit line (commands that only [send or
+  delete mail](#mail) among them);
 - `smart`: what the reviewer approves runs; what it refuses or leaves open is
   refused;
 - `yolo`: as `auto`, and dangerous commands run too, each with a

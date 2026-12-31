@@ -528,6 +528,9 @@ pub(crate) struct Guard {
     /// Write an `approved` audit line when a person allows a call (off for
     /// surfaces that record their own answers).
     person_records: bool,
+    /// Nobody can be asked on this surface: mail is judged there by the
+    /// approval mode, as any other command that is not dangerous.
+    nobody: bool,
     /// `approval_requested` / `approval_decided` hooks and event webhooks,
     /// when any listen. They only watch: told in the background, they
     /// never change or delay a decision.
@@ -567,6 +570,7 @@ impl Guard {
             on_grant: None,
             on_refusal: None,
             person_records: true,
+            nobody: false,
             hooks: crate::hooks::Hooks::load(cfg).filter(|h| {
                 h.has(crate::hooks::Event::ApprovalRequested)
                     || h.has(crate::hooks::Event::ApprovalDecided)
@@ -578,6 +582,15 @@ impl Guard {
     /// (`false` where the surface writes its own, like the dashboard).
     pub fn records_people(mut self, on: bool) -> Self {
         self.person_records = on;
+        self
+    }
+
+    /// Nobody can be asked here (`yes`): a scheduled job, the board worker,
+    /// the API server without a caller who answers, a run without a
+    /// terminal. A command whose only danger is mail it sends or deletes
+    /// ([`oscar_approval::mail`]) is then decided by the mode.
+    pub fn with_nobody(mut self, yes: bool) -> Self {
+        self.nobody = yes;
         self
     }
 
@@ -646,6 +659,11 @@ impl Approver for Guard {
     }
 
     async fn ask_in(&self, prompt: &ApprovalPrompt, ctx: &ToolContext) -> Decision {
+        let routine = match self.nobody {
+            true => oscar_approval::mail::without(prompt),
+            false => None,
+        };
+        let prompt = routine.as_ref().unwrap_or(prompt);
         // What whoever watches approvals (hooks, webhooks) hears of a call
         // decided here, without a question to anyone.
         let tell = |decision: &str, why: &str| {
@@ -1460,6 +1478,7 @@ pub(crate) mod table {
             on_grant: None,
             on_refusal: None,
             person_records: true,
+            nobody: false,
             hooks: None,
         }
     }
@@ -1522,6 +1541,18 @@ pub(crate) mod table {
                 _ => &[],
             };
             assert_eq!(events(&home), wanted, "{tag}, {name}");
+            // Mail is what an ordinary command is where nobody can be
+            // asked; with something dangerous beside it, it is not.
+            let alone = guard.with_nobody(true);
+            let mail = "himalaya message send < report.eml";
+            let ordinary = unattended(mode)[1];
+            assert_eq!(decide(&alone, mail, &|| 0).await, ordinary, "{tag}, {name}");
+            let both = format!("{mail}; {}", COMMANDS[2]);
+            assert_eq!(
+                decide(&alone, &both, &|| 0).await,
+                unattended(mode)[2],
+                "{tag}, {name}"
+            );
         }
     }
 }
@@ -1579,6 +1610,13 @@ mod tests {
                 got.push(table::decide(&guard, command, &asked).await);
             }
             assert_eq!(got, table::attended(mode), "{name}");
+            let events = table::events(&home);
+            // Mail goes out when the person says so, in auto too.
+            assert_eq!(
+                table::decide(&guard, "himalaya message send < report.eml", &asked).await,
+                table::attended(mode)[2],
+                "{name}"
+            );
             // One audit line per call that ran after the gate asked: who
             // let it run is told apart by the event.
             let wanted: &[&str] = match mode {
@@ -1587,7 +1625,7 @@ mod tests {
                 ApproveMode::Never => &[],
                 ApproveMode::Yolo => &["auto_approved", "yolo_approved", "approved"],
             };
-            assert_eq!(table::events(&home), wanted, "{name}");
+            assert_eq!(events, wanted, "{name}");
         }
         // The modes differ in the dangerous tier only where they should.
         assert_eq!(table::attended(ApproveMode::Auto)[2], Asked);
@@ -2047,6 +2085,7 @@ mod tests {
             on_grant: None,
             on_refusal: None,
             person_records: true,
+            nobody: false,
             hooks: None,
         }
     }
@@ -2265,6 +2304,7 @@ mod tests {
             on_grant: None,
             on_refusal: Some(refused_seen.clone()),
             person_records: true,
+            nobody: false,
             hooks: None,
         };
         let ctx = ToolContext::new("/w");
@@ -2351,6 +2391,7 @@ mod tests {
             on_grant: None,
             on_refusal: None,
             person_records: true,
+            nobody: false,
             hooks: None,
         };
         let ctx = ToolContext::new("/w");

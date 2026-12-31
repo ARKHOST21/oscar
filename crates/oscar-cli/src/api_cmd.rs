@@ -463,6 +463,7 @@ impl OscarBackend {
                     mode,
                     &session,
                 )
+                .with_nobody(true)
                 .arc()
             }
         };

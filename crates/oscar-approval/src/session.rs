@@ -14,8 +14,9 @@
 //! - A shell command (or input to a background process) is kept under its
 //!   first danger, without what it runs inside: "recursive delete",
 //!   "reading credentials" (reading any secret store), "writing
-//!   credentials". A command not read to the end is asked about every
-//!   time.
+//!   credentials". Mail it sends or deletes for good as well (see
+//!   [`crate::mail`]) must be granted too. A command not read to the end
+//!   is asked about every time.
 //! - Any other call a person must approve is kept under its tool and the
 //!   reason it asks.
 //! - A payment card filled into a page, and a local file handed to an
@@ -250,7 +251,7 @@ const SHELL_TOOLS: [&str; 2] = ["bash", "process_manage"];
 /// What the policy says a dangerous shell command (or input to a
 /// background process) does: its dangers, `; ` between them. `None` for
 /// any other prompt.
-fn dangers(prompt: &Prompt) -> Option<&str> {
+pub(crate) fn dangers(prompt: &Prompt) -> Option<&str> {
     let why = why(prompt);
     why.strip_suffix(MUST_APPROVE)
         .filter(|_| why.starts_with("dangerous"))
@@ -308,9 +309,18 @@ fn kind(prompt: &Prompt) -> Option<Kind> {
     // A shell command, or input to a background process: its danger.
     if let Some(said) = dangers(prompt) {
         let danger = first_danger(said)?;
+        // Mail counts beside the first danger: who allowed "recursive
+        // delete" has said nothing about a mail the same line sends.
+        let mail = crate::mail::among(said)
+            .into_iter()
+            .filter(|what| *what != danger);
+        let all: Vec<&str> = [danger.as_str()].into_iter().chain(mail).collect();
         return Some(Kind {
-            keys: vec![format!("dangerous\u{0}kind\u{0}{danger}")],
-            covers: danger,
+            keys: all
+                .iter()
+                .map(|danger| format!("dangerous\u{0}kind\u{0}{danger}"))
+                .collect(),
+            covers: all.join(" and "),
         });
     }
     // Anything else: the tool, for the reason it asks (a tool of an

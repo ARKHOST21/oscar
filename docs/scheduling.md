@@ -286,7 +286,9 @@ A run is an agent turn with Oscar's tools in a conversation of its own
   "yolo"`, which runs them with an audit line (see
   [approvals and sandbox](approvals-and-sandbox.md#unattended-runs)). The
   tools of an MCP server marked `untrusted` that may change something are
-  refused too (they always need a person).
+  refused too (they always need a person). A command that only [sends or
+  deletes mail](approvals-and-sandbox.md#mail), which asks you in a chat, is
+  one that needs approval here and no dangerous one: a job can mail its report.
 - No `clarify` (nobody can answer), no `cronjob` (jobs do not make jobs) and
   no `send_message` (a job reports to its own chats; it does not message
   others).

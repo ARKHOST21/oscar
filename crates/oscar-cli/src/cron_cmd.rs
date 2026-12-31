@@ -631,6 +631,7 @@ async fn run_unattended(
     let listed = jobs.clone();
     let guarded: Arc<dyn Approver> =
         crate::approvals::Guard::new(cfg, jobs.clone(), jobs.mode, &session)
+            .with_nobody(true)
             .with_refusals(Arc::new(move |prompt, why| {
                 listed.note(prompt, &format!("refused by the reviewer: {why}"))
             }))
@@ -876,6 +877,7 @@ async fn run_command(cfg: &Cfg, session: &str, command: &str, timeout: Duration)
     let listed = jobs.clone();
     let guarded: Arc<dyn Approver> =
         crate::approvals::Guard::new(cfg, jobs.clone(), jobs.mode, session)
+            .with_nobody(true)
             .with_refusals(Arc::new(move |prompt, why| {
                 listed.note(prompt, &format!("refused by the reviewer: {why}"))
             }))

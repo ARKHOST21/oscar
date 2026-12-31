@@ -7,6 +7,19 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.89] - 2026-12-31
+
+### Changed
+- Commands that send mail or delete mail for good now ask you first, also in
+  `auto` mode, for the usual mail programs (`himalaya`, `mail`, `mutt`,
+  `sendmail`, `doveadm` and others). You can allow it once or for the
+  session, or write an allow rule for it. Reading, drafting and moving mail
+  is as before, and so are scheduled jobs that send mail.
+
+### Fixed
+- `auto` mode no longer asks when a command only checks whether a port is
+  open (`bash -c "</dev/tcp/$host/$port"`).
+
 ## [0.1.88] - 2026-12-30
 
 ### Changed
@@ -3278,7 +3291,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.88...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.89...main
+[0.1.89]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.88...v0.1.89
 [0.1.88]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.87...v0.1.88
 [0.1.87]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.86...v0.1.87
 [0.1.86]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.85...v0.1.86

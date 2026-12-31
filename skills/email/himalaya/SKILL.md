@@ -62,7 +62,8 @@ examples (Gmail, iCloud, generic IMAP, OAuth2, folder aliases):
 ## Rules
 
 1. Sending, moving, deleting, and flag changes need the user's approval of
-   the exact message or IDs; each such command asks for approval anyway.
+   the exact message or IDs. Show the full final text first: the approval
+   prompt shows the command, not always the text of the mail.
 2. Never run commands that print passwords (`pass show ...`), never read the
    user's password store, and never put a password in the config or a
    command line.

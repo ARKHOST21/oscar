@@ -11,8 +11,9 @@
 //! - a deny-tier refusal stays a refusal: no rule turns it into a run;
 //! - a deny rule refuses a call whatever its tier, before anything else;
 //! - an allow rule lets an ask-tier call run without asking. It never covers
-//!   a confirm-tier (dangerous) call, and a compound command runs only when
-//!   every part of it is covered (by a rule or by being read-only).
+//!   a confirm-tier (dangerous) call, mail it sends or deletes apart (see
+//!   [`crate::mail`]), and a compound command runs only when every part of
+//!   it is covered (by a rule or by being read-only).
 //!
 //! Matching is conservative in the safe direction: an allow rule applies
 //! only to commands it can read completely (no `$`, backticks or
@@ -368,10 +369,12 @@ pub fn apply(gate: Gate, tool: &str, args: &serde_json::Value, rules: &Rules) ->
         return Gate::Deny(Reason(format!("matches your deny rule `{rule}`")));
     }
     match gate {
-        Gate::Ask(prompt) if !prompt.dangerous => match rules.allowing(tool, args) {
-            Some(_) => Gate::Allow,
-            None => Gate::Ask(prompt),
-        },
+        Gate::Ask(prompt) if !prompt.dangerous || crate::mail::only(&prompt) => {
+            match rules.allowing(tool, args) {
+                Some(_) => Gate::Allow,
+                None => Gate::Ask(prompt),
+            }
+        }
         other => other,
     }
 }

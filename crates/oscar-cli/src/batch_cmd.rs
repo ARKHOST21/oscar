@@ -712,7 +712,9 @@ pub(crate) async fn unattended_turn(
         refused: Mutex::default(),
     });
     let approver: Arc<dyn Approver> =
-        crate::approvals::Guard::new(cfg, jobs.clone(), mode, session).arc();
+        crate::approvals::Guard::new(cfg, jobs.clone(), mode, session)
+            .with_nobody(true)
+            .arc();
     let (tools, _jail) = crate::toolbox(
         cfg,
         provider.clone(),

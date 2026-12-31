@@ -11,6 +11,7 @@
 
 pub mod aliases;
 pub mod content;
+pub mod mail;
 pub mod oscar_self;
 mod outputs;
 pub mod paths;
@@ -264,6 +265,9 @@ pub struct Policy {
     deny: BTreeSet<&'static str>,
     /// Credential locations a command may not write.
     guard: PathGuard,
+    /// Mail that is sent or deleted for good is a danger too (see
+    /// [`mail`]).
+    mail: bool,
 }
 
 impl Default for Policy {
@@ -393,6 +397,7 @@ impl Default for Policy {
             ask,
             deny,
             guard: PathGuard::process_default(),
+            mail: false,
         }
     }
 }
@@ -429,6 +434,13 @@ impl Policy {
     /// The same policy, guarding these credential locations.
     pub fn with_guard(mut self, guard: PathGuard) -> Self {
         self.guard = guard;
+        self
+    }
+
+    /// This policy, where what a command does with mail is a danger: read
+    /// for that alone, beside the answer of the policy without it.
+    fn looking_for_mail(mut self) -> Self {
+        self.mail = true;
         self
     }
 
@@ -2852,6 +2864,16 @@ impl Policy {
         if let Some(verdict) = self.shell_syntax(program, args, how) {
             return verdict;
         }
+        if self.mail {
+            let base = program.rsplit('/').next().unwrap_or(program);
+            // `command -v mail` only says where it is.
+            if base == "command" && args.first().is_some_and(|arg| arg == "-v" || arg == "-V") {
+                return Verdict::new(Tier::Ask, "command -v runs nothing");
+            }
+            if let Some(what) = mail::danger(base.trim_start_matches('\\'), args) {
+                return Verdict::new(Tier::Confirm, what);
+            }
+        }
         let verdict = self.classify_as_written(program, args, not_oscar, how);
         if verdict.tier == Tier::Deny {
             return verdict;
@@ -3047,7 +3069,12 @@ impl Policy {
         let mut closed: Option<Vec<String>> = None;
         for (i, word) in words.iter().enumerate() {
             let base = word.rsplit('/').next().unwrap_or(word);
-            if let Some(why) = dangerous(base, &words[i + 1..]) {
+            let mail = || {
+                self.mail
+                    .then(|| mail::named(base, &words[i + 1..]))
+                    .flatten()
+            };
+            if let Some(why) = mail().or_else(|| dangerous(base, &words[i + 1..])) {
                 return Some(Verdict::new(Tier::Confirm, why));
             }
             // A subshell where a command starts (`f () { (rm -rf x); }`,
@@ -3262,6 +3289,11 @@ impl Policy {
             "remove_tree",
             "File::Path::rmtree",
         ];
+        if self.mail
+            && let Some(what) = mail::code(code)
+        {
+            return Some(format!("runs a dangerous command: {what}"));
+        }
         if let Some(call) = DELETES_A_TREE.iter().find(|call| code.contains(**call)) {
             return Some(format!(
                 "deletes a folder and everything in it ({})",
@@ -3271,6 +3303,11 @@ impl Policy {
         let quoted = quoted_strings(code);
         for (i, text) in quoted.iter().enumerate() {
             let base = text.rsplit('/').next().unwrap_or(text);
+            if self.mail
+                && let Some(what) = mail::named(base, &quoted[i + 1..])
+            {
+                return Some(format!("runs a dangerous command: {what}"));
+            }
             if let Some(why) = dangerous(base, &quoted[i + 1..]) {
                 return Some(format!("runs a dangerous command: {why}"));
             }
@@ -11558,6 +11595,17 @@ fn unseen_command(text: &str, given: bool) -> Option<String> {
         // A variable in front of a name is a folder (`$HOME/bin/tool`); a
         // substitution anywhere in the word is not.
         let base = word.rsplit('/').next().unwrap_or(word);
+        // `</dev/tcp/$host/$port` alone opens a connection to see whether
+        // the port answers: a redirect, and no program at all.
+        let bare = word.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.is_empty()
+            && let Some(target) = bare.strip_prefix(['<', '>'])
+            && network_path(target.trim_start_matches('>'))
+            && !word.contains("$(")
+            && !word.contains('`')
+        {
+            return None;
+        }
         if base.contains('$') || word.contains("$(") || word.contains('`') {
             return (!(given && only_parameters(word))).then(|| word.to_string());
         }
@@ -13195,10 +13243,27 @@ pub fn gate_with(
         let verdict = Policy::default()
             .with_guard(guard.clone())
             .evaluate_from(command, workdir);
+        // Mail that goes out or is gone for good asks a person as well,
+        // named beside whatever else is dangerous in the command.
+        let mail = match verdict.tier {
+            Tier::Deny => Vec::new(),
+            _ => mail::found(guard, command, workdir),
+        };
         return match verdict.tier {
-            Tier::Allow => Gate::Allow,
+            Tier::Allow if mail.is_empty() => Gate::Allow,
             Tier::Deny => Gate::Deny(Reason(verdict.reason)),
-            Tier::Ask => Gate::Ask(Prompt {
+            tier if !mail.is_empty() => Gate::Ask(Prompt {
+                tool: tool.to_string(),
+                phrase: format!(
+                    "dangerous: {}",
+                    mail::told((tier == Tier::Confirm).then(|| verdict.told()), &mail)
+                ),
+                detail,
+                depth: 0,
+                dangerous: true,
+                workspace: None,
+            }),
+            Tier::Allow | Tier::Ask => Gate::Ask(Prompt {
                 tool: tool.to_string(),
                 phrase: "shell command requires approval".into(),
                 detail,
@@ -13250,8 +13315,23 @@ pub fn gate_with(
             .and_then(|v| v.as_str())
             .unwrap_or("?");
         let verdict = Policy::default().with_guard(guard.clone()).evaluate(data);
+        let mail = match verdict.tier {
+            Tier::Deny => Vec::new(),
+            _ => mail::found(guard, data, None),
+        };
         return match verdict.tier {
             Tier::Deny => Gate::Deny(Reason(verdict.reason)),
+            tier if !mail.is_empty() => Gate::Ask(Prompt {
+                tool: tool.to_string(),
+                phrase: format!(
+                    "dangerous input for background process {target}: {}",
+                    mail::told((tier == Tier::Confirm).then_some(&verdict.reason), &mail)
+                ),
+                detail: data.to_string(),
+                depth: 0,
+                dangerous: true,
+                workspace: None,
+            }),
             Tier::Confirm => Gate::Ask(Prompt {
                 tool: tool.to_string(),
                 phrase: format!(

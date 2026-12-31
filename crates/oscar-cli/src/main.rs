@@ -3557,6 +3557,7 @@ fn line_approver(mode: &live::LiveMode, cfg: &Cfg, session: &str) -> Box<dyn App
     let style = style::Style::detect().with_theme(theme_name(cfg));
     Box::new(
         approvals::Guard::new(cfg, inner, mode.get(), session)
+            .with_nobody(!session_is_interactive())
             .with_live(mode.clone())
             .with_allows(allows)
             .with_notice(Arc::new(move |text: &str| {

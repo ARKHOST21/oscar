@@ -224,6 +224,7 @@ impl Bash {
                 return format!("Run a shell command. Unavailable right now: {why}.");
             }
         };
+        let place = format!("{place} {DELETES}");
         match self.auto_background {
             Some(after) if self.processes.is_some() && self.local() => format!(
                 "{place} A command still running after {}s moves to the background by itself \
@@ -288,6 +289,11 @@ impl Bash {
         ))
     }
 }
+
+/// Said where the command is written, as well as in the prompt: with much
+/// found on the way, a rule at the start of a long conversation is not enough.
+const DELETES: &str = "A command that deletes takes only paths the user already knows would go; \
+                       what you found while looking stays out of it, and you ask about it after.";
 
 const PTY_NOT_HERE: &str = "pty is available where commands run on this machine (the workspace \
                             sandbox or the host), not in a container or over SSH";

@@ -298,6 +298,13 @@ fn assembled_prompt_is_stable_for_unchanged_state() {
             "{text}"
         );
         assert!(text.contains("never `git add -A` or `git add .`"), "{text}");
+        // Nothing is deleted that the user does not know would go.
+        assert!(
+            text.contains("Before you delete, check every path in the command")
+                && text.contains("never older backups or other copies")
+                && text.contains("say what else you found and where, and ask"),
+            "{text}"
+        );
         // Nothing says a dangerous command always waits for a yes: in the
         // yolo approval mode it runs at once, and the model is told so.
         assert!(!text.contains("always need the human's yes"), "{text}");

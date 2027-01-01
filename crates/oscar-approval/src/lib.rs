@@ -2943,6 +2943,7 @@ impl Policy {
             && verdict.tier == Tier::Ask
             && !self.allow.contains(base)
             && !self.ask.contains(base)
+            && !RUNS_NO_WORDS.contains(&base)
             && let Some(inner) =
                 self.hidden_danger(&without_code(base, without_posted_text(base, words)))
         {
@@ -3794,6 +3795,10 @@ impl Policy {
         Verdict::new(Tier::Ask, format!("unrecognised program '{name}'"))
     }
 }
+
+/// Programs the tables do not list that never run what follows them: they
+/// search for it, so `pgrep -af 'bun|node'` is a pattern and no pipe.
+const RUNS_NO_WORDS: [&str; 6] = ["pgrep", "pidof", "ps", "egrep", "fgrep", "zgrep"];
 
 /// Programs that run the command after their options.
 const WRAPPERS: [&str; 14] = [

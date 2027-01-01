@@ -55,6 +55,12 @@ local ignore list (`.git/info/exclude`, never committed) as soon as
 its files for a commit. A `drafts` folder the repository already tracks,
 or ignores, is left alone.
 
+**Deleting.** Oscar is told to delete only what you named, or what it named
+to you before you agreed. What else it finds on the way, such as older
+backups or other copies, it leaves, tells you where it is and asks. This is
+an instruction to the model, no lock: a recursive delete still asks you
+first (except in `yolo` mode), and the question shows the command.
+
 **`bash` options.** `workdir` runs the command in another folder (relative
 to the workspace, within reach; the approval prompt shows it as `cd <folder>
 && <command>`). `timeout` is in seconds (default 180); `timeout_ms` still

@@ -153,6 +153,11 @@ pub fn assemble_at(
          A draft of an email or message you save goes in the workspace's `drafts` folder (Oscar \
          keeps that folder out of commits). When you commit, stage files by name, never `git \
          add -A` or `git add .`.\n\
+         Before you delete, check every path in the command: did the user name it, or did you name \
+         it to them before they asked? If not, they do not know it would go: take it out, delete \
+         the rest, then say what else you found and where, and ask. \"Delete them\" means the \
+         ones you two just spoke of, never older backups or other copies you find while \
+         looking. Temporary files you made yourself can go.\n\
          {reach_text}",
         workspace.display()
     );

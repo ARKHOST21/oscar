@@ -7,6 +7,19 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.91] - 2027-01-01
+
+### Changed
+- Oscar is now told to delete only what you named, or what it named to you
+  before you agreed. When it finds more that could go too, such as older
+  backups or other copies, it should leave that, tell you where it is and
+  ask.
+
+### Fixed
+- `auto` mode no longer asks when a process search looks for several names
+  at once (`pgrep -af 'node|bun'`), and the same for `ps` and `egrep`. The
+  `|` in the quotes was taken for a pipe.
+
 ## [0.1.90] - 2026-12-31
 
 ### Changed
@@ -3305,7 +3318,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.90...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.91...main
+[0.1.91]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.90...v0.1.91
 [0.1.90]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.89...v0.1.90
 [0.1.89]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.88...v0.1.89
 [0.1.88]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.87...v0.1.88

@@ -2425,6 +2425,17 @@ impl Policy {
             || (fed.is_some() && reads_input(fed_program, fed_args, true, 0))
             || alias_code
             || call.is_some_and(|(_, function, _)| function.code);
+        // `… | python3 - <<'EOF'`: the here-document takes the place of
+        // the pipe, and its lines are judged as what runs. In the line
+        // itself, which bash runs; text inside a command (`zsh -c '…'`)
+        // is one further in, or not scanned.
+        let piped = piped
+            && !(how.depth == 1
+                && how.scan
+                && call.is_none()
+                && !alias_feeds
+                && !alias_code
+                && read.takes_its_document(at, program, args));
         let sent = input_from_elsewhere(unfed);
         let (sent_shell, sent_code) = match &sent {
             Some(rest) => (
@@ -3942,6 +3953,16 @@ fn reads_input(program: &str, args: &[String], code: bool, depth: u8) -> bool {
     // command.
     let unclosed = without_closing(args);
     let args = unclosed.as_deref().unwrap_or(args);
+    // `sh <&3`, `sh 3<&0`: the reader ends the command at the `&`, and the
+    // `<` is no script of the shell.
+    let cut = |word: &String| {
+        word.strip_suffix('<')
+            .is_some_and(|number| number.chars().all(|c| c.is_ascii_digit()))
+    };
+    let args = match args {
+        [words @ .., last] if cut(last) => words,
+        _ => args,
+    };
     let rest = |from: usize| args.get(from..).unwrap_or_default();
     let base = program
         .rsplit('/')
@@ -4794,6 +4815,9 @@ fn backtick_body(raw: &str, in_double: bool) -> String {
 struct Heredoc {
     /// The segment of the program it is the input of.
     program: Option<usize>,
+    /// It is the standard input: no other number stands in front of the
+    /// `<<` (`3<<EOF`).
+    input: bool,
     /// The segments its lines make, read as commands.
     lines: std::ops::Range<usize>,
     body: String,
@@ -4848,6 +4872,9 @@ struct Read {
     sh_differs: bool,
     /// The program segments a pipe feeds (`… | sh`).
     fed: Vec<usize>,
+    /// A command takes its input from a descriptor with the other sign
+    /// (`0>&3`).
+    input_replaced: bool,
     heredocs: Vec<Heredoc>,
     /// The program segments whose name has a backslash inside (`l\s`).
     escaped: Vec<usize>,
@@ -5641,6 +5668,78 @@ impl Read {
     fn in_a_document(&self, at: usize) -> bool {
         let before = self.lines.partition_point(|run| run.end <= at);
         self.lines.get(before).is_some_and(|run| run.start <= at)
+    }
+
+    /// Whether the shell or interpreter at segment `at`, right behind a
+    /// `|`, reads a here-document of its own instead of the pipe (`cat x |
+    /// python3 - <<'EOF'`): the shell opens that after the pipe, so
+    /// nothing of what the pipe brings is left. Only as plainly as that,
+    /// for the pipe can be kept beside it:
+    ///
+    /// - not behind a word of the shell's or a program that runs it (`{
+    ///   python3 - <<EOF …; sh; }`), and not in the lines of another
+    ///   here-document, which a shell reads that may do otherwise (zsh
+    ///   joins the two);
+    /// - with no other number for it (`3<<EOF`) and no doubt where it ends;
+    /// - with nothing in its lines or its arguments that the shell expands
+    ///   first: a substitution there reads the pipe (`<<EOF` with `$(cat)`);
+    /// - with no other input and no copy of a descriptor in the line but
+    ///   `>&1` and `>&2` (`<&3`, `3>&0`, `exec 3<&0`, `3>/dev/stdin`).
+    fn takes_its_document(&self, at: usize, program: &str, args: &[String]) -> bool {
+        let base = program.rsplit('/').next().unwrap_or(program);
+        let expands = |text: &str| text.contains(['$', '`']);
+        let descriptor = |text: &str| {
+            ["/dev/std", "/dev/fd", "/proc/"]
+                .iter()
+                .any(|path| text.contains(path))
+        };
+        let mut own = self
+            .heredocs
+            .iter()
+            .filter(|heredoc| heredoc.program == Some(at))
+            .peekable();
+        let only_this = own.peek().is_some()
+            && own.all(|heredoc| {
+                heredoc.input
+                    && heredoc.plain
+                    && heredoc.ended
+                    && !heredoc.doubtful
+                    && (heredoc.literal || !expands(&heredoc.body))
+            });
+        only_this
+            && (SHELLS.contains(&base) || interpreter_options(base).is_some())
+            && self.piped.contains(&at)
+            && !self.in_a_document(at)
+            && !self.input_replaced
+            && !args.iter().any(|arg| expands(arg) || arg.starts_with('{'))
+            && !self
+                .heredocs
+                .iter()
+                .any(|heredoc| descriptor(&heredoc.body))
+            && self
+                .parsed
+                .segments
+                .iter()
+                .enumerate()
+                .all(|(at, segment)| {
+                    self.in_a_document(at)
+                        || match segment {
+                            Segment::Program { program, args } => {
+                                program != "exec"
+                                    && !std::iter::once(program)
+                                        .chain(args)
+                                        .any(|word| word.contains('<') || descriptor(word))
+                            }
+                            Segment::Redirect { target, .. } => match target.strip_prefix('&') {
+                                Some(copied) => matches!(copied, "1" | "2"),
+                                None => {
+                                    !target.is_empty()
+                                        && !descriptor(target)
+                                        && !target.contains(['$', '`', '{', '*', '?', '['])
+                                }
+                            },
+                        }
+                })
     }
 
     /// Whether the command may run the lines of a here-document that
@@ -7672,6 +7771,7 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
             '>' => {
                 // A number right in front of it is the descriptor.
                 if r.plain && r.in_word && r.word.chars().all(|c| c.is_ascii_digit()) {
+                    r.out.input_replaced |= r.word.chars().all(|c| c == '0');
                     r.word.clear();
                     r.in_word = false;
                 }
@@ -7715,6 +7815,11 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                         r.in_word = true;
                         r.plain = false;
                         r.duplicates = descriptor;
+                        // `>& 2` is `>&2`.
+                        while descriptor
+                            && chars.next_if(|next| matches!(next, ' ' | '\t')).is_some()
+                        {
+                        }
                     }
                 }
             }
@@ -7750,7 +7855,9 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                     }
                     continue;
                 }
+                let mut input = true;
                 if r.plain && r.word.chars().all(|c| c.is_ascii_digit()) {
+                    input = r.word.chars().all(|c| c == '0');
                     r.word.clear();
                 }
                 r.end_word();
@@ -7786,6 +7893,7 @@ fn read_lines(chars: &mut Cursor<'_>, shell: Shell, way: Way, nested: bool, reco
                 });
                 r.out.heredocs.push(Heredoc {
                     program: None,
+                    input,
                     lines: 0..0,
                     body: String::new(),
                     literal,

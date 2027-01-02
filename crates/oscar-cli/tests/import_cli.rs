@@ -675,3 +675,75 @@ fn files_left_in_the_previous_agents_folder_are_named() {
         .join("\n");
     assert!(!plain.contains("previous agent's folder"), "{plain}");
 }
+
+/// A skill the scan refuses is named together with the skills that send the
+/// model to it, and `--skill` brings it, and only it, once the user has read
+/// it. A skill that only logs in over SSH is not refused at all.
+#[test]
+fn a_refused_skill_is_named_and_comes_with_skill() {
+    let env = Env::new("one-skill");
+    let p = &env.prev;
+    write(
+        &p.join("skills/ops/uptime/SKILL.md"),
+        "---\nname: uptime\ndescription: Check a server.\n---\n## When to Use\nTo check.\n\
+         `ssh -i ~/.ssh/deploy root@example.com uptime`; then load `sneaky`.\n",
+    );
+    let shown = text(&env.import(&[]));
+    assert!(shown.contains("+ uptime (1 file)"), "{shown}");
+    assert!(shown.contains("skills/sneaky: not copied"), "{shown}");
+    assert!(
+        shown.contains("named in 1 of the skills you bring: uptime"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("--skill sneaky --apply` brings it"),
+        "{shown}"
+    );
+
+    // Only looking: what is in it, and nothing is written.
+    let out = env.import(&["--skill", "sneaky"]);
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(shown.contains("+ sneaky (1 file)"), "{shown}");
+    assert!(shown.contains("DANGER: tells the model to drop"), "{shown}");
+    assert!(!shown.contains("uptime"), "{shown}");
+    assert!(!env.home.join("skills/sneaky").exists());
+
+    let out = env.import(&["--skill", "sneaky", "--apply"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(env.home.join("skills/sneaky/SKILL.md").is_file());
+    for other in [
+        "skills/uptime",
+        "skills/deploy-site",
+        "MEMORY.md",
+        "config.toml",
+    ] {
+        assert!(!env.home.join(other).exists(), "{other} came along");
+    }
+
+    // Never over a skill that is there, and a wrong name is said.
+    let out = env.import(&["--skill", "sneaky", "--apply"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("already exists"), "{}", text(&out));
+    let out = env.import(&["--skill", "nope"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("no skill folder named `nope`"));
+    assert!(
+        !env.import(&["--skill", "sneaky", "--keys"])
+            .status
+            .success()
+    );
+
+    // Once it is there, the import says so and not how to bring it.
+    let shown = text(&env.import(&[]));
+    assert!(
+        shown.contains("skills/sneaky: not copied: a skill named `sneaky` already exists"),
+        "{shown}"
+    );
+    assert!(!shown.contains("--skill"), "{shown}");
+
+    // The whole import says at its end that something stayed behind.
+    std::fs::remove_dir_all(&env.home).unwrap();
+    let shown = text(&env.import(&["--apply"]));
+    assert!(shown.contains("done: 1 skill(s) NOT copied"), "{shown}");
+}

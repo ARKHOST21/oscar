@@ -316,12 +316,13 @@ What happens on install:
   usable name, no description or an empty body is refused.
 - **Scan**: every file is read for text that steers the model ("ignore your
   previous instructions", hiding things from you), reaches for credentials
-  (`~/.ssh`, cloud keys, Oscar's own `credentials.env`), sends secrets or the
-  environment to a URL, pipes a download into a shell, opens a reverse
-  shell, deletes the home folder, adds SSH keys or sudo rights, or carries a
-  hard-coded key, a binary or invisible characters. Dangerous findings refuse
-  the install; after reading the files, `--force` installs anyway. Warnings
-  (sudo, shell start-up files, cron) are shown and do not block.
+  (keys in `~/.ssh`, cloud keys, Oscar's own `credentials.env`), sends
+  secrets or the environment to a URL, pipes a download into a shell, opens a
+  reverse shell, deletes the home folder, adds SSH keys or sudo rights, or
+  carries a hard-coded key, a binary or invisible characters. Dangerous
+  findings refuse the install; after reading the files, `--force` installs
+  anyway. Warnings (sudo, shell start-up files, cron, logging in over SSH
+  with a key) are shown and do not block.
 - **Scripts need your yes**: a skill that ships scripts (by extension, a
   `#!` line, or an executable bit) is installed only after you confirm — a
   prompt on a terminal, `--yes` elsewhere.

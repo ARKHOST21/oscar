@@ -4613,10 +4613,12 @@ impl Scan<'_> {
                     (&rest[..len], at + 1 + len)
                 }
             };
-            // `${key%/*}`: the folder of the file the variable holds.
-            let (name, above) = match name.strip_suffix("%/*") {
-                Some(name) => (name, true),
-                None => (name, false),
+            // `${key%/*}`: the folder of the file the variable holds;
+            // `${key##*/}`: the name it has in there.
+            let (name, above, last) = match (name.strip_suffix("%/*"), name.strip_suffix("##*/")) {
+                (Some(name), _) => (name, true, false),
+                (None, Some(name)) => (name, false, true),
+                (None, None) => (name, false, false),
             };
             if name.is_empty() || !self.var_names.contains(name) {
                 continue;
@@ -4627,7 +4629,8 @@ impl Scan<'_> {
                     .filter(|(n, _)| n == name)
                     .map(|(_, value)| {
                         let value = match value.rfind('/') {
-                            Some(last) if above => &value[..last],
+                            Some(slash) if above => &value[..slash],
+                            Some(slash) if last => &value[slash + 1..],
                             _ => value.as_str(),
                         };
                         format!("{}{value}{}", &text[..at], &text[end..])

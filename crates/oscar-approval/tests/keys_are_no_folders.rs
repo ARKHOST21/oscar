@@ -126,3 +126,29 @@ fn the_folder_a_file_lies_in_is_worked_out() {
         Tier::Ask,
     );
 }
+
+/// `${key##*/}` is the name of the file `$key`: a key is found by it in
+/// its folder.
+#[test]
+fn a_key_is_found_by_its_name_without_its_folder() {
+    all(
+        &[
+            "K=~/.ssh/id_rsa; cd ~/.ssh; cat ${K##*/}",
+            "K=/srv/id_rsa; cat ~/.ssh/${K##*/}",
+        ],
+        Tier::Confirm,
+    );
+    // What is written or deleted by that name is judged by the whole
+    // value: the folder the line stands in may be that of the key.
+    all(
+        &[
+            "K=~/.ssh/deploy; cd ~/.ssh; echo a > ${K##*/}",
+            "K=/srv/authorized_keys; cd ~/.ssh; echo a >> ${K##*/}",
+            "K=~/.ssh/authorized_keys; cd \"$(dirname $K)\"; echo a >> ${K##*/}",
+            "K=~/.ssh/authorized_keys; cd ${K%/auth*}; echo a > ${K##*/}",
+            "K=/etc/sudoers; cd $(dirname $K); echo a >> ${K##*/}",
+            "D=/etc; cd /; rm -rf ${D##*/}",
+        ],
+        Tier::Deny,
+    );
+}

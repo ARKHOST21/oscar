@@ -515,7 +515,7 @@ See [operations.md](operations.md) for each in detail.
   script.
 
 ## Moving from another agent
-- `oscar import [--from <dir>] [--apply] [--keys]` — bring your memory
+- `oscar import [--from <dir>] [--apply] [--keys] [--skill <name>]...` — bring your memory
   (`MEMORY.md`, `USER.md`), `SOUL.md`, your own skills, provider, model,
   fallback and approval settings and MCP servers over from your previous
   agent's home folder (the hidden folder in your home folder that holds
@@ -524,7 +524,11 @@ See [operations.md](operations.md) for each in detail.
   what would change. Memory is merged within Oscar's budgets; what does not
   fit is listed and saved to `$OSCAR_HOME/import-leftovers/`. Skills are
   linted and scanned; ones that name your previous agent (by the name of
-  its hidden home folder) are flagged for you to review, never edited. Approvals are never loosened. Its side-task
+  its hidden home folder) are flagged for you to review, never edited. A
+  skill the scan calls dangerous is not copied; the list says why, and which
+  of the other skills send Oscar to it. Once you have read it,
+  `--skill <name>` brings that skill (repeatable; nothing else is imported)
+  and shows everything the scan found. Approvals are never loosened. Its side-task
   models: the `provider:model` most of them shared becomes `aux_model`;
   vision, summaries, titles, the approval judge and reviews (its curator or
   background review) set `vision_model`, `compression_model`,

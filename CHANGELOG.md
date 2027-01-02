@@ -7,6 +7,25 @@ change things in ways that need you to act; its entry says how).
 
 ## [Unreleased]
 
+## [0.1.92] - 2027-01-02
+
+### Added
+- `oscar import --skill <name>` brings one skill of your previous agent that
+  the safety scan left out, once you have read it. The import now also says
+  which of your other skills refer to a skill that was left out.
+
+### Fixed
+- The safety scan no longer refuses a skill because it logs in over SSH with
+  a key (`ssh -i ~/.ssh/deploy …`) or names the `known_hosts` file to use. It
+  shows a warning instead. A skill that reads or copies a private key is
+  still refused.
+- `auto` mode no longer asks about a script written into the command when a
+  pipe stands in front of it (`cat data | python3 - <<'EOF'`): what runs is
+  that script, and it is still checked.
+- A shell that reads a download through a numbered input
+  (`curl … | bash 3<&0`) and an SSH key read by its name without the folder
+  (`cat ${key##*/}`) now ask first.
+
 ## [0.1.91] - 2027-01-01
 
 ### Changed
@@ -3318,7 +3337,8 @@ in [docs/README.md](docs/README.md).
   MCP, channels, hooks, plugins, settings and logs.
 - A Docker image and compose file for running Oscar in a container.
 
-[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.91...main
+[Unreleased]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.92...main
+[0.1.92]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.91...v0.1.92
 [0.1.91]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.90...v0.1.91
 [0.1.90]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.89...v0.1.90
 [0.1.89]: https://gitlab.com/ArkHost/oscar-agent/-/compare/v0.1.88...v0.1.89

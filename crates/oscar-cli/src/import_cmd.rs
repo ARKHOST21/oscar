@@ -322,6 +322,9 @@ fn plan_memory(previous: &Previous, home: &Path, scope: Scope) -> Result<MemoryP
 struct SkillPlan {
     rel: String,
     outcome: Result<hub::Prepared, String>,
+    /// The name of one left out for what the scan found: `--skill` brings
+    /// it.
+    found_dangerous: Option<String>,
     /// Names the previous agent: imported as is, flagged for review.
     review: bool,
     /// A file of the previous agent it refers to (the first one found):
@@ -468,7 +471,37 @@ fn read_skill(previous: &Previous, rel: &str) -> Result<Vec<File>, String> {
     Ok(files)
 }
 
-fn plan_skill(previous: &Previous, lib: &oscar_skills::Library, rel: &str) -> SkillPlan {
+/// How `oscar` is called for the home the import goes into.
+fn oscar_at(home: &Path) -> String {
+    match crate::profile_cmd::profile_of(home) {
+        Some(name) if name == "default" => "oscar".to_string(),
+        Some(name) => format!("oscar -p {name}"),
+        None => format!(
+            "oscar --home {}",
+            crate::plugins::shell_quote(&home.to_string_lossy())
+        ),
+    }
+}
+
+/// `text` as one word of a shell command, quoted where it has to be.
+fn as_a_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    match !text.starts_with('-') && text.chars().all(plain) {
+        true => text.to_string(),
+        false => crate::plugins::shell_quote(text),
+    }
+}
+
+/// What to do with one skill. `asked`: the user named it with `--skill`, so
+/// what the scan finds is shown, not refused.
+fn plan_skill(
+    previous: &Previous,
+    lib: &oscar_skills::Library,
+    home: &Path,
+    rel: &str,
+    asked: bool,
+) -> SkillPlan {
+    let mut found_dangerous = None;
     let dir_name = rel.rsplit('/').next().unwrap_or(rel).to_string();
     let outcome = read_skill(previous, rel).and_then(|files| {
         let fetched = Fetched {
@@ -491,7 +524,17 @@ fn plan_skill(previous: &Previous, lib: &oscar_skills::Library, rel: &str) -> Sk
                     .join("; ")
             ));
         }
-        if prepared.report.dangerous() {
+        if lib.is_bundled(&prepared.name) || oscar_skills::bundled::ships(&prepared.name) {
+            return Err(format!("Oscar ships a skill named `{}`", prepared.name));
+        }
+        if lib.skill_dir(&prepared.name).exists() {
+            return Err(format!(
+                "a skill named `{}` already exists in Oscar",
+                prepared.name
+            ));
+        }
+        if prepared.report.dangerous() && !asked {
+            found_dangerous = Some(prepared.name.clone());
             let what: Vec<String> = prepared
                 .report
                 .findings
@@ -501,16 +544,14 @@ fn plan_skill(previous: &Previous, lib: &oscar_skills::Library, rel: &str) -> Sk
                 .map(|f| format!("{} in {}", f.message, f.file))
                 .collect();
             return Err(format!(
-                "the scan found dangerous content ({}); read {} and copy it by hand if you trust it",
+                "the scan found dangerous content ({}); read {}, and if you trust it, \
+                 `{} import --from {} --skill {} --apply` brings it",
                 what.join("; "),
-                previous.path(rel).display()
+                previous.path(rel).display(),
+                oscar_at(home),
+                crate::plugins::shell_quote(&previous.root.to_string_lossy()),
+                as_a_word(&dir_name)
             ));
-        }
-        if lib.is_bundled(&prepared.name) || oscar_skills::bundled::ships(&prepared.name) {
-            return Err(format!("Oscar ships a skill named `{}`", prepared.name));
-        }
-        if lib.skill_dir(&prepared.name).exists() {
-            return Err(format!("a skill named `{}` already exists in Oscar", prepared.name));
         }
         Ok(prepared)
     });
@@ -530,6 +571,7 @@ fn plan_skill(previous: &Previous, lib: &oscar_skills::Library, rel: &str) -> Sk
     SkillPlan {
         rel: rel.to_string(),
         outcome,
+        found_dangerous,
         review,
         old_files,
     }
@@ -1401,18 +1443,10 @@ fn build_plan(previous: &Previous, home: &Path, with_keys: bool) -> Result<Plan>
         } else if let Some(how) = hub.get(&name) {
             hub_seen.insert(name, how.clone());
         } else {
-            skills.push(plan_skill(previous, &lib, &rel));
+            skills.push(plan_skill(previous, &lib, home, &rel, false));
         }
     }
-    // Two skills of the previous agent with one name: only the first.
-    let mut names = BTreeSet::new();
-    for plan in &mut skills {
-        if let Ok(prepared) = &plan.outcome
-            && !names.insert(prepared.name.clone())
-        {
-            plan.outcome = Err(format!("another skill is also named `{}`", prepared.name));
-        }
-    }
+    only_first_of_a_name(&mut skills);
 
     let (config, config_error) = match previous.read("config.yaml") {
         Ok(Some(text)) => match crate::yaml::parse(&text) {
@@ -1514,6 +1548,84 @@ fn entries(n: usize) -> String {
     }
 }
 
+/// Two skills of the previous agent with one name: only the first comes.
+fn only_first_of_a_name(skills: &mut [SkillPlan]) {
+    let mut names = BTreeSet::new();
+    for plan in skills {
+        if let Ok(prepared) = &plan.outcome
+            && !names.insert(prepared.name.clone())
+        {
+            plan.outcome = Err(format!("another skill is also named `{}`", prepared.name));
+        }
+    }
+}
+
+/// The skills to be copied that name a skill (by its folder or its name) in code marks, as
+/// skills do when they send the model on to another one.
+fn named_by<'a>(names: [&str; 2], skills: &'a [SkillPlan]) -> Vec<&'a str> {
+    let marked = names.map(|name| format!("`{name}`"));
+    skills
+        .iter()
+        .filter_map(|s| s.outcome.as_ref().ok())
+        .filter(|p| {
+            p.files.iter().any(|f| {
+                let text = String::from_utf8_lossy(&f.bytes);
+                marked.iter().any(|name| text.contains(name))
+            })
+        })
+        .map(|p| p.name.as_str())
+        .collect()
+}
+
+/// `all`: everything the scan found, not only the first few.
+fn show_skill(skill: &SkillPlan, all: bool) {
+    match &skill.outcome {
+        Ok(prepared) => {
+            let mut extra = Vec::new();
+            if prepared.report.has_scripts() {
+                extra.push(format!(
+                    "ships scripts: {}",
+                    prepared.report.scripts.join(", ")
+                ));
+            }
+            for lint in prepared.lint.iter().take(3) {
+                extra.push(format!("{}: {}", lint.field, lint.message));
+            }
+            let shown = if all { usize::MAX } else { 3 };
+            for finding in prepared.report.findings.iter().take(shown) {
+                let danger = finding.level == hub::guard::Level::Danger;
+                extra.push(format!(
+                    "{}{} in {}",
+                    if danger { "DANGER: " } else { "" },
+                    finding.message,
+                    finding.file
+                ));
+            }
+            println!(
+                "  + {} ({} file{}){}",
+                prepared.name,
+                prepared.files.len(),
+                if prepared.files.len() == 1 { "" } else { "s" },
+                if skill.review {
+                    " — REVIEW: it mentions your previous agent by name; it is copied unchanged"
+                } else {
+                    ""
+                }
+            );
+            if let Some(path) = &skill.old_files {
+                extra.push(format!(
+                    "uses files in your previous agent's folder ({path}): copy them out \
+                     before you remove that agent, and change the paths"
+                ));
+            }
+            for line in extra {
+                println!("      {}", visible_inline(&line));
+            }
+        }
+        Err(why) => println!("  - {}: not copied: {}", skill.rel, visible_inline(why)),
+    }
+}
+
 fn show(plan: &Plan, home: &Path, apply: bool) {
     let leftovers = home.join(LEFTOVERS);
     println!(
@@ -1541,43 +1653,17 @@ fn show(plan: &Plan, home: &Path, apply: bool) {
     if !plan.skills.is_empty() || plan.bundled_skipped > 0 || !plan.hub.is_empty() {
         println!("Skills");
         for skill in &plan.skills {
-            match &skill.outcome {
-                Ok(prepared) => {
-                    let mut extra = Vec::new();
-                    if prepared.report.has_scripts() {
-                        extra.push(format!(
-                            "ships scripts: {}",
-                            prepared.report.scripts.join(", ")
-                        ));
-                    }
-                    for lint in prepared.lint.iter().take(3) {
-                        extra.push(format!("{}: {}", lint.field, lint.message));
-                    }
-                    for finding in prepared.report.findings.iter().take(3) {
-                        extra.push(format!("{} in {}", finding.message, finding.file));
-                    }
+            show_skill(skill, false);
+            if let Some(name) = &skill.found_dangerous {
+                let folder = skill.rel.rsplit('/').next().unwrap_or(&skill.rel);
+                let by = named_by([folder, name], &plan.skills);
+                if !by.is_empty() {
                     println!(
-                        "  + {} ({} file{}){}",
-                        prepared.name,
-                        prepared.files.len(),
-                        if prepared.files.len() == 1 { "" } else { "s" },
-                        if skill.review {
-                            " — REVIEW: it mentions your previous agent by name; it is copied unchanged"
-                        } else {
-                            ""
-                        }
+                        "      named in {} of the skills you bring: {}",
+                        by.len(),
+                        by.join(", ")
                     );
-                    if let Some(path) = &skill.old_files {
-                        extra.push(format!(
-                            "uses files in your previous agent's folder ({path}): copy them out \
-                             before you remove that agent, and change the paths"
-                        ));
-                    }
-                    for line in extra {
-                        println!("      {}", visible_inline(&line));
-                    }
                 }
-                Err(why) => println!("  - {}: not copied: {}", skill.rel, visible_inline(why)),
             }
         }
         if plan.bundled_skipped > 0 {
@@ -1765,6 +1851,17 @@ fn apply_plan(
             lib.root().display()
         ));
     }
+    let left = plan
+        .skills
+        .iter()
+        .filter(|s| s.found_dangerous.is_some())
+        .count();
+    if left > 0 {
+        done.push(format!(
+            "{left} skill(s) NOT copied for what the scan found (listed above with how to bring \
+             them)"
+        ));
+    }
 
     if !plan.settings.set.is_empty() {
         let mut file = FileConfig::load(home)
@@ -1826,8 +1923,64 @@ fn apply_plan(
     Ok(done)
 }
 
-/// `oscar import [--from DIR] [--apply] [--keys]`.
-pub fn run(home: &Path, from: Option<PathBuf>, apply: bool, keys: bool) -> Result<()> {
+/// `oscar import --skill NAME`: only the named skills, also those the scan
+/// calls dangerous (what it found is shown).
+fn run_skills(previous: &Previous, home: &Path, names: &[String], apply: bool) -> Result<()> {
+    let lib = crate::skills_hub::library_at(home);
+    let all = skill_dirs(previous);
+    let mut plans: Vec<SkillPlan> = Vec::new();
+    for name in names {
+        let found: Vec<&String> = all
+            .iter()
+            .filter(|rel| rel.rsplit('/').next() == Some(name) || *rel == name)
+            .collect();
+        match found.as_slice() {
+            [] => bail!(
+                "no skill folder named `{name}` under {}",
+                previous.path("skills").display()
+            ),
+            [rel] if plans.iter().any(|p| p.rel == **rel) => {}
+            [rel] => plans.push(plan_skill(previous, &lib, home, rel, true)),
+            several => bail!(
+                "more than one skill folder is named `{name}`; name one of them in full: {}",
+                several
+                    .iter()
+                    .map(|rel| rel.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+    only_first_of_a_name(&mut plans);
+    if !apply {
+        println!("Dry run: nothing is written. Add `--apply` to copy what is listed.");
+    }
+    println!("Skills");
+    for plan in &plans {
+        show_skill(plan, true);
+    }
+    if apply {
+        println!();
+        for prepared in plans.iter().filter_map(|p| p.outcome.as_ref().ok()) {
+            let dir = hub::install(&lib, prepared, false).map_err(|e| anyhow!(e))?;
+            println!("done: {} copied into {}", prepared.name, dir.display());
+        }
+    }
+    let left = plans.iter().filter(|p| p.outcome.is_err()).count();
+    if left > 0 {
+        bail!("{left} of {} skill(s) cannot be copied", plans.len());
+    }
+    Ok(())
+}
+
+/// `oscar import [--from DIR] [--apply] [--keys] [--skill NAME]...`.
+pub fn run(
+    home: &Path,
+    from: Option<PathBuf>,
+    apply: bool,
+    keys: bool,
+    skills: &[String],
+) -> Result<()> {
     let root = match from {
         Some(dir) => dir,
         None => default_source().map_err(|found| match found.as_slice() {
@@ -1868,6 +2021,9 @@ pub fn run(home: &Path, from: Option<PathBuf>, apply: bool, keys: bool) -> Resul
         );
     }
     let previous = Previous { root, name };
+    if !skills.is_empty() {
+        return run_skills(&previous, home, skills, apply);
+    }
     let mut plan = build_plan(&previous, home, keys)?;
     show(&plan, home, apply);
     if !apply {

@@ -172,3 +172,63 @@ fn a_here_document_that_is_run_is_judged_by_its_lines() {
     ]
     .map(|command| keeps(command, Tier::Ask)));
 }
+
+/// A here-document takes the place of the pipe: what runs is its lines.
+#[test]
+fn a_here_document_of_its_own_is_read_instead_of_the_pipe() {
+    let asks = [
+        "cat m | python3 - <<'EOF'\nprint(1)\nEOF",
+        "cat m | python3 <<EOF\nprint(1)\nEOF",
+        "cat m | python3 - 0<<'EOF'\nprint(1)\nEOF",
+        "cat m | grep x | /usr/bin/python3 -u - <<'EOF' > out.txt 2>&1\nprint(1)\nEOF",
+        "cat m |& node <<-'EOF'\n\tprint(1)\n\tEOF",
+        "cat m | bash <<'EOF'\nls\nEOF",
+    ];
+    all(asks.map(|command| keeps(command, Tier::Ask)));
+    let dangerous = [
+        // The pipe is still what is read, or may be.
+        "cat m | python3 -",
+        "cat m | bash <&0",
+        "cat m | bash 3<&0",
+        "cat m | python3 - 3<<'EOF'\nprint(1)\nEOF",
+        "cat m | python3 - <<'EOF' <&3\nprint(1)\nEOF",
+        "cat m | python3 - <<'EOF' 0>&3\nprint(1)\nEOF",
+        "cat m | python3 - <<'EOF' <<<\"$x\"\nprint(1)\nEOF",
+        "cat m | python3 - {fd}<<'EOF'\nprint(1)\nEOF",
+        "cat m | python3 - <<'EOF'\nprint(1)",
+        "cat m | bash 3>&0 <<'EOF'\n. /dev/fd/3\nEOF",
+        "cat m | bash 3>&0 <<'EOF'\nls\nEOF",
+        "cat m | 3>&0 bash <<'EOF'\nls\nEOF",
+        "cat m | bash 3>&0- <<'EOF'\nls\nEOF",
+        "cat m | bash 3>& 0 <<'EOF'\nls\nEOF",
+        "cat m | bash >&0 <<'EOF'\nbash <&1\nEOF",
+        "cat m | bash 3>&$z <<'EOF'\nls\nEOF",
+        "cat m | bash 3>/dev/stdin <<'EOF'\nls\nEOF",
+        "cat m | bash 3<&0 <<'EOF'\nbash <&3\nEOF",
+        "cat m | { exec 3<&0; true | bash <<'EOF'\nbash <&3\nEOF\n}",
+        // The shell reads the pipe while it fills in the lines.
+        "cat m | bash <<EOF\necho $(cat)\nEOF",
+        "cat m | bash <<EOF\nA=\"`cat`\"\nEOF",
+        "cat m | python3 - <<EOF\nprint('$(cat)')\nEOF",
+        "cat m | python3 - <<EOF\nprint('${ cat; }')\nEOF",
+        "cat m | python3 - \"$(cat)\" <<'EOF'\nprint(1)\nEOF",
+        // Another program of the line reads it.
+        "cat m | { python3 - <<'EOF'\nprint(1)\nEOF\nsh; }",
+        "cat m | (python3 - <<'EOF'\nprint(1)\nEOF\nsh)",
+        "cat m | while python3 - <<'EOF'\nprint(1)\nEOF\ndo sh; done",
+        "cat m | python3 - <<'EOF' | sh\nprint(1)\nEOF",
+        "cat m | python3 - <<'EOF' && cat n | sh\nprint(1)\nEOF",
+        "python3() { sh <&3; }; cat m | python3 - <<'EOF'\nprint(1)\nEOF",
+        "alias python3=sh; cat m | python3 - <<'EOF'\nprint(1)\nEOF",
+        // Another shell runs the line: zsh joins the two.
+        "zsh -c \"cat m | python3 - <<'EOF'\nprint(1)\nEOF\"",
+        "Z=zsh; $Z -c \"cat m | python3 - <<'EOF'\nprint(1)\nEOF\"",
+        "ssh h zsh <<'X'\ncat m | python3 - <<'EOF'\nprint(1)\nEOF\nX",
+        // The lines themselves are dangerous, or not in the command.
+        "cat m | python3 - <<'EOF'\nimport shutil; shutil.rmtree('/srv')\nEOF",
+        "cat m | python3 - <<EOF\n$code\nEOF",
+        "cat m | bash <<EOF\n$cmd\nEOF",
+    ];
+    all(dangerous.map(|command| keeps(command, Tier::Confirm)));
+    all([keeps("cat m | bash <<'EOF'\nrm -rf /home\nEOF", Tier::Deny)]);
+}

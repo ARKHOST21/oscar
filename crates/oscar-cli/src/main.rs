@@ -865,6 +865,10 @@ enum Command {
         /// AGENT: keys never come from other agents.
         #[arg(long)]
         keys: bool,
+        /// Bring only this skill of your previous agent, also when the
+        /// scan calls it dangerous (what it found is shown). Repeatable.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["agent", "keys"])]
+        skill: Vec<String>,
     },
     /// Internal: append messages then wait to be killed (crash test).
     #[command(hide = true)]
@@ -2819,6 +2823,7 @@ async fn run() -> Result<()> {
         apply,
         dry_run,
         keys,
+        skill,
     }) = command
     {
         return match agent {
@@ -2833,7 +2838,7 @@ async fn run() -> Result<()> {
                 };
                 import_agents::run(&home, &workspace, &agent, from, apply, dry_run)
             }
-            None => import_cmd::run(&home, from, apply && !dry_run, keys),
+            None => import_cmd::run(&home, from, apply && !dry_run, keys, &skill),
         };
     }
     // Pairing codes and webhooks too.

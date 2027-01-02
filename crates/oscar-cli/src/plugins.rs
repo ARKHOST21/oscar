@@ -133,7 +133,7 @@ pub fn skill_roots(home: &Path) -> Vec<PathBuf> {
     oscar_plugins::skill_roots(&enabled(home)).0
 }
 
-fn shell_quote(text: &str) -> String {
+pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
